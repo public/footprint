@@ -96,7 +96,7 @@ pub fn build(files: &[FileMetrics], hops: usize) -> Graph {
                         (Target::Library(name), _) => {
                             libraries.insert(name);
                         }
-                        (Target::Std(_), _) => {}
+                        (Target::Std(_) | Target::Elsewhere, _) => {}
                         (Target::Unresolved, _) => unresolved += 1,
                     }
                 }

@@ -1,0 +1,254 @@
+//! TypeScript imports: `import`, `export … from`, `import x = require()`, and calls to
+//! `require()` and `import()` with a literal module.
+//!
+//! Follows ast-metrics' TypeScript adapter (internal/engine/typescript/
+//! tree_sitter_typescript_adapter.go, `importsFromImportStatement` and
+//! `importsFromExportStatement`; MIT). The calls are an addition.
+
+use big_code_analysis::tree_sitter::{Node, Tree};
+
+use super::{FileFacts, Import, ImportKind};
+
+pub fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
+    let root = tree.root_node();
+    let mut facts = FileFacts::default();
+
+    let mut cursor = root.walk();
+    for item in root.named_children(&mut cursor) {
+        declared(item, code, &mut facts.declared);
+    }
+
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        match node.kind() {
+            "import_statement" => imports(node, code, &mut facts.imports),
+            "export_statement" => {
+                if let Some(source) = node.child_by_field_name("source") {
+                    exports_from(node, &unquote(source, code), code, &mut facts.imports);
+                }
+            }
+            "call_expression" => {
+                if let Some(module) = called_module(node, code) {
+                    facts.imports.push(import(module, String::new()));
+                }
+            }
+            _ => {}
+        }
+        for i in (0..node.named_child_count() as u32).rev() {
+            if let Some(child) = node.named_child(i) {
+                stack.push(child);
+            }
+        }
+    }
+
+    let mut seen = std::collections::HashSet::new();
+    facts
+        .imports
+        .retain(|i| seen.insert((i.module.clone(), i.name.clone())));
+    facts
+}
+
+fn import(module: String, name: String) -> Import {
+    Import {
+        module,
+        name,
+        kind: ImportKind::Use,
+        file: None,
+    }
+}
+
+/// `import D, { a, b as c } from "m"`: one import per name (`default` for `D`); a namespace
+/// or side-effect import names the whole module.
+fn imports(node: Node<'_>, code: &[u8], out: &mut Vec<Import>) {
+    let module = match node.child_by_field_name("source") {
+        Some(source) => unquote(source, code),
+        None => {
+            // `import x = require("m")`
+            let mut cursor = node.walk();
+            let Some(source) = node
+                .named_children(&mut cursor)
+                .find(|c| c.kind() == "import_require_clause")
+                .and_then(|c| c.child_by_field_name("source"))
+            else {
+                return;
+            };
+            unquote(source, code)
+        }
+    };
+    let before = out.len();
+    let mut cursor = node.walk();
+    for clause in node.named_children(&mut cursor) {
+        if clause.kind() != "import_clause" {
+            continue;
+        }
+        let mut inner = clause.walk();
+        for part in clause.named_children(&mut inner) {
+            match part.kind() {
+                "identifier" => out.push(import(module.clone(), "default".into())),
+                "named_imports" => {
+                    let mut specs = part.walk();
+                    for spec in part.named_children(&mut specs) {
+                        if let Some(name) = spec.child_by_field_name("name") {
+                            out.push(import(module.clone(), unquote(name, code)));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if out.len() == before {
+        out.push(import(module, String::new()));
+    }
+}
+
+/// `export { a, b as c } from "m"` and `export * from "m"`.
+fn exports_from(node: Node<'_>, module: &str, code: &[u8], out: &mut Vec<Import>) {
+    let before = out.len();
+    let mut cursor = node.walk();
+    for part in node.named_children(&mut cursor) {
+        if part.kind() == "export_clause" {
+            let mut specs = part.walk();
+            for spec in part.named_children(&mut specs) {
+                if let Some(name) = spec.child_by_field_name("name") {
+                    out.push(import(module.to_owned(), unquote(name, code)));
+                }
+            }
+        }
+    }
+    if out.len() == before {
+        out.push(import(module.to_owned(), String::new()));
+    }
+}
+
+/// The module of `require("m")` or `import("m")`.
+fn called_module(call: Node<'_>, code: &[u8]) -> Option<String> {
+    let function = call.child_by_field_name("function")?;
+    let is_loader = function.kind() == "import"
+        || (function.kind() == "identifier" && text(function, code) == "require");
+    if !is_loader {
+        return None;
+    }
+    let first = call.child_by_field_name("arguments")?.named_child(0)?;
+    (first.kind() == "string").then(|| unquote(first, code))
+}
+
+/// Names a top-level statement declares.
+fn declared(item: Node<'_>, code: &[u8], out: &mut Vec<String>) {
+    match item.kind() {
+        "function_declaration"
+        | "generator_function_declaration"
+        | "class_declaration"
+        | "abstract_class_declaration"
+        | "interface_declaration"
+        | "type_alias_declaration"
+        | "enum_declaration" => {
+            if let Some(name) = item.child_by_field_name("name") {
+                out.push(text(name, code).to_owned());
+            }
+        }
+        "lexical_declaration" | "variable_declaration" => {
+            let mut cursor = item.walk();
+            for d in item.named_children(&mut cursor) {
+                if d.kind() == "variable_declarator"
+                    && let Some(name) = d.child_by_field_name("name")
+                    && name.kind() == "identifier"
+                {
+                    out.push(text(name, code).to_owned());
+                }
+            }
+        }
+        "export_statement" => {
+            if let Some(decl) = item.child_by_field_name("declaration") {
+                declared(decl, code, out);
+            } else if item.child_by_field_name("value").is_some() {
+                out.push("default".into());
+            }
+        }
+        _ => {}
+    }
+}
+
+fn text<'a>(node: Node<'_>, code: &'a [u8]) -> &'a str {
+    node.utf8_text(code).unwrap_or("")
+}
+
+fn unquote(node: Node<'_>, code: &[u8]) -> String {
+    let t = text(node, code);
+    t.trim_matches(|c| c == '"' || c == '\'' || c == '`')
+        .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use big_code_analysis::LANG;
+    use big_code_analysis::tree_sitter::Parser;
+
+    fn facts_of(code: &str) -> FileFacts {
+        let mut parser = Parser::new();
+        parser
+            .set_language(&LANG::Typescript.tree_sitter_language().unwrap())
+            .unwrap();
+        let tree = parser.parse(code, None).unwrap();
+        facts(&tree, code.as_bytes())
+    }
+
+    fn imports_of(code: &str) -> Vec<(String, String)> {
+        facts_of(code)
+            .imports
+            .into_iter()
+            .map(|i| (i.module, i.name))
+            .collect()
+    }
+
+    fn pair(m: &str, n: &str) -> (String, String) {
+        (m.to_owned(), n.to_owned())
+    }
+
+    #[test]
+    fn import_forms() {
+        assert_eq!(
+            imports_of(
+                "import D, { a, b as c } from './m';\nimport * as ns from \"pkg\";\nimport './side';\nimport type { T } from '@scope/x/y';\nimport fs = require('fs');\n"
+            ),
+            [
+                pair("./m", "default"),
+                pair("./m", "a"),
+                pair("./m", "b"),
+                pair("pkg", ""),
+                pair("./side", ""),
+                pair("@scope/x/y", "T"),
+                pair("fs", ""),
+            ]
+        );
+    }
+
+    #[test]
+    fn re_exports() {
+        assert_eq!(
+            imports_of(
+                "export { a, b as c } from './x';\nexport * from './y';\nexport const z = 1;\n"
+            ),
+            [pair("./x", "a"), pair("./x", "b"), pair("./y", "")]
+        );
+    }
+
+    #[test]
+    fn require_and_dynamic_import() {
+        assert_eq!(
+            imports_of(
+                "const a = require('./a');\nasync function f() { await import('./b'); }\nrequire(name);\n"
+            ),
+            [pair("./a", ""), pair("./b", "")]
+        );
+    }
+
+    #[test]
+    fn top_level_declarations() {
+        let f = facts_of(
+            "export function f() {}\nclass C {}\nexport interface I {}\ntype T = 1;\nexport const a = 1, b = 2;\nenum E {}\nexport default 3;\n",
+        );
+        assert_eq!(f.declared, ["f", "C", "I", "T", "a", "b", "E", "default"]);
+    }
+}

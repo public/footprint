@@ -2,8 +2,8 @@
 
 `fp` measures how much context code asks of an agent that has to change it. It
 reads Python, TypeScript, Rust and Go, and reports size and complexity per file
-and per function, and, for Rust and Python so far, each file's place in the
-dependency graph: coupling, cycles and how much code it reaches.
+and per function, and, for Rust, Python and TypeScript so far, each file's
+place in the dependency graph: coupling, cycles and how much code it reaches.
 
 ```sh
 fp                 # summary of the current directory
@@ -25,7 +25,7 @@ summed cyclomatic and cognitive complexity.
 Per function, named with the classes, impls or modules around it: its line
 span, lines, lexical tokens, parameters, cyclomatic and cognitive complexity.
 
-Per file, from the dependency graph (Rust and Python; TypeScript and Go next):
+Per file, from the dependency graph (Rust, Python and TypeScript; Go next):
 
 - the files it depends on, afferent and efferent coupling, and instability
   (Ce / (Ca + Ce); empty when a file has no edges);
@@ -50,6 +50,15 @@ is dropped). `from m import n` is the submodule `m.n` if there is one, else
 the standard library (CPython's own list), a library, or, under one of the
 project's own top-level packages, unresolved. Imports done through `importlib`
 aren't seen.
+
+TypeScript specifiers resolve as the compiler does for relative paths
+(`./x.js` may be `x.ts`; a directory is its `index` file), through the nearest
+`tsconfig.json`'s `paths` and `baseUrl` (following `extends`), and by the
+`package.json` name of the workspace's own packages (their `exports`, `types`
+or `main`, with `dist/` read as `src/` when nothing is built). `require()`
+and `import()` with a literal module count. Node's built-ins are the standard
+library; an import of an existing file footprint doesn't read (a stylesheet,
+a `.vue` file) is neither an edge nor unresolved. `.js` files aren't read yet.
 
 "Lexical tokens" are the parser's tokens, not an LLM tokenizer's: they track
 size, but are not a context-window cost.

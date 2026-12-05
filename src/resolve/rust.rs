@@ -17,7 +17,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use super::{FileId, Index, ScopedResolver, Target};
+use super::{FileId, Index, ScopedResolver, Target, normalise};
 use crate::imports::{Import, ImportKind};
 use crate::lang::Language;
 use crate::measure::FileMetrics;
@@ -266,24 +266,6 @@ fn joined(import: &Import) -> String {
     }
 }
 
-/// `path` with `.` and `..` components folded away, without touching the filesystem.
-fn normalise(path: &Path) -> PathBuf {
-    use std::path::Component;
-    let mut out = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !out.pop() {
-                    out.push("..");
-                }
-            }
-            other => out.push(other),
-        }
-    }
-    out
-}
-
 fn key(krate: &str, module: &str) -> String {
     format!("{krate}\0{module}")
 }
@@ -471,15 +453,6 @@ mod tests {
                 edition_2015: false,
             }
         );
-    }
-
-    #[test]
-    fn paths_normalise() {
-        assert_eq!(
-            normalise(Path::new("./a/b/../c.rs")),
-            PathBuf::from("a/c.rs")
-        );
-        assert_eq!(normalise(Path::new("a/./b.rs")), PathBuf::from("a/b.rs"));
     }
 
     #[test]

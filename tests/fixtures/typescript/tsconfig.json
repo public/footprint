@@ -1,0 +1,7 @@
+{
+  // Comments and trailing commas, as tsconfig files have them.
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": { "@/*": ["src/*"], },
+  },
+}

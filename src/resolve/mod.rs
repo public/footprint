@@ -6,6 +6,7 @@
 //! `StandardLibraryTeller` interfaces become the [`Target`] enum here.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 use crate::imports::Import;
 use crate::lang::Language;
@@ -14,6 +15,7 @@ use crate::measure::FileMetrics;
 mod python;
 mod python_stdlib;
 mod rust;
+mod typescript;
 
 /// Index of a file in the slice the resolvers were scoped to.
 pub type FileId = usize;
@@ -30,6 +32,9 @@ pub enum Target {
     Library(String),
     /// Looks like the project's own code, but names no analysed file.
     Unresolved,
+    /// A file that exists but isn't code footprint reads (a stylesheet, a `.vue` or `.json`
+    /// file): neither a dependency edge nor unresolved.
+    Elsewhere,
 }
 
 /// Resolves the imports of one language's files.
@@ -48,6 +53,10 @@ pub fn scoped(files: &[FileMetrics]) -> BTreeMap<Language, Box<dyn ScopedResolve
     let mut out: BTreeMap<Language, Box<dyn ScopedResolver + '_>> = BTreeMap::new();
     out.insert(Language::Python, Box::new(python::Scoped::new(files)));
     out.insert(Language::Rust, Box::new(rust::Scoped::new(files)));
+    out.insert(
+        Language::TypeScript,
+        Box::new(typescript::Scoped::new(files)),
+    );
     out
 }
 
@@ -76,5 +85,37 @@ impl Index {
     pub fn get_unambiguous(&self, key: &str) -> Vec<FileId> {
         let found = self.get(key);
         if found.len() == 1 { found } else { Vec::new() }
+    }
+}
+
+/// `path` with `.` and `..` components folded away, without touching the filesystem.
+pub(crate) fn normalise(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push("..");
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths_normalise() {
+        assert_eq!(
+            normalise(Path::new("./a/b/../c.rs")),
+            PathBuf::from("a/c.rs")
+        );
+        assert_eq!(normalise(Path::new("a/./b.rs")), PathBuf::from("a/b.rs"));
     }
 }

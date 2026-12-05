@@ -11,6 +11,7 @@ use crate::lang::Language;
 
 mod python;
 mod rust;
+mod typescript;
 
 /// How a file refers to another unit of code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
@@ -52,6 +53,7 @@ pub fn facts(language: Language, tree: &Tree, code: &[u8]) -> FileFacts {
     match language {
         Language::Rust => rust::facts(tree, code),
         Language::Python => python::facts(tree, code),
-        Language::TypeScript | Language::Go => FileFacts::default(),
+        Language::TypeScript => typescript::facts(tree, code),
+        Language::Go => FileFacts::default(),
     }
 }
