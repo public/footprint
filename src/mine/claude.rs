@@ -131,7 +131,7 @@ fn read_lines(path: &Path) -> Result<Vec<Value>> {
 }
 
 /// The nearest directory at or above `dir` with a `.git`.
-fn repo_root(dir: &Path) -> Option<PathBuf> {
+pub fn repo_root(dir: &Path) -> Option<PathBuf> {
     dir.ancestors()
         .find(|d| d.join(".git").exists())
         .map(Path::to_path_buf)
@@ -223,134 +223,153 @@ impl<'a> Walker<'a> {
                         continue;
                     };
                     let bytes = result_bytes(block.get("content"));
-                    self.tool(&name, &input, &cwd, bytes, out);
+                    tool_events(
+                        self.session,
+                        self.repo,
+                        self.task,
+                        &name,
+                        &input,
+                        &cwd,
+                        bytes,
+                        out,
+                    );
                 }
             }
             _ => {}
         }
     }
+}
 
-    /// Records for one tool call and the size of its result.
-    fn tool(&self, name: &str, input: &Value, cwd: &Path, bytes: u64, out: &mut Vec<Event>) {
-        let s = |k: &str| input.get(k).and_then(Value::as_str);
-        let session = self.session.to_owned();
-        let task = self.task;
-        match name {
-            "Read" => {
-                if let Some(path) = s("file_path").and_then(|p| self.relative(cwd, p)) {
-                    let offset = input.get("offset").and_then(Value::as_u64);
-                    let limit = input.get("limit").and_then(Value::as_u64);
-                    let start = offset.or(limit.map(|_| 1));
-                    let end = match (start, limit) {
-                        (Some(s), Some(l)) => Some(s + l.saturating_sub(1)),
-                        _ => None,
-                    };
-                    out.push(Event::Read {
-                        session,
-                        task,
-                        path,
-                        start_line: start.map(|v| v as usize),
-                        end_line: end.map(|v| v as usize),
-                        bytes: Some(bytes),
-                        via: "Read".into(),
-                    });
-                }
+/// Records for one tool call of a Claude Code session and the size of its result. Shared by
+/// the transcript adapter and `fp hook`.
+#[allow(clippy::too_many_arguments)]
+pub fn tool_events(
+    session: &str,
+    repo: &Path,
+    task: usize,
+    name: &str,
+    input: &Value,
+    cwd: &Path,
+    bytes: u64,
+    out: &mut Vec<Event>,
+) {
+    let s = |k: &str| input.get(k).and_then(Value::as_str);
+    let session = session.to_owned();
+    match name {
+        "Read" => {
+            if let Some(path) = s("file_path").and_then(|p| relative(repo, cwd, p)) {
+                let offset = input.get("offset").and_then(Value::as_u64);
+                let limit = input.get("limit").and_then(Value::as_u64);
+                let start = offset.or(limit.map(|_| 1));
+                let end = match (start, limit) {
+                    (Some(s), Some(l)) => Some(s + l.saturating_sub(1)),
+                    _ => None,
+                };
+                out.push(Event::Read {
+                    session,
+                    task,
+                    path,
+                    start_line: start.map(|v| v as usize),
+                    end_line: end.map(|v| v as usize),
+                    bytes: Some(bytes),
+                    via: "Read".into(),
+                });
             }
-            "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => {
-                let file = s("file_path").or_else(|| s("notebook_path"));
-                if let Some(path) = file.and_then(|p| self.relative(cwd, p)) {
-                    out.push(Event::Edit {
-                        session,
-                        task,
-                        path,
-                        via: name.to_owned(),
-                    });
-                }
-            }
-            "Grep" | "Glob" => out.push(Event::Search {
-                session,
-                task,
-                via: name.to_owned(),
-                pattern: s("pattern").map(str::to_owned),
-                path: s("path").and_then(|p| self.relative(cwd, p)),
-                bytes: Some(bytes),
-            }),
-            "Bash" => {
-                let acts = shell::classify(s("command").unwrap_or(""));
-                // The output is one block for the whole command line: it goes with the one
-                // read or search when there is one, else with the first, else the first run.
-                let carrier = acts
-                    .iter()
-                    .position(|a| matches!(a, Act::Read { .. } | Act::Search { .. }))
-                    .or_else(|| (!acts.is_empty()).then_some(0));
-                for (i, act) in acts.into_iter().enumerate() {
-                    let b = (Some(i) == carrier).then_some(bytes);
-                    match act {
-                        Act::Read {
-                            path,
-                            start_line,
-                            end_line,
-                            via,
-                        } => {
-                            if let Some(path) = self.relative(cwd, &path) {
-                                out.push(Event::Read {
-                                    session: session.clone(),
-                                    task,
-                                    path,
-                                    start_line,
-                                    end_line,
-                                    bytes: b,
-                                    via,
-                                });
-                            }
-                        }
-                        Act::Search { via, pattern, path } => out.push(Event::Search {
-                            session: session.clone(),
-                            task,
-                            via,
-                            pattern,
-                            path: path.and_then(|p| self.relative(cwd, &p)),
-                            bytes: b,
-                        }),
-                        Act::Edit { path, via } => {
-                            if let Some(path) = self.relative(cwd, &path) {
-                                out.push(Event::Edit {
-                                    session: session.clone(),
-                                    task,
-                                    path,
-                                    via,
-                                });
-                            }
-                        }
-                        Act::Run { program } => out.push(Event::Run {
-                            session: session.clone(),
-                            task,
-                            program,
-                            bytes: b,
-                        }),
-                    }
-                }
-            }
-            _ => out.push(Event::Run {
-                session,
-                task,
-                program: format!("tool:{name}"),
-                bytes: Some(bytes),
-            }),
         }
+        "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => {
+            let file = s("file_path").or_else(|| s("notebook_path"));
+            if let Some(path) = file.and_then(|p| relative(repo, cwd, p)) {
+                out.push(Event::Edit {
+                    session,
+                    task,
+                    path,
+                    via: name.to_owned(),
+                });
+            }
+        }
+        "Grep" | "Glob" => out.push(Event::Search {
+            session,
+            task,
+            via: name.to_owned(),
+            pattern: s("pattern").map(str::to_owned),
+            path: s("path").and_then(|p| relative(repo, cwd, p)),
+            bytes: Some(bytes),
+        }),
+        "Bash" => {
+            let acts = shell::classify(s("command").unwrap_or(""));
+            // The output is one block for the whole command line: it goes with the one
+            // read or search when there is one, else with the first, else the first run.
+            let carrier = acts
+                .iter()
+                .position(|a| matches!(a, Act::Read { .. } | Act::Search { .. }))
+                .or_else(|| (!acts.is_empty()).then_some(0));
+            for (i, act) in acts.into_iter().enumerate() {
+                let b = (Some(i) == carrier).then_some(bytes);
+                match act {
+                    Act::Read {
+                        path,
+                        start_line,
+                        end_line,
+                        via,
+                    } => {
+                        if let Some(path) = relative(repo, cwd, &path) {
+                            out.push(Event::Read {
+                                session: session.clone(),
+                                task,
+                                path,
+                                start_line,
+                                end_line,
+                                bytes: b,
+                                via,
+                            });
+                        }
+                    }
+                    Act::Search { via, pattern, path } => out.push(Event::Search {
+                        session: session.clone(),
+                        task,
+                        via,
+                        pattern,
+                        path: path.and_then(|p| relative(repo, cwd, &p)),
+                        bytes: b,
+                    }),
+                    Act::Edit { path, via } => {
+                        if let Some(path) = relative(repo, cwd, &path) {
+                            out.push(Event::Edit {
+                                session: session.clone(),
+                                task,
+                                path,
+                                via,
+                            });
+                        }
+                    }
+                    Act::Run { program } => out.push(Event::Run {
+                        session: session.clone(),
+                        task,
+                        program,
+                        bytes: b,
+                    }),
+                }
+            }
+        }
+        _ => out.push(Event::Run {
+            session,
+            task,
+            program: format!("tool:{name}"),
+            bytes: Some(bytes),
+        }),
     }
+}
 
-    /// `path` relative to the repository root, if it is inside it.
-    fn relative(&self, cwd: &Path, path: &str) -> Option<String> {
-        let expanded = match path.strip_prefix("~/") {
-            Some(rest) => std::env::var_os("HOME").map(|h| PathBuf::from(h).join(rest))?,
-            None => PathBuf::from(path),
-        };
-        let abs = normalise(&cwd.join(expanded));
-        let rel = abs.strip_prefix(self.repo).ok()?;
-        let rel = rel.to_string_lossy().into_owned();
-        (!rel.is_empty()).then_some(rel)
-    }
+/// `path` relative to the repository root, if it is inside it.
+pub fn relative(repo: &Path, cwd: &Path, path: &str) -> Option<String> {
+    let expanded = match path.strip_prefix("~/") {
+        Some(rest) => std::env::var_os("HOME").map(|h| PathBuf::from(h).join(rest))?,
+        None => PathBuf::from(path),
+    };
+    let abs = normalise(&cwd.join(expanded));
+    let rel = abs.strip_prefix(repo).ok()?;
+    let rel = rel.to_string_lossy().into_owned();
+    (!rel.is_empty()).then_some(rel)
 }
 
 fn content(message: &Value) -> impl Iterator<Item = &Value> {
@@ -412,6 +431,7 @@ mod tests {
                 Event::Search { .. } => "search",
                 Event::Edit { .. } => "edit",
                 Event::Run { .. } => "run",
+                Event::TaskEnd { .. } => "task_end",
                 Event::End { .. } => "end",
             })
             .collect();

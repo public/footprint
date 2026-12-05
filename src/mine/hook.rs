@@ -1,0 +1,290 @@
+//! `fp hook`: Claude Code hooks to activity records, as they happen.
+//!
+//! Configured for `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop` and `SessionEnd`,
+//! it reads the hook's JSON on standard input and appends records to
+//! `<dir>/<session>.jsonl`. It records what transcripts don't: the commit and dirty state when
+//! the session and each task began, and the files each task changed (`git diff` against the
+//! task's starting commit, plus untracked files). Tool calls go through the same mapping as
+//! the transcript adapter, with the exact size of each result.
+//!
+//! It must never get in the agent's way: it writes nothing to standard output (some hooks'
+//! output reaches the agent), and the caller exits 0 whatever happens.
+
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::claude::{repo_root, tool_events};
+use crate::events::{EVENTS_VERSION, Event};
+
+/// What `fp hook` remembers between calls in one session.
+#[derive(Default, Serialize, Deserialize)]
+struct State {
+    repo: Option<String>,
+    /// The current task, or -1 before the first prompt.
+    task: i64,
+    task_commit: Option<String>,
+}
+
+/// Where records go unless told otherwise: `$XDG_DATA_HOME/footprint/events`, else
+/// `~/.local/share/footprint/events`.
+pub fn default_dir() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))?;
+    Some(base.join("footprint/events"))
+}
+
+/// Handle one hook call: `input` is the hook's JSON.
+pub fn handle(input: &str, dir: &Path) -> Result<()> {
+    let hook: Value = serde_json::from_str(input).context("hook input")?;
+    let s = |k: &str| hook.get(k).and_then(Value::as_str);
+    let Some(session) = s("session_id").map(safe_name) else {
+        return Ok(());
+    };
+    let cwd = PathBuf::from(s("cwd").unwrap_or("."));
+    std::fs::create_dir_all(dir)?;
+    let state_path = dir.join(format!("{session}.state"));
+    let mut state: State = std::fs::read_to_string(&state_path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or(State {
+            task: -1,
+            ..State::default()
+        });
+
+    let mut out = Vec::new();
+    let event = s("hook_event_name").unwrap_or("");
+    // Learn the repository on the first call, whichever hook it is (fp hook may be installed
+    // mid-session).
+    if state.repo.is_none() {
+        let Some(repo) = repo_root(&cwd) else {
+            return Ok(());
+        };
+        state.repo = Some(repo.to_string_lossy().into_owned());
+        out.push(Event::Session {
+            version: EVENTS_VERSION,
+            session: session.clone(),
+            harness: "claude-code".into(),
+            repo: state.repo.clone(),
+            commit: head(&repo),
+            dirty: dirty(&repo),
+            model: None,
+            at: Some(now()),
+        });
+    }
+    let repo = PathBuf::from(state.repo.clone().unwrap_or_default());
+    let task = state.task.max(0) as usize;
+
+    match event {
+        "UserPromptSubmit" => {
+            state.task += 1;
+            state.task_commit = head(&repo);
+            out.push(Event::Task {
+                session: session.clone(),
+                task: state.task as usize,
+                at: Some(now()),
+                commit: state.task_commit.clone(),
+            });
+        }
+        "PostToolUse" => {
+            let name = s("tool_name").unwrap_or("");
+            let input = hook.get("tool_input").cloned().unwrap_or(Value::Null);
+            let bytes = hook.get("tool_response").map_or(0, response_bytes);
+            tool_events(&session, &repo, task, name, &input, &cwd, bytes, &mut out);
+        }
+        "Stop" => out.push(Event::TaskEnd {
+            session: session.clone(),
+            task,
+            commit: head(&repo),
+            changed: changed_since(&repo, state.task_commit.as_deref()),
+        }),
+        "SessionEnd" => out.push(Event::End {
+            session: session.clone(),
+            commit: head(&repo),
+            changed: Vec::new(),
+        }),
+        _ => {}
+    }
+
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join(format!("{session}.jsonl")))?;
+    let mut buf = Vec::new();
+    crate::events::write(&out, &mut buf)?;
+    file.write_all(&buf)?;
+    std::fs::write(&state_path, serde_json::to_string(&state)?)?;
+    Ok(())
+}
+
+/// A session id usable as a file name.
+fn safe_name(id: &str) -> String {
+    id.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// The size of a tool's response: its text when it has one, else its JSON.
+fn response_bytes(response: &Value) -> u64 {
+    match response {
+        Value::String(s) => s.len() as u64,
+        Value::Object(m) => ["content", "stdout", "output", "text"]
+            .iter()
+            .find_map(|k| m.get(*k))
+            .map_or_else(|| response.to_string().len() as u64, response_bytes),
+        Value::Array(items) => items.iter().map(response_bytes).sum(),
+        other => other.to_string().len() as u64,
+    }
+}
+
+fn git(repo: &Path, args: &[&str]) -> Option<String> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn head(repo: &Path) -> Option<String> {
+    git(repo, &["rev-parse", "HEAD"]).map(|s| s.trim().to_owned())
+}
+
+fn dirty(repo: &Path) -> Option<bool> {
+    git(repo, &["status", "--porcelain", "--untracked-files=no"]).map(|s| !s.trim().is_empty())
+}
+
+/// Files changed since `commit` in the working tree, plus untracked files.
+fn changed_since(repo: &Path, commit: Option<&str>) -> Vec<String> {
+    let Some(commit) = commit else {
+        return Vec::new();
+    };
+    let mut files: Vec<String> = git(repo, &["diff", "--name-only", commit])
+        .into_iter()
+        .chain(git(repo, &["ls-files", "--others", "--exclude-standard"]))
+        .flat_map(|s| s.lines().map(str::to_owned).collect::<Vec<_>>())
+        .filter(|l| !l.is_empty())
+        .collect();
+    files.sort();
+    files.dedup();
+    files
+}
+
+/// The current time as RFC 3339 UTC, second precision.
+fn now() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn git_in(dir: &Path, args: &[&str]) {
+        let ok = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+            .args(args)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+    }
+
+    #[test]
+    fn a_task_from_prompt_to_stop() {
+        let root = std::env::temp_dir().join(format!("fp-hook-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let repo = root.join("repo");
+        let events = root.join("events");
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        git_in(&repo, &["init", "-q"]);
+        std::fs::write(repo.join("src/a.rs"), "fn a() {}\n").unwrap();
+        git_in(&repo, &["add", "-A"]);
+        git_in(&repo, &["commit", "-q", "-m", "1"]);
+
+        let cwd = repo.to_string_lossy().into_owned();
+        let call = |v: serde_json::Value| handle(&v.to_string(), &events).unwrap();
+        call(serde_json::json!({"session_id":"s/1","cwd":cwd,"hook_event_name":"SessionStart"}));
+        call(
+            serde_json::json!({"session_id":"s/1","cwd":cwd,"hook_event_name":"UserPromptSubmit","prompt":"x"}),
+        );
+        call(
+            serde_json::json!({"session_id":"s/1","cwd":cwd,"hook_event_name":"PostToolUse","tool_name":"Read",
+            "tool_input":{"file_path":format!("{cwd}/src/a.rs")},"tool_response":{"content":"fn a() {}"}}),
+        );
+        std::fs::write(repo.join("src/a.rs"), "fn a() { 1; }\n").unwrap();
+        std::fs::write(repo.join("src/b.rs"), "fn b() {}\n").unwrap();
+        call(serde_json::json!({"session_id":"s/1","cwd":cwd,"hook_event_name":"Stop"}));
+
+        let text = std::fs::read_to_string(events.join("s_1.jsonl")).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let records = crate::events::parse(&text).unwrap();
+        assert!(matches!(
+            records[0],
+            Event::Session {
+                dirty: Some(false),
+                ..
+            }
+        ));
+        assert!(matches!(
+            &records[1],
+            Event::Task {
+                task: 0,
+                commit: Some(_),
+                ..
+            }
+        ));
+        assert!(
+            matches!(&records[2], Event::Read { path, bytes: Some(9), .. } if path == "src/a.rs")
+        );
+        match &records[3] {
+            Event::TaskEnd { task, changed, .. } => {
+                assert_eq!(*task, 0);
+                assert_eq!(changed, &["src/a.rs".to_owned(), "src/b.rs".to_owned()]);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn dates() {
+        // The format, not the clock.
+        let t = now();
+        assert_eq!(t.len(), 20);
+        assert!(t.ends_with('Z'));
+    }
+}

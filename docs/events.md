@@ -17,6 +17,7 @@ prompt's number in the session from 0.
 | `search` | A search: tool or program, pattern, where, bytes returned. |
 | `edit` | A file was changed: path, and how. |
 | `run` | Any other command: the program name only, and bytes returned. |
+| `task_end` | The agent finished answering a prompt: the commit then, and the files changed since the task began, if known (hooks record it). |
 | `end` | The session ended: final commit, and the files changed since it began, if known. |
 
 ## What is never stored

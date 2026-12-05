@@ -109,6 +109,17 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         bytes: Option<u64>,
     },
+    /// The agent finished answering a prompt.
+    TaskEnd {
+        session: String,
+        task: usize,
+        /// The commit checked out then, if known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        commit: Option<String>,
+        /// Files changed since the task began (from `git diff` and untracked files), when known.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        changed: Vec<String>,
+    },
     /// The session ended.
     End {
         session: String,
@@ -131,6 +142,7 @@ impl Event {
             | Event::Search { session, .. }
             | Event::Edit { session, .. }
             | Event::Run { session, .. }
+            | Event::TaskEnd { session, .. }
             | Event::End { session, .. } => session,
         }
     }

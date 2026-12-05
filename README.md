@@ -79,6 +79,26 @@ metrics that are near-duplicates, and its correlation with how many other code
 files the change edited, raw and with the change's and the file's size
 controlled. That last column is the signal beyond size.
 
+### Recording agent sessions as they happen
+
+`fp hook` turns Claude Code hook calls into the same records, adding what
+transcripts lack: the commit and dirty state when each task began, and the
+files each task changed. It prints nothing, always exits 0, and takes about
+20 ms. Records go to `~/.local/share/footprint/events/<session>.jsonl`. To turn
+it on for every session, add to `~/.claude/settings.json`:
+
+```json
+{
+  "hooks": {
+    "SessionStart":     [{ "hooks": [{ "type": "command", "command": "fp hook" }] }],
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "fp hook" }] }],
+    "PostToolUse":      [{ "matcher": "*", "hooks": [{ "type": "command", "command": "fp hook" }] }],
+    "Stop":             [{ "hooks": [{ "type": "command", "command": "fp hook" }] }],
+    "SessionEnd":       [{ "hooks": [{ "type": "command", "command": "fp hook" }] }]
+  }
+}
+```
+
 ## Install
 
 ```sh

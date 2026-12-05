@@ -34,6 +34,17 @@ enum Command {
     /// Turn agent sessions into activity records (see docs/events.md).
     #[command(subcommand)]
     Mine(MineCommand),
+    /// Record a Claude Code hook call (its JSON on standard input) as activity records. Prints
+    /// nothing and always exits 0, so it never gets in the agent's way.
+    Hook(HookArgs),
+}
+
+#[derive(Args)]
+struct HookArgs {
+    /// Where records go. Defaults to $XDG_DATA_HOME/footprint/events, else
+    /// ~/.local/share/footprint/events.
+    #[arg(long)]
+    dir: Option<PathBuf>,
 }
 
 #[derive(Subcommand)]
@@ -201,6 +212,15 @@ fn main() -> ExitCode {
 
 fn run() -> Result<ExitCode> {
     let cli = Cli::parse();
+    if let Some(Command::Hook(args)) = &cli.command {
+        // Whatever happens, the agent goes on.
+        let mut input = String::new();
+        let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut input);
+        if let Some(dir) = args.dir.clone().or_else(footprint::mine::hook::default_dir) {
+            let _ = footprint::mine::hook::handle(&input, &dir);
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
     let mut out = std::io::stdout().lock();
     match cli.command {
         None => {
@@ -312,6 +332,7 @@ fn run() -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
+        Some(Command::Hook(_)) => Ok(ExitCode::SUCCESS),
         Some(Command::Mine(MineCommand::Sessions(args))) => {
             mine_sessions(args, &mut out)?;
             Ok(ExitCode::SUCCESS)
