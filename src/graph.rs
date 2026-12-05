@@ -180,6 +180,21 @@ pub fn build(files: &[FileMetrics], hops: usize) -> Graph {
         g.inline_tests = !files[id].test_regions.is_empty();
     }
 
+    // A module that includes generated code may declare any file in its own directory: the
+    // declarations are in the build script's output, which isn't read.
+    let generated_dirs: Vec<std::path::PathBuf> = files
+        .iter()
+        .filter(|f| f.facts.includes_generated)
+        .filter_map(|f| module_dir(&f.path))
+        .collect();
+    for (id, f) in files.iter().enumerate() {
+        if generated_dirs
+            .iter()
+            .any(|d| std::path::Path::new(&f.path).parent() == Some(d.as_path()))
+        {
+            declared[id] = true;
+        }
+    }
     for (id, g) in out.iter_mut().enumerate() {
         g.cycle_size = 1;
         g.undeclared = !declared[id]
@@ -422,6 +437,19 @@ fn binary_root(
     ]
     .iter()
     .find_map(|candidate| by_path.get(krate.join(candidate).as_path()).copied())
+}
+
+/// The directory a Rust module file's child modules live in: its own directory for `mod.rs`,
+/// `lib.rs` and `main.rs`, else the directory named after it (`a/b.rs` -> `a/b/`).
+fn module_dir(path: &str) -> Option<std::path::PathBuf> {
+    let p = std::path::Path::new(path);
+    let parent = p.parent()?;
+    let stem = p.file_stem()?.to_str()?;
+    Some(if matches!(stem, "mod" | "lib" | "main") {
+        parent.to_path_buf()
+    } else {
+        parent.join(stem)
+    })
 }
 
 /// Files reachable from `start` within `hops` edges, `start` excluded.

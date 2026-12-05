@@ -104,3 +104,10 @@ fn paths_written_in_code_are_dependencies() {
         ])
     );
 }
+
+#[test]
+fn a_module_including_generated_code_declares_its_directory() {
+    // migrations/mod.rs includes the build script's output, which declares m0001.
+    let fx = Fixture::load("rust_inline");
+    assert!(fx.undeclared().is_empty(), "{:?}", fx.undeclared());
+}

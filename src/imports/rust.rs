@@ -77,7 +77,15 @@ pub fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
 
     dedup(&mut facts.imports);
     facts.runs = binaries_run(code);
+    facts.includes_generated = includes_generated(code);
     facts
+}
+
+/// Whether `code` includes a file from the build script's output directory.
+fn includes_generated(code: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(code);
+    text.lines()
+        .any(|l| l.contains("include!") && l.contains("OUT_DIR"))
 }
 
 /// The binaries named by `CARGO_BIN_EXE_<name>` in `code`, which Cargo sets for integration

@@ -119,6 +119,9 @@ pub struct FileFacts {
     /// Binaries of its own crate the file runs (Rust's `CARGO_BIN_EXE_<name>`): a test that
     /// runs a binary tests the binary's code without importing it.
     pub runs: Vec<String>,
+    /// It includes code a build script generates (`include!(concat!(env!("OUT_DIR"), …))`),
+    /// which may declare its modules: Rust only.
+    pub includes_generated: bool,
 }
 
 /// Read a file's imports and declarations from its parsed tree.
