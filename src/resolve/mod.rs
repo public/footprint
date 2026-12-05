@@ -11,6 +11,8 @@ use crate::imports::Import;
 use crate::lang::Language;
 use crate::measure::FileMetrics;
 
+mod python;
+mod python_stdlib;
 mod rust;
 
 /// Index of a file in the slice the resolvers were scoped to.
@@ -44,6 +46,7 @@ pub trait ScopedResolver: Sync {
 /// A resolver for every language that has one, scoped to `files`.
 pub fn scoped(files: &[FileMetrics]) -> BTreeMap<Language, Box<dyn ScopedResolver + '_>> {
     let mut out: BTreeMap<Language, Box<dyn ScopedResolver + '_>> = BTreeMap::new();
+    out.insert(Language::Python, Box::new(python::Scoped::new(files)));
     out.insert(Language::Rust, Box::new(rust::Scoped::new(files)));
     out
 }
@@ -66,5 +69,12 @@ impl Index {
             .get(key)
             .map(|s| s.iter().copied().collect())
             .unwrap_or_default()
+    }
+
+    /// The files registered under `key`, only when there is exactly one: for guesses, which
+    /// are only acceptable when there is nothing to choose between.
+    pub fn get_unambiguous(&self, key: &str) -> Vec<FileId> {
+        let found = self.get(key);
+        if found.len() == 1 { found } else { Vec::new() }
     }
 }

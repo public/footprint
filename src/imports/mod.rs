@@ -9,6 +9,7 @@ use serde::Serialize;
 
 use crate::lang::Language;
 
+mod python;
 mod rust;
 
 /// How a file refers to another unit of code.
@@ -50,6 +51,7 @@ pub struct FileFacts {
 pub fn facts(language: Language, tree: &Tree, code: &[u8]) -> FileFacts {
     match language {
         Language::Rust => rust::facts(tree, code),
-        Language::Python | Language::TypeScript | Language::Go => FileFacts::default(),
+        Language::Python => python::facts(tree, code),
+        Language::TypeScript | Language::Go => FileFacts::default(),
     }
 }

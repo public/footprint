@@ -2,8 +2,8 @@
 
 `fp` measures how much context code asks of an agent that has to change it. It
 reads Python, TypeScript, Rust and Go, and reports size and complexity per file
-and per function, and, for Rust so far, each file's place in the dependency
-graph: coupling, cycles and how much code it reaches.
+and per function, and, for Rust and Python so far, each file's place in the
+dependency graph: coupling, cycles and how much code it reaches.
 
 ```sh
 fp                 # summary of the current directory
@@ -25,7 +25,7 @@ summed cyclomatic and cognitive complexity.
 Per function, named with the classes, impls or modules around it: its line
 span, lines, lexical tokens, parameters, cyclomatic and cognitive complexity.
 
-Per file, from the dependency graph (Rust; Python, TypeScript and Go next):
+Per file, from the dependency graph (Rust and Python; TypeScript and Go next):
 
 - the files it depends on, afferent and efferent coupling, and instability
   (Ce / (Ca + Ce); empty when a file has no edges);
@@ -42,6 +42,14 @@ for finding undeclared files, not as dependencies. Known gaps: fully
 qualified paths with no `use` make no edge; `use a as b` aliases and glob
 re-exports aren't followed; renamed dependencies and vendored copies of
 the same crate can resolve to the wrong one.
+
+Python modules are named from the packages (`__init__.py`) above a file and
+the project root (`pyproject.toml`, `setup.py`, `setup.cfg`; a leading `src/`
+is dropped). `from m import n` is the submodule `m.n` if there is one, else
+`m`, with re-exports in `__init__.py` followed. Imports that don't resolve are
+the standard library (CPython's own list), a library, or, under one of the
+project's own top-level packages, unresolved. Imports done through `importlib`
+aren't seen.
 
 "Lexical tokens" are the parser's tokens, not an LLM tokenizer's: they track
 size, but are not a context-window cost.
