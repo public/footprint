@@ -84,6 +84,11 @@ fields were dropped: line breakdowns, summed complexity, instability (see
 docs/research/01-agent-cost-of-code.md); bytes and lexical tokens both stay
 until mined agent data decides which tracks reading cost better.
 
+Per file, test code: whether it is a test file by its language's conventions,
+and how many of its lexical tokens are tests (all, for a test file; else its
+inline tests, Rust's `#[cfg(test)]` and `#[test]` items). An agent that reads
+a file to change its code reads those too.
+
 Per function, named with the classes, impls or modules around it: its line
 span, source lines, lexical tokens, parameters, cyclomatic and cognitive complexity.
 

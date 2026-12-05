@@ -9,6 +9,7 @@ use serde::Serialize;
 use crate::imports::{self, FileFacts};
 use crate::lang::Language;
 use crate::locality;
+use crate::testcode;
 
 /// One file's metrics.
 #[derive(Clone, Debug, Serialize)]
@@ -23,6 +24,11 @@ pub struct FileMetrics {
     /// The highest cognitive complexity of any of its functions: its worst spot. (A sum over
     /// functions would be size again.)
     pub max_cognitive: u64,
+    /// Whether it is a test file by its language's conventions.
+    pub is_test: bool,
+    /// Lexical tokens of test code in it: all of them for a test file, else its inline tests
+    /// (Rust's `#[cfg(test)]` and `#[test]` items).
+    pub test_tokens: u64,
     pub functions: Vec<FunctionMetrics>,
     /// Imports and declarations, for the dependency graph. Not part of the output.
     #[serde(skip)]
@@ -73,6 +79,12 @@ pub fn measure_source(
     let uses = locality::uses(language, ast.as_tree_sitter(), code);
     locality::annotate(&uses, &facts, &mut functions);
     let m = &unit.metrics;
+    let is_test = testcode::is_test_file(language, path);
+    let test_tokens = if is_test {
+        m.tokens.tokens_sum()
+    } else {
+        testcode::inline_test_tokens(language, ast.as_tree_sitter(), code)
+    };
     Ok(FileMetrics {
         path: display,
         language,
@@ -80,6 +92,8 @@ pub fn measure_source(
         sloc: m.loc.sloc(),
         lexical_tokens: m.tokens.tokens_sum(),
         max_cognitive: functions.iter().map(|f| f.cognitive).max().unwrap_or(0),
+        is_test,
+        test_tokens,
         functions,
         facts,
     })
