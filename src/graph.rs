@@ -2,11 +2,11 @@
 //!
 //! Follows ast-metrics' `FileDependencyAnalyzer` (internal/analyzer/file_dependency_analyzer.go):
 //! every import is resolved by its language's resolver into edges between analysed files, or
-//! counted as a library. Afferent and efferent coupling and instability are per file, as there.
-//! Departures from it:
+//! counted as a library. Afferent and efferent coupling are per file, as there. Departures
+//! from it:
 //!
-//! - Instability is `None` when a file has no edges at all, and 1.0 for a file that depends on
-//!   others but nothing depends on (ast-metrics leaves that at 0, which reads as stable).
+//! - No instability: it is Ce / (Ca + Ce), derivable from the two counts, and a ratio that
+//!   can make spurious correlations (see docs/research/01-agent-cost-of-code.md).
 //! - Rust `mod x;` edges don't count as dependencies: a parent module doesn't need its
 //!   children to be understood. They are used only to find files no `mod` declares.
 //! - Cycles are strongly connected components of files (ast-metrics finds them only between
@@ -32,18 +32,14 @@ pub struct FileGraph {
     pub afferent: usize,
     /// Files this one depends on (Ce).
     pub efferent: usize,
-    /// Ce / (Ca + Ce): 0 is depended on and depends on nothing, 1 the reverse. `None` when the
-    /// file has neither.
-    pub instability: Option<f64>,
     /// Third-party libraries imported, by top-level name.
     pub libraries: Vec<String>,
     /// Imports that look like the project's own code but name no analysed file.
     pub unresolved: usize,
     /// Files in this file's dependency cycle, itself included; 1 when it is in none.
     pub cycle_size: usize,
-    /// Files reachable within `hops` dependency edges, itself excluded.
-    pub reach_files: usize,
-    /// Lexical tokens in those files: the code an agent may need to read to edit this one.
+    /// Lexical tokens in the files reachable within `hops` dependency edges, itself excluded:
+    /// the code an agent may need to read to edit this one. (`Graph::reach` lists them.)
     pub reach_tokens: u64,
     /// The language requires the file to be declared (Rust `mod`), and nothing declares it:
     /// it isn't compiled, unless a build script or `include!` brings it in.
@@ -142,8 +138,6 @@ pub fn build(files: &[FileMetrics], hops: usize) -> Graph {
     }
 
     for (id, g) in out.iter_mut().enumerate() {
-        let total = g.afferent + g.efferent;
-        g.instability = (total > 0).then(|| g.efferent as f64 / total as f64);
         g.cycle_size = 1;
         g.undeclared = !declared[id]
             && resolvers
@@ -167,18 +161,16 @@ pub fn build(files: &[FileMetrics], hops: usize) -> Graph {
         }
     }
 
-    let reach: Vec<(usize, u64)> = (0..files.len())
+    let reach: Vec<u64> = (0..files.len())
         .into_par_iter()
         .map(|id| {
-            let reached = reachable(&uses, id, hops);
-            (
-                reached.len(),
-                reached.iter().map(|&r| files[r].lexical_tokens).sum(),
-            )
+            reachable(&uses, id, hops)
+                .iter()
+                .map(|&r| files[r].lexical_tokens)
+                .sum()
         })
         .collect();
-    for (g, (n, tokens)) in out.iter_mut().zip(reach) {
-        g.reach_files = n;
+    for (g, tokens) in out.iter_mut().zip(reach) {
         g.reach_tokens = tokens;
     }
 

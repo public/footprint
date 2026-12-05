@@ -78,11 +78,14 @@ per-language import extraction and resolvers feeding one graph.
 
 ## What it measures today
 
-Per file: bytes; lines (source, code, logical, comment, blank); lexical tokens;
-summed cyclomatic and cognitive complexity.
+Per file: bytes, source lines, lexical tokens, and the highest cognitive
+complexity of any of its functions. Metrics that only restate size or other
+fields were dropped: line breakdowns, summed complexity, instability (see
+docs/research/01-agent-cost-of-code.md); bytes and lexical tokens both stay
+until mined agent data decides which tracks reading cost better.
 
 Per function, named with the classes, impls or modules around it: its line
-span, lines, lexical tokens, parameters, cyclomatic and cognitive complexity.
+span, source lines, lexical tokens, parameters, cyclomatic and cognitive complexity.
 
 Per function, from the names it uses (no studied tool measures these):
 
@@ -99,11 +102,12 @@ is no scope analysis, so a local that shadows a file-level name counts as it.
 
 Per file, from the dependency graph:
 
-- the files it depends on, afferent and efferent coupling, and instability
-  (Ce / (Ca + Ce); empty when a file has no edges);
+- the files it depends on, and afferent and efferent coupling (how many files
+  depend on it, how many it depends on);
 - third-party libraries it imports, and imports that name no analysed file;
 - the size of the dependency cycle it is in;
-- reach: the files, and their lexical tokens, within `--hops` edges;
+- reach: the lexical tokens in the files within `--hops` edges (`fp show`
+  lists the files);
 - whether nothing declares it (a Rust file no `mod` names isn't compiled,
   unless a build script or `include!` brings it in).
 

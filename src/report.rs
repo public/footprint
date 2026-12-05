@@ -11,7 +11,7 @@ use crate::measure::{FileMetrics, FunctionMetrics};
 use crate::walk::Skipped;
 
 /// Version of the JSON output's shape. Bump it when a field changes meaning or goes away.
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 #[derive(Serialize)]
 pub struct Report<'a> {
@@ -39,11 +39,11 @@ pub fn summary(files: &[FileMetrics], graph: &Graph, skipped: &[Skipped], top: u
     for f in files {
         let t = by_lang.entry(f.language).or_default();
         t.files += 1;
-        t.sloc += f.lines.sloc;
+        t.sloc += f.sloc;
         t.tokens += f.lexical_tokens;
         t.functions += f.functions.len() as u64;
-        t.cognitive += f.cognitive;
         for g in &f.functions {
+            t.cognitive += g.cognitive;
             if let Some(r) = g.external_ratio {
                 t.ratio_sum += r;
                 t.ratio_count += 1;
@@ -179,7 +179,9 @@ fn graph_summary(out: &mut String, files: &[FileMetrics], graph: &Graph, top: us
             let _ = writeln!(
                 out,
                 "{:>10}  {} ({} files)",
-                g.reach_tokens, files[i].path, g.reach_files
+                g.reach_tokens,
+                files[i].path,
+                graph.reach(i, graph.hops).len()
             );
         }
     }

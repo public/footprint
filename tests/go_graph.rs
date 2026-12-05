@@ -50,5 +50,5 @@ fn coupling_and_no_cycles() {
     let store = fx.file("internal/store/store.go");
     assert_eq!((store.afferent, store.efferent), (4, 0));
     assert!(fx.cycles().is_empty());
-    assert_eq!(fx.file("main.go").reach_files, 3);
+    assert_eq!(fx.graph.reach(fx.id("main.go"), 2).len(), 3);
 }

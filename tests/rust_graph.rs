@@ -34,17 +34,16 @@ fn edges_follow_uses_reexports_aliases_and_test_modules() {
 }
 
 #[test]
-fn coupling_and_instability() {
+fn coupling() {
     let fx = Fixture::load("rust");
     let store = fx.file("core/src/store.rs");
     assert_eq!((store.afferent, store.efferent), (2, 2));
-    assert_eq!(store.instability, Some(0.5));
-    // Depended on, depends on nothing: stable.
-    assert_eq!(fx.file("core/src/kind.rs").instability, Some(0.0));
-    // Depends on others, nothing depends on it: unstable (ast-metrics would say 0).
-    assert_eq!(fx.file("app/tests/it.rs").instability, Some(1.0));
-    // No edges at all.
-    assert_eq!(fx.file("core/src/orphan.rs").instability, None);
+    let kind = fx.file("core/src/kind.rs");
+    assert_eq!((kind.afferent, kind.efferent), (2, 0));
+    let it = fx.file("app/tests/it.rs");
+    assert_eq!((it.afferent, it.efferent), (0, 1));
+    let orphan = fx.file("core/src/orphan.rs");
+    assert_eq!((orphan.afferent, orphan.efferent), (0, 0));
 }
 
 #[test]
@@ -71,7 +70,7 @@ fn reach_counts_files_and_tokens_within_the_hops() {
     let fx = Fixture::load("rust");
     let main = fx.file("app/src/main.rs");
     // 1 hop: cmd.rs, store.rs. 2 hops: lib.rs, kind.rs (from store.rs).
-    assert_eq!(main.reach_files, 4);
+    assert_eq!(fx.graph.reach(fx.id("app/src/main.rs"), 2).len(), 4);
     let tokens: u64 = [
         "app/src/cmd.rs",
         "core/src/store.rs",

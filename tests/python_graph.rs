@@ -53,7 +53,6 @@ fn cycles_and_coupling() {
     );
     let models = fx.file("src/app/models.py");
     assert_eq!((models.afferent, models.efferent), (2, 0));
-    assert_eq!(models.instability, Some(0.0));
     assert!(fx.undeclared().is_empty());
 }
 
@@ -62,7 +61,7 @@ fn reach() {
     let fx = Fixture::load("python");
     let cli = fx.file("src/app/cli.py");
     // 1 hop: service.py, __init__.py. 2 hops: models.py, util/helpers.py.
-    assert_eq!(cli.reach_files, 4);
+    assert_eq!(fx.graph.reach(fx.id("src/app/cli.py"), 2).len(), 4);
     let tokens: u64 = [
         "src/app/service.py",
         "src/app/__init__.py",

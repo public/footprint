@@ -10,34 +10,19 @@ use crate::imports::{self, FileFacts};
 use crate::lang::Language;
 use crate::locality;
 
-/// Line counts. `sloc` is every line the unit spans; the others split it.
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
-pub struct Lines {
-    /// Source lines: every line from the first to the last.
-    pub sloc: u64,
-    /// Physical lines holding code.
-    pub ploc: u64,
-    /// Logical lines: statements.
-    pub lloc: u64,
-    /// Lines holding comments.
-    pub cloc: u64,
-    /// Blank lines.
-    pub blank: u64,
-}
-
 /// One file's metrics.
 #[derive(Clone, Debug, Serialize)]
 pub struct FileMetrics {
     pub path: String,
     pub language: Language,
     pub bytes: u64,
-    pub lines: Lines,
+    /// Source lines: every line from the first to the last.
+    pub sloc: u64,
     /// Lexical tokens (the parser's leaves), not LLM tokens.
     pub lexical_tokens: u64,
-    /// Sum of every function's cyclomatic complexity.
-    pub cyclomatic: u64,
-    /// Sum of every function's cognitive complexity.
-    pub cognitive: u64,
+    /// The highest cognitive complexity of any of its functions: its worst spot. (A sum over
+    /// functions would be size again.)
+    pub max_cognitive: u64,
     pub functions: Vec<FunctionMetrics>,
     /// Imports and declarations, for the dependency graph. Not part of the output.
     #[serde(skip)]
@@ -51,7 +36,8 @@ pub struct FunctionMetrics {
     pub name: String,
     pub start_line: usize,
     pub end_line: usize,
-    pub lines: Lines,
+    /// Lines the function spans.
+    pub sloc: u64,
     /// Lexical tokens in the function, nested functions included.
     pub lexical_tokens: u64,
     pub params: u64,
@@ -91,23 +77,12 @@ pub fn measure_source(
         path: display,
         language,
         bytes: code.len() as u64,
-        lines: lines(m),
+        sloc: m.loc.sloc(),
         lexical_tokens: m.tokens.tokens_sum(),
-        cyclomatic: functions.iter().map(|f| f.cyclomatic).sum(),
-        cognitive: functions.iter().map(|f| f.cognitive).sum(),
+        max_cognitive: functions.iter().map(|f| f.cognitive).max().unwrap_or(0),
         functions,
         facts,
     })
-}
-
-fn lines(m: &CodeMetrics) -> Lines {
-    Lines {
-        sloc: m.loc.sloc(),
-        ploc: m.loc.ploc(),
-        lloc: m.loc.lloc(),
-        cloc: m.loc.cloc(),
-        blank: m.loc.blank(),
-    }
 }
 
 /// Walk the space tree, recording every function with its enclosing names.
@@ -127,7 +102,7 @@ fn collect_functions<'a>(
             name: scope.join("."),
             start_line: space.start_line,
             end_line: space.end_line,
-            lines: lines(m),
+            sloc: m.loc.sloc(),
             lexical_tokens: m.tokens.tokens_sum(),
             params: m.nargs.own_args(),
             cyclomatic: m.cyclomatic.cyclomatic(),
@@ -212,8 +187,8 @@ mod tests {
             "m.py",
             "def a():\n    pass\n\ndef b(x):\n    if x:\n        pass\n",
         );
-        assert_eq!(f.cyclomatic, 1 + 2);
-        assert_eq!(f.lines.sloc, 6);
+        assert_eq!(f.max_cognitive, 1);
+        assert_eq!(f.sloc, 6);
         assert_eq!(f.bytes, 52);
     }
 }

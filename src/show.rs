@@ -111,27 +111,26 @@ pub fn text(s: &Shown<'_>) -> String {
     let _ = writeln!(
         out,
         "  size        {} lines, {} lexical tokens, {} functions",
-        f.lines.sloc,
+        f.sloc,
         f.lexical_tokens,
         f.functions.len()
     );
     let _ = writeln!(
         out,
-        "  complexity  cyclomatic {}, cognitive {}",
-        f.cyclomatic, f.cognitive
+        "  complexity  highest cognitive complexity of a function {}",
+        f.max_cognitive
     );
-    let instability = g
-        .instability
-        .map_or_else(|| "-".to_owned(), |i| format!("{i:.2}"));
     let _ = writeln!(
         out,
-        "  coupling    depends on {}, used by {}, instability {}",
-        g.efferent, g.afferent, instability
+        "  coupling    depends on {}, used by {}",
+        g.efferent, g.afferent
     );
     let _ = writeln!(
         out,
         "  reach       {} files, {} lexical tokens within {} hops",
-        g.reach_files, g.reach_tokens, s.hops
+        s.reach.len(),
+        g.reach_tokens,
+        s.hops
     );
     if !g.libraries.is_empty() {
         let _ = writeln!(out, "  libraries   {}", g.libraries.join(", "));
