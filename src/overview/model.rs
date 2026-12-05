@@ -13,9 +13,138 @@ pub enum Source {
     Agents,
 }
 
+/// What a finding is for: the question about agents' work it answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Purpose {
+    /// How much code an agent reads to change it.
+    Reading,
+    /// How far a change to it spreads to other files.
+    Spread,
+    /// How likely a change to it is to need fixing later.
+    Rework,
+    /// Whether it is hard to work on, whatever agents do: not shown to affect agents' cost.
+    Health,
+}
+
+impl Purpose {
+    pub fn name(self) -> &'static str {
+        match self {
+            Purpose::Reading => "reading",
+            Purpose::Spread => "spread",
+            Purpose::Rework => "rework",
+            Purpose::Health => "health",
+        }
+    }
+
+    pub fn question(self) -> &'static str {
+        match self {
+            Purpose::Reading => "how much code an agent reads to change it",
+            Purpose::Spread => "how far a change to it spreads to other files",
+            Purpose::Rework => "how likely a change to it is to need fixing later",
+            Purpose::Health => "whether it is hard to work on; not shown to affect agents' cost",
+        }
+    }
+}
+
+/// How well a kind of finding is supported, from fp's measurements on agent sessions and
+/// git histories (docs/research/).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Support {
+    /// It reports what happened (agents' reads, a file's history), not a prediction.
+    Observed,
+    /// Held across repositories and agents.
+    Strong,
+    /// Held in one repository's history.
+    Moderate,
+    /// Small effects, one repository.
+    Weak,
+    /// Measured, and not found to predict agents' cost or rework.
+    NotShown,
+    /// A plain fact about the code (`undeclared`): nothing to predict.
+    Fact,
+}
+
+impl Support {
+    pub fn name(self) -> &'static str {
+        match self {
+            Support::Observed => "observed",
+            Support::Strong => "strong",
+            Support::Moderate => "moderate",
+            Support::Weak => "weak",
+            Support::NotShown => "not shown",
+            Support::Fact => "fact",
+        }
+    }
+}
+
+/// A kind of finding's purpose and support, and the measurement behind the support.
+pub fn basis(kind: &str) -> (Purpose, Support, &'static str) {
+    match kind {
+        "read_heavy" => (
+            Purpose::Reading,
+            Support::Observed,
+            "what agents read in this repository",
+        ),
+        "wide_reach" => (
+            Purpose::Reading,
+            Support::Strong,
+            "agents read a change's dependencies (79% of code reads over 10 public repositories and wicket); reach also predicts how far changes spread",
+        ),
+        "large" => (
+            Purpose::Reading,
+            Support::Weak,
+            "size predicted what a change cost agents in some public repositories, not in wicket",
+        ),
+        "inline_tests" => (
+            Purpose::Reading,
+            Support::NotShown,
+            "inline test size didn't predict agents' cost; test code went with less rework",
+        ),
+        "imports_function" => (
+            Purpose::Reading,
+            Support::NotShown,
+            "imported names didn't predict agents' cost",
+        ),
+        "co_change" | "ripple" => (
+            Purpose::Spread,
+            Support::Observed,
+            "this repository's history",
+        ),
+        "hub" => (
+            Purpose::Spread,
+            Support::NotShown,
+            "dependents didn't predict change spread or agents' cost",
+        ),
+        "cycle" => (
+            Purpose::Spread,
+            Support::NotShown,
+            "cycle size didn't predict agents' cost consistently",
+        ),
+        "churn" => (
+            Purpose::Rework,
+            Support::Observed,
+            "this repository's history",
+        ),
+        "untested" => (
+            Purpose::Rework,
+            Support::Weak,
+            "files with more test code were fixed later less often (wicket)",
+        ),
+        "complex_function" | "complex_test" => (
+            Purpose::Health,
+            Support::NotShown,
+            "cognitive complexity didn't predict agents' cost or rework",
+        ),
+        _ => (Purpose::Health, Support::Fact, "a fact about the code"),
+    }
+}
+
 /// Every kind of finding, for `fp check --findings`.
 pub const KINDS: &[&str] = &[
     "read_heavy",
+    "wide_reach",
     "co_change",
     "churn",
     "ripple",
@@ -40,6 +169,9 @@ pub struct Finding {
     pub line: Option<usize>,
     /// What kind of finding, stable for programs (`large`, `complex_function`, …).
     pub kind: &'static str,
+    /// What it is for, and how well that is supported (see `basis`).
+    pub purpose: Purpose,
+    pub support: Support,
     pub source: Source,
     /// The numbers behind it.
     pub evidence: serde_json::Value,
@@ -78,4 +210,21 @@ pub struct Overview {
     pub overall: Overall,
     /// Every finding, files in order of attention (strongest evidence first).
     pub findings: Vec<Finding>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_kind_says_what_it_is_for() {
+        for kind in KINDS {
+            let (_, support, why) = basis(kind);
+            // Only undeclared is a plain fact; every other kind has its own entry.
+            assert_eq!(support == Support::Fact, *kind == "undeclared", "{kind}");
+            assert!(!why.is_empty(), "{kind}");
+        }
+        assert_eq!(basis("wide_reach").0, Purpose::Reading);
+        assert_eq!(basis("complex_function").1, Support::NotShown);
+    }
 }

@@ -88,7 +88,7 @@ pub fn build(
 }
 
 /// Order findings by file, files by their evidence (count of agent, then history, then code
-/// findings), and within a file strongest source first.
+/// findings), and within a file best-supported first.
 fn rank(findings: &mut [Finding]) {
     let mut by_file: HashMap<&str, [usize; 3]> = HashMap::new();
     for f in findings.iter() {
@@ -104,7 +104,7 @@ fn rank(findings: &mut [Finding]) {
     findings.sort_by(|a, b| {
         rank[&a.path]
             .cmp(&rank[&b.path])
-            .then(b.source.cmp(&a.source))
+            .then(a.support.cmp(&b.support))
             .then(a.line.cmp(&b.line))
     });
 }

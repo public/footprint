@@ -25,9 +25,11 @@ fp --exclude third_party/ --exclude 'experiments/**'   # leave vendored code out
   repository: what they read, how much, and what they changed.
 
 It lists the files that need attention, each with *findings*: a statement,
-the evidence, and a suggested action, tagged by where the evidence comes from
-(`agents`, `history`, `code`). Files with evidence of what agents actually did
-come first, then history, then structure alone. A file is flagged against the
+the numbers behind it, and a suggested action. Each finding is tagged with its
+*purpose*, the question about agents' work it answers, and how well that is
+supported (see [What each finding is for](#what-each-finding-is-for)). Files
+with evidence of what agents actually did come first, then history, then
+structure alone; within a file, the best-supported findings come first. A file is flagged against the
 rest of its own repository (its worst few percent, with a floor so a tidy
 project isn't flagged for its least-bad file). Then come the project's totals,
 and what wasn't measured. `--top N` lists more files, `--no-history` and
@@ -78,6 +80,41 @@ before pushing: it reads a 900-file repository in about half a second.
 - Locality counts names used directly. Calls through `self.`/`this.` and Go
   names from sibling files of the same package aren't counted, so Go's
   external ratio understates.
+
+## What each finding is for
+
+fp's goal is guidance for making a project cheaper for coding agents to work on:
+fewer tokens read and fewer turns per change. Each finding answers one of four
+questions, and says how well its answer is supported by fp's own measurements
+on agent sessions and git histories (`fp mine reads`, `fp mine agents`,
+`fp mine szz` + `fp mine report`; notes in [docs/research/](docs/research/)):
+
+| Purpose | Question |
+|---|---|
+| `reading` | How much code does an agent read to change it? |
+| `spread` | How far does a change to it spread to other files? |
+| `rework` | How likely is a change to it to need fixing later? |
+| `health` | Is it hard to work on, whatever agents do? Not shown to affect agents' cost. |
+
+| Finding | Purpose | Support | Why |
+|---|---|---|---|
+| `read_heavy` | reading | observed | What agents read in this repository. |
+| `wide_reach` | reading | strong | Agents read a change's dependencies: 79% of code reads in 10 public repositories (SWE-Gym OpenHands runs) and most in wicket; reach also predicts how far changes spread (wicket history). |
+| `large` | reading | weak | Size predicted what a change cost agents in some public repositories, not in wicket. |
+| `inline_tests` | reading | not shown | Inline test size didn't predict agents' cost; test code went with less rework. |
+| `imports_function` | reading | not shown | Imported names didn't predict agents' cost. |
+| `co_change`, `ripple` | spread | observed | This repository's history. |
+| `hub` | spread | not shown | Dependents didn't predict change spread or agents' cost. |
+| `cycle` | spread | not shown | Cycle size didn't predict agents' cost consistently. |
+| `churn` | rework | observed | This repository's history. |
+| `untested` | rework | weak | Files with more test code were fixed later less often (wicket). |
+| `complex_function`, `complex_test` | health | not shown | Cognitive complexity didn't predict agents' cost or rework. |
+| `undeclared` | health | fact | A fact about the code. |
+
+*Observed* findings report what happened rather than predict it. *Strong* held
+across repositories and agents; *weak* is a small effect in one repository;
+*not shown* was measured and didn't predict agents' cost or rework, and is kept
+as a code-health note. The supports are revised as fp measures more.
 
 ## Checking the metrics against real changes
 

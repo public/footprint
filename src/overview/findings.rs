@@ -21,6 +21,7 @@ fn top(values: &mut [u64], fraction: f64) -> u64 {
 /// Where a value starts to stand out: the top few percent of the repository, with a floor.
 pub(super) struct Thresholds {
     large: u64,
+    reach: u64,
     hub: u64,
     complex: u64,
     imports: u64,
@@ -63,6 +64,7 @@ impl Thresholds {
         };
         Thresholds {
             large: thr(&|i| files[i].code_tokens, 0.05, 3000),
+            reach: thr(&|i| graph.files[i].reach_code_tokens, 0.05, 20_000),
             hub: thr(&|i| graph.files[i].afferent as u64, 0.05, 10),
             complex: fn_thr(false, &|f| f.cognitive, 25),
             imports: fn_thr(false, &|f| f.imported_names as u64, 15),
@@ -168,6 +170,20 @@ pub(super) fn code(
     if f.is_test {
         return;
     }
+    if g.reach_code_tokens >= t.reach {
+        add(
+            out,
+            &f.path,
+            "wide_reach",
+            Source::Code,
+            serde_json::json!({"reach_code_tokens": g.reach_code_tokens, "dependencies": g.efferent}),
+            format!(
+                "A change here can pull in {} tokens of code it depends on ({} files directly)",
+                g.reach_code_tokens, g.efferent
+            ),
+            "depend on less: narrower interfaces, or split it so a change needs fewer of its dependencies",
+        );
+    }
     if f.code_tokens >= t.large {
         add(
             out,
@@ -264,6 +280,8 @@ pub(super) fn functions(f: &FileMetrics, t: &Thresholds, out: &mut Vec<Finding>)
                 function: Some(func.name.clone()),
                 line: Some(func.start_line),
                 kind,
+                purpose: super::model::basis(kind).0,
+                support: super::model::basis(kind).1,
                 source: Source::Code,
                 evidence: serde_json::json!({"cognitive": func.cognitive, "lines": func.sloc}),
                 message: format!(
@@ -282,6 +300,8 @@ pub(super) fn functions(f: &FileMetrics, t: &Thresholds, out: &mut Vec<Finding>)
                 function: Some(func.name.clone()),
                 line: Some(func.start_line),
                 kind: "imports_function",
+                purpose: super::model::basis("imports_function").0,
+                support: super::model::basis("imports_function").1,
                 source: Source::Code,
                 evidence: serde_json::json!({"imported_names": func.imported_names, "local_names": func.local_names}),
                 message: format!(
@@ -310,6 +330,8 @@ pub(super) fn add(
         function: None,
         line: None,
         kind,
+        purpose: super::model::basis(kind).0,
+        support: super::model::basis(kind).1,
         source,
         evidence,
         message,

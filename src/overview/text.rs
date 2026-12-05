@@ -4,7 +4,7 @@
 use std::fmt::Write as _;
 
 use super::findings::plural;
-use super::model::{Finding, Overview, Source};
+use super::model::{Finding, Overview};
 
 /// The overview as text: what was measured, the files needing attention (at most `files` of
 /// them), and the project's totals.
@@ -28,6 +28,7 @@ pub fn text(o: &Overview, files: usize) -> String {
     let _ = writeln!(out, "{}: {}", o.repo, sources.join(", "));
 
     let mut paths: Vec<&str> = Vec::new();
+    let mut shown: Vec<&Finding> = Vec::new();
     for f in &o.findings {
         if !paths.contains(&f.path.as_str()) {
             paths.push(&f.path);
@@ -41,6 +42,7 @@ pub fn text(o: &Overview, files: usize) -> String {
             let _ = writeln!(out, "  {path}");
             let of_file: Vec<&Finding> = o.findings.iter().filter(|f| f.path == *path).collect();
             file_findings(&mut out, &of_file);
+            shown.extend(of_file);
         }
         if paths.len() > files {
             let _ = writeln!(
@@ -91,6 +93,7 @@ pub fn text(o: &Overview, files: usize) -> String {
         missing.push("agent activity (no sessions recorded for this repository)");
     }
     missing.push("duplication");
+    out.push_str(&legend(&shown));
     let _ = writeln!(out, "\nNot measured: {}.", missing.join("; "));
     out
 }
@@ -135,12 +138,40 @@ fn file_findings(out: &mut String, findings: &[&Finding]) {
 
 /// One finding as two indented lines: where it came from and what it says, then what to do.
 pub fn finding_text(f: &Finding) -> String {
-    let tag = match f.source {
-        Source::Agents => "agents ",
-        Source::History => "history",
-        Source::Code => "code   ",
-    };
-    format!("    {tag}  {}\n             → {}\n", f.message, f.action)
+    format!(
+        "    {:<7}  {} [{}]\n             → {}\n",
+        f.purpose.name(),
+        f.message,
+        f.support.name(),
+        f.action
+    )
+}
+
+/// What each purpose present means, and how well each kind of finding shown is supported.
+fn legend(findings: &[&Finding]) -> String {
+    let mut out = String::new();
+    let mut purposes: Vec<super::model::Purpose> = findings.iter().map(|f| f.purpose).collect();
+    purposes.sort();
+    purposes.dedup();
+    if purposes.is_empty() {
+        return out;
+    }
+    let _ = writeln!(out, "\nWhat the tags mean");
+    for p in purposes {
+        let _ = writeln!(out, "  {:<7}  {}", p.name(), p.question());
+        let mut kinds: Vec<&str> = findings
+            .iter()
+            .filter(|f| f.purpose == p)
+            .map(|f| f.kind)
+            .collect();
+        kinds.sort();
+        kinds.dedup();
+        for k in kinds {
+            let (_, support, why) = super::model::basis(k);
+            let _ = writeln!(out, "           {k}: {} ({why})", support.name());
+        }
+    }
+    out
 }
 
 fn thousands(n: u64) -> String {
