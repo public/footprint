@@ -64,6 +64,9 @@ pub enum Event {
     Read {
         session: String,
         task: usize,
+        /// The repository the path is in, when it isn't the session's (absent: the session's).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repo: Option<String>,
         path: String,
         /// First and last lines read, 1-based, when only part of the file was.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -80,6 +83,9 @@ pub enum Event {
     Search {
         session: String,
         task: usize,
+        /// The repository the path is in, when it isn't the session's (absent: the session's).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repo: Option<String>,
         /// The tool or program (`Grep`, `rg`, `find`).
         via: String,
         /// What it searched for, as given.
@@ -96,6 +102,9 @@ pub enum Event {
     Edit {
         session: String,
         task: usize,
+        /// The repository the path is in, when it isn't the session's (absent: the session's).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repo: Option<String>,
         path: String,
         /// The tool or program (`Edit`, `Write`, `sed -i`).
         via: String,
@@ -186,6 +195,7 @@ mod tests {
         let e = Event::Read {
             session: "s".into(),
             task: 0,
+            repo: None,
             path: "src/a.rs".into(),
             start_line: None,
             end_line: None,

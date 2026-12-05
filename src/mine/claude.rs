@@ -257,7 +257,7 @@ pub fn tool_events(
     let session = session.to_owned();
     match name {
         "Read" => {
-            if let Some(path) = s("file_path").and_then(|p| relative(repo, cwd, p)) {
+            if let Some((in_repo, path)) = s("file_path").and_then(|p| file_place(repo, cwd, p)) {
                 let offset = input.get("offset").and_then(Value::as_u64);
                 let limit = input.get("limit").and_then(Value::as_u64);
                 let start = offset.or(limit.map(|_| 1));
@@ -268,6 +268,7 @@ pub fn tool_events(
                 out.push(Event::Read {
                     session,
                     task,
+                    repo: in_repo,
                     path,
                     start_line: start.map(|v| v as usize),
                     end_line: end.map(|v| v as usize),
@@ -278,29 +279,25 @@ pub fn tool_events(
         }
         "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => {
             let file = s("file_path").or_else(|| s("notebook_path"));
-            if let Some(path) = file.and_then(|p| relative(repo, cwd, p)) {
+            if let Some((in_repo, path)) = file.and_then(|p| file_place(repo, cwd, p)) {
                 out.push(Event::Edit {
                     session,
                     task,
+                    repo: in_repo,
                     path,
                     via: name.to_owned(),
                 });
             }
         }
         "Grep" | "Glob" => {
-            // A search somewhere outside the repository isn't recorded, as a read there isn't.
-            let path = match s("path") {
-                Some(p) => match relative(repo, cwd, p) {
-                    Some(rel) => Some(rel),
-                    None if inside(repo, cwd, p) => None,
-                    None => return,
-                },
-                None if checkout_of(repo, cwd).is_none() => return,
-                None => None,
+            // A search outside every git checkout isn't recorded, as a read there isn't.
+            let Some((in_repo, path)) = search_place(repo, cwd, s("path")) else {
+                return;
             };
             out.push(Event::Search {
                 session,
                 task,
+                repo: in_repo,
                 via: name.to_owned(),
                 pattern: s("pattern").map(str::to_owned),
                 path,
@@ -324,10 +321,11 @@ pub fn tool_events(
                         end_line,
                         via,
                     } => {
-                        if let Some(path) = relative(repo, cwd, &path) {
+                        if let Some((in_repo, path)) = file_place(repo, cwd, &path) {
                             out.push(Event::Read {
                                 session: session.clone(),
                                 task,
+                                repo: in_repo,
                                 path,
                                 start_line,
                                 end_line,
@@ -337,18 +335,13 @@ pub fn tool_events(
                         }
                     }
                     Act::Search { via, pattern, path } => {
-                        let path = match path {
-                            Some(p) => match relative(repo, cwd, &p) {
-                                Some(rel) => Some(rel),
-                                None if inside(repo, cwd, &p) => None,
-                                None => continue,
-                            },
-                            None if checkout_of(repo, cwd).is_none() => continue,
-                            None => None,
+                        let Some((in_repo, path)) = search_place(repo, cwd, path.as_deref()) else {
+                            continue;
                         };
                         out.push(Event::Search {
                             session: session.clone(),
                             task,
+                            repo: in_repo,
                             via,
                             pattern,
                             path,
@@ -356,10 +349,11 @@ pub fn tool_events(
                         })
                     }
                     Act::Edit { path, via } => {
-                        if let Some(path) = relative(repo, cwd, &path) {
+                        if let Some((in_repo, path)) = file_place(repo, cwd, &path) {
                             out.push(Event::Edit {
                                 session: session.clone(),
                                 task,
+                                repo: in_repo,
                                 path,
                                 via,
                             });
@@ -393,33 +387,54 @@ fn absolute(cwd: &Path, path: &str) -> Option<PathBuf> {
     Some(normalise(&cwd.join(expanded)))
 }
 
-/// The checkout an absolute path is in, if it is the repository or one of its worktrees
-/// (a directory whose `.git` file points into the repository's `.git/worktrees`).
-fn checkout_of(repo: &Path, abs: &Path) -> Option<PathBuf> {
-    if abs.starts_with(repo) {
-        return Some(repo.to_path_buf());
-    }
-    let root = abs.ancestors().find(|d| d.join(".git").exists())?;
-    let gitdir = std::fs::read_to_string(root.join(".git")).ok()?;
-    let target = gitdir.trim().strip_prefix("gitdir:")?.trim();
-    Path::new(target)
-        .starts_with(repo.join(".git"))
-        .then(|| root.to_path_buf())
-}
-
-/// Whether `path` is a checkout of the repository (its root or a worktree's) or inside one.
-fn inside(repo: &Path, cwd: &Path, path: &str) -> bool {
-    absolute(cwd, path).is_some_and(|abs| checkout_of(repo, &abs).is_some())
-}
-
-/// `path` relative to its checkout's root, if it is in the repository or one of its
-/// worktrees: an agent working in a worktree is working on the same files.
-pub fn relative(repo: &Path, cwd: &Path, path: &str) -> Option<String> {
+/// The repository a path is in and the path relative to its checkout: the nearest
+/// directory above it with a `.git`, a worktree standing for the repository its `.git` file
+/// points to. `None` outside any git checkout.
+pub fn locate(cwd: &Path, path: &str) -> Option<(PathBuf, String)> {
     let abs = absolute(cwd, path)?;
-    let root = checkout_of(repo, &abs)?;
-    let rel = abs.strip_prefix(&root).ok()?;
-    let rel = rel.to_string_lossy().into_owned();
-    (!rel.is_empty()).then_some(rel)
+    let root = abs.ancestors().find(|d| d.join(".git").exists())?;
+    let rel = abs.strip_prefix(root).ok()?.to_string_lossy().into_owned();
+    let dot_git = root.join(".git");
+    let repo = if dot_git.is_file() {
+        // A worktree: `gitdir: <repository>/.git/worktrees/<name>`.
+        std::fs::read_to_string(&dot_git)
+            .ok()
+            .and_then(|t| {
+                let target = PathBuf::from(t.trim().strip_prefix("gitdir:")?.trim());
+                let git_dir = target
+                    .ancestors()
+                    .find(|a| a.file_name().is_some_and(|n| n == ".git"))?;
+                git_dir.parent().map(Path::to_path_buf)
+            })
+            .unwrap_or_else(|| root.to_path_buf())
+    } else {
+        root.to_path_buf()
+    };
+    Some((repo, rel))
+}
+
+/// Where a path is, as a record gives it: the repository when it isn't the session's own
+/// (`None` when it is), and the path relative to its checkout.
+fn place(session_repo: &Path, cwd: &Path, path: &str) -> Option<(Option<String>, String)> {
+    let (repo, rel) = locate(cwd, path)?;
+    let other = (repo != session_repo).then(|| repo.to_string_lossy().into_owned());
+    Some((other, rel))
+}
+
+/// A file a record can name: in some git checkout, and not the checkout's root itself.
+fn file_place(session_repo: &Path, cwd: &Path, path: &str) -> Option<(Option<String>, String)> {
+    place(session_repo, cwd, path).filter(|(_, rel)| !rel.is_empty())
+}
+
+/// Where a search looked: its path (none for a checkout's root), or the working directory's
+/// checkout when it named none. `None` when that is outside every git checkout.
+fn search_place(
+    session_repo: &Path,
+    cwd: &Path,
+    path: Option<&str>,
+) -> Option<(Option<String>, Option<String>)> {
+    let (repo, rel) = place(session_repo, cwd, path.unwrap_or("."))?;
+    Some((repo, (!rel.is_empty()).then_some(rel)))
 }
 
 fn content(message: &Value) -> impl Iterator<Item = &Value> {
@@ -464,11 +479,22 @@ mod tests {
         .unwrap();
         let other = dir.join("elsewhere");
         std::fs::create_dir_all(&other).unwrap();
-        let in_tree = relative(&repo, &tree, "src/a.rs");
-        let outside = relative(&repo, &other, "x.rs");
+        let in_tree = place(&repo, &tree, "src/a.rs");
+        let outside = place(&repo, &other, "x.rs");
+        // Another repository is recorded as such.
+        let second = dir.join("second");
+        std::fs::create_dir_all(second.join(".git")).unwrap();
+        let in_second = place(&repo, &second, "lib.py");
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(in_tree.as_deref(), Some("src/a.rs"));
+        assert_eq!(in_tree, Some((None, "src/a.rs".to_owned())));
         assert_eq!(outside, None);
+        assert_eq!(
+            in_second,
+            Some((
+                Some(second.to_string_lossy().into_owned()),
+                "lib.py".to_owned()
+            ))
+        );
     }
 
     /// A transcript in a temporary repository: a prompt, a Read, a Bash read and an edit.
@@ -519,6 +545,7 @@ mod tests {
             Event::Read {
                 session: "s1".into(),
                 task: 0,
+                repo: None,
                 path: "src/a.rs".into(),
                 start_line: Some(10),
                 end_line: Some(14),
@@ -531,6 +558,7 @@ mod tests {
             Event::Read {
                 session: "s1".into(),
                 task: 0,
+                repo: None,
                 path: "src/b.rs".into(),
                 start_line: Some(1),
                 end_line: Some(20),

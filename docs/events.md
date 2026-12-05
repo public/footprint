@@ -24,7 +24,10 @@ prompt's number in the session from 0.
 
 No source text, no command output, no full command lines (they can carry secrets). The one
 free-text field is a search's `pattern`, which is the agent's query. Paths are relative to the
-repository root; reads and edits outside it are dropped.
+git checkout they are in. When that isn't the session's repository, a `read`, `search` or
+`edit` carries `repo`, the other repository's root (a worktree counts as the repository it
+belongs to), so a session started in one repository and working in another loses nothing.
+Paths outside every git checkout are dropped.
 
 ## Where records are kept
 

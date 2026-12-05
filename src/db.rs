@@ -19,7 +19,7 @@ use rusqlite::{Connection, params};
 use crate::events::Event;
 
 /// Version of the table layout, kept in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS events (
@@ -50,12 +50,22 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS events_session ON events (session, source, task);
 CREATE INDEX IF NOT EXISTS events_path ON events (path) WHERE path IS NOT NULL;
+";
+
+/// The views per kind. Recreated whenever the layout version changes.
+const VIEWS: &str = "
+DROP VIEW IF EXISTS reads;
+DROP VIEW IF EXISTS searches;
+DROP VIEW IF EXISTS edits;
+DROP VIEW IF EXISTS runs;
+DROP VIEW IF EXISTS tokens;
+DROP VIEW IF EXISTS tasks;
 CREATE VIEW IF NOT EXISTS reads AS
-    SELECT id, source, session, task, path, start_line, end_line, bytes, via FROM events WHERE kind = 'read';
+    SELECT id, source, session, task, repo, path, start_line, end_line, bytes, via FROM events WHERE kind = 'read';
 CREATE VIEW IF NOT EXISTS searches AS
-    SELECT id, source, session, task, via, pattern, path, bytes FROM events WHERE kind = 'search';
+    SELECT id, source, session, task, repo, via, pattern, path, bytes FROM events WHERE kind = 'search';
 CREATE VIEW IF NOT EXISTS edits AS
-    SELECT id, source, session, task, path, via FROM events WHERE kind = 'edit';
+    SELECT id, source, session, task, repo, path, via FROM events WHERE kind = 'edit';
 CREATE VIEW IF NOT EXISTS runs AS
     SELECT id, source, session, task, program, bytes FROM events WHERE kind = 'run';
 CREATE VIEW IF NOT EXISTS tokens AS
@@ -83,8 +93,9 @@ pub fn open(path: &Path, busy: Duration) -> Result<Connection> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    if version == 0 {
-        conn.execute_batch(SCHEMA)?;
+    if version < SCHEMA_VERSION {
+        // 0: a new database. 1: the same table; version 2 added `repo` to the views.
+        conn.execute_batch(&format!("BEGIN; {SCHEMA} {VIEWS} COMMIT;"))?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     } else if version != SCHEMA_VERSION {
         anyhow::bail!(
@@ -305,6 +316,7 @@ impl From<&Event> for Row {
             }
             Event::Read {
                 task,
+                repo,
                 path,
                 start_line,
                 end_line,
@@ -313,6 +325,7 @@ impl From<&Event> for Row {
                 ..
             } => {
                 r.kind = "read".into();
+                r.repo = repo.clone();
                 r.task = n(*task);
                 r.path = Some(path.clone());
                 r.start_line = start_line.and_then(n);
@@ -322,6 +335,7 @@ impl From<&Event> for Row {
             }
             Event::Search {
                 task,
+                repo,
                 via,
                 pattern,
                 path,
@@ -329,6 +343,7 @@ impl From<&Event> for Row {
                 ..
             } => {
                 r.kind = "search".into();
+                r.repo = repo.clone();
                 r.task = n(*task);
                 r.via = Some(via.clone());
                 r.pattern = pattern.clone();
@@ -336,9 +351,14 @@ impl From<&Event> for Row {
                 r.bytes = bytes.and_then(u);
             }
             Event::Edit {
-                task, path, via, ..
+                task,
+                repo,
+                path,
+                via,
+                ..
             } => {
                 r.kind = "edit".into();
+                r.repo = repo.clone();
                 r.task = n(*task);
                 r.path = Some(path.clone());
                 r.via = Some(via.clone());
@@ -420,6 +440,7 @@ impl Row {
             "read" => Event::Read {
                 session,
                 task: task(),
+                repo: self.repo.clone(),
                 path: self.path.clone()?,
                 start_line: us(self.start_line),
                 end_line: us(self.end_line),
@@ -429,6 +450,7 @@ impl Row {
             "search" => Event::Search {
                 session,
                 task: task(),
+                repo: self.repo.clone(),
                 via: self.via.clone().unwrap_or_default(),
                 pattern: self.pattern.clone(),
                 path: self.path.clone(),
@@ -437,6 +459,7 @@ impl Row {
             "edit" => Event::Edit {
                 session,
                 task: task(),
+                repo: self.repo.clone(),
                 path: self.path.clone()?,
                 via: self.via.clone().unwrap_or_default(),
             },
@@ -513,6 +536,52 @@ mod tests {
             export(&conn, Some("s1"), Some("transcript")).unwrap(),
             events
         );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn another_repository_round_trips_and_shows_in_the_views() {
+        let path = temp_db("repo");
+        let mut conn = open(&path, Duration::from_millis(200)).unwrap();
+        let e = Event::Read {
+            session: "s".into(),
+            task: 0,
+            repo: Some("/src/other".into()),
+            path: "lib.rs".into(),
+            start_line: None,
+            end_line: None,
+            bytes: Some(3),
+            via: "cat".into(),
+        };
+        append(&mut conn, "hook", std::slice::from_ref(&e)).unwrap();
+        assert_eq!(export(&conn, None, None).unwrap(), [e]);
+        let repo: String = conn
+            .query_row("SELECT repo FROM reads", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(repo, "/src/other");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_version_1_database_is_upgraded() {
+        let path = temp_db("upgrade");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(SCHEMA).unwrap();
+            conn.execute_batch(
+                "CREATE VIEW reads AS SELECT id, path FROM events WHERE kind = 'read';",
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", 1).unwrap();
+        }
+        let conn = open(&path, Duration::from_millis(200)).unwrap();
+        // The view now has the repo column.
+        conn.query_row("SELECT repo FROM reads LIMIT 1", [], |_| Ok(()))
+            .or_else(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => Ok(()),
+                other => Err(other),
+            })
+            .unwrap();
         let _ = std::fs::remove_file(&path);
     }
 
