@@ -5,7 +5,7 @@
 
 use big_code_analysis::tree_sitter::{Node, Tree};
 
-use super::{Declared, FileFacts, Import, ImportKind};
+use super::{Declared, FileFacts, Import};
 
 pub fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
     let mut facts = FileFacts {
@@ -36,13 +36,7 @@ pub fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
                         Some(a) => Some(a.to_owned()),
                         None => package_name(&module),
                     };
-                    facts.imports.push(Import {
-                        module,
-                        name: String::new(),
-                        kind: ImportKind::Use,
-                        file: None,
-                        binds,
-                    });
+                    facts.imports.push(Import::uses(module, "").binding(binds));
                 }
             }
             continue;

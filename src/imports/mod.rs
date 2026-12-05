@@ -44,6 +44,37 @@ pub struct Import {
     pub binds: Option<String>,
 }
 
+impl Import {
+    /// A use of `name` from `module` (`name` empty for the whole module).
+    pub fn uses(module: impl Into<String>, name: impl Into<String>) -> Self {
+        Import {
+            module: module.into(),
+            name: name.into(),
+            kind: ImportKind::Use,
+            file: None,
+            binds: None,
+        }
+    }
+
+    /// A declaration of `module` as one of the file's modules (Rust's `mod x;`).
+    pub fn declares(module: impl Into<String>) -> Self {
+        Import {
+            kind: ImportKind::Declare,
+            ..Import::uses(module, "")
+        }
+    }
+
+    /// The same import, introducing `binds` into the file.
+    pub fn binding(self, binds: Option<String>) -> Self {
+        Import { binds, ..self }
+    }
+
+    /// The same import, naming `file` directly.
+    pub fn in_file(self, file: Option<String>) -> Self {
+        Import { file, ..self }
+    }
+}
+
 /// A name a file declares at its top level, and the line it is declared on (1-based).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Declared {
@@ -85,5 +116,64 @@ pub fn facts(language: Language, tree: &Tree, code: &[u8]) -> FileFacts {
         Language::Python => python::facts(tree, code),
         Language::TypeScript => typescript::facts(tree, code),
         Language::Go => go::facts(tree, code),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use big_code_analysis::tree_sitter::Parser;
+
+    /// The facts of `code` as a file named `name`, read by the extractor for its language.
+    fn facts_of(name: &str, code: &str) -> FileFacts {
+        let (language, grammar) = Language::of(std::path::Path::new(name)).unwrap();
+        let mut parser = Parser::new();
+        parser
+            .set_language(&grammar.tree_sitter_language().unwrap())
+            .unwrap();
+        let tree = parser.parse(code, None).unwrap();
+        facts(language, &tree, code.as_bytes())
+    }
+
+    #[test]
+    fn each_language_goes_to_its_own_extractor() {
+        let cases = [
+            (
+                "a.rs",
+                "use crate::b::C;\nmod d;\n",
+                vec![
+                    Import::uses("crate::b", "C").binding(Some("C".into())),
+                    Import::declares("self::d").binding(Some("d".into())),
+                ],
+            ),
+            (
+                "a.py",
+                "from b import c\n",
+                vec![Import::uses("b", "c").binding(Some("c".into()))],
+            ),
+            (
+                "a.ts",
+                "import { c } from './b';\n",
+                vec![Import::uses("./b", "c").binding(Some("c".into()))],
+            ),
+            (
+                "a.go",
+                "package a\nimport \"fmt\"\n",
+                vec![Import::uses("fmt", "").binding(Some("fmt".into()))],
+            ),
+        ];
+        for (name, code, want) in cases {
+            let mut got = facts_of(name, code).imports;
+            got.sort_by(|x, y| x.module.cmp(&y.module));
+            assert_eq!(got, want, "{name}");
+        }
+    }
+
+    #[test]
+    fn constructors_fill_the_defaults() {
+        let i = Import::declares("self::x").in_file(Some("x_impl.rs".into()));
+        assert_eq!(i.kind, ImportKind::Declare);
+        assert_eq!((i.name.as_str(), i.binds), ("", None));
+        assert_eq!(i.file.as_deref(), Some("x_impl.rs"));
     }
 }

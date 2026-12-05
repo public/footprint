@@ -5,7 +5,7 @@
 
 use big_code_analysis::tree_sitter::{Node, Tree};
 
-use super::{Declared, FileFacts, Import, ImportKind};
+use super::{Declared, FileFacts, Import};
 
 /// Top-level item kinds whose `name` a file declares.
 const DECLARING: &[&str] = &[
@@ -52,13 +52,11 @@ pub fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
                         &inline_modules(node, code),
                         &format!("self::{}", text(name, code)),
                     );
-                    facts.imports.push(Import {
-                        module,
-                        name: String::new(),
-                        kind: ImportKind::Declare,
-                        file: path_attribute(node, code),
-                        binds: Some(text(name, code).to_owned()),
-                    });
+                    facts.imports.push(
+                        Import::declares(module)
+                            .in_file(path_attribute(node, code))
+                            .binding(Some(text(name, code).to_owned())),
+                    );
                 }
                 continue;
             }
@@ -137,13 +135,7 @@ fn uses(node: Node<'_>, code: &[u8], out: &mut Vec<Import>) {
         }
         let full = from_file_module(&inline, full);
         let (module, name) = split_leaf(&full);
-        out.push(Import {
-            module,
-            name,
-            kind: ImportKind::Use,
-            file: None,
-            binds,
-        });
+        out.push(Import::uses(module, name).binding(binds));
     };
     let start = node.child_by_field_name("argument").unwrap_or(node);
     walk_use(start, "", None, code, &mut add);
@@ -289,6 +281,7 @@ fn dedup(imports: &mut Vec<Import>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::imports::ImportKind;
     use big_code_analysis::LANG;
     use big_code_analysis::tree_sitter::Parser;
 

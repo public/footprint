@@ -7,7 +7,7 @@
 
 use big_code_analysis::tree_sitter::{Node, Tree};
 
-use super::{Declared, FileFacts, Import, ImportKind};
+use super::{Declared, FileFacts, Import};
 
 pub fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
     let root = tree.root_node();
@@ -53,13 +53,7 @@ fn import(module: String, name: String) -> Import {
 }
 
 fn bound(module: String, name: String, binds: Option<String>) -> Import {
-    Import {
-        module,
-        name,
-        kind: ImportKind::Use,
-        file: None,
-        binds,
-    }
+    Import::uses(module, name).binding(binds)
 }
 
 /// `import D, { a, b as c } from "m"`: one import per name (`default` for `D`); a namespace

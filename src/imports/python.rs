@@ -6,7 +6,7 @@
 
 use big_code_analysis::tree_sitter::{Node, Tree};
 
-use super::{Declared, FileFacts, Import, ImportKind};
+use super::{Declared, FileFacts, Import};
 
 pub fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
     let root = tree.root_node();
@@ -68,13 +68,7 @@ pub fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
 }
 
 fn import(module: String, name: String, binds: Option<String>) -> Import {
-    Import {
-        module,
-        name,
-        binds,
-        kind: ImportKind::Use,
-        file: None,
-    }
+    Import::uses(module, name).binding(binds)
 }
 
 fn field_nodes<'t>(node: Node<'t>, field: &str) -> Vec<Node<'t>> {
