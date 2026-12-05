@@ -139,7 +139,15 @@ pub fn text(s: &Shown<'_>) -> String {
             (true, 0) => "inline only".to_owned(),
             (inline, n) => format!("{n} test files{}", if inline { ", and inline" } else { "" }),
         };
-        let _ = writeln!(out, "  tests       {tests}");
+        let _ = writeln!(
+            out,
+            "  tests       {tests}; a change can affect {} ({} tokens of tests)",
+            match g.affected_tests {
+                1 => "1 test file".to_owned(),
+                n => format!("{n} test files"),
+            },
+            g.affected_test_tokens
+        );
     }
     let _ = writeln!(
         out,

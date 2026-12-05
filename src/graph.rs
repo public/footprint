@@ -53,6 +53,12 @@ pub struct FileGraph {
     /// The language requires the file to be declared (Rust `mod`), and nothing declares it:
     /// it isn't compiled, unless a build script or `include!` brings it in.
     pub undeclared: bool,
+    /// Tests that depend on it, at any distance: test files, and files with inline tests
+    /// (itself too, when it has them). These are the tests a change to it can affect.
+    /// (`Graph::affected_tests` lists them.)
+    pub affected_tests: usize,
+    /// The test tokens in those files.
+    pub affected_test_tokens: u64,
 }
 
 /// The dependency graph of a set of files.
@@ -212,6 +218,22 @@ pub fn build(files: &[FileMetrics], hops: usize) -> Graph {
         g.reach_code_tokens = code;
     }
 
+    let dependents = dependents(&uses, &out);
+    let affected: Vec<(usize, u64)> = (0..files.len())
+        .into_par_iter()
+        .map(|id| {
+            let tests = affected_tests(files, &dependents, id);
+            (
+                tests.len(),
+                tests.iter().map(|&t| files[t].test_tokens).sum(),
+            )
+        })
+        .collect();
+    for (g, (n, tokens)) in out.iter_mut().zip(affected) {
+        g.affected_tests = n;
+        g.affected_test_tokens = tokens;
+    }
+
     Graph {
         hops,
         files: out,
@@ -219,7 +241,50 @@ pub fn build(files: &[FileMetrics], hops: usize) -> Graph {
     }
 }
 
+/// For each file, the files that depend on it: by import, or as its tests by convention.
+fn dependents(uses: &[BTreeSet<FileId>], graph: &[FileGraph]) -> Vec<BTreeSet<FileId>> {
+    let mut rev: Vec<BTreeSet<FileId>> = vec![BTreeSet::new(); uses.len()];
+    for (from, targets) in uses.iter().enumerate() {
+        for &to in targets {
+            rev[to].insert(from);
+        }
+    }
+    for (subject, g) in graph.iter().enumerate() {
+        rev[subject].extend(g.tested_by.iter().copied());
+    }
+    rev
+}
+
+/// The tests that depend on `file` at any distance, sorted: test files, and files with inline
+/// tests, `file` itself included when it has them.
+fn affected_tests(
+    files: &[FileMetrics],
+    dependents: &[BTreeSet<FileId>],
+    file: FileId,
+) -> Vec<FileId> {
+    let has_tests = |i: FileId| files[i].is_test || !files[i].test_regions.is_empty();
+    let mut tests: Vec<FileId> = reachable(dependents, file, usize::MAX)
+        .into_iter()
+        .filter(|&i| has_tests(i))
+        .collect();
+    if has_tests(file) && !files[file].is_test {
+        tests.push(file);
+        tests.sort_unstable();
+    }
+    tests
+}
+
 impl Graph {
+    /// The tests a change to `file` can affect (see `FileGraph::affected_tests`).
+    pub fn affected_tests(&self, files: &[FileMetrics], file: FileId) -> Vec<FileId> {
+        let uses: Vec<BTreeSet<FileId>> = self
+            .files
+            .iter()
+            .map(|g| g.dependencies.iter().copied().collect())
+            .collect();
+        affected_tests(files, &dependents(&uses, &self.files), file)
+    }
+
     /// Files reachable from `file` within `hops` dependency edges, `file` excluded, sorted.
     pub fn reach(&self, file: FileId, hops: usize) -> Vec<FileId> {
         let edges: Vec<BTreeSet<FileId>> = self

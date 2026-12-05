@@ -69,3 +69,26 @@ fn rust_tests_that_run_a_binary_test_its_modules() {
     assert_eq!(tested_by(&fx, "rs/src/cli.rs"), ["rs/tests/runs.rs"]);
     assert!(tested_by(&fx, "rs/src/untested.rs").is_empty());
 }
+
+#[test]
+fn affected_tests_follow_dependents_at_any_distance() {
+    let fx = Fixture::load("testlinks");
+    let affected = |rel: &str| -> Vec<String> {
+        fx.graph
+            .affected_tests(&fx.files, fx.id(rel))
+            .into_iter()
+            .map(|t| fx.rel(t))
+            .collect()
+    };
+    assert_eq!(
+        affected("py/pkg/shapes.py"),
+        ["py/pkg/test_shapes.py", "py/tests/test_geometry.py"]
+    );
+    assert!(affected("py/pkg/lonely.py").is_empty());
+    // A Rust file's own inline tests are affected by changing it.
+    assert_eq!(affected("rs/src/calc.rs"), ["rs/src/calc.rs"]);
+    assert_eq!(affected("rs/src/cli.rs"), ["rs/tests/runs.rs"]);
+    let g = fx.file("py/pkg/shapes.py");
+    assert_eq!(g.affected_tests, 2);
+    assert!(g.affected_test_tokens > 0);
+}
