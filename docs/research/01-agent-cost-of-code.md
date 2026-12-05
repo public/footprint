@@ -1,7 +1,6 @@
 > **Status: inspiration and future research direction, not a plan.** Alex's research notes,
 > kept here as written on 2026-12-05. They frame what footprint might measure later; nothing
-> in them is committed work. The copy ends partway through the references, where the text
-> that was shared was cut off.
+> in them is committed work.
 
 # Measuring code quality by what it costs coding agents
 
@@ -223,6 +222,38 @@ Agent and LLM studies:
 - *Needle in the Repo: a benchmark for maintainability in AI-generated repository edits* (2026). [arXiv:2603.27745](https://arxiv.org/abs/2603.27745)
 - Ray, Hellendoorn et al. (2016). *On the "naturalness" of buggy code.* ICSE. [arXiv:1506.01159](https://arxiv.org/abs/1506.01159)
 - Le et al. (2025). *When names disappear.* [arXiv:2510.03178](https://arxiv.org/abs/2510.03178) (cited)
-- Simoes & Venson (2025). *Measuring how changes in code readability attributes affect code quality evaluation by LLMs.* [arXiv:2507.05289](https://arxiv.org/abs/2507.05289)
+- Simoes & Venson (2025). *Measuring how changes in code readability attributes affect code quality evaluation by LLMs.* [arXiv:2507.05289](https://arxiv.org/abs/2507.05289) (cited)
+- Bai et al. (2026). *How do AI agents spend your money?* [arXiv:2604.22750](https://arxiv.org/abs/2604.22750) (cited)
+- Orlanski et al. (2026). *SlopCodeBench.* [arXiv:2603.24755](https://arxiv.org/abs/2603.24755) (cited)
 
-*(The shared copy ends here; the rest of the references and the appendix with `power.py` were not included.)*
+Classic, graph and process metrics:
+- El Emam, Benlarbi, Goel, Rai (2001). *The confounding effect of class size on the validity of object-oriented metrics.* IEEE TSE. [doi:10.1109/32.935855](https://doi.org/10.1109/32.935855)
+- Tahir, Bennin, Xiao, MacDonell (2021). *Does class size matter?* EMSE. [arXiv:2106.04687](https://arxiv.org/abs/2106.04687)
+- Gil & Lalouche (2017). *On the correlation between size and metric validity.* EMSE. [doi:10.1007/s10664-017-9513-5](https://doi.org/10.1007/s10664-017-9513-5)
+- Zimmermann & Nagappan (2008). *Predicting defects using network analysis on dependency graphs.* ICSE. [MSR page](https://www.microsoft.com/en-us/research/publication/predicting-defects-using-network-analysis-on-dependency-graphs/)
+- Premraj & Herzig (2011). *Network versus code metrics to predict defects: a replication study.* ESEM. [PDF](https://www.st.cs.uni-saarland.de/publications/files/premraj-esem-2011.pdf)
+- Moser, Pedrycz, Succi (2008). *A comparative analysis of the efficiency of change metrics and static code attributes for defect prediction.* ICSE. [doi:10.1145/1368088.1368114](https://doi.org/10.1145/1368088.1368114)
+- Rahman & Devanbu (2013). *How, and why, process metrics are better.* ICSE. [doi:10.1109/ICSE.2013.6606589](https://doi.org/10.1109/ICSE.2013.6606589)
+- Majumder, Mody, Menzies (2020). *Revisiting process versus product metrics: a large scale analysis.* [arXiv:2008.09569](https://arxiv.org/abs/2008.09569)
+- D'Ambros, Lanza, Robbes (2009). *On the relationship between change coupling and software defects.* WCRE. [doi:10.1109/WCRE.2009.19](https://doi.org/10.1109/WCRE.2009.19)
+- Parnas (1972). *On the criteria to be used in decomposing systems into modules.* CACM 15(12). (Background; not re-read.)
+
+---
+
+## Appendix: power simulation
+
+```python
+import numpy as np
+rng = np.random.default_rng(0)
+
+def power(n_tasks, runs, effect=-0.07, sd_run=0.30, sd_task=0.0, sims=4000):
+    hits = 0
+    for _ in range(sims):
+        te = effect + rng.normal(0, sd_task, n_tasks)        # per-task true effect (log scale)
+        a = rng.normal(0, sd_run, (n_tasks, runs)).mean(1)   # messier side
+        b = rng.normal(te[:, None], sd_run, (n_tasks, runs)).mean(1)  # cleaner side
+        d = b - a
+        t = d.mean() / (d.std(ddof=1) / np.sqrt(n_tasks))
+        hits += t < -2.0
+    return hits / sims
+```
