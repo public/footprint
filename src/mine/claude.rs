@@ -24,24 +24,113 @@ use super::checkouts::Checkouts;
 use super::shell::{self, Act};
 use crate::events::{EVENTS_VERSION, Event};
 
+/// A path prefix as a transcript has it, and where that is on this machine: an agent in a
+/// box or a cloud session works in `/workspace/repo`, which is a checkout here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PathMap {
+    pub from: String,
+    pub to: String,
+}
+
+impl std::str::FromStr for PathMap {
+    type Err = String;
+
+    /// `FROM=TO`.
+    fn from_str(s: &str) -> std::result::Result<Self, String> {
+        let (from, to) = s
+            .split_once('=')
+            .ok_or_else(|| format!("{s:?}: expected FROM=TO"))?;
+        let (from, to) = (from.trim_end_matches('/'), to.trim_end_matches('/'));
+        if from.is_empty() || to.is_empty() {
+            return Err(format!("{s:?}: expected FROM=TO"));
+        }
+        Ok(PathMap {
+            from: from.to_owned(),
+            to: to.to_owned(),
+        })
+    }
+}
+
+/// `text` with each mapped prefix replaced where it stands as a path: followed by `/`, the
+/// end, or a character that can't continue a file name (`/workspace/wicket2` stays).
+fn map_text(text: &str, maps: &[PathMap]) -> String {
+    let mut out = text.to_owned();
+    for m in maps {
+        let mut result = String::with_capacity(out.len());
+        let mut rest = out.as_str();
+        while let Some(i) = rest.find(&m.from) {
+            let after = &rest[i + m.from.len()..];
+            let boundary = after
+                .chars()
+                .next()
+                .is_none_or(|c| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.')));
+            result.push_str(&rest[..i]);
+            result.push_str(if boundary { &m.to } else { &m.from });
+            rest = after;
+        }
+        result.push_str(rest);
+        out = result;
+    }
+    out
+}
+
+/// The `to` of the mapping whose `from` the transcript names most often, if any.
+fn most_named(transcript: &Path, maps: &[PathMap]) -> Option<String> {
+    if maps.is_empty() {
+        return None;
+    }
+    let text = std::fs::read_to_string(transcript).ok()?;
+    maps.iter()
+        .map(|m| (text.matches(&m.from).count(), &m.to))
+        .filter(|(n, _)| *n > 0)
+        .max_by_key(|(n, _)| *n)
+        .map(|(_, to)| to.clone())
+}
+
+/// `value` with every string in it mapped by `map_text`.
+fn map_value(value: &mut Value, maps: &[PathMap]) {
+    match value {
+        Value::String(s) => {
+            if maps.iter().any(|m| s.contains(&m.from)) {
+                *s = map_text(s, maps);
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(|v| map_value(v, maps)),
+        Value::Object(o) => o.values_mut().for_each(|v| map_value(v, maps)),
+        _ => {}
+    }
+}
+
 /// Records for one session transcript and its subagents. `None` when the session didn't run
 /// inside a git repository.
 pub fn mine(transcript: &Path) -> Result<Option<Vec<Event>>> {
+    mine_mapped(transcript, &[])
+}
+
+/// As `mine`, with the transcript's paths mapped to this machine's first.
+pub fn mine_mapped(transcript: &Path, maps: &[PathMap]) -> Result<Option<Vec<Event>>> {
     let session = transcript
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("unknown")
         .to_owned();
-    let lines = read_lines(transcript)?;
+    // Which mapped checkout the records name most, before the paths are rewritten: the
+    // session's repository when it ran outside any (a box's `/workspace`, above its checkout).
+    let named_most = most_named(transcript, maps);
+    let lines = read_lines(transcript, maps)?;
     let Some(cwd) = lines
         .iter()
         .find_map(|e| e.get("cwd").and_then(Value::as_str))
     else {
         return Ok(None);
     };
-    let subagents = subagent_transcripts(transcript)?;
+    let subagents = subagent_transcripts(transcript, maps)?;
     let checkouts = learn_checkouts(cwd, &lines, &subagents);
-    let Some(repo) = checkouts.locate(Path::new(cwd), ".").map(|p| p.root) else {
+    let Some(repo) = checkouts
+        .locate(Path::new(cwd), ".")
+        .or_else(|| checkouts.locate(Path::new(named_most.as_deref()?), "."))
+        .map(|p| p.root)
+    else {
         return Ok(None);
     };
 
@@ -66,6 +155,22 @@ pub fn mine(transcript: &Path) -> Result<Option<Vec<Event>>> {
 
     let mut walker = Walker::new(&session, &repo, &checkouts);
     let mut task_starts: Vec<(String, usize)> = Vec::new();
+    // A harness's stream (`claude -p --output-format stream-json`, as boxes run it) has no
+    // prompt record: the prompt went in on the command line. The session is one task, from
+    // its first record.
+    if !lines.iter().any(is_human_prompt) {
+        let at = lines
+            .iter()
+            .find_map(|e| e.get("timestamp").and_then(Value::as_str))
+            .map(str::to_owned);
+        task_starts.push((at.clone().unwrap_or_default(), 0));
+        out.push(Event::Task {
+            session: session.clone(),
+            task: 0,
+            at,
+            commit: None,
+        });
+    }
     for e in &lines {
         if is_human_prompt(e) {
             walker.task = task_starts.len();
@@ -114,7 +219,7 @@ pub fn mine(transcript: &Path) -> Result<Option<Vec<Event>>> {
 }
 
 /// The lines of each subagent transcript of a session, in file name order.
-fn subagent_transcripts(transcript: &Path) -> Result<Vec<Vec<Value>>> {
+fn subagent_transcripts(transcript: &Path, maps: &[PathMap]) -> Result<Vec<Vec<Value>>> {
     let dir = transcript.with_extension("").join("subagents");
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return Ok(Vec::new());
@@ -125,7 +230,7 @@ fn subagent_transcripts(transcript: &Path) -> Result<Vec<Vec<Value>>> {
         .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
         .collect();
     paths.sort();
-    paths.iter().map(|p| read_lines(p)).collect()
+    paths.iter().map(|p| read_lines(p, maps)).collect()
 }
 
 /// The worktrees a session and its subagents added, from every shell command they ran, in
@@ -150,13 +255,19 @@ fn learn_checkouts(session_cwd: &str, lines: &[Value], subagents: &[Vec<Value>])
     checkouts
 }
 
-fn read_lines(path: &Path) -> Result<Vec<Value>> {
+fn read_lines(path: &Path, maps: &[PathMap]) -> Result<Vec<Value>> {
     let text =
         std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     // A line that doesn't parse (a partly written last line) is skipped.
     Ok(text
         .lines()
         .filter_map(|l| serde_json::from_str(l).ok())
+        .map(|mut v| {
+            if !maps.is_empty() {
+                map_value(&mut v, maps);
+            }
+            v
+        })
         .collect())
 }
 
@@ -555,6 +666,65 @@ fn result_bytes(content: Option<&Value>) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mapped_paths() {
+        let m: PathMap = "/workspace/app/=/home/me/src/app".parse().unwrap();
+        assert_eq!(
+            (m.from.as_str(), m.to.as_str()),
+            ("/workspace/app", "/home/me/src/app")
+        );
+        assert!("nothing".parse::<PathMap>().is_err());
+        let maps = [m];
+        assert_eq!(
+            map_text(
+                "cd /workspace/app && sed -n 1,5p /workspace/app/src/a.rs",
+                &maps
+            ),
+            "cd /home/me/src/app && sed -n 1,5p /home/me/src/app/src/a.rs"
+        );
+        // Another directory that only starts the same stays.
+        assert_eq!(map_text("/workspace/app2/x", &maps), "/workspace/app2/x");
+        assert_eq!(map_text("/workspace/app", &maps), "/home/me/src/app");
+    }
+
+    #[test]
+    fn a_box_stream_maps_to_a_checkout_and_is_one_task() {
+        let dir = std::env::temp_dir().join(format!("fp-box-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = dir.join("app");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        std::fs::write(repo.join("src/a.rs"), "fn a() {}\n").unwrap();
+        // As a box's harness writes it: cwd above the checkout, no prompt record.
+        let lines = [
+            serde_json::json!({"type":"system","subtype":"init","cwd":"/workspace","session_id":"s"}),
+            serde_json::json!({"type":"assistant","timestamp":"2026-12-05T10:00:00Z","message":{"id":"m1","model":"x","usage":{"input_tokens":1,"output_tokens":1},"content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"/workspace/app/src/a.rs"}}]}}),
+            serde_json::json!({"type":"user","timestamp":"2026-12-05T10:00:01Z","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"fn a() {}"}]}}),
+        ];
+        let transcript = dir.join("run1.jsonl");
+        std::fs::write(
+            &transcript,
+            lines.iter().map(|l| format!("{l}\n")).collect::<String>(),
+        )
+        .unwrap();
+        let maps = [PathMap {
+            from: "/workspace/app".into(),
+            to: repo.to_string_lossy().into_owned(),
+        }];
+        assert!(mine(&transcript).unwrap().is_none());
+        let events = mine_mapped(&transcript, &maps).unwrap().unwrap();
+        let tasks: Vec<&Event> = events
+            .iter()
+            .filter(|e| matches!(e, Event::Task { .. }))
+            .collect();
+        assert_eq!(tasks.len(), 1);
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::Read { path, .. } if path == "src/a.rs"))
+        );
+    }
 
     #[test]
     fn worktrees_are_the_same_project() {

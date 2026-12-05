@@ -35,6 +35,11 @@ pub struct SessionsArgs {
     /// instead of printing them.
     #[arg(long)]
     into_db: bool,
+    /// Read the transcripts' paths under FROM as under TO on this machine (FROM=TO;
+    /// repeatable): for agents that worked in a box or a cloud session, such as
+    /// `/workspace/app=/home/me/src/app`.
+    #[arg(long, value_name = "FROM=TO")]
+    map_path: Vec<claude::PathMap>,
     #[command(flatten)]
     db: DbPath,
 }
@@ -173,7 +178,7 @@ fn sessions(args: SessionsArgs, out: &mut impl Write) -> Result<()> {
     let mut skipped = 0;
     let mut stored = 0;
     for transcript in transcripts {
-        match claude::mine(&transcript)? {
+        match claude::mine_mapped(&transcript, &args.map_path)? {
             Some(events) => match conn.as_mut() {
                 Some(conn) => {
                     footprint::db::replace_sessions(conn, "transcript", &events)?;
