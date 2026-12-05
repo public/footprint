@@ -58,6 +58,8 @@ pub struct Project {
     /// Commits of history read.
     pub commits: Option<usize>,
     pub agents: Option<RepoActivity>,
+    /// The tests a change to each file makes the repository's test selection run.
+    pub selection: Option<crate::selection::Selection>,
 }
 
 impl Project {
@@ -101,7 +103,9 @@ impl Project {
             (Some(repo), Some(db)) => agent_activity(db, repo),
             _ => None,
         };
+        let selection = crate::selection::select(&roots[0], &files);
         Ok(Project {
+            selection,
             name,
             repo,
             base,

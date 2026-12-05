@@ -41,6 +41,10 @@ pub fn run(args: ShowArgs, out: &mut impl Write) -> Result<()> {
     let mut shown = show::shown(&project.files, &project.graph, id);
     shown.history = project.history.as_ref().map(|h| h[id].clone());
     shown.findings = project.findings_for(&overview, id);
+    shown.selected = project
+        .selection
+        .as_ref()
+        .and_then(|s| Some((s.tool, s.files[id].clone()?)));
     if args.json {
         serde_json::to_writer(&mut *out, &shown)?;
         writeln!(out)?;

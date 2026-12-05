@@ -35,6 +35,7 @@ pub fn run(args: OverviewArgs, out: &mut impl Write) -> Result<()> {
             graph: &project.graph,
             history: project.history.as_deref(),
             skipped: &project.skipped,
+            selection: project.selection.as_ref(),
         };
         serde_json::to_writer(&mut *out, &report)?;
         writeln!(out)?;

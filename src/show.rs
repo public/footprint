@@ -27,6 +27,9 @@ pub struct Shown<'a> {
     /// Its git history, when it is in a git repository.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub history: Option<crate::history::FileHistory>,
+    /// What the repository's test selection runs when it changes, and the selection modelled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected: Option<(&'static str, crate::selection::Selected)>,
     /// The overview's findings about it.
     pub findings: Vec<&'a crate::overview::Finding>,
 }
@@ -95,6 +98,7 @@ pub fn shown<'a>(files: &'a [FileMetrics], graph: &'a Graph, id: usize) -> Shown
         cycle,
         history: None,
         findings: Vec::new(),
+        selected: None,
     }
 }
 
@@ -157,6 +161,16 @@ pub fn text(s: &Shown<'_>) -> String {
         g.reach_tokens,
         s.hops
     );
+    if let Some((tool, sel)) = &s.selected {
+        let _ = writeln!(
+            out,
+            "  selected    {} runs {} test files in {} packages{} when it changes",
+            tool,
+            sel.tests,
+            sel.packages,
+            if sel.everything { " (everything)" } else { "" }
+        );
+    }
     if let Some(h) = &s.history {
         let ripple = h
             .ripple

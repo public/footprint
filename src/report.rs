@@ -22,4 +22,7 @@ pub struct Report<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub history: Option<&'a [crate::history::FileHistory]>,
     pub skipped: &'a [Skipped],
+    /// What the repository's test selection runs for a change to each file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection: Option<&'a crate::selection::Selection>,
 }

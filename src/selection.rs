@@ -1,0 +1,531 @@
+//! Which tests a change to each file makes the repository's test selection run.
+//!
+//! The rules follow the tools themselves (docs/research/03-test-selection-tools.md), detected
+//! from the repository:
+//!
+//! - **guppy's determinator** (a `determinator/rules.toml`, as wicket's CI has): a changed file
+//!   marks the workspace package it is in, after the rules file's path rules; a package whose
+//!   test build includes a marked one is affected (normal and build dependencies at any
+//!   distance, then at most one dev-dependency), and nextest runs the tests of those packages
+//!   (`-p` for each, with `rdeps()`), as wicket's CI does.
+//! - **nextest `rdeps()`** in CI scripts, on its own: every dependency edge is followed,
+//!   dev-dependencies included (guppy's `depends_on`), with no path rules.
+//! - Otherwise **`cargo test`** from the workspace root: its default members (every member of
+//!   a virtual workspace without `default-members`; only the root package of a non-virtual
+//!   one), whatever changed.
+//!
+//! The tests are the files with tests in the selected packages: test files, and files with
+//! inline tests. Only Cargo workspaces are modelled so far.
+
+use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+
+use globset::{Glob, GlobSet, GlobSetBuilder};
+use serde::Serialize;
+use toml::Value;
+
+use crate::measure::FileMetrics;
+use crate::resolve::normalise;
+
+/// The tests a change to each file selects, and how that was decided.
+#[derive(Clone, Debug, Serialize)]
+pub struct Selection {
+    /// The selection modelled: `determinator`, `nextest-rdeps` or `cargo-test`.
+    pub tool: &'static str,
+    /// The file that showed it (relative to the workspace root), if any.
+    pub evidence: Option<String>,
+    /// Per measured file, same order; `None` for a file outside the workspace.
+    pub files: Vec<Option<Selected>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Selected {
+    /// Files with tests the selection runs.
+    pub tests: usize,
+    /// Their test tokens.
+    pub test_tokens: u64,
+    /// The packages whose tests run.
+    pub packages: usize,
+    /// It selects every test (a rule or an unclaimed path marks everything).
+    pub everything: bool,
+}
+
+/// The selection for `files`, measured under `root`, when they are in a Cargo workspace.
+pub fn select(root: &Path, files: &[FileMetrics]) -> Option<Selection> {
+    let ws = Workspace::find(root)?;
+    let (tool, evidence) = detect(&ws.root);
+    let rules = match tool {
+        "determinator" => evidence
+            .as_deref()
+            .and_then(|e| Rules::read(&ws.root.join(e))),
+        _ => None,
+    };
+    let abs: Vec<PathBuf> = files
+        .iter()
+        .map(|f| normalise(&std::path::absolute(&f.path).unwrap_or_default()))
+        .collect();
+    let package_of: Vec<Option<usize>> = abs.iter().map(|p| ws.package_of(p)).collect();
+    // Each package's files with tests.
+    let mut tests: Vec<Vec<usize>> = vec![Vec::new(); ws.packages.len()];
+    for (i, f) in files.iter().enumerate() {
+        if let Some(p) = package_of[i]
+            && (f.is_test || !f.test_regions.is_empty())
+        {
+            tests[p].push(i);
+        }
+    }
+    let run = |packages: &BTreeSet<usize>, everything: bool| {
+        let ids: Vec<usize> = packages.iter().flat_map(|&p| tests[p].clone()).collect();
+        Selected {
+            tests: ids.len(),
+            test_tokens: ids.iter().map(|&i| files[i].test_tokens).sum(),
+            packages: packages.len(),
+            everything,
+        }
+    };
+    let all: BTreeSet<usize> = (0..ws.packages.len()).collect();
+    let defaults = ws.default_members();
+    let rdeps = ws.reverse_dependencies();
+
+    let per_file = abs
+        .iter()
+        .enumerate()
+        .map(|(i, path)| {
+            let rel = path.strip_prefix(&ws.root).ok()?;
+            Some(match tool {
+                "cargo-test" => run(&defaults, false),
+                _ => {
+                    let marked = match &rules {
+                        Some(rules) => rules.mark(rel, package_of[i], &ws),
+                        None => match package_of[i] {
+                            Some(p) => Marked::Packages(BTreeSet::from([p])),
+                            None => Marked::All,
+                        },
+                    };
+                    match marked {
+                        Marked::All => run(&all, true),
+                        Marked::Packages(p) => {
+                            run(&closure(&rdeps, &p, tool == "determinator"), false)
+                        }
+                    }
+                }
+            })
+        })
+        .collect();
+    Some(Selection {
+        tool,
+        evidence,
+        files: per_file,
+    })
+}
+
+/// Which selection the repository uses, and the file that shows it.
+fn detect(root: &Path) -> (&'static str, Option<String>) {
+    for rules in [
+        "ci/determinator/rules.toml",
+        "determinator/rules.toml",
+        ".config/determinator.toml",
+    ] {
+        if root.join(rules).is_file() {
+            return ("determinator", Some(rules.to_owned()));
+        }
+    }
+    for script in ci_files(root) {
+        let Ok(text) = std::fs::read_to_string(&script) else {
+            continue;
+        };
+        if text.contains("nextest") && text.contains("rdeps(") {
+            let rel = script.strip_prefix(root).unwrap_or(&script);
+            return ("nextest-rdeps", Some(rel.to_string_lossy().into_owned()));
+        }
+    }
+    ("cargo-test", None)
+}
+
+/// The files where CI's commands are: workflows and scripts.
+fn ci_files(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for dir in [
+        ".github/workflows",
+        ".mf/workflows",
+        ".gitlab",
+        "ci",
+        "scripts",
+    ] {
+        if let Ok(entries) = std::fs::read_dir(root.join(dir)) {
+            let mut found: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_file())
+                .collect();
+            found.sort();
+            out.extend(found);
+        }
+    }
+    for file in [".gitlab-ci.yml", "Makefile", "justfile", "Justfile"] {
+        if root.join(file).is_file() {
+            out.push(root.join(file));
+        }
+    }
+    out
+}
+
+/// What a changed path marks.
+enum Marked {
+    All,
+    Packages(BTreeSet<usize>),
+}
+
+/// Packages depending on others, by kind of dependency.
+struct Reverse {
+    normal: Vec<BTreeSet<usize>>,
+    dev: Vec<BTreeSet<usize>>,
+}
+
+/// The packages whose tests a change to `start` affects.
+///
+/// `builds` (the determinator, cargo's build graph): a package is affected when its test
+/// build includes a changed one: it depends on it through normal or build dependencies, at
+/// any distance, or dev-depends on such a package. A dev-dependency ends the chain: it is
+/// built for that package's own tests only. Otherwise (nextest's `rdeps()` on its own) every
+/// edge is followed, dev-dependencies included, as guppy's `depends_on` does.
+fn closure(rev: &Reverse, start: &BTreeSet<usize>, builds: bool) -> BTreeSet<usize> {
+    let mut seen = start.clone();
+    let mut queue: VecDeque<usize> = start.iter().copied().collect();
+    while let Some(p) = queue.pop_front() {
+        let empty = BTreeSet::new();
+        let dev = if builds { &empty } else { &rev.dev[p] };
+        for &q in rev.normal[p].iter().chain(dev) {
+            if seen.insert(q) {
+                queue.push_back(q);
+            }
+        }
+    }
+    if builds {
+        let dev: Vec<usize> = seen
+            .iter()
+            .flat_map(|&p| rev.dev[p].iter().copied())
+            .collect();
+        seen.extend(dev);
+    }
+    seen
+}
+
+/// A Cargo workspace: its root, and its packages with their workspace dependencies.
+struct Workspace {
+    root: PathBuf,
+    packages: Vec<Package>,
+    /// `default-members`, as package indexes; `None` when unset.
+    default_members: Option<Vec<usize>>,
+    /// The root manifest is a package too (a non-virtual workspace).
+    root_package: Option<usize>,
+}
+
+struct Package {
+    dir: PathBuf,
+    name: String,
+    /// Workspace packages it depends on through normal or build dependencies, by index.
+    depends_on: BTreeSet<usize>,
+    /// Workspace packages it depends on only for its own tests (dev-dependencies).
+    dev_depends_on: BTreeSet<usize>,
+}
+
+impl Workspace {
+    /// The workspace `start` is in: the nearest manifest above it with `[workspace]`, else
+    /// the nearest package (a workspace of one).
+    fn find(start: &Path) -> Option<Workspace> {
+        let start = normalise(&std::path::absolute(start).ok()?);
+        let manifest = |d: &Path| -> Option<Value> {
+            toml::from_str(&std::fs::read_to_string(d.join("Cargo.toml")).ok()?).ok()
+        };
+        let mut single = None;
+        for dir in start.ancestors() {
+            let Some(m) = manifest(dir) else {
+                continue;
+            };
+            if m.get("workspace").is_some() {
+                return Some(Workspace::read(dir, &m));
+            }
+            if single.is_none() && m.get("package").is_some() {
+                single = Some((dir.to_path_buf(), m));
+            }
+        }
+        single.map(|(dir, m)| Workspace::read(&dir, &m))
+    }
+
+    fn read(root: &Path, manifest: &Value) -> Workspace {
+        let ws = manifest.get("workspace");
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        if manifest.get("package").is_some() {
+            dirs.push(root.to_path_buf());
+        }
+        let exclude: Vec<PathBuf> = strings(ws.and_then(|w| w.get("exclude")))
+            .iter()
+            .map(|e| normalise(&root.join(e)))
+            .collect();
+        for member in strings(ws.and_then(|w| w.get("members"))) {
+            for dir in expand(root, &member) {
+                if !exclude.iter().any(|e| dir.starts_with(e))
+                    && dir.join("Cargo.toml").is_file()
+                    && !dirs.contains(&dir)
+                {
+                    dirs.push(dir);
+                }
+            }
+        }
+        let workspace_deps = ws.and_then(|w| w.get("dependencies"));
+        let manifests: Vec<Value> = dirs
+            .iter()
+            .map(|d| {
+                std::fs::read_to_string(d.join("Cargo.toml"))
+                    .ok()
+                    .and_then(|t| toml::from_str(&t).ok())
+                    .unwrap_or(Value::Table(Default::default()))
+            })
+            .collect();
+        let mut packages: Vec<Package> = dirs
+            .iter()
+            .zip(&manifests)
+            .map(|(dir, m)| Package {
+                dir: dir.clone(),
+                name: m
+                    .get("package")
+                    .and_then(|p| p.get("name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                depends_on: BTreeSet::new(),
+                dev_depends_on: BTreeSet::new(),
+            })
+            .collect();
+        let by_dir: HashMap<PathBuf, usize> = dirs
+            .iter()
+            .enumerate()
+            .map(|(i, d)| (d.clone(), i))
+            .collect();
+        for (i, m) in manifests.iter().enumerate() {
+            for (key, spec, dev) in dependency_entries(m) {
+                let path = match spec.get("path").and_then(Value::as_str) {
+                    Some(p) => Some(normalise(&dirs[i].join(p))),
+                    None if spec.get("workspace").and_then(Value::as_bool) == Some(true) => {
+                        workspace_deps
+                            .and_then(|d| d.get(&key))
+                            .and_then(|d| d.get("path"))
+                            .and_then(Value::as_str)
+                            .map(|p| normalise(&root.join(p)))
+                    }
+                    None => None,
+                };
+                if let Some(&j) = path.as_ref().and_then(|p| by_dir.get(p))
+                    && j != i
+                {
+                    if dev {
+                        packages[i].dev_depends_on.insert(j);
+                    } else {
+                        packages[i].depends_on.insert(j);
+                    }
+                }
+            }
+        }
+        let default_members = ws.and_then(|w| w.get("default-members")).map(|d| {
+            strings(Some(d))
+                .iter()
+                .flat_map(|m| expand(root, m))
+                .filter_map(|dir| by_dir.get(&dir).copied())
+                .collect()
+        });
+        let root_package = by_dir.get(root).copied();
+        Workspace {
+            root: root.to_path_buf(),
+            packages,
+            default_members,
+            root_package,
+        }
+    }
+
+    /// The package whose directory holds `path`: the deepest.
+    fn package_of(&self, path: &Path) -> Option<usize> {
+        self.packages
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| path.starts_with(&p.dir))
+            .max_by_key(|(_, p)| p.dir.components().count())
+            .map(|(i, _)| i)
+    }
+
+    /// What `cargo test` at the root runs: `default-members`, else every member of a virtual
+    /// workspace, else the root package.
+    fn default_members(&self) -> BTreeSet<usize> {
+        match (&self.default_members, self.root_package) {
+            (Some(d), _) => d.iter().copied().collect(),
+            (None, Some(root)) => BTreeSet::from([root]),
+            (None, None) => (0..self.packages.len()).collect(),
+        }
+    }
+
+    /// For each package, the packages depending on it: through normal or build dependencies,
+    /// and through dev-dependencies.
+    fn reverse_dependencies(&self) -> Reverse {
+        let n = self.packages.len();
+        let mut rev = Reverse {
+            normal: vec![BTreeSet::new(); n],
+            dev: vec![BTreeSet::new(); n],
+        };
+        for (i, p) in self.packages.iter().enumerate() {
+            for &d in &p.depends_on {
+                rev.normal[d].insert(i);
+            }
+            for &d in &p.dev_depends_on {
+                rev.dev[d].insert(i);
+            }
+        }
+        rev
+    }
+}
+
+/// Every dependency entry of a manifest, as (key, spec): `[dependencies]`,
+/// `[dev-dependencies]`, `[build-dependencies]`, and the same under `[target.*]`; true for a
+/// dev-dependency.
+fn dependency_entries(manifest: &Value) -> Vec<(String, Value, bool)> {
+    let mut tables = vec![manifest];
+    if let Some(targets) = manifest.get("target").and_then(Value::as_table) {
+        tables.extend(targets.values());
+    }
+    let mut out = Vec::new();
+    for t in tables {
+        for kind in ["dependencies", "dev-dependencies", "build-dependencies"] {
+            if let Some(deps) = t.get(kind).and_then(Value::as_table) {
+                let dev = kind == "dev-dependencies";
+                out.extend(deps.iter().map(|(k, v)| (k.clone(), v.clone(), dev)));
+            }
+        }
+    }
+    out
+}
+
+fn strings(v: Option<&Value>) -> Vec<String> {
+    v.and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A member entry (`crates/*`, `tools/x`) as directories.
+fn expand(root: &Path, member: &str) -> Vec<PathBuf> {
+    if !member.contains(['*', '?', '[']) {
+        return vec![normalise(&root.join(member))];
+    }
+    let Ok(glob) = Glob::new(member) else {
+        return Vec::new();
+    };
+    let matcher = glob.compile_matcher();
+    // Member globs match directories; walk as deep as the pattern has segments.
+    let depth = member.split('/').count();
+    let mut out = Vec::new();
+    let mut frontier = vec![root.to_path_buf()];
+    for _ in 0..depth {
+        let mut next = Vec::new();
+        for dir in frontier {
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                next.extend(entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()));
+            }
+        }
+        frontier = next;
+    }
+    for dir in frontier {
+        if let Ok(rel) = dir.strip_prefix(root)
+            && matcher.is_match(rel)
+        {
+            out.push(normalise(&dir));
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The determinator's path rules: the first rule a path matches decides what it marks, then
+/// stops (`skip`), also marks the package it is in (`skip-rules`), or goes on
+/// (`fallthrough`). A path no rule stops at marks its package, or everything when it is in
+/// none (https://docs.rs/determinator/latest/determinator/rules/).
+struct Rules {
+    rules: Vec<Rule>,
+}
+
+struct Rule {
+    globs: GlobSet,
+    /// `None`: everything.
+    marks: Option<Vec<String>>,
+    post: Post,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Post {
+    Skip,
+    SkipRules,
+    Fallthrough,
+}
+
+impl Rules {
+    fn read(path: &Path) -> Option<Rules> {
+        let doc: Value = toml::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+        let mut rules = Vec::new();
+        for r in doc.get("path-rule")?.as_array()? {
+            let mut builder = GlobSetBuilder::new();
+            for g in strings(r.get("globs")) {
+                builder.add(Glob::new(&g).ok()?);
+            }
+            let marks = match r.get("mark-changed") {
+                Some(Value::String(s)) if s == "all" => None,
+                other => Some(strings(other)),
+            };
+            let post = match r.get("post-rule").and_then(Value::as_str) {
+                Some("skip-rules") => Post::SkipRules,
+                Some("fallthrough") => Post::Fallthrough,
+                _ => Post::Skip,
+            };
+            rules.push(Rule {
+                globs: builder.build().ok()?,
+                marks,
+                post,
+            });
+        }
+        Some(Rules { rules })
+    }
+
+    /// What a changed `path` (relative to the workspace root), in `package`, marks.
+    fn mark(&self, path: &Path, package: Option<usize>, ws: &Workspace) -> Marked {
+        let mut marked = BTreeSet::new();
+        for rule in &self.rules {
+            if !rule.globs.is_match(path) {
+                continue;
+            }
+            match &rule.marks {
+                None => return Marked::All,
+                Some(names) => marked.extend(
+                    names
+                        .iter()
+                        .filter_map(|n| ws.packages.iter().position(|p| &p.name == n)),
+                ),
+            }
+            match rule.post {
+                Post::Skip => return Marked::Packages(marked),
+                Post::SkipRules => {
+                    marked.extend(package);
+                    return Marked::Packages(marked);
+                }
+                Post::Fallthrough => {}
+            }
+        }
+        match package {
+            Some(p) => {
+                marked.insert(p);
+                Marked::Packages(marked)
+            }
+            None => Marked::All,
+        }
+    }
+}

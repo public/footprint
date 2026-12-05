@@ -103,6 +103,13 @@ fn binaries_run(code: &[u8]) -> Vec<String> {
     names
 }
 
+/// First segments of paths that name no module of the project: the standard library, and
+/// primitive types (`u8::MAX`, `str::from_utf8`).
+const STD_OR_PRIMITIVE: &[&str] = &[
+    "std", "core", "alloc", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64",
+    "i128", "isize", "f32", "f64", "bool", "char", "str",
+];
+
 /// A path written in code rather than imported (`crate::store::open(…)`, `super::Config`,
 /// `other_crate::sockpath::listen(…)`): a use of its module, resolved as a `use` of the same
 /// path would be. It binds no name. Paths starting with a type (`Vec::new`, `Kind::A`: a
@@ -118,7 +125,7 @@ fn inline_path(node: Node<'_>, code: &[u8]) -> Option<Import> {
         .next()
         .is_some_and(|c| c.is_ascii_lowercase() || c == '_')
         && first.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-    if !module_like || matches!(first, "std" | "core" | "alloc") || !path.contains("::") {
+    if !module_like || STD_OR_PRIMITIVE.contains(&first) || !path.contains("::") {
         return None;
     }
     let full = from_file_module(&inline_modules(node, code), &path);
@@ -404,7 +411,9 @@ mod tests {
         );
         // Another crate's module by full path is a use too; std and types are not.
         assert_eq!(
-            uses_of("fn f() { other::sock::listen(); Vec::<u8>::new(); std::fs::read(1); }"),
+            uses_of(
+                "fn f() { other::sock::listen(); Vec::<u8>::new(); std::fs::read(1); u8::MAX; str::from_utf8(b); }"
+            ),
             [pair("other::sock", "listen")]
         );
         // `self::g` alone is this module's own item: no module to depend on.
