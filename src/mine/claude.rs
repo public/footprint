@@ -244,9 +244,6 @@ impl<'a> Walker<'a> {
                 let Some(message) = e.get("message") else {
                     return;
                 };
-                let results = content(message)
-                    .filter(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"))
-                    .count();
                 for block in content(message) {
                     if block.get("type").and_then(Value::as_str) != Some("tool_result") {
                         continue;
@@ -258,11 +255,7 @@ impl<'a> Walker<'a> {
                         continue;
                     };
                     let bytes = result_bytes(block.get("content"));
-                    // A shell command's output: its standard output when the line holds only
-                    // this result, else the result's text.
-                    let stdout = (results == 1)
-                        .then(|| e.pointer("/toolUseResult/stdout").and_then(Value::as_str))
-                        .flatten();
+                    // The output as the model got it (`toolUseResult.stdout` can be longer).
                     let text = result_text(block.get("content"));
                     tool_events(
                         self.session,
@@ -273,7 +266,7 @@ impl<'a> Walker<'a> {
                         &input,
                         &cwd,
                         bytes,
-                        stdout.or(text.as_deref()),
+                        text.as_deref(),
                         out,
                     );
                 }

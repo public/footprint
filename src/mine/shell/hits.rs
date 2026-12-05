@@ -10,7 +10,7 @@ pub struct FileHits {
     pub path: String,
     /// The lines shown, match and context, in output order; empty with `-l`.
     pub lines: Vec<usize>,
-    /// Bytes of the output's lines about this file, with their newlines.
+    /// Bytes of the output's lines about this file, with their line ends.
     pub bytes: u64,
 }
 
@@ -18,11 +18,15 @@ pub struct FileHits {
 pub const MAX_LINES: usize = 2_000;
 
 /// The files in `output`, in the order they first appear. With `files_only` (`-l`), each line
-/// is a path (none count unless all are); otherwise match lines name files, and a context line counts only when its path
-/// is one a match line named (`a-1-b.md` is otherwise ambiguous). Lines that parse as neither
-/// are skipped.
+/// is a path (none count unless all are); otherwise match lines name files, and a context line
+/// counts only when its path is one a match line named (`a-1-b.md` is otherwise ambiguous).
+/// Lines that parse as neither are skipped.
 pub fn parse(output: &str, files_only: bool) -> Vec<FileHits> {
-    let lines: Vec<&str> = output.lines().take(MAX_LINES).collect();
+    let raw: Vec<&str> = output.split_inclusive('\n').take(MAX_LINES).collect();
+    let lines: Vec<&str> = raw
+        .iter()
+        .map(|l| l.trim_end_matches(['\n', '\r']))
+        .collect();
     let mut files: Vec<FileHits> = Vec::new();
     let add = |files: &mut Vec<FileHits>, path: &str, n: Option<usize>, len: usize| {
         let i = match files.iter().position(|f| f.path == path) {
@@ -37,15 +41,15 @@ pub fn parse(output: &str, files_only: bool) -> Vec<FileHits> {
             }
         };
         files[i].lines.extend(n);
-        files[i].bytes += len as u64 + 1;
+        files[i].bytes += len as u64;
     };
     if files_only {
         // Every line must be a path: anything else means other output is mixed in (a loop
         // over the files printing them), and none of it can be trusted.
         let paths = |l: &&str| plausible_path(l) && !l.contains([':', ' ']);
         if lines.iter().all(paths) {
-            for line in lines {
-                add(&mut files, line, None, line.len());
+            for (line, raw) in lines.iter().zip(&raw) {
+                add(&mut files, line, None, raw.len());
             }
         }
         return files;
@@ -53,11 +57,11 @@ pub fn parse(output: &str, files_only: bool) -> Vec<FileHits> {
     // Match lines first, so context lines before a file's first match are recognised.
     let matched: Vec<Option<(&str, usize)>> = lines.iter().map(|l| match_line(l)).collect();
     let known: std::collections::HashSet<&str> = matched.iter().flatten().map(|m| m.0).collect();
-    for (line, m) in lines.iter().zip(&matched) {
+    for ((line, raw), m) in lines.iter().zip(&raw).zip(&matched) {
         if let Some((path, n)) = m {
-            add(&mut files, path, Some(*n), line.len());
+            add(&mut files, path, Some(*n), raw.len());
         } else if let Some((path, n)) = context_line(line, &known) {
-            add(&mut files, path, Some(n), line.len());
+            add(&mut files, path, Some(n), raw.len());
         }
     }
     files

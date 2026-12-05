@@ -344,6 +344,11 @@ mod tests {
             serde_json::json!({"session_id":"s/1","cwd":cwd,"hook_event_name":"PostToolUse","tool_name":"Read",
             "tool_input":{"file_path":format!("{cwd}/src/a.rs")},"tool_response":{"content":"fn a() {}"}}),
         );
+        // A search's hits, from its standard output.
+        call(
+            serde_json::json!({"session_id":"s/1","cwd":cwd,"hook_event_name":"PostToolUse","tool_name":"Bash",
+            "tool_input":{"command":"grep -rn fn src"},"tool_response":{"stdout":"src/a.rs:1:x\n","stderr":""}}),
+        );
         std::fs::write(repo.join("src/a.rs"), "fn a() { 1; }\n").unwrap();
         std::fs::write(repo.join("src/b.rs"), "fn b() {}\n").unwrap();
         call(serde_json::json!({"session_id":"s/1","cwd":cwd,"hook_event_name":"Stop"}));
@@ -370,7 +375,21 @@ mod tests {
         assert!(
             matches!(&records[2], Event::Read { path, bytes: Some(9), .. } if path == "src/a.rs")
         );
-        match &records[3] {
+        assert!(matches!(&records[3], Event::Search { bytes: Some(0), .. }));
+        assert_eq!(
+            records[4],
+            Event::Read {
+                session: "s_1".into(),
+                task: 0,
+                repo: None,
+                path: "src/a.rs".into(),
+                start_line: Some(1),
+                end_line: Some(1),
+                bytes: Some(13),
+                via: "grep".into(),
+            }
+        );
+        match &records[5] {
             Event::TaskEnd { task, changed, .. } => {
                 assert_eq!(*task, 0);
                 assert_eq!(changed, &["src/a.rs".to_owned(), "src/b.rs".to_owned()]);

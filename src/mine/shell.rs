@@ -153,14 +153,24 @@ pub fn search_hits(line: &str, output: &str) -> Option<(String, Vec<Hit>)> {
     } else {
         (cmd.dir.clone(), &cmd.args[..])
     };
-    let files_only = args.iter().any(|a| {
-        a == "--files-with-matches"
-            || a == "--name-only"
-            || (a.starts_with('-')
-                && !a.starts_with("--")
-                && a[1..].bytes().all(|b| b.is_ascii_alphabetic())
-                && a.contains('l'))
-    });
+    // A flag given alone or in a cluster of single-letter flags (`-rn`).
+    let flag = |short: char, long: &[&str]| {
+        args.iter().any(|a| {
+            long.contains(&a.as_str())
+                || (a.starts_with('-')
+                    && !a.starts_with("--")
+                    && a[1..].bytes().all(|b| b.is_ascii_alphabetic())
+                    && a.contains(short))
+        })
+    };
+    let files_only = flag('l', &["--files-with-matches", "--name-only"]);
+    // Without line numbers (or file names) a `path:N:` line is matched text: ag and ack
+    // number lines unasked, the others only with `-n`.
+    let numbered =
+        matches!(via.as_str(), "ag" | "ack") || flag('n', &["--line-number", "--vimgrep"]);
+    if flag('h', &["--no-filename"]) || !(files_only || numbered) {
+        return Some((via, Vec::new()));
+    }
     let hits = hits::parse(output, files_only)
         .into_iter()
         .map(|f| Hit {
@@ -898,6 +908,15 @@ mod tests {
         assert_eq!(
             search_hits("grep -rl route src", "src/a.rs\n"),
             Some(("grep".into(), vec![hit("src/a.rs", None, None, 9)]))
+        );
+        // Without line numbers a `path:N:` line is matched text; with `-h` there are no paths.
+        assert_eq!(
+            search_hits("grep -r 8080 src", "src/a.yaml:8080:80\n"),
+            Some(("grep".into(), vec![]))
+        );
+        assert_eq!(
+            search_hits("grep -rnh route src", out),
+            Some(("grep".into(), vec![]))
         );
         // Two searches' output can't be told apart; a filter or a listing isn't one.
         assert_eq!(search_hits("rg -n a src; rg -n b src", out), None);

@@ -30,8 +30,8 @@ via the search's program for each file its output shows: `path:N:` match lines a
 context lines give the read's `start_line` and `end_line` (the first and last line shown, not
 every line between), `-l` lists give a read with no range. Such a read's `bytes` are that
 file's output lines, and the search keeps the rest of the call's bytes, so a call's bytes are
-still counted once. Only the first 2,000 output lines are looked at, and only when the command
-line holds one search.
+still counted once. Only the first 2,000 output lines are looked at, only when the command
+line holds one search, and only when it numbered lines (`-n`) or listed files (`-l`).
 
 ## What is never stored
 
