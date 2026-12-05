@@ -32,6 +32,10 @@ pub struct Row {
     pub file_lines_changed: u64,
     /// The file's metrics at the parent.
     pub metrics: Metrics,
+    /// Whether a fix within the window blamed this change to this file (`fp mine szz`);
+    /// `None` when not asked, or when the change is too recent to tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reworked: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -65,14 +69,16 @@ pub struct Options {
     pub sample: usize,
     pub exclude: Vec<String>,
     pub hops: usize,
+    /// Sample bots' commits too (an agent may commit as one).
+    pub include_bots: bool,
 }
 
 /// Commits worth sampling: they stand for one change, aren't a bot's, have a parent, and
 /// modify at least one code file fp reads.
-pub fn eligible(commits: &[CommitRecord]) -> Vec<&CommitRecord> {
+pub fn eligible(commits: &[CommitRecord], include_bots: bool) -> Vec<&CommitRecord> {
     commits
         .iter()
-        .filter(|c| c.skipped.is_none() && !c.bot && !c.parent.is_empty())
+        .filter(|c| c.skipped.is_none() && (include_bots || !c.bot) && !c.parent.is_empty())
         .filter(|c| c.files.iter().any(|f| f.language.is_some()))
         .collect()
 }
@@ -98,7 +104,7 @@ pub fn join(
     options: &Options,
     mut progress: impl FnMut(usize, usize),
 ) -> Result<Vec<Row>> {
-    let pool = eligible(commits);
+    let pool = eligible(commits, options.include_bots);
     let sample = spread(&pool, options.sample);
     let scratch = std::env::temp_dir().join(format!("fp-join-{}", std::process::id()));
     let mut rows = Vec::new();
@@ -191,6 +197,7 @@ fn rows_for(commit: &CommitRecord, tree: &Path, options: &Options) -> Result<Vec
             modules_changed: modules.len(),
             lines_changed,
             file_lines_changed: change.added.unwrap_or(0) + change.deleted.unwrap_or(0),
+            reworked: None,
             metrics: Metrics {
                 sloc: f.sloc,
                 bytes: f.bytes,

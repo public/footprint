@@ -21,6 +21,9 @@ pub enum MineCommand {
     /// Which metrics say anything beyond size, from `fp mine join` output (one file per
     /// repository).
     Report(ReportArgs),
+    /// The changes that later needed fixing (SZZ): for each fix commit, the commits its
+    /// removed or changed lines blame, as JSON lines.
+    Szz(SzzArgs),
 }
 
 #[derive(Args)]
@@ -78,6 +81,32 @@ pub struct JoinArgs {
     /// How many dependency edges reach follows.
     #[arg(long, default_value_t = 2)]
     hops: usize,
+    /// Mark each row with whether a fix later blamed it, from `fp mine szz` output.
+    #[arg(long, value_name = "FILE")]
+    szz: Option<PathBuf>,
+    /// How soon a fix must follow a change to count as its rework, in days; changes younger
+    /// than this are left unmarked.
+    #[arg(long, default_value_t = 7)]
+    rework_days: i64,
+    /// Count every commit a fix blames, not only the most recent per file.
+    #[arg(long)]
+    all_candidates: bool,
+    /// Sample commits by bots too (agents may commit as one).
+    #[arg(long)]
+    include_bots: bool,
+}
+
+#[derive(Args)]
+pub struct SzzArgs {
+    /// The repository. Defaults to the current directory.
+    #[arg(default_value = ".")]
+    repo: PathBuf,
+    /// Fix commits changing more files than this are left out (sweeping changes).
+    #[arg(long, default_value_t = 50)]
+    max_files: usize,
+    /// Leave out files matching this glob; repeatable.
+    #[arg(long, value_name = "GLOB")]
+    exclude: Vec<String>,
 }
 
 #[derive(Args)]
@@ -112,12 +141,43 @@ pub fn run(command: MineCommand, out: &mut impl Write) -> Result<()> {
                 sample: args.sample,
                 exclude: args.exclude,
                 hops: args.hops,
+                include_bots: args.include_bots,
             };
-            let rows = join::join(&args.repo, &commits, &options, |done, of| {
+            let mut rows = join::join(&args.repo, &commits, &options, |done, of| {
                 eprint!("\rfp: measured {done}/{of} changes");
             })?;
             eprintln!();
+            if let Some(file) = &args.szz {
+                let text = std::fs::read_to_string(file)?;
+                let inducing: Vec<footprint::mine::szz::Inducing> = text
+                    .lines()
+                    .filter(|l| !l.trim().is_empty())
+                    .map(serde_json::from_str)
+                    .collect::<Result<_, _>>()?;
+                footprint::mine::szz::attach(
+                    &mut rows,
+                    &inducing,
+                    &commits,
+                    args.rework_days * 86_400,
+                    !args.all_candidates,
+                );
+            }
             lines(out, rows)
+        }
+        MineCommand::Szz(args) => {
+            let commits = git::mine(
+                &args.repo,
+                &git::Options {
+                    max_files: args.max_files,
+                    exclude: args.exclude,
+                    log_args: Vec::new(),
+                },
+            )?;
+            let found = footprint::mine::szz::mine(&args.repo, &commits, |done, of| {
+                eprint!("\rfp: blamed {done}/{of} fixes");
+            })?;
+            eprintln!();
+            lines(out, found)
         }
         MineCommand::Report(args) => {
             let mut reports = Vec::new();

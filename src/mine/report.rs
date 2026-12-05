@@ -52,6 +52,10 @@ pub struct MetricResult {
     pub with_spread: Option<f64>,
     pub with_spread_beyond_patch: Option<f64>,
     pub with_spread_beyond_patch_and_size: Option<f64>,
+    /// Rows whose rework is known (`fp mine join --szz`), and the metric against it with the
+    /// change's lines and the file's size controlled.
+    pub rework_n: usize,
+    pub with_rework_beyond_patch_and_size: Option<f64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -80,6 +84,21 @@ pub fn analyse(repo: &str, rows: &[Row]) -> RepoReport {
             .map(|r| r.code_files_changed.saturating_sub(1) as f64)
             .collect();
         let patch: Vec<f64> = defined.iter().map(|r| r.lines_changed as f64).collect();
+        // Rework: only rows whose outcome is known; the file's own lines changed count as
+        // the patch here (a fix blames the lines a change wrote).
+        let known: Vec<&&Row> = defined.iter().filter(|r| r.reworked.is_some()).collect();
+        let rework_n = known.len();
+        let with_rework_beyond_patch_and_size = (rework_n > 0)
+            .then(|| {
+                let col =
+                    |f: &dyn Fn(&Row) -> f64| known.iter().map(|r| f(r)).collect::<Vec<f64>>();
+                let rx = col(&|r| get(r).unwrap());
+                let ry = col(&|r| f64::from(u8::from(r.reworked == Some(true))));
+                let rp = col(&|r| r.file_lines_changed as f64);
+                let rs = col(&|r| r.metrics.sloc as f64);
+                partial_spearman(&rx, &ry, &[&rp, &rs])
+            })
+            .flatten();
         metrics.push(MetricResult {
             metric: name,
             n: defined.len(),
@@ -87,6 +106,8 @@ pub fn analyse(repo: &str, rows: &[Row]) -> RepoReport {
             with_spread: spearman(&x, &spread),
             with_spread_beyond_patch: partial_spearman(&x, &spread, &[&patch]),
             with_spread_beyond_patch_and_size: partial_spearman(&x, &spread, &[&patch, &size]),
+            rework_n,
+            with_rework_beyond_patch_and_size,
         });
     }
 
@@ -125,19 +146,20 @@ pub fn text(reports: &[RepoReport]) -> String {
         );
         let _ = writeln!(
             out,
-            "  {:<22} {:>6} {:>6} {:>8} {:>8} {:>8}",
-            "metric", "n", "~size", "~spread", "-patch", "-p,size"
+            "  {:<22} {:>6} {:>6} {:>8} {:>8} {:>8} {:>8}",
+            "metric", "n", "~size", "~spread", "-patch", "-p,size", "rework"
         );
         for m in &r.metrics {
             let _ = writeln!(
                 out,
-                "  {:<22} {:>6} {:>6} {:>8} {:>8} {:>8}",
+                "  {:<22} {:>6} {:>6} {:>8} {:>8} {:>8} {:>8}",
                 m.metric,
                 m.n,
                 cell(m.with_size),
                 cell(m.with_spread),
                 cell(m.with_spread_beyond_patch),
-                cell(m.with_spread_beyond_patch_and_size)
+                cell(m.with_spread_beyond_patch_and_size),
+                cell(m.with_rework_beyond_patch_and_size)
             );
         }
         if !r.redundant.is_empty() {
@@ -152,7 +174,7 @@ pub fn text(reports: &[RepoReport]) -> String {
     }
     let _ = writeln!(
         out,
-        "~size: Spearman ρ with the file's lines. ~spread: with the other code files the change\nedited. -patch: the change's lines controlled. -p,size: the change's lines and the file's\nlines controlled, the signal beyond size. Rows of one change aren't independent."
+        "~size: Spearman ρ with the file's lines. ~spread: with the other code files the change\nedited. -patch: the change's lines controlled. -p,size: the change's lines and the file's\nlines controlled, the signal beyond size. rework: with whether a fix later blamed the change to\nthe file (fp mine join --szz), the file's lines changed and its lines controlled. Rows of one\nchange aren't independent."
     );
     out
 }
@@ -173,6 +195,7 @@ mod tests {
             modules_changed: 1,
             lines_changed: 10,
             file_lines_changed: 5,
+            reworked: None,
             metrics: Metrics {
                 sloc,
                 lexical_tokens: sloc * 5,
@@ -194,5 +217,51 @@ mod tests {
         assert!((get("lexical_tokens").with_size.unwrap() - 1.0).abs() < 1e-9);
         assert_eq!(r.changes, 40);
         assert!(text(&[r]).contains("afferent"));
+    }
+
+    #[test]
+    fn rework_marks_changes_a_later_fix_blamed() {
+        use crate::mine::git::{CommitRecord, Message};
+        use crate::mine::szz::{Inducing, attach};
+        let commit = |id: &str, time: i64| CommitRecord {
+            kind: "commit",
+            commit: id.into(),
+            parent: "p".into(),
+            time,
+            skipped: None,
+            bot: false,
+            message: Message::default(),
+            files: Vec::new(),
+        };
+        let day = 86_400;
+        let commits = [
+            commit("a", 0),
+            commit("b", 0),
+            commit("c", 9 * day),
+            commit("now", 10 * day),
+        ];
+        let fixed = |inducing: &str, after: i64, most_recent: bool| Inducing {
+            kind: "inducing".into(),
+            fix: "f".into(),
+            fix_time: after,
+            path: "x.rs".into(),
+            inducing: inducing.into(),
+            inducing_time: 0,
+            lines: 1,
+            most_recent,
+        };
+        let mut rows = vec![row("a", 0, 10, 0), row("b", 0, 10, 0), row("c", 0, 10, 0)];
+        // a: fixed in 2 days; b: fixed in 30 days (outside the window) and as a lesser candidate.
+        let inducing = [
+            fixed("a", 2 * day, true),
+            fixed("b", 30 * day, true),
+            fixed("b", day, false),
+        ];
+        attach(&mut rows, &inducing, &commits, 7 * day, true);
+        let got: Vec<Option<bool>> = rows.iter().map(|r| r.reworked).collect();
+        // c is a day old: too recent to tell.
+        assert_eq!(got, [Some(true), Some(false), None]);
+        attach(&mut rows, &inducing, &commits, 7 * day, false);
+        assert_eq!(rows[1].reworked, Some(true));
     }
 }

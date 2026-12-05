@@ -7,3 +7,4 @@ pub mod hook;
 pub mod join;
 pub mod report;
 pub mod shell;
+pub mod szz;

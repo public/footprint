@@ -118,6 +118,7 @@ fn join_measures_each_change_at_its_parent() {
             sample: 10,
             exclude: Vec::new(),
             hops: 2,
+            include_bots: false,
         },
         |_, _| {},
     )
