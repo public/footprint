@@ -1,6 +1,5 @@
 //! fp's commands, one module each; main.rs parses and dispatches.
 
-pub mod backlog;
 pub mod check;
 pub mod db;
 pub mod hook;

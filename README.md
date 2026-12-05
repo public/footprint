@@ -116,16 +116,6 @@ across repositories and agents; *weak* is a small effect in one repository;
 *not shown* was measured and didn't predict agents' cost or rework, and is kept
 as a code-health note. The supports are revised as fp measures more.
 
-### A refactoring backlog
-
-`fp backlog` turns the overview into proposed issues: one per file, for the
-files whose findings are observed or strongly supported (never code-health
-notes), at most `--max` (5), keyed `fp:<path>`. History is the last 90 days, so
-a refactor that worked clears its file. `scripts/fp-backlog-sync REPO...`
-keeps each repository's Beads in step: it measures a fresh worktree of
-`origin/main`, creates `fp-refactor` issues for new proposals, updates tracked
-ones and closes those fp no longer flags (dry run unless `--apply`).
-
 ## Checking the metrics against real changes
 
 ```sh
