@@ -5,11 +5,49 @@ reads Python, TypeScript, Rust and Go, and reports size and complexity per file
 and per function, and each file's place in the dependency graph: coupling,
 cycles and how much code it reaches.
 
+## Use
+
 ```sh
-fp                 # summary of the current directory
-fp src other/dir   # specific paths
-fp --json > m.json # every file's and function's metrics, and the graph
-fp --hops 3        # follow dependencies three edges out (default 2)
+fp                       # summary of the current directory
+fp src other/dir         # specific paths
+fp show src/store.rs     # one file: what it depends on, what uses it, its reach
+fp check --max-cognitive 50 --max-file-tokens 40000   # exit 1 past limits
+fp --json > metrics.json # everything, for scripts and agents
+```
+
+**The summary** lists, per language, files, lines, lexical tokens, functions,
+mean cognitive complexity and mean external ratio; then the largest files,
+the functions using the most imported names, the most complex functions, the
+most depended-on files, the widest reach, dependency cycles and Rust files no
+`mod` declares. `--top N` sets how long the lists are; `--hops N` how far
+reach goes (default 2).
+
+**`fp show <file>`** measures the repository around the file (the nearest
+directory with `.git`, or `--root`) and prints its size, complexity and
+coupling, the files it depends on and the files that depend on it, every
+other file within reach, and its functions with their cognitive and
+cyclomatic complexity, tokens, imported/local names and definition span.
+`--json` gives the same for a program.
+
+**`fp check`** takes limits and prints each file or function past one, then
+exits 1 (0 when all are within, 2 on an error). Limits: `--max-file-tokens`,
+`--max-function-tokens`, `--max-cognitive`, `--max-reach-tokens`,
+`--max-cycle-size` (1 forbids cycles), `--max-imported-names`. `--json`
+prints the violations as a list.
+
+### For agents
+
+Before changing a file, `fp show <file>` says what else is worth reading: the
+files under "depends on" are what its code calls into, "used by" is what a
+change can break, and the reach is the upper bound. Its functions table points
+at the ones most entangled with other files (high imported/local) or hardest
+to follow (cognitive). `fp check` with the project's limits is a cheap gate
+before pushing: it reads a 900-file repository in about half a second.
+
+## Install
+
+```sh
+cargo install --path .   # or: cargo build --release; cp target/release/fp ~/bin/
 ```
 
 It honours `.gitignore`, reads files in parallel, and parses each file once

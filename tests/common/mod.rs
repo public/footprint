@@ -33,6 +33,10 @@ impl Fixture {
             .unwrap_or_else(|| panic!("no file {rel}"))
     }
 
+    pub fn id_of(&self, path: &str) -> usize {
+        self.files.iter().position(|f| f.path == path).unwrap()
+    }
+
     pub fn rel(&self, id: usize) -> String {
         self.files[id].path[self.root.len() + 1..].to_owned()
     }

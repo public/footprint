@@ -1,0 +1,205 @@
+//! `fp show <file>`: one file's footprint, for whoever is about to change it.
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+
+use crate::graph::{FileGraph, Graph};
+use crate::measure::FileMetrics;
+
+/// One file's metrics, its place in the graph, and the files around it.
+#[derive(Serialize)]
+pub struct Shown<'a> {
+    pub schema_version: u32,
+    pub file: &'a FileMetrics,
+    pub graph: &'a FileGraph,
+    /// How many edges `reach` follows.
+    pub hops: usize,
+    /// Files it depends on directly.
+    pub dependencies: Vec<Neighbour<'a>>,
+    /// Files that depend on it directly.
+    pub dependents: Vec<Neighbour<'a>>,
+    /// Every file within `hops` edges: what an agent may need to read to change it.
+    pub reach: Vec<Neighbour<'a>>,
+    /// The other files of its dependency cycle, if it is in one.
+    pub cycle: Vec<&'a str>,
+}
+
+#[derive(Serialize)]
+pub struct Neighbour<'a> {
+    pub path: &'a str,
+    pub lexical_tokens: u64,
+}
+
+/// The directory to measure when showing `file`: the nearest one above it holding `.git`,
+/// so the files that depend on it are found too; else its own directory.
+pub fn root_for(file: &Path) -> PathBuf {
+    let abs = std::path::absolute(file).unwrap_or_else(|_| file.to_path_buf());
+    let start = abs.parent().unwrap_or(Path::new("."));
+    start
+        .ancestors()
+        .find(|d| d.join(".git").exists())
+        .unwrap_or(start)
+        .to_path_buf()
+}
+
+/// The index of `file` among `files`, comparing absolute paths.
+pub fn find(files: &[FileMetrics], file: &Path) -> Option<usize> {
+    let want = std::path::absolute(file).ok()?;
+    let want = crate::resolve::normalise(&want);
+    files.iter().position(|f| {
+        std::path::absolute(&f.path)
+            .map(|p| crate::resolve::normalise(&p) == want)
+            .unwrap_or(false)
+    })
+}
+
+pub fn shown<'a>(files: &'a [FileMetrics], graph: &'a Graph, id: usize) -> Shown<'a> {
+    let neighbour = |i: usize| Neighbour {
+        path: &files[i].path,
+        lexical_tokens: files[i].lexical_tokens,
+    };
+    let cycle = graph
+        .cycles
+        .iter()
+        .find(|c| c.contains(&id))
+        .map(|c| {
+            c.iter()
+                .filter(|&&i| i != id)
+                .map(|&i| files[i].path.as_str())
+                .collect()
+        })
+        .unwrap_or_default();
+    Shown {
+        schema_version: crate::report::SCHEMA_VERSION,
+        file: &files[id],
+        graph: &graph.files[id],
+        hops: graph.hops,
+        dependencies: graph.files[id]
+            .dependencies
+            .iter()
+            .map(|&i| neighbour(i))
+            .collect(),
+        dependents: graph.dependents(id).into_iter().map(neighbour).collect(),
+        reach: graph
+            .reach(id, graph.hops)
+            .into_iter()
+            .map(neighbour)
+            .collect(),
+        cycle,
+    }
+}
+
+/// `path` relative to the working directory when it is under it, for reading.
+fn display(path: &str) -> &str {
+    let Ok(cwd) = std::env::current_dir() else {
+        return path;
+    };
+    let cwd = cwd.to_string_lossy();
+    path.strip_prefix(cwd.as_ref())
+        .and_then(|rest| rest.strip_prefix('/'))
+        .unwrap_or(path)
+}
+
+/// The same as text, paths relative to the working directory.
+pub fn text(s: &Shown<'_>) -> String {
+    let f = s.file;
+    let g = s.graph;
+    let mut out = String::new();
+    let _ = writeln!(out, "{} ({})", display(&f.path), f.language.name());
+    let _ = writeln!(
+        out,
+        "  size        {} lines, {} lexical tokens, {} functions",
+        f.lines.sloc,
+        f.lexical_tokens,
+        f.functions.len()
+    );
+    let _ = writeln!(
+        out,
+        "  complexity  cyclomatic {}, cognitive {}",
+        f.cyclomatic, f.cognitive
+    );
+    let instability = g
+        .instability
+        .map_or_else(|| "-".to_owned(), |i| format!("{i:.2}"));
+    let _ = writeln!(
+        out,
+        "  coupling    depends on {}, used by {}, instability {}",
+        g.efferent, g.afferent, instability
+    );
+    let _ = writeln!(
+        out,
+        "  reach       {} files, {} lexical tokens within {} hops",
+        g.reach_files, g.reach_tokens, s.hops
+    );
+    if !g.libraries.is_empty() {
+        let _ = writeln!(out, "  libraries   {}", g.libraries.join(", "));
+    }
+    if g.unresolved > 0 {
+        let _ = writeln!(out, "  unresolved  {} import(s)", g.unresolved);
+    }
+    if g.undeclared {
+        let _ = writeln!(out, "  undeclared  no `mod` declares it");
+    }
+
+    let list = |out: &mut String, title: &str, items: &[Neighbour<'_>]| {
+        if items.is_empty() {
+            return;
+        }
+        let _ = writeln!(out, "\n{title}");
+        for n in items {
+            let _ = writeln!(out, "{:>10}  {}", n.lexical_tokens, display(n.path));
+        }
+    };
+    list(&mut out, "depends on (lexical tokens)", &s.dependencies);
+    list(&mut out, "used by (lexical tokens)", &s.dependents);
+    let further: Vec<Neighbour<'_>> = s
+        .reach
+        .iter()
+        .filter(|n| !s.dependencies.iter().any(|d| d.path == n.path))
+        .map(|n| Neighbour {
+            path: n.path,
+            lexical_tokens: n.lexical_tokens,
+        })
+        .collect();
+    list(&mut out, &format!("also within {} hops", s.hops), &further);
+    if !s.cycle.is_empty() {
+        let _ = writeln!(out, "\nin a dependency cycle with");
+        for p in &s.cycle {
+            let _ = writeln!(out, "            {}", display(p));
+        }
+    }
+
+    if !f.functions.is_empty() {
+        let _ = writeln!(
+            out,
+            "\n{:>6} {:>6} {:>7} {:>9} {:>6}  function",
+            "cog", "cyc", "tokens", "imp/loc", "span"
+        );
+        let mut functions: Vec<_> = f.functions.iter().collect();
+        functions.sort_by(|a, b| {
+            b.cognitive
+                .cmp(&a.cognitive)
+                .then(a.start_line.cmp(&b.start_line))
+        });
+        for g in functions {
+            let span = g
+                .definition_span
+                .map_or_else(|| "-".to_owned(), |s| format!("{s:.0}"));
+            let _ = writeln!(
+                out,
+                "{:>6} {:>6} {:>7} {:>9} {:>6}  {}:{} {}",
+                g.cognitive,
+                g.cyclomatic,
+                g.lexical_tokens,
+                format!("{}/{}", g.imported_names, g.local_names),
+                span,
+                display(&f.path),
+                g.start_line,
+                g.name
+            );
+        }
+    }
+    out
+}

@@ -1,0 +1,82 @@
+//! `fp show` and `fp check` on the Rust fixture.
+
+mod common;
+
+use std::process::Command;
+
+use common::Fixture;
+use footprint::check::{Limits, check};
+use footprint::show;
+
+#[test]
+fn show_lists_neighbours_and_reach() {
+    let fx = Fixture::load("rust");
+    let id = fx.id("core/src/store.rs");
+    let shown = show::shown(&fx.files, &fx.graph, id);
+    let rel = |p: &str| fx.rel(fx.files.iter().position(|f| f.path == p).unwrap());
+    let deps: Vec<String> = shown.dependencies.iter().map(|n| rel(n.path)).collect();
+    assert_eq!(deps, ["core/src/kind.rs", "core/src/lib.rs"]);
+    let users: Vec<String> = shown.dependents.iter().map(|n| rel(n.path)).collect();
+    assert_eq!(users, ["app/src/cmd.rs", "app/src/main.rs"]);
+    // lib.rs reaches kind.rs too, which store.rs already reaches directly.
+    let reach: Vec<String> = shown.reach.iter().map(|n| rel(n.path)).collect();
+    assert_eq!(reach, ["core/src/kind.rs", "core/src/lib.rs"]);
+    assert!(shown.cycle.is_empty());
+
+    let main = show::shown(&fx.files, &fx.graph, fx.id("app/src/main.rs"));
+    assert_eq!(main.cycle.len(), 1);
+    assert!(show::text(&main).contains("in a dependency cycle with"));
+}
+
+#[test]
+fn check_reports_each_limit_crossed() {
+    let fx = Fixture::load("rust");
+    assert!(check(&fx.files, &fx.graph, &Limits::default()).is_empty());
+
+    let limits = Limits {
+        cycle_size: Some(1),
+        imported_names: Some(1),
+        ..Limits::default()
+    };
+    let found: Vec<(String, &str, u64)> = check(&fx.files, &fx.graph, &limits)
+        .into_iter()
+        .map(|v| (fx.rel(fx.id_of(&v.path)), v.limit, v.value))
+        .collect();
+    // The main.rs <-> cmd.rs cycle, reported once, at its first file.
+    assert!(found.contains(&("app/src/cmd.rs".into(), "cycle-size", 2)));
+    assert_eq!(found.iter().filter(|v| v.1 == "cycle-size").count(), 1);
+}
+
+#[test]
+fn the_binary_exits_1_past_limits_and_0_within() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/rust");
+    let fp = env!("CARGO_BIN_EXE_fp");
+    let within = Command::new(fp).args(["check", root]).output().unwrap();
+    assert_eq!(within.status.code(), Some(0));
+    let past = Command::new(fp)
+        .args(["check", "--max-cycle-size", "1", root])
+        .output()
+        .unwrap();
+    assert_eq!(past.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&past.stdout).contains("cycle-size 2 > 1"));
+
+    let shown = Command::new(fp)
+        .args([
+            "show",
+            &format!("{root}/core/src/store.rs"),
+            "--root",
+            root,
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(shown.status.code(), Some(0));
+    let json: serde_json::Value = serde_json::from_slice(&shown.stdout).unwrap();
+    assert_eq!(json["graph"]["afferent"], 2);
+
+    let missing = Command::new(fp)
+        .args(["show", "no/such/file.rs"])
+        .output()
+        .unwrap();
+    assert_eq!(missing.status.code(), Some(2));
+}

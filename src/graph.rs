@@ -189,6 +189,25 @@ pub fn build(files: &[FileMetrics], hops: usize) -> Graph {
     }
 }
 
+impl Graph {
+    /// Files reachable from `file` within `hops` dependency edges, `file` excluded, sorted.
+    pub fn reach(&self, file: FileId, hops: usize) -> Vec<FileId> {
+        let edges: Vec<BTreeSet<FileId>> = self
+            .files
+            .iter()
+            .map(|g| g.dependencies.iter().copied().collect())
+            .collect();
+        reachable(&edges, file, hops)
+    }
+
+    /// Files that depend on `file`, sorted.
+    pub fn dependents(&self, file: FileId) -> Vec<FileId> {
+        (0..self.files.len())
+            .filter(|&i| self.files[i].dependencies.contains(&file))
+            .collect()
+    }
+}
+
 /// Files reachable from `start` within `hops` edges, `start` excluded.
 fn reachable(edges: &[BTreeSet<FileId>], start: FileId, hops: usize) -> Vec<FileId> {
     let mut depth: BTreeMap<FileId, usize> = BTreeMap::from([(start, 0)]);
