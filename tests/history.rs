@@ -6,6 +6,7 @@ use std::process::Command;
 use footprint::graph;
 use footprint::history;
 use footprint::mine::git::{Options, mine};
+use footprint::mine::join;
 use footprint::walk::measure_all;
 
 fn git(dir: &Path, args: &[&str]) {
@@ -87,4 +88,52 @@ fn co_change_ripple_and_renames() {
     assert_eq!(of("b.py").ripple, None);
     // As c.py in commits 1 and 4, the rename itself (5), and 6.
     assert_eq!(of("d.py").changes, 4);
+}
+
+#[test]
+fn join_measures_each_change_at_its_parent() {
+    let dir = std::env::temp_dir().join(format!("fp-join-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    git(&dir, &["init", "-q"]);
+    commit(&dir, &[("a.py", "X = 1\n"), ("b.py", "import a\n")], "1");
+    // Grows a.py, so its size at this change's parent is the first version's.
+    commit(
+        &dir,
+        &[("a.py", "X = 2\nW = 1\n"), ("b.py", "import a\nZ = 1\n")],
+        "2",
+    );
+    commit(&dir, &[("c.py", "Y = 1\n")], "3");
+
+    let options = Options {
+        max_files: 50,
+        exclude: Vec::new(),
+        log_args: Vec::new(),
+    };
+    let commits = mine(&dir, &options).unwrap();
+    let joined = join::join(
+        &dir,
+        &commits,
+        &join::Options {
+            sample: 10,
+            exclude: Vec::new(),
+            hops: 2,
+        },
+        |_, _| {},
+    )
+    .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // Commit 1 has no parent and commit 3 only adds a file: only commit 2's files are rows.
+    let mut paths: Vec<&str> = joined.iter().map(|r| r.path.as_str()).collect();
+    paths.sort();
+    assert_eq!(paths, ["a.py", "b.py"]);
+    let a = joined.iter().find(|r| r.path == "a.py").unwrap();
+    assert_eq!(
+        (a.files_changed, a.code_files_changed, a.modules_changed),
+        (2, 2, 1)
+    );
+    assert_eq!(a.metrics.sloc, 1);
+    assert_eq!(a.metrics.afferent, 1);
+    assert_eq!(a.file_lines_changed, 3);
 }

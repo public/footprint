@@ -1,0 +1,226 @@
+//! Each sampled change's edited files with fp's metrics as they were before it: the table
+//! that says whether a metric predicts how far a change spreads.
+//!
+//! For each sampled commit that stands for one change, the commit's parent is exported with
+//! `git archive` into a temporary directory and measured there, so the metrics are the ones an
+//! agent starting that change would have seen. Each code file the commit modified (not added)
+//! becomes one row: its metrics at the parent, and the change's spread.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use anyhow::{Context, Result, bail};
+use serde::Serialize;
+
+use super::git::CommitRecord;
+use crate::graph;
+use crate::walk::measure_all;
+
+/// One edited file of one change.
+#[derive(Clone, Debug, Serialize)]
+pub struct Row {
+    pub kind: &'static str,
+    pub commit: String,
+    pub path: String,
+    pub language: crate::lang::Language,
+    /// The change: files, code files and modules it touched, and lines added plus deleted.
+    pub files_changed: usize,
+    pub code_files_changed: usize,
+    pub modules_changed: usize,
+    pub lines_changed: u64,
+    /// Lines added plus deleted in this file.
+    pub file_lines_changed: u64,
+    /// The file's metrics at the parent.
+    pub metrics: Metrics,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Metrics {
+    pub sloc: u64,
+    pub bytes: u64,
+    pub lexical_tokens: u64,
+    pub test_tokens: u64,
+    pub max_cognitive: u64,
+    pub functions: usize,
+    pub afferent: usize,
+    pub efferent: usize,
+    pub reach_tokens: u64,
+    pub cycle_size: usize,
+    /// Most distinct imported names any of its functions uses.
+    pub max_imported_names: usize,
+    /// Mean over its functions with a ratio.
+    pub mean_external_ratio: Option<f64>,
+    pub mean_definition_span: Option<f64>,
+}
+
+pub struct Options {
+    /// How many commits to sample, evenly spaced through the eligible ones.
+    pub sample: usize,
+    pub exclude: Vec<String>,
+    pub hops: usize,
+}
+
+/// Commits worth sampling: they stand for one change, aren't a bot's, have a parent, and
+/// modify at least one code file fp reads.
+pub fn eligible(commits: &[CommitRecord]) -> Vec<&CommitRecord> {
+    commits
+        .iter()
+        .filter(|c| c.skipped.is_none() && !c.bot && !c.parent.is_empty())
+        .filter(|c| c.files.iter().any(|f| f.language.is_some()))
+        .collect()
+}
+
+/// `n` items spread evenly through `items`, first and last included.
+pub fn spread<T: Copy>(items: &[T], n: usize) -> Vec<T> {
+    if n == 0 || items.is_empty() {
+        return Vec::new();
+    }
+    if n >= items.len() {
+        return items.to_vec();
+    }
+    let step = (items.len() - 1) as f64 / (n - 1).max(1) as f64;
+    let mut picked: Vec<usize> = (0..n).map(|i| (i as f64 * step).round() as usize).collect();
+    picked.dedup();
+    picked.into_iter().map(|i| items[i]).collect()
+}
+
+/// Rows for the sampled commits of `repo`, calling `progress` after each commit.
+pub fn join(
+    repo: &Path,
+    commits: &[CommitRecord],
+    options: &Options,
+    mut progress: impl FnMut(usize, usize),
+) -> Result<Vec<Row>> {
+    let pool = eligible(commits);
+    let sample = spread(&pool, options.sample);
+    let scratch = std::env::temp_dir().join(format!("fp-join-{}", std::process::id()));
+    let mut rows = Vec::new();
+    for (i, commit) in sample.iter().enumerate() {
+        let tree = scratch.join(&commit.parent);
+        export(repo, &commit.parent, &tree)?;
+        let result = rows_for(commit, &tree, options);
+        let _ = std::fs::remove_dir_all(&tree);
+        rows.extend(result?);
+        progress(i + 1, sample.len());
+    }
+    let _ = std::fs::remove_dir_all(&scratch);
+    Ok(rows)
+}
+
+/// Write `revision`'s tree into `dir`.
+fn export(repo: &Path, revision: &str, dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let mut archive = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["archive", "--format=tar", revision])
+        .stdout(Stdio::piped())
+        .spawn()
+        .context("running git archive")?;
+    let stdout = archive.stdout.take().context("git archive output")?;
+    let untar = Command::new("tar")
+        .arg("-x")
+        .arg("-C")
+        .arg(dir)
+        .stdin(stdout)
+        .status()
+        .context("running tar")?;
+    let archived = archive.wait()?;
+    if !archived.success() || !untar.success() {
+        bail!("exporting {revision} failed");
+    }
+    Ok(())
+}
+
+fn rows_for(commit: &CommitRecord, tree: &Path, options: &Options) -> Result<Vec<Row>> {
+    let (files, _) = measure_all(&[tree.to_path_buf()], &options.exclude)?;
+    let graph = graph::build(&files, options.hops);
+    let root = crate::resolve::normalise(&std::path::absolute(tree)?);
+    let rel = |p: &str| -> Option<String> {
+        let abs = crate::resolve::normalise(&std::path::absolute(p).ok()?);
+        Some(abs.strip_prefix(&root).ok()?.to_string_lossy().into_owned())
+    };
+    let index: std::collections::HashMap<String, usize> = files
+        .iter()
+        .enumerate()
+        .filter_map(|(i, f)| Some((rel(&f.path)?, i)))
+        .collect();
+
+    let modules: BTreeSet<&str> = commit.files.iter().map(|f| f.module.as_str()).collect();
+    let lines_changed: u64 = commit
+        .files
+        .iter()
+        .map(|f| f.added.unwrap_or(0) + f.deleted.unwrap_or(0))
+        .sum();
+    let code_files = commit.files.iter().filter(|f| f.language.is_some()).count();
+
+    let mut rows = Vec::new();
+    for change in &commit.files {
+        // The file as it was before: under its old name if the commit renamed it.
+        let before = change.renamed_from.as_deref().unwrap_or(&change.path);
+        let Some(&id) = index.get(before) else {
+            continue;
+        };
+        let f = &files[id];
+        let g = &graph.files[id];
+        let mean =
+            |xs: Vec<f64>| (!xs.is_empty()).then(|| xs.iter().sum::<f64>() / xs.len() as f64);
+        rows.push(Row {
+            kind: "change_file",
+            commit: commit.commit.clone(),
+            path: change.path.clone(),
+            language: f.language,
+            files_changed: commit.files.len(),
+            code_files_changed: code_files,
+            modules_changed: modules.len(),
+            lines_changed,
+            file_lines_changed: change.added.unwrap_or(0) + change.deleted.unwrap_or(0),
+            metrics: Metrics {
+                sloc: f.sloc,
+                bytes: f.bytes,
+                lexical_tokens: f.lexical_tokens,
+                test_tokens: f.test_tokens,
+                max_cognitive: f.max_cognitive,
+                functions: f.functions.len(),
+                afferent: g.afferent,
+                efferent: g.efferent,
+                reach_tokens: g.reach_tokens,
+                cycle_size: g.cycle_size,
+                max_imported_names: f
+                    .functions
+                    .iter()
+                    .map(|x| x.imported_names)
+                    .max()
+                    .unwrap_or(0),
+                mean_external_ratio: mean(
+                    f.functions
+                        .iter()
+                        .filter_map(|x| x.external_ratio)
+                        .collect(),
+                ),
+                mean_definition_span: mean(
+                    f.functions
+                        .iter()
+                        .filter_map(|x| x.definition_span)
+                        .collect(),
+                ),
+            },
+        });
+    }
+    Ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spreading_samples() {
+        let items: Vec<usize> = (0..10).collect();
+        assert_eq!(spread(&items, 3), [0, 5, 9]);
+        assert_eq!(spread(&items, 1), [0]);
+        assert_eq!(spread(&items, 20), items);
+        assert!(spread(&items, 0).is_empty());
+    }
+}

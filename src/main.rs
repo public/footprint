@@ -42,6 +42,28 @@ enum MineCommand {
     Sessions(SessionsArgs),
     /// A repository's history as the files each commit changed, as JSON lines.
     Git(GitArgs),
+    /// For sampled changes, each edited file with fp's metrics from before the change, and
+    /// how far the change spread, as JSON lines.
+    Join(JoinArgs),
+}
+
+#[derive(Args)]
+struct JoinArgs {
+    /// The repository. Defaults to the current directory.
+    #[arg(default_value = ".")]
+    repo: PathBuf,
+    /// How many changes to sample, evenly spaced through history.
+    #[arg(long, default_value_t = 100)]
+    sample: usize,
+    /// Commits changing more files than this aren't one change.
+    #[arg(long, default_value_t = 50)]
+    max_files: usize,
+    /// Leave out files matching this glob, from history and from measuring; repeatable.
+    #[arg(long, value_name = "GLOB")]
+    exclude: Vec<String>,
+    /// How many dependency edges reach follows.
+    #[arg(long, default_value_t = 2)]
+    hops: usize,
 }
 
 #[derive(Args)]
@@ -227,6 +249,28 @@ fn run() -> Result<ExitCode> {
             };
             for commit in footprint::mine::git::mine(&args.repo, &options)? {
                 serde_json::to_writer(&mut out, &commit)?;
+                writeln!(out)?;
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Some(Command::Mine(MineCommand::Join(args))) => {
+            let git_options = footprint::mine::git::Options {
+                max_files: args.max_files,
+                exclude: args.exclude.clone(),
+                log_args: Vec::new(),
+            };
+            let commits = footprint::mine::git::mine(&args.repo, &git_options)?;
+            let options = footprint::mine::join::Options {
+                sample: args.sample,
+                exclude: args.exclude,
+                hops: args.hops,
+            };
+            let rows = footprint::mine::join::join(&args.repo, &commits, &options, |done, of| {
+                eprint!("\rfp: measured {done}/{of} changes");
+            })?;
+            eprintln!();
+            for row in rows {
+                serde_json::to_writer(&mut out, &row)?;
                 writeln!(out)?;
             }
             Ok(ExitCode::SUCCESS)
