@@ -40,6 +40,25 @@ enum Command {
 enum MineCommand {
     /// Session transcripts to records, as JSON lines on standard output.
     Sessions(SessionsArgs),
+    /// A repository's history as the files each commit changed, as JSON lines.
+    Git(GitArgs),
+}
+
+#[derive(Args)]
+struct GitArgs {
+    /// The repository. Defaults to the current directory.
+    #[arg(default_value = ".")]
+    repo: PathBuf,
+    /// Mark commits changing more files than this as skipped (sweeping changes).
+    #[arg(long, default_value_t = 50)]
+    max_files: usize,
+    /// Leave out files matching this glob, on top of lockfiles and the built-in generated and
+    /// vendored patterns; repeatable.
+    #[arg(long, value_name = "GLOB")]
+    exclude: Vec<String>,
+    /// Arguments for `git log` after `--`: a revision range, `--since=…`.
+    #[arg(last = true)]
+    log_args: Vec<String>,
 }
 
 #[derive(Args)]
@@ -178,6 +197,18 @@ fn run() -> Result<ExitCode> {
                 writeln!(out)?;
             } else {
                 write!(out, "{}", show::text(&shown))?;
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Some(Command::Mine(MineCommand::Git(args))) => {
+            let options = footprint::mine::git::Options {
+                max_files: args.max_files,
+                exclude: args.exclude,
+                log_args: args.log_args,
+            };
+            for commit in footprint::mine::git::mine(&args.repo, &options)? {
+                serde_json::to_writer(&mut out, &commit)?;
+                writeln!(out)?;
             }
             Ok(ExitCode::SUCCESS)
         }

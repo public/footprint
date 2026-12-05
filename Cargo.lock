@@ -369,6 +369,7 @@ dependencies = [
  "anyhow",
  "big-code-analysis",
  "clap",
+ "globset",
  "ignore",
  "petgraph",
  "rayon",
