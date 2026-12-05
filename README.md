@@ -10,7 +10,7 @@ cycles and how much code it reaches.
 ```sh
 fp                       # the overview of the current directory's project
 fp show src/store.rs     # one file: what it depends on, what uses it, its reach
-fp check --max-cognitive 50 --max-file-tokens 40000   # exit 1 past limits
+fp check --max-cognitive 50 --findings cycle   # exit 1 past limits or on findings
 fp --json > overview.json # the same overview, and every metric, for programs
 fp --exclude third_party/ --exclude 'experiments/**'   # leave vendored code out
 ```
@@ -31,14 +31,13 @@ come first, then history, then structure alone. A file is flagged against the
 rest of its own repository (its worst few percent, with a floor so a tidy
 project isn't flagged for its least-bad file). Then come the project's totals,
 and what wasn't measured. `--top N` lists more files, `--no-history` and
-`--no-agents` leave sources out, and `--lists` prints the older per-metric
-lists instead. Paths are printed relative to the working directory (as git
+`--no-agents` leave sources out. Paths are printed relative to the working directory (as git
 prints them). Every command takes `--exclude GLOB` (gitignore syntax,
 repeatable) on top of the `.gitignore` files it already honours.
 
 **`fp show <file>`** measures the repository around the file (the nearest
-directory with `.git`, or `--root`) and prints its size, complexity and
-coupling, the files it depends on and the files that depend on it, every
+directory with `.git`, or `--root`) and prints the overview's findings about
+it, its size, complexity, coupling and git history, the files it depends on and the files that depend on it, every
 other file within reach, and its functions with their cognitive and
 cyclomatic complexity, tokens, imported/local names and definition span.
 `--json` gives the same for a program.
@@ -46,8 +45,11 @@ cyclomatic complexity, tokens, imported/local names and definition span.
 **`fp check`** takes limits and prints each file or function past one, then
 exits 1 (0 when all are within, 2 on an error). Limits: `--max-file-tokens`,
 `--max-function-tokens`, `--max-cognitive`, `--max-reach-tokens`,
-`--max-cycle-size` (1 forbids cycles), `--max-imported-names`; at least one is
-required. `--json` prints the violations as a list.
+`--max-cycle-size` (1 forbids cycles), `--max-imported-names`.
+`--findings KIND,...` also fails on the overview's findings of those kinds
+(`cycle,undeclared`, or `all`); it reads git history and agent activity like
+`fp` does. At least one limit or `--findings` is required. `--json` prints
+`{"violations": [...], "findings": [...]}`.
 
 ### For agents
 
@@ -143,8 +145,8 @@ and its reach counted in code alone.
 Per function, named with the classes, impls or modules around it: its line
 span, source lines, lexical tokens, parameters, cyclomatic and cognitive complexity.
 
-Per file, from git history (with `--history`, on the summary's JSON and on
-`fp show`): how many commits changed it, how many files changed with it in at
+Per file, from git history (whenever the path is in a git repository, in
+`fp --json` and `fp show`): how many commits changed it, how many files changed with it in at
 least two commits (and how many of those are in other modules), and when it
 changed, how often a file depending on it changed too. Merges, commits of more
 than 50 files, bots, lockfiles and vendored paths are left out; renames are

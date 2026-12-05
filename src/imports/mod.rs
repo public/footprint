@@ -73,6 +73,9 @@ pub struct FileFacts {
     pub declared: Vec<Declared>,
     /// The build never includes the file (Go's `//go:build ignore`): it is no package's.
     pub excluded: bool,
+    /// Binaries of its own crate the file runs (Rust's `CARGO_BIN_EXE_<name>`): a test that
+    /// runs a binary tests the binary's code without importing it.
+    pub runs: Vec<String>,
 }
 
 /// Read a file's imports and declarations from its parsed tree.

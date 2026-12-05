@@ -1,0 +1,45 @@
+//! `fp` with no command: the overview of a project.
+
+use std::io::Write;
+use std::path::PathBuf;
+
+use anyhow::Result;
+use clap::Args;
+use footprint::project::Project;
+use footprint::report::{Report, SCHEMA_VERSION};
+
+use super::Load;
+
+#[derive(Args)]
+pub struct OverviewArgs {
+    /// Files or directories to measure. Defaults to the current directory.
+    paths: Vec<PathBuf>,
+    /// Print the overview, and every file's and function's metrics, as JSON.
+    #[arg(long)]
+    json: bool,
+    /// How many files the overview lists.
+    #[arg(long, default_value_t = 10)]
+    top: usize,
+    #[command(flatten)]
+    load: Load,
+}
+
+pub fn run(args: OverviewArgs, out: &mut impl Write) -> Result<()> {
+    let project = Project::load(&args.paths, &args.load.options(true))?;
+    let overview = project.overview();
+    if args.json {
+        let report = Report {
+            schema_version: SCHEMA_VERSION,
+            overview: &overview,
+            files: &project.files,
+            graph: &project.graph,
+            history: project.history.as_deref(),
+            skipped: &project.skipped,
+        };
+        serde_json::to_writer(&mut *out, &report)?;
+        writeln!(out)?;
+    } else {
+        write!(out, "{}", footprint::overview::text(&overview, args.top))?;
+    }
+    Ok(())
+}

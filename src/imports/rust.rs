@@ -72,7 +72,31 @@ pub fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
     }
 
     dedup(&mut facts.imports);
+    facts.runs = binaries_run(code);
     facts
+}
+
+/// The binaries named by `CARGO_BIN_EXE_<name>` in `code`, which Cargo sets for integration
+/// tests and benchmarks to run the package's binaries.
+fn binaries_run(code: &[u8]) -> Vec<String> {
+    const MARK: &[u8] = b"CARGO_BIN_EXE_";
+    let mut names = Vec::new();
+    let mut at = 0;
+    while let Some(i) = code[at..].windows(MARK.len()).position(|w| w == MARK) {
+        let start = at + i + MARK.len();
+        let len = code[start..]
+            .iter()
+            .take_while(|b| b.is_ascii_alphanumeric() || **b == b'_' || **b == b'-')
+            .count();
+        if len > 0 {
+            let name = String::from_utf8_lossy(&code[start..start + len]).into_owned();
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        at = start + len;
+    }
+    names
 }
 
 /// The file a `#[path = "…"]` attribute on a `mod` item points at.

@@ -32,6 +32,23 @@ pub enum Source {
     Agents,
 }
 
+/// Every kind of finding, for `fp check --findings`.
+pub const KINDS: &[&str] = &[
+    "read_heavy",
+    "co_change",
+    "churn",
+    "ripple",
+    "large",
+    "inline_tests",
+    "hub",
+    "untested",
+    "undeclared",
+    "cycle",
+    "complex_function",
+    "complex_test",
+    "imports_function",
+];
+
 /// One notable fact about a file or one of its functions.
 #[derive(Clone, Debug, Serialize)]
 pub struct Finding {
@@ -516,13 +533,7 @@ pub fn text(o: &Overview, files: usize) -> String {
         for path in paths.iter().take(files) {
             let _ = writeln!(out, "  {path}");
             for f in o.findings.iter().filter(|f| f.path == *path) {
-                let tag = match f.source {
-                    Source::Agents => "agents ",
-                    Source::History => "history",
-                    Source::Code => "code   ",
-                };
-                let _ = writeln!(out, "    {tag}  {}", f.message);
-                let _ = writeln!(out, "             → {}", f.action);
+                out.push_str(&finding_text(f));
             }
         }
         if paths.len() > files {
@@ -576,6 +587,16 @@ pub fn text(o: &Overview, files: usize) -> String {
     missing.push("duplication");
     let _ = writeln!(out, "\nNot measured: {}.", missing.join("; "));
     out
+}
+
+/// One finding as two indented lines: where it came from and what it says, then what to do.
+pub fn finding_text(f: &Finding) -> String {
+    let tag = match f.source {
+        Source::Agents => "agents ",
+        Source::History => "history",
+        Source::Code => "code   ",
+    };
+    format!("    {tag}  {}\n             → {}\n", f.message, f.action)
 }
 
 /// The overview's finding thresholds work on a repository's own distribution; this helps

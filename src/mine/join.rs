@@ -14,8 +14,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use super::git::CommitRecord;
-use crate::graph;
-use crate::walk::measure_all;
+use crate::project::{self, Project};
 
 /// One edited file of one change.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -141,8 +140,16 @@ fn export(repo: &Path, revision: &str, dir: &Path) -> Result<()> {
 }
 
 fn rows_for(commit: &CommitRecord, tree: &Path, options: &Options) -> Result<Vec<Row>> {
-    let (files, _) = measure_all(&[tree.to_path_buf()], &options.exclude)?;
-    let graph = graph::build(&files, options.hops);
+    let project = Project::load(
+        &[tree.to_path_buf()],
+        &project::Options {
+            exclude: options.exclude.clone(),
+            hops: options.hops,
+            history: false,
+            agents_db: None,
+        },
+    )?;
+    let (files, graph) = (&project.files, &project.graph);
     let root = crate::resolve::normalise(&std::path::absolute(tree)?);
     let rel = |p: &str| -> Option<String> {
         let abs = crate::resolve::normalise(&std::path::absolute(p).ok()?);

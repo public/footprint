@@ -60,3 +60,12 @@ fn go_tests_test_their_package_without_importing_it() {
     assert!(test.functions.iter().all(|f| f.is_test));
     assert_eq!(test.code_tokens, 0);
 }
+
+#[test]
+fn rust_tests_that_run_a_binary_test_its_modules() {
+    let fx = Fixture::load("testlinks");
+    // tests/runs.rs runs the binary with CARGO_BIN_EXE_rs: main.rs and the `cli` it declares.
+    assert_eq!(tested_by(&fx, "rs/src/main.rs"), ["rs/tests/runs.rs"]);
+    assert_eq!(tested_by(&fx, "rs/src/cli.rs"), ["rs/tests/runs.rs"]);
+    assert!(tested_by(&fx, "rs/src/untested.rs").is_empty());
+}

@@ -1,0 +1,154 @@
+//! A project, loaded once: its files measured, their dependency graph, and, when available,
+//! git history and what agents did. Every command starts here, so each sees the same picture.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use anyhow::Result;
+
+use crate::db::RepoActivity;
+use crate::graph::{self, Graph};
+use crate::history::{self, FileHistory};
+use crate::measure::FileMetrics;
+use crate::mine::git;
+use crate::overview::{self, Finding, Overview};
+use crate::walk::{Skipped, measure_all};
+
+/// What to load.
+#[derive(Clone, Debug)]
+pub struct Options {
+    /// Globs of paths to leave out (gitignore syntax).
+    pub exclude: Vec<String>,
+    /// How many dependency edges reach follows.
+    pub hops: usize,
+    /// Read git history, when the project is in a git repository.
+    pub history: bool,
+    /// Read agent activity from this database, when it has records for the repository.
+    /// `None`: don't.
+    pub agents_db: Option<PathBuf>,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            exclude: Vec::new(),
+            hops: 2,
+            history: true,
+            agents_db: crate::db::default_path(),
+        }
+    }
+}
+
+/// Commits touching more files than this aren't one change.
+const MAX_FILES_PER_CHANGE: usize = 50;
+
+pub struct Project {
+    /// The project's name: its repository's directory name, else the measured directory's.
+    pub name: String,
+    /// The git repository the first path is in, if any.
+    pub repo: Option<PathBuf>,
+    /// What paths are reported relative to for matching agent records: the repository root,
+    /// else the first path measured.
+    pub base: PathBuf,
+    pub files: Vec<FileMetrics>,
+    pub skipped: Vec<Skipped>,
+    pub graph: Graph,
+    /// Per file, same order; `None` when not read.
+    pub history: Option<Vec<FileHistory>>,
+    /// Commits of history read.
+    pub commits: Option<usize>,
+    pub agents: Option<RepoActivity>,
+}
+
+impl Project {
+    /// Measure `paths` (the current directory when empty) and load what `options` asks for.
+    pub fn load(paths: &[PathBuf], options: &Options) -> Result<Project> {
+        let roots: Vec<PathBuf> = if paths.is_empty() {
+            vec![PathBuf::from(".")]
+        } else {
+            paths.to_vec()
+        };
+        let (files, skipped) = measure_all(&roots, &options.exclude)?;
+        let graph = graph::build(&files, options.hops);
+        let repo = history::repo_of(&roots[0]);
+        let base = match &repo {
+            Some(r) => crate::resolve::normalise(&std::path::absolute(r)?),
+            None => crate::resolve::normalise(&std::path::absolute(&roots[0])?),
+        };
+        let name = base
+            .file_name()
+            .map_or_else(|| ".".to_owned(), |n| n.to_string_lossy().into_owned());
+
+        let (history, commits) = match &repo {
+            Some(repo) if options.history => {
+                let commits = git::mine(
+                    repo,
+                    &git::Options {
+                        max_files: MAX_FILES_PER_CHANGE,
+                        exclude: Vec::new(),
+                        log_args: Vec::new(),
+                    },
+                )?;
+                let n = commits.len();
+                (
+                    Some(history::analyse(&files, &graph, repo, &commits)),
+                    Some(n),
+                )
+            }
+            _ => (None, None),
+        };
+        let agents = match (&repo, &options.agents_db) {
+            (Some(repo), Some(db)) => agent_activity(db, repo),
+            _ => None,
+        };
+        Ok(Project {
+            name,
+            repo,
+            base,
+            files,
+            skipped,
+            graph,
+            history,
+            commits,
+            agents,
+        })
+    }
+
+    /// The overview of everything loaded.
+    pub fn overview(&self) -> Overview {
+        overview::build(
+            &self.name,
+            &self.files,
+            &self.graph,
+            self.history.as_deref(),
+            self.commits,
+            self.agents.as_ref(),
+            &overview::relative_to(&self.base),
+        )
+    }
+
+    /// The index of `file` among the measured files.
+    pub fn find(&self, file: &Path) -> Option<usize> {
+        crate::show::find(&self.files, file)
+    }
+
+    /// `overview`'s findings about the file at `id`.
+    pub fn findings_for<'o>(&self, overview: &'o Overview, id: usize) -> Vec<&'o Finding> {
+        let path = &self.files[id].path;
+        overview
+            .findings
+            .iter()
+            .filter(|f| &f.path == path)
+            .collect()
+    }
+}
+
+/// What agents did in `repo`, if the database exists and has anything for it.
+fn agent_activity(db: &Path, repo: &Path) -> Option<RepoActivity> {
+    if !db.is_file() {
+        return None;
+    }
+    let conn = crate::db::open(db, Duration::from_secs(2)).ok()?;
+    let repo = crate::resolve::normalise(&std::path::absolute(repo).ok()?);
+    crate::db::repo_activity(&conn, &repo.to_string_lossy()).ok()
+}

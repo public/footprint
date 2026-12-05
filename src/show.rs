@@ -24,9 +24,11 @@ pub struct Shown<'a> {
     pub reach: Vec<Neighbour<'a>>,
     /// The other files of its dependency cycle, if it is in one.
     pub cycle: Vec<&'a str>,
-    /// Its git history, with `--history`.
+    /// Its git history, when it is in a git repository.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub history: Option<crate::history::FileHistory>,
+    /// The overview's findings about it.
+    pub findings: Vec<&'a crate::overview::Finding>,
 }
 
 #[derive(Serialize)]
@@ -92,6 +94,7 @@ pub fn shown<'a>(files: &'a [FileMetrics], graph: &'a Graph, id: usize) -> Shown
             .collect(),
         cycle,
         history: None,
+        findings: Vec::new(),
     }
 }
 
@@ -164,6 +167,13 @@ pub fn text(s: &Shown<'_>) -> String {
     }
     if g.undeclared {
         let _ = writeln!(out, "  undeclared  no `mod` declares it");
+    }
+
+    if !s.findings.is_empty() {
+        let _ = writeln!(out, "\nneeds attention");
+        for finding in &s.findings {
+            out.push_str(&crate::overview::finding_text(finding));
+        }
     }
 
     let list = |out: &mut String, title: &str, items: &[Neighbour<'_>]| {

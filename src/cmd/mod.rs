@@ -1,0 +1,46 @@
+//! fp's commands, one module each; main.rs parses and dispatches.
+
+pub mod check;
+pub mod db;
+pub mod hook;
+pub mod mine;
+pub mod overview;
+pub mod show;
+
+use clap::Args;
+use footprint::project::Options;
+
+/// How to load a project: shared by the commands that measure one.
+#[derive(Args)]
+pub struct Load {
+    /// Leave out paths matching this glob (gitignore syntax, relative to each path given);
+    /// repeatable: `--exclude third_party/ --exclude '**/*_generated.rs'`.
+    #[arg(long, value_name = "GLOB")]
+    exclude: Vec<String>,
+    /// How many dependency edges reach follows from each file.
+    #[arg(long, default_value_t = 2)]
+    hops: usize,
+    /// Leave out git history, even in a git repository.
+    #[arg(long)]
+    no_history: bool,
+    /// Leave out what agents did, even when the database has records for this repository.
+    #[arg(long)]
+    no_agents: bool,
+}
+
+impl Load {
+    /// The options to load with; `sources` false leaves history and agents out whatever the
+    /// flags say (for commands that don't use them).
+    fn options(&self, sources: bool) -> Options {
+        Options {
+            exclude: self.exclude.clone(),
+            hops: self.hops,
+            history: sources && !self.no_history,
+            agents_db: if sources && !self.no_agents {
+                footprint::db::default_path()
+            } else {
+                None
+            },
+        }
+    }
+}

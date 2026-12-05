@@ -81,6 +81,8 @@ pub fn build(files: &[FileMetrics], hops: usize) -> Graph {
 
     let mut uses: Vec<BTreeSet<FileId>> = vec![BTreeSet::new(); files.len()];
     let mut declared: Vec<bool> = vec![false; files.len()];
+    // The files each file declares as its modules (Rust's `mod x;`).
+    let mut module_files: Vec<Vec<FileId>> = vec![Vec::new(); files.len()];
     let mut out: Vec<FileGraph> = vec![FileGraph::default(); files.len()];
 
     let per_file: Vec<Resolved> = files
@@ -129,6 +131,7 @@ pub fn build(files: &[FileMetrics], hops: usize) -> Graph {
         for d in declares {
             if d != id {
                 declared[d] = true;
+                module_files[id].push(d);
             }
         }
         out[id].libraries = libraries.into_iter().collect();
@@ -152,6 +155,17 @@ pub fn build(files: &[FileMetrics], hops: usize) -> Graph {
     }
     for (test, subject) in conventional_tests(files) {
         out[subject].tested_by.push(test);
+        // A test that runs a Rust binary runs every module the binary declares.
+        if files[test].language == crate::lang::Language::Rust {
+            let mut stack = module_files[subject].clone();
+            let mut seen = BTreeSet::from([subject]);
+            while let Some(m) = stack.pop() {
+                if seen.insert(m) {
+                    out[m].tested_by.push(test);
+                    stack.extend(&module_files[m]);
+                }
+            }
+        }
     }
     for (id, g) in out.iter_mut().enumerate() {
         g.tested_by.sort_unstable();
@@ -227,7 +241,8 @@ impl Graph {
 /// Tests linked to code by convention rather than by import, as (test, code) pairs: a Go
 /// package's `_test.go` files test its other files (they share the package, so there is no
 /// import); `test_x.py` or `x_test.py` tests `x.py` beside it; `x.test.ts` or `x.spec.ts`
-/// tests `x.ts` beside it or one directory up (from `__tests__/`).
+/// tests `x.ts` beside it or one directory up (from `__tests__/`); a Rust test that runs one
+/// of its crate's binaries tests that binary's root file.
 fn conventional_tests(files: &[FileMetrics]) -> Vec<(FileId, FileId)> {
     use std::collections::HashMap;
     use std::path::Path;
@@ -256,6 +271,11 @@ fn conventional_tests(files: &[FileMetrics]) -> Vec<(FileId, FileId)> {
             by_stem.insert((dir, stem.to_owned(), f.language), id);
         }
     }
+    let by_path: HashMap<&Path, FileId> = files
+        .iter()
+        .enumerate()
+        .map(|(id, f)| (Path::new(f.path.as_str()), id))
+        .collect();
     let mut out = Vec::new();
     for (id, f) in files.iter().enumerate() {
         if !f.is_test {
@@ -301,10 +321,41 @@ fn conventional_tests(files: &[FileMetrics]) -> Vec<(FileId, FileId)> {
                     }
                 }
             }
-            Language::Rust => {}
+            Language::Rust => {
+                for name in &f.facts.runs {
+                    if let Some(code) = binary_root(&by_path, &f.path, name) {
+                        out.push((id, code));
+                    }
+                }
+            }
         }
     }
     out
+}
+
+/// The root file of the binary `name` in the crate holding `test`: `src/bin/<name>.rs`,
+/// `src/bin/<name>/main.rs`, else `src/main.rs`.
+fn binary_root(
+    by_path: &std::collections::HashMap<&std::path::Path, FileId>,
+    test: &str,
+    name: &str,
+) -> Option<FileId> {
+    use std::path::Path;
+    let krate = Path::new(test).ancestors().skip(1).find(|d| {
+        let manifest = if d.as_os_str().is_empty() {
+            Path::new("Cargo.toml").to_path_buf()
+        } else {
+            d.join("Cargo.toml")
+        };
+        manifest.is_file()
+    })?;
+    [
+        format!("src/bin/{name}.rs"),
+        format!("src/bin/{name}/main.rs"),
+        "src/main.rs".to_owned(),
+    ]
+    .iter()
+    .find_map(|candidate| by_path.get(krate.join(candidate).as_path()).copied())
 }
 
 /// Files reachable from `start` within `hops` edges, `start` excluded.
