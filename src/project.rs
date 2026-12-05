@@ -26,6 +26,8 @@ pub struct Options {
     /// Read agent activity from this database, when it has records for the repository.
     /// `None`: don't.
     pub agents_db: Option<PathBuf>,
+    /// Measure vendored and generated code too (see `walk::vendored`).
+    pub vendored: bool,
 }
 
 impl Default for Options {
@@ -35,6 +37,7 @@ impl Default for Options {
             hops: 2,
             history: true,
             agents_db: crate::db::default_path(),
+            vendored: false,
         }
     }
 }
@@ -70,7 +73,11 @@ impl Project {
         } else {
             paths.to_vec()
         };
-        let (files, skipped) = measure_all(&roots, &options.exclude)?;
+        let mut exclude = options.exclude.clone();
+        if !options.vendored {
+            exclude.extend(crate::walk::vendored(&roots[0]));
+        }
+        let (files, skipped) = measure_all(&roots, &exclude)?;
         let graph = graph::build(&files, options.hops);
         let repo = history::repo_of(&roots[0]);
         let base = match &repo {

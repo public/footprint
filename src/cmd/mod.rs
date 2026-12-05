@@ -26,6 +26,10 @@ pub struct Load {
     /// Leave out what agents did, even when the database has records for this repository.
     #[arg(long)]
     no_agents: bool,
+    /// Measure vendored and generated code too: `vendor/`, `third_party/`, `third-party/`,
+    /// and what `.gitattributes` marks linguist-vendored or linguist-generated.
+    #[arg(long)]
+    include_vendored: bool,
 }
 
 impl Load {
@@ -35,6 +39,7 @@ impl Load {
         Options {
             exclude: self.exclude.clone(),
             hops: self.hops,
+            vendored: self.include_vendored,
             history: sources && !self.no_history,
             agents_db: if sources && !self.no_agents {
                 footprint::db::default_path()

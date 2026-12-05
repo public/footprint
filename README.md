@@ -33,7 +33,10 @@ project isn't flagged for its least-bad file). Then come the project's totals,
 and what wasn't measured. `--top N` lists more files, `--no-history` and
 `--no-agents` leave sources out. Paths are printed relative to the working directory (as git
 prints them). Every command takes `--exclude GLOB` (gitignore syntax,
-repeatable) on top of the `.gitignore` files it already honours.
+repeatable) on top of the `.gitignore` files it already honours, and leaves
+out vendored and generated code (`vendor/`, `third_party/`, `third-party/`,
+and what `.gitattributes` marks `linguist-vendored` or `linguist-generated`)
+unless given `--include-vendored`.
 
 **`fp show <file>`** measures the repository around the file (the nearest
 directory with `.git`, or `--root`) and prints the overview's findings about

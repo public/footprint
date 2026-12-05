@@ -62,6 +62,42 @@ pub fn source_files(roots: &[PathBuf], exclude: &[String]) -> anyhow::Result<Vec
     Ok(files)
 }
 
+/// What a project leaves out unless asked not to: directories of vendored code (`vendor/`,
+/// `third_party/`, `third-party/`), and paths its root's `.gitattributes` marks
+/// `linguist-vendored` or `linguist-generated`. Code the project didn't write isn't what
+/// its agents should be guided to change. Globs in gitignore syntax, as `--exclude` takes.
+pub fn vendored(root: &Path) -> Vec<String> {
+    let mut globs: Vec<String> = ["vendor/", "third_party/", "third-party/"]
+        .map(str::to_owned)
+        .to_vec();
+    let Ok(text) = std::fs::read_to_string(root.join(".gitattributes")) else {
+        return globs;
+    };
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let Some(pattern) = parts.next() else {
+            continue;
+        };
+        let marked = parts.any(|a| {
+            matches!(
+                a,
+                "linguist-vendored"
+                    | "linguist-vendored=true"
+                    | "linguist-generated"
+                    | "linguist-generated=true"
+            )
+        });
+        if marked {
+            globs.push(pattern.to_owned());
+        }
+    }
+    globs
+}
+
 /// The form paths are reported in: relative to the working directory when under it, else
 /// absolute; without `.` components (`crates/x.rs`, as git prints it, not `./crates/x.rs`).
 pub fn tidy(path: &Path) -> PathBuf {

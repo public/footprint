@@ -1,0 +1,3 @@
+# generated code
+gen/** linguist-generated
+docs/** -linguist-vendored

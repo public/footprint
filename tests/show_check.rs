@@ -92,3 +92,34 @@ fn the_binary_exits_1_past_limits_and_0_within() {
         .unwrap();
     assert_eq!(missing.status.code(), Some(2));
 }
+
+#[test]
+fn vendored_and_generated_code_is_left_out_unless_asked() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/vendored");
+    let fp = env!("CARGO_BIN_EXE_fp");
+    let files = |extra: &[&str]| -> Vec<String> {
+        let out = Command::new(fp)
+            .args(["--json", "--no-history", "--no-agents"])
+            .args(extra)
+            .arg(root)
+            .output()
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let mut paths: Vec<String> = v["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| {
+                let p = f["path"].as_str().unwrap();
+                p.rsplit("fixtures/vendored/").next().unwrap().to_owned()
+            })
+            .collect();
+        paths.sort();
+        paths
+    };
+    assert_eq!(files(&[]), ["src/app.py"]);
+    assert_eq!(
+        files(&["--include-vendored"]),
+        ["gen/schema.py", "src/app.py", "third_party/dep/src/lib.py"]
+    );
+}
