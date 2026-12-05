@@ -28,8 +28,15 @@ use crate::resolve::{self, FileId, Target};
 pub struct FileGraph {
     /// Files this one depends on, as indexes into the files.
     pub dependencies: Vec<FileId>,
-    /// Files that depend on this one (Ca).
+    /// Code files that depend on this one (Ca).
     pub afferent: usize,
+    /// Test files that depend on this one: what a change to it can break.
+    pub test_dependents: usize,
+    /// Test files that test it: those that import it, a Go package's `_test.go` files, and a
+    /// Python or TypeScript test named after it (`test_x.py`, `x.test.ts`).
+    pub tested_by: Vec<FileId>,
+    /// It has tests inside it (Rust's `#[cfg(test)]`).
+    pub inline_tests: bool,
     /// Files this one depends on (Ce).
     pub efferent: usize,
     /// Third-party libraries imported, by top-level name.
@@ -39,8 +46,10 @@ pub struct FileGraph {
     /// Files in this file's dependency cycle, itself included; 1 when it is in none.
     pub cycle_size: usize,
     /// Lexical tokens in the files reachable within `hops` dependency edges, itself excluded:
-    /// the code an agent may need to read to edit this one. (`Graph::reach` lists them.)
+    /// what reading them whole costs. (`Graph::reach` lists them.)
     pub reach_tokens: u64,
+    /// The code tokens among those, their tests left out.
+    pub reach_code_tokens: u64,
     /// The language requires the file to be declared (Rust `mod`), and nothing declares it:
     /// it isn't compiled, unless a build script or `include!` brings it in.
     pub undeclared: bool,
@@ -132,9 +141,22 @@ pub fn build(files: &[FileMetrics], hops: usize) -> Graph {
         out[from].efferent = targets.len();
         out[from].dependencies = targets.iter().copied().collect();
         for &to in targets {
-            out[to].afferent += 1;
+            if files[from].is_test {
+                out[to].test_dependents += 1;
+                out[to].tested_by.push(from);
+            } else {
+                out[to].afferent += 1;
+            }
             graph.add_edge(nodes[from], nodes[to], ());
         }
+    }
+    for (test, subject) in conventional_tests(files) {
+        out[subject].tested_by.push(test);
+    }
+    for (id, g) in out.iter_mut().enumerate() {
+        g.tested_by.sort_unstable();
+        g.tested_by.dedup();
+        g.inline_tests = !files[id].test_regions.is_empty();
     }
 
     for (id, g) in out.iter_mut().enumerate() {
@@ -161,17 +183,19 @@ pub fn build(files: &[FileMetrics], hops: usize) -> Graph {
         }
     }
 
-    let reach: Vec<u64> = (0..files.len())
+    let reach: Vec<(u64, u64)> = (0..files.len())
         .into_par_iter()
         .map(|id| {
-            reachable(&uses, id, hops)
-                .iter()
-                .map(|&r| files[r].lexical_tokens)
-                .sum()
+            let reached = reachable(&uses, id, hops);
+            (
+                reached.iter().map(|&r| files[r].lexical_tokens).sum(),
+                reached.iter().map(|&r| files[r].code_tokens).sum(),
+            )
         })
         .collect();
-    for (g, tokens) in out.iter_mut().zip(reach) {
+    for (g, (tokens, code)) in out.iter_mut().zip(reach) {
         g.reach_tokens = tokens;
+        g.reach_code_tokens = code;
     }
 
     Graph {
@@ -198,6 +222,89 @@ impl Graph {
             .filter(|&i| self.files[i].dependencies.contains(&file))
             .collect()
     }
+}
+
+/// Tests linked to code by convention rather than by import, as (test, code) pairs: a Go
+/// package's `_test.go` files test its other files (they share the package, so there is no
+/// import); `test_x.py` or `x_test.py` tests `x.py` beside it; `x.test.ts` or `x.spec.ts`
+/// tests `x.ts` beside it or one directory up (from `__tests__/`).
+fn conventional_tests(files: &[FileMetrics]) -> Vec<(FileId, FileId)> {
+    use std::collections::HashMap;
+    use std::path::Path;
+
+    use crate::lang::Language;
+
+    let dir_of = |f: &FileMetrics| {
+        Path::new(&f.path)
+            .parent()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    // Code files by directory, and by directory and file stem.
+    let mut by_dir: HashMap<(String, Language), Vec<FileId>> = HashMap::new();
+    let mut by_stem: HashMap<(String, String, Language), FileId> = HashMap::new();
+    for (id, f) in files.iter().enumerate() {
+        if f.is_test {
+            continue;
+        }
+        let dir = dir_of(f);
+        by_dir
+            .entry((dir.clone(), f.language))
+            .or_default()
+            .push(id);
+        if let Some(stem) = Path::new(&f.path).file_stem().and_then(|s| s.to_str()) {
+            by_stem.insert((dir, stem.to_owned(), f.language), id);
+        }
+    }
+    let mut out = Vec::new();
+    for (id, f) in files.iter().enumerate() {
+        if !f.is_test {
+            continue;
+        }
+        let dir = dir_of(f);
+        let name = Path::new(&f.path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("");
+        match f.language {
+            Language::Go => {
+                for &code in by_dir.get(&(dir, Language::Go)).into_iter().flatten() {
+                    out.push((id, code));
+                }
+            }
+            Language::Python => {
+                let stem = name.strip_suffix(".py").unwrap_or(name);
+                let subject = stem
+                    .strip_prefix("test_")
+                    .or_else(|| stem.strip_suffix("_test"));
+                if let Some(subject) = subject
+                    && let Some(&code) = by_stem.get(&(dir, subject.to_owned(), Language::Python))
+                {
+                    out.push((id, code));
+                }
+            }
+            Language::TypeScript => {
+                let subject = [".test.", ".spec."]
+                    .iter()
+                    .find_map(|m| name.split_once(m).map(|(s, _)| s.to_owned()));
+                if let Some(subject) = subject {
+                    let parent = Path::new(&dir)
+                        .parent()
+                        .map(|p| p.to_string_lossy().into_owned());
+                    for d in std::iter::once(dir.clone()).chain(parent) {
+                        if let Some(&code) =
+                            by_stem.get(&(d, subject.clone(), Language::TypeScript))
+                        {
+                            out.push((id, code));
+                            break;
+                        }
+                    }
+                }
+            }
+            Language::Rust => {}
+        }
+    }
+    out
 }
 
 /// Files reachable from `start` within `hops` edges, `start` excluded.

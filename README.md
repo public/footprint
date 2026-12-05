@@ -120,10 +120,16 @@ fields were dropped: line breakdowns, summed complexity, instability (see
 docs/research/01-agent-cost-of-code.md); bytes and lexical tokens both stay
 until mined agent data decides which tracks reading cost better.
 
-Per file, test code: whether it is a test file by its language's conventions,
-and how many of its lexical tokens are tests (all, for a test file; else its
-inline tests, Rust's `#[cfg(test)]` and `#[test]` items). An agent that reads
-a file to change its code reads those too.
+Tests are code with their own job, measured alongside it rather than mixed in.
+Every file and function is code or test: test files by their language's
+conventions (judged within the project measured), and Rust's inline tests
+(`#[cfg(test)]` and `#[test]` items) by the lines they span. Each file's size is
+code plus tests; rankings and `fp check` look at code unless given
+`--include-tests`. Tests are linked to the code they test: inline tests to
+their file, a test file to what it imports, a Go package's `_test.go` files to
+the package, `test_x.py` and `x.test.ts` to the file they are named after. Each
+file then says which tests reach it, how many code and test files depend on it,
+and its reach counted in code alone.
 
 Per function, named with the classes, impls or modules around it: its line
 span, source lines, lexical tokens, parameters, cyclomatic and cognitive complexity.

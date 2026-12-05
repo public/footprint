@@ -23,11 +23,16 @@ type Extract = fn(&Row) -> Option<f64>;
 /// The metrics reported, by name.
 pub const METRICS: &[(&str, Extract)] = &[
     ("lexical_tokens", |r| Some(r.metrics.lexical_tokens as f64)),
+    ("code_tokens", |r| Some(r.metrics.code_tokens as f64)),
     ("bytes", |r| Some(r.metrics.bytes as f64)),
     ("test_tokens", |r| Some(r.metrics.test_tokens as f64)),
     ("functions", |r| Some(r.metrics.functions as f64)),
     ("max_cognitive", |r| Some(r.metrics.max_cognitive as f64)),
     ("afferent", |r| Some(r.metrics.afferent as f64)),
+    ("test_dependents", |r| {
+        Some(r.metrics.test_dependents as f64)
+    }),
+    ("tested", |r| Some(f64::from(u8::from(r.metrics.tested)))),
     ("efferent", |r| Some(r.metrics.efferent as f64)),
     ("reach_tokens", |r| Some(r.metrics.reach_tokens as f64)),
     ("cycle_size", |r| Some(r.metrics.cycle_size as f64)),

@@ -114,9 +114,10 @@ pub fn text(s: &Shown<'_>) -> String {
     let _ = writeln!(out, "{} ({})", display(&f.path), f.language.name());
     let _ = writeln!(
         out,
-        "  size        {} lines, {} lexical tokens, {} functions",
+        "  size        {} lines; {} lexical tokens of code, {} of tests; {} functions",
         f.sloc,
-        f.lexical_tokens,
+        f.code_tokens,
+        f.test_tokens,
         f.functions.len()
     );
     let _ = writeln!(
@@ -126,13 +127,22 @@ pub fn text(s: &Shown<'_>) -> String {
     );
     let _ = writeln!(
         out,
-        "  coupling    depends on {}, used by {}",
-        g.efferent, g.afferent
+        "  coupling    depends on {}, used by {} code files and {} test files",
+        g.efferent, g.afferent, g.test_dependents
     );
+    if !f.is_test {
+        let tests = match (g.inline_tests, g.tested_by.len()) {
+            (false, 0) => "none found".to_owned(),
+            (true, 0) => "inline only".to_owned(),
+            (inline, n) => format!("{n} test files{}", if inline { ", and inline" } else { "" }),
+        };
+        let _ = writeln!(out, "  tests       {tests}");
+    }
     let _ = writeln!(
         out,
-        "  reach       {} files, {} lexical tokens within {} hops",
+        "  reach       {} files, {} tokens of code ({} with tests) within {} hops",
         s.reach.len(),
+        g.reach_code_tokens,
         g.reach_tokens,
         s.hops
     );

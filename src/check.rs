@@ -14,6 +14,8 @@ pub struct Limits {
     pub reach_tokens: Option<u64>,
     pub cycle_size: Option<usize>,
     pub imported_names: Option<usize>,
+    /// Apply the limits to test files and test functions too (by default they apply to code).
+    pub include_tests: bool,
 }
 
 impl Limits {
@@ -60,8 +62,15 @@ pub fn check(files: &[FileMetrics], graph: &Graph, limits: &Limits) -> Vec<Viola
                 });
             }
         };
-        file_limit("file-tokens", f.lexical_tokens, limits.file_tokens);
-        file_limit("reach-tokens", g.reach_tokens, limits.reach_tokens);
+        let (tokens, reach) = if limits.include_tests {
+            (f.lexical_tokens, g.reach_tokens)
+        } else {
+            (f.code_tokens, g.reach_code_tokens)
+        };
+        if limits.include_tests || !f.is_test {
+            file_limit("file-tokens", tokens, limits.file_tokens);
+            file_limit("reach-tokens", reach, limits.reach_tokens);
+        }
         // A cycle is reported once, at its first file.
         if graph.cycles.iter().any(|c| c.first() == Some(&id)) {
             file_limit(
@@ -70,7 +79,11 @@ pub fn check(files: &[FileMetrics], graph: &Graph, limits: &Limits) -> Vec<Viola
                 limits.cycle_size.map(|m| m as u64),
             );
         }
-        for func in &f.functions {
+        for func in f
+            .functions
+            .iter()
+            .filter(|g| limits.include_tests || !g.is_test)
+        {
             let mut function_limit = |limit: &'static str, value: u64, max: Option<u64>| {
                 if let Some(max) = max
                     && value > max

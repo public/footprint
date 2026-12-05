@@ -30,6 +30,7 @@ struct Totals {
     files: u64,
     sloc: u64,
     tokens: u64,
+    test_tokens: u64,
     functions: u64,
     cognitive: u64,
     ratio_sum: f64,
@@ -43,9 +44,10 @@ pub fn summary(files: &[FileMetrics], graph: &Graph, skipped: &[Skipped], top: u
         let t = by_lang.entry(f.language).or_default();
         t.files += 1;
         t.sloc += f.sloc;
-        t.tokens += f.lexical_tokens;
-        t.functions += f.functions.len() as u64;
-        for g in &f.functions {
+        t.tokens += f.code_tokens;
+        t.test_tokens += f.test_tokens;
+        t.functions += f.functions.iter().filter(|g| !g.is_test).count() as u64;
+        for g in f.functions.iter().filter(|g| !g.is_test) {
             t.cognitive += g.cognitive;
             if let Some(r) = g.external_ratio {
                 t.ratio_sum += r;
@@ -57,8 +59,15 @@ pub fn summary(files: &[FileMetrics], graph: &Graph, skipped: &[Skipped], top: u
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "{:<11} {:>7} {:>10} {:>12} {:>10} {:>13} {:>10}",
-        "language", "files", "lines", "tokens", "functions", "cognitive/fn", "external"
+        "{:<11} {:>7} {:>10} {:>12} {:>12} {:>10} {:>13} {:>10}",
+        "language",
+        "files",
+        "lines",
+        "code tokens",
+        "test tokens",
+        "functions",
+        "cognitive/fn",
+        "external"
     );
     for (lang, t) in &by_lang {
         let per_fn = if t.functions == 0 {
@@ -73,11 +82,12 @@ pub fn summary(files: &[FileMetrics], graph: &Graph, skipped: &[Skipped], top: u
         };
         let _ = writeln!(
             out,
-            "{:<11} {:>7} {:>10} {:>12} {:>10} {:>13.2} {:>10.2}",
+            "{:<11} {:>7} {:>10} {:>12} {:>12} {:>10} {:>13.2} {:>10.2}",
             lang.name(),
             t.files,
             t.sloc,
             t.tokens,
+            t.test_tokens,
             t.functions,
             per_fn,
             external
@@ -86,19 +96,25 @@ pub fn summary(files: &[FileMetrics], graph: &Graph, skipped: &[Skipped], top: u
 
     if top > 0 && !files.is_empty() {
         let mut largest: Vec<&FileMetrics> = files.iter().collect();
-        largest.sort_by(|a, b| {
-            b.lexical_tokens
-                .cmp(&a.lexical_tokens)
-                .then(a.path.cmp(&b.path))
-        });
-        let _ = writeln!(out, "\nlargest files (lexical tokens)");
+        largest.sort_by(|a, b| b.code_tokens.cmp(&a.code_tokens).then(a.path.cmp(&b.path)));
+        let _ = writeln!(out, "\nlargest files (lexical tokens of code)");
         for f in largest.iter().take(top) {
-            let _ = writeln!(out, "{:>10}  {}", f.lexical_tokens, f.path);
+            let tests = if f.test_tokens > 0 && !f.is_test {
+                format!(" (+{} in tests)", f.test_tokens)
+            } else {
+                String::new()
+            };
+            let _ = writeln!(out, "{:>10}  {}{}", f.code_tokens, f.path, tests);
         }
 
         let mut complex: Vec<(&FileMetrics, &FunctionMetrics)> = files
             .iter()
-            .flat_map(|f| f.functions.iter().map(move |g| (f, g)))
+            .flat_map(|f| {
+                f.functions
+                    .iter()
+                    .filter(|g| !g.is_test)
+                    .map(move |g| (f, g))
+            })
             .collect();
         complex.sort_by(|(fa, a), (fb, b)| {
             b.cognitive
@@ -117,7 +133,7 @@ pub fn summary(files: &[FileMetrics], graph: &Graph, skipped: &[Skipped], top: u
                 .then(a.start_line.cmp(&b.start_line))
         });
         if !outward.is_empty() {
-            let _ = writeln!(out, "\nfunctions using the most imported names");
+            let _ = writeln!(out, "\ncode functions using the most imported names");
             for (f, g) in outward.iter().take(top) {
                 let _ = writeln!(
                     out,
@@ -128,7 +144,7 @@ pub fn summary(files: &[FileMetrics], graph: &Graph, skipped: &[Skipped], top: u
         }
 
         if !complex.is_empty() {
-            let _ = writeln!(out, "\nmost complex functions (cognitive)");
+            let _ = writeln!(out, "\nmost complex code functions (cognitive)");
             for (f, g) in complex.iter().take(top) {
                 let _ = writeln!(
                     out,
@@ -164,17 +180,17 @@ fn graph_summary(out: &mut String, files: &[FileMetrics], graph: &Graph, top: us
 
     let depended = ranked(&|i| graph.files[i].afferent as u64);
     if !depended.is_empty() {
-        let _ = writeln!(out, "\nmost depended on (files that import it)");
+        let _ = writeln!(out, "\nmost depended on (code files that import it)");
         for i in depended {
             let _ = writeln!(out, "{:>10}  {}", graph.files[i].afferent, files[i].path);
         }
     }
 
-    let reach = ranked(&|i| graph.files[i].reach_tokens);
+    let reach = ranked(&|i| graph.files[i].reach_code_tokens);
     if !reach.is_empty() {
         let _ = writeln!(
             out,
-            "\nwidest reach (lexical tokens in files within {} hops)",
+            "\nwidest reach (code tokens in files within {} hops)",
             graph.hops
         );
         for i in reach {
@@ -182,7 +198,7 @@ fn graph_summary(out: &mut String, files: &[FileMetrics], graph: &Graph, top: us
             let _ = writeln!(
                 out,
                 "{:>10}  {} ({} files)",
-                g.reach_tokens,
+                g.reach_code_tokens,
                 files[i].path,
                 graph.reach(i, graph.hops).len()
             );

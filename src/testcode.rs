@@ -35,37 +35,61 @@ pub fn is_test_file(language: Language, path: &Path) -> bool {
     in_test_dir || by_name
 }
 
-/// Lexical tokens in the file's inline test code (Rust items under a test attribute).
-pub fn inline_test_tokens(language: Language, tree: &Tree, code: &[u8]) -> u64 {
-    if language != Language::Rust {
-        return 0;
+/// A file's inline tests: their lexical tokens and the lines they span (1-based, inclusive),
+/// each region from its test attribute to the end of the item it marks.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InlineTests {
+    pub tokens: u64,
+    pub regions: Vec<(usize, usize)>,
+}
+
+impl InlineTests {
+    /// Whether line `line` is in a test region.
+    pub fn contains(&self, line: usize) -> bool {
+        self.regions.iter().any(|&(a, b)| (a..=b).contains(&line))
     }
-    let mut total = 0;
+}
+
+/// The file's inline test code (Rust items under a test attribute).
+pub fn inline_tests(language: Language, tree: &Tree, code: &[u8]) -> InlineTests {
+    let mut out = InlineTests::default();
+    if language != Language::Rust {
+        return out;
+    }
     let mut stack = vec![tree.root_node()];
     while let Some(node) = stack.pop() {
         let mut cursor = node.walk();
         let children: Vec<Node<'_>> = node.named_children(&mut cursor).collect();
-        let mut marked = false;
+        let mut marked: Option<usize> = None;
         for child in children {
             if child.kind() == "attribute_item" {
-                marked |= is_test_attribute(child.utf8_text(code).unwrap_or(""));
-                if marked {
-                    total += leaves(child);
+                if marked.is_none() && is_test_attribute(child.utf8_text(code).unwrap_or("")) {
+                    marked = Some(child.start_position().row + 1);
+                }
+                if marked.is_some() {
+                    out.tokens += leaves(child);
                 }
                 continue;
             }
             if child.kind().contains("comment") {
                 continue;
             }
-            if marked {
-                total += leaves(child);
-            } else {
-                stack.push(child);
+            match marked.take() {
+                Some(start) => {
+                    out.tokens += leaves(child);
+                    out.regions.push((start, child.end_position().row + 1));
+                }
+                None => stack.push(child),
             }
-            marked = false;
         }
     }
-    total
+    out.regions.sort_unstable();
+    out
+}
+
+/// Lexical tokens in the file's inline test code.
+pub fn inline_test_tokens(language: Language, tree: &Tree, code: &[u8]) -> u64 {
+    inline_tests(language, tree, code).tokens
 }
 
 /// `#[cfg(test)]`, `#[test]`, or a test attribute from a crate (`#[tokio::test]`,
@@ -117,6 +141,20 @@ mod tests {
         let n = rust("mod m {\n    fn real() {}\n    #[test]\n    fn t() {}\n}\n");
         assert_eq!(n, 4 + 6);
         assert_eq!(rust("#[tokio::test]\nasync fn t() {}\n"), 6 + 7);
+    }
+
+    #[test]
+    fn regions_span_attribute_to_item_end() {
+        let code = "fn a() {}\n\n#[cfg(test)]\nmod t {\n    fn x() {}\n}\n\nfn b() {}\n";
+        let mut parser = Parser::new();
+        parser
+            .set_language(&LANG::Rust.tree_sitter_language().unwrap())
+            .unwrap();
+        let tree = parser.parse(code, None).unwrap();
+        let t = inline_tests(Language::Rust, &tree, code.as_bytes());
+        assert_eq!(t.regions, [(3, 6)]);
+        assert!(t.contains(5));
+        assert!(!t.contains(8));
     }
 
     #[test]

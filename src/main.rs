@@ -243,6 +243,9 @@ struct CheckArgs {
     /// Most distinct imported names one function uses.
     #[arg(long)]
     max_imported_names: Option<usize>,
+    /// Apply the limits to test files and test functions too; by default they apply to code.
+    #[arg(long)]
+    include_tests: bool,
     /// How many dependency edges reach follows.
     #[arg(long, default_value_t = 2)]
     hops: usize,
@@ -429,6 +432,7 @@ fn run() -> Result<ExitCode> {
                 reach_tokens: args.max_reach_tokens,
                 cycle_size: args.max_cycle_size,
                 imported_names: args.max_imported_names,
+                include_tests: args.include_tests,
             };
             if !limits.any() {
                 bail!("no limits given: pass at least one --max-… (see fp check --help)");

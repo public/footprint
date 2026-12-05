@@ -19,16 +19,23 @@ pub struct FileMetrics {
     pub bytes: u64,
     /// Source lines: every line from the first to the last.
     pub sloc: u64,
-    /// Lexical tokens (the parser's leaves), not LLM tokens.
+    /// Lexical tokens (the parser's leaves), not LLM tokens: what reading the whole file costs.
     pub lexical_tokens: u64,
-    /// The highest cognitive complexity of any of its functions: its worst spot. (A sum over
-    /// functions would be size again.)
-    pub max_cognitive: u64,
-    /// Whether it is a test file by its language's conventions.
-    pub is_test: bool,
-    /// Lexical tokens of test code in it: all of them for a test file, else its inline tests
+    /// Of those, the tokens of code (not tests).
+    pub code_tokens: u64,
+    /// Of those, the tokens of tests: all of them for a test file, else its inline tests
     /// (Rust's `#[cfg(test)]` and `#[test]` items).
     pub test_tokens: u64,
+    /// Whether it is a test file by its language's conventions.
+    pub is_test: bool,
+    /// The lines its inline tests span (1-based, inclusive), for a file that isn't a test file.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub test_regions: Vec<(usize, usize)>,
+    /// The highest cognitive complexity of any of its code functions: its worst spot. (A sum
+    /// over functions would be size again.)
+    pub max_cognitive: u64,
+    /// The same over its test functions.
+    pub max_test_cognitive: u64,
     pub functions: Vec<FunctionMetrics>,
     /// Imports and declarations, for the dependency graph. Not part of the output.
     #[serde(skip)]
@@ -44,6 +51,8 @@ pub struct FunctionMetrics {
     pub end_line: usize,
     /// Lines the function spans.
     pub sloc: u64,
+    /// It is a test: in a test file, or in one of a file's inline test regions.
+    pub is_test: bool,
     /// Lexical tokens in the function, nested functions included.
     pub lexical_tokens: u64,
     pub params: u64,
@@ -66,6 +75,19 @@ pub fn measure_source(
     grammar: LANG,
     code: &[u8],
 ) -> Result<FileMetrics> {
+    measure_file(path, path, language, grammar, code)
+}
+
+/// Measure one file. `role_path` is its path within the project being measured, which
+/// decides whether it is a test file (`tests/` as a folder of the project, not of a
+/// directory above it).
+pub fn measure_file(
+    path: &Path,
+    role_path: &Path,
+    language: Language,
+    grammar: LANG,
+    code: &[u8],
+) -> Result<FileMetrics> {
     let display = path.to_string_lossy().into_owned();
     let ast = Ast::parse(Source::new(grammar, code).with_name(Some(display.clone())))
         .with_context(|| format!("parsing {display}"))?;
@@ -79,21 +101,41 @@ pub fn measure_source(
     let uses = locality::uses(language, ast.as_tree_sitter(), code);
     locality::annotate(&uses, &facts, &mut functions);
     let m = &unit.metrics;
-    let is_test = testcode::is_test_file(language, path);
-    let test_tokens = if is_test {
-        m.tokens.tokens_sum()
+    let is_test = testcode::is_test_file(language, role_path);
+    let inline = if is_test {
+        testcode::InlineTests::default()
     } else {
-        testcode::inline_test_tokens(language, ast.as_tree_sitter(), code)
+        testcode::inline_tests(language, ast.as_tree_sitter(), code)
+    };
+    let total = m.tokens.tokens_sum();
+    let test_tokens = if is_test {
+        total
+    } else {
+        inline.tokens.min(total)
+    };
+    for f in &mut functions {
+        f.is_test = is_test || inline.contains(f.start_line);
+    }
+    let worst = |tests: bool| {
+        functions
+            .iter()
+            .filter(|f| f.is_test == tests)
+            .map(|f| f.cognitive)
+            .max()
+            .unwrap_or(0)
     };
     Ok(FileMetrics {
         path: display,
         language,
         bytes: code.len() as u64,
         sloc: m.loc.sloc(),
-        lexical_tokens: m.tokens.tokens_sum(),
-        max_cognitive: functions.iter().map(|f| f.cognitive).max().unwrap_or(0),
-        is_test,
+        lexical_tokens: total,
+        code_tokens: total - test_tokens,
         test_tokens,
+        is_test,
+        test_regions: inline.regions,
+        max_cognitive: worst(false),
+        max_test_cognitive: worst(true),
         functions,
         facts,
     })
@@ -125,6 +167,7 @@ fn collect_functions<'a>(
             local_names: 0,
             external_ratio: None,
             definition_span: None,
+            is_test: false,
         });
     }
     for child in &space.spaces {
@@ -202,6 +245,7 @@ mod tests {
             "def a():\n    pass\n\ndef b(x):\n    if x:\n        pass\n",
         );
         assert_eq!(f.max_cognitive, 1);
+        assert_eq!(f.code_tokens, f.lexical_tokens);
         assert_eq!(f.sloc, 6);
         assert_eq!(f.bytes, 52);
     }

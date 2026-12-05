@@ -40,10 +40,17 @@ pub struct Metrics {
     pub sloc: u64,
     pub bytes: u64,
     pub lexical_tokens: u64,
+    #[serde(default)]
+    pub code_tokens: u64,
     pub test_tokens: u64,
     pub max_cognitive: u64,
     pub functions: usize,
     pub afferent: usize,
+    #[serde(default)]
+    pub test_dependents: usize,
+    /// Tests reach it: test files linked to it, or inline tests.
+    #[serde(default)]
+    pub tested: bool,
     pub efferent: usize,
     pub reach_tokens: u64,
     pub cycle_size: usize,
@@ -180,10 +187,13 @@ fn rows_for(commit: &CommitRecord, tree: &Path, options: &Options) -> Result<Vec
                 sloc: f.sloc,
                 bytes: f.bytes,
                 lexical_tokens: f.lexical_tokens,
+                code_tokens: f.code_tokens,
                 test_tokens: f.test_tokens,
                 max_cognitive: f.max_cognitive,
                 functions: f.functions.len(),
                 afferent: g.afferent,
+                test_dependents: g.test_dependents,
+                tested: g.inline_tests || !g.tested_by.is_empty(),
                 efferent: g.efferent,
                 reach_tokens: g.reach_tokens,
                 cycle_size: g.cycle_size,

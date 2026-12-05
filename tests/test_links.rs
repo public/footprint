@@ -1,0 +1,62 @@
+//! Tests as code with their own role: which functions and files are tests, how big each part
+//! is, and which tests test which code (tests/fixtures/testlinks).
+
+mod common;
+
+use common::Fixture;
+
+fn tested_by(fx: &Fixture, rel: &str) -> Vec<String> {
+    fx.file(rel).tested_by.iter().map(|&t| fx.rel(t)).collect()
+}
+
+#[test]
+fn rust_inline_tests_are_a_region_of_their_file() {
+    let fx = Fixture::load("testlinks");
+    let calc = &fx.files[fx.id("rs/src/calc.rs")];
+    assert!(!calc.is_test);
+    assert_eq!(calc.test_regions, [(5, 13)]);
+    assert!(calc.test_tokens > 0 && calc.code_tokens > 0);
+    assert_eq!(calc.code_tokens + calc.test_tokens, calc.lexical_tokens);
+    let roles: Vec<(&str, bool)> = calc
+        .functions
+        .iter()
+        .map(|f| (f.name.as_str(), f.is_test))
+        .collect();
+    assert_eq!(roles, [("add", false), ("adds", true)]);
+    assert!(fx.file("rs/src/calc.rs").inline_tests);
+    assert!(!fx.file("rs/src/untested.rs").inline_tests);
+}
+
+#[test]
+fn python_tests_link_by_import_and_by_name() {
+    let fx = Fixture::load("testlinks");
+    // tests/test_geometry.py imports it; pkg/test_shapes.py is named after it.
+    assert_eq!(
+        tested_by(&fx, "py/pkg/shapes.py"),
+        ["py/pkg/test_shapes.py", "py/tests/test_geometry.py"]
+    );
+    let shapes = fx.file("py/pkg/shapes.py");
+    assert_eq!((shapes.afferent, shapes.test_dependents), (0, 1));
+    assert!(tested_by(&fx, "py/pkg/lonely.py").is_empty());
+    assert!(fx.files[fx.id("py/tests/test_geometry.py")].is_test);
+}
+
+#[test]
+fn typescript_tests_link_from_tests_directories() {
+    let fx = Fixture::load("testlinks");
+    assert_eq!(
+        tested_by(&fx, "ts/src/greet.ts"),
+        ["ts/src/__tests__/greet.test.ts"]
+    );
+    assert!(tested_by(&fx, "ts/src/lonely.ts").is_empty());
+}
+
+#[test]
+fn go_tests_test_their_package_without_importing_it() {
+    let fx = Fixture::load("testlinks");
+    assert_eq!(tested_by(&fx, "go/tl.go"), ["go/tl_test.go"]);
+    let test = &fx.files[fx.id("go/tl_test.go")];
+    assert!(test.is_test);
+    assert!(test.functions.iter().all(|f| f.is_test));
+    assert_eq!(test.code_tokens, 0);
+}

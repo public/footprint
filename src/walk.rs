@@ -7,7 +7,7 @@ use rayon::prelude::*;
 use serde::Serialize;
 
 use crate::lang::Language;
-use crate::measure::{FileMetrics, measure_source};
+use crate::measure::{FileMetrics, measure_file};
 
 /// A file footprint tried to measure and couldn't.
 #[derive(Clone, Debug, Serialize)]
@@ -16,13 +16,20 @@ pub struct Skipped {
     pub reason: String,
 }
 
+/// A file to measure.
+pub struct SourceFile {
+    /// As reported (see `tidy`).
+    pub path: PathBuf,
+    /// Within the root it was found under: what decides whether it is a test file.
+    pub role: PathBuf,
+    pub language: Language,
+    pub grammar: big_code_analysis::LANG,
+}
+
 /// Every source file under `roots` that footprint reads, honouring .gitignore and hidden
 /// files, and leaving out paths matching an `exclude` glob (gitignore syntax, relative to
 /// each root: `third_party/`, `**/generated/*.rs`).
-pub fn source_files(
-    roots: &[PathBuf],
-    exclude: &[String],
-) -> anyhow::Result<Vec<(PathBuf, Language, big_code_analysis::LANG)>> {
+pub fn source_files(roots: &[PathBuf], exclude: &[String]) -> anyhow::Result<Vec<SourceFile>> {
     let mut files = Vec::new();
     for root in roots {
         let mut overrides = ignore::overrides::OverrideBuilder::new(root);
@@ -34,14 +41,24 @@ pub fn source_files(
             if !entry.file_type().is_some_and(|t| t.is_file()) {
                 continue;
             }
+            // Its path within the project being measured decides its role.
+            let role = entry
+                .path()
+                .strip_prefix(root)
+                .map_or_else(|_| entry.path().to_path_buf(), Path::to_path_buf);
             let path = tidy(entry.path());
             if let Some((language, grammar)) = Language::of(&path) {
-                files.push((path, language, grammar));
+                files.push(SourceFile {
+                    path,
+                    role,
+                    language,
+                    grammar,
+                });
             }
         }
     }
-    files.sort_by(|a, b| a.0.cmp(&b.0));
-    files.dedup_by(|a, b| a.0 == b.0);
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    files.dedup_by(|a, b| a.path == b.path);
     Ok(files)
 }
 
@@ -67,7 +84,7 @@ pub fn measure_all(
 ) -> anyhow::Result<(Vec<FileMetrics>, Vec<Skipped>)> {
     let results: Vec<Result<FileMetrics, Skipped>> = source_files(roots, exclude)?
         .into_par_iter()
-        .map(|(path, language, grammar)| measure_path(&path, language, grammar))
+        .map(|f| measure_path(&f.path, &f.role, f.language, f.grammar))
         .collect();
     let mut files = Vec::with_capacity(results.len());
     let mut skipped = Vec::new();
@@ -82,6 +99,7 @@ pub fn measure_all(
 
 fn measure_path(
     path: &Path,
+    role: &Path,
     language: Language,
     grammar: big_code_analysis::LANG,
 ) -> Result<FileMetrics, Skipped> {
@@ -90,5 +108,5 @@ fn measure_path(
         reason,
     };
     let code = std::fs::read(path).map_err(|e| skip(e.to_string()))?;
-    measure_source(path, language, grammar, &code).map_err(|e| skip(format!("{e:#}")))
+    measure_file(path, role, language, grammar, &code).map_err(|e| skip(format!("{e:#}")))
 }
