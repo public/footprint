@@ -287,14 +287,26 @@ pub fn tool_events(
                 });
             }
         }
-        "Grep" | "Glob" => out.push(Event::Search {
-            session,
-            task,
-            via: name.to_owned(),
-            pattern: s("pattern").map(str::to_owned),
-            path: s("path").and_then(|p| relative(repo, cwd, p)),
-            bytes: Some(bytes),
-        }),
+        "Grep" | "Glob" => {
+            // A search somewhere outside the repository isn't recorded, as a read there isn't.
+            let path = match s("path") {
+                Some(p) => match relative(repo, cwd, p) {
+                    Some(rel) => Some(rel),
+                    None if inside(repo, cwd, p) => None,
+                    None => return,
+                },
+                None if checkout_of(repo, cwd).is_none() => return,
+                None => None,
+            };
+            out.push(Event::Search {
+                session,
+                task,
+                via: name.to_owned(),
+                pattern: s("pattern").map(str::to_owned),
+                path,
+                bytes: Some(bytes),
+            })
+        }
         "Bash" => {
             let acts = shell::classify(s("command").unwrap_or(""));
             // The output is one block for the whole command line: it goes with the one
@@ -324,14 +336,25 @@ pub fn tool_events(
                             });
                         }
                     }
-                    Act::Search { via, pattern, path } => out.push(Event::Search {
-                        session: session.clone(),
-                        task,
-                        via,
-                        pattern,
-                        path: path.and_then(|p| relative(repo, cwd, &p)),
-                        bytes: b,
-                    }),
+                    Act::Search { via, pattern, path } => {
+                        let path = match path {
+                            Some(p) => match relative(repo, cwd, &p) {
+                                Some(rel) => Some(rel),
+                                None if inside(repo, cwd, &p) => None,
+                                None => continue,
+                            },
+                            None if checkout_of(repo, cwd).is_none() => continue,
+                            None => None,
+                        };
+                        out.push(Event::Search {
+                            session: session.clone(),
+                            task,
+                            via,
+                            pattern,
+                            path,
+                            bytes: b,
+                        })
+                    }
                     Act::Edit { path, via } => {
                         if let Some(path) = relative(repo, cwd, &path) {
                             out.push(Event::Edit {
@@ -360,14 +383,41 @@ pub fn tool_events(
     }
 }
 
-/// `path` relative to the repository root, if it is inside it.
-pub fn relative(repo: &Path, cwd: &Path, path: &str) -> Option<String> {
+/// `path` made absolute against `cwd`, with `~` expanded.
+fn absolute(cwd: &Path, path: &str) -> Option<PathBuf> {
     let expanded = match path.strip_prefix("~/") {
         Some(rest) => std::env::var_os("HOME").map(|h| PathBuf::from(h).join(rest))?,
+        None if path == "~" => std::env::var_os("HOME").map(PathBuf::from)?,
         None => PathBuf::from(path),
     };
-    let abs = normalise(&cwd.join(expanded));
-    let rel = abs.strip_prefix(repo).ok()?;
+    Some(normalise(&cwd.join(expanded)))
+}
+
+/// The checkout an absolute path is in, if it is the repository or one of its worktrees
+/// (a directory whose `.git` file points into the repository's `.git/worktrees`).
+fn checkout_of(repo: &Path, abs: &Path) -> Option<PathBuf> {
+    if abs.starts_with(repo) {
+        return Some(repo.to_path_buf());
+    }
+    let root = abs.ancestors().find(|d| d.join(".git").exists())?;
+    let gitdir = std::fs::read_to_string(root.join(".git")).ok()?;
+    let target = gitdir.trim().strip_prefix("gitdir:")?.trim();
+    Path::new(target)
+        .starts_with(repo.join(".git"))
+        .then(|| root.to_path_buf())
+}
+
+/// Whether `path` is a checkout of the repository (its root or a worktree's) or inside one.
+fn inside(repo: &Path, cwd: &Path, path: &str) -> bool {
+    absolute(cwd, path).is_some_and(|abs| checkout_of(repo, &abs).is_some())
+}
+
+/// `path` relative to its checkout's root, if it is in the repository or one of its
+/// worktrees: an agent working in a worktree is working on the same files.
+pub fn relative(repo: &Path, cwd: &Path, path: &str) -> Option<String> {
+    let abs = absolute(cwd, path)?;
+    let root = checkout_of(repo, &abs)?;
+    let rel = abs.strip_prefix(&root).ok()?;
     let rel = rel.to_string_lossy().into_owned();
     (!rel.is_empty()).then_some(rel)
 }
@@ -396,6 +446,30 @@ fn result_bytes(content: Option<&Value>) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worktrees_are_the_same_project() {
+        let dir = std::env::temp_dir().join(format!("fp-worktree-{}", std::process::id()));
+        let repo = dir.join("repo");
+        let tree = dir.join("work/feature");
+        std::fs::create_dir_all(repo.join(".git/worktrees/feature")).unwrap();
+        std::fs::create_dir_all(tree.join("src")).unwrap();
+        std::fs::write(
+            tree.join(".git"),
+            format!(
+                "gitdir: {}\n",
+                repo.join(".git/worktrees/feature").display()
+            ),
+        )
+        .unwrap();
+        let other = dir.join("elsewhere");
+        std::fs::create_dir_all(&other).unwrap();
+        let in_tree = relative(&repo, &tree, "src/a.rs");
+        let outside = relative(&repo, &other, "x.rs");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(in_tree.as_deref(), Some("src/a.rs"));
+        assert_eq!(outside, None);
+    }
 
     /// A transcript in a temporary repository: a prompt, a Read, a Bash read and an edit.
     #[test]

@@ -34,11 +34,25 @@ pub enum Act {
 /// newlines), each a list of words with quotes removed. Redirections stay as words (`>`,
 /// `>>`, `<`, `2>&1`). Heredoc bodies and `$(…)` contents are not interpreted.
 pub fn split(line: &str) -> Vec<Vec<String>> {
-    let mut commands = Vec::new();
+    split_piped(line)
+        .into_iter()
+        .map(|(words, _)| words)
+        .collect()
+}
+
+/// As `split`, with each command marked when it reads the previous one's output (it follows a
+/// single `|`).
+pub fn split_piped(line: &str) -> Vec<(Vec<String>, bool)> {
+    let mut commands: Vec<(Vec<String>, bool)> = Vec::new();
+    // Whether the command being read follows a `|`.
+    let mut piped = false;
     let mut words: Vec<String> = Vec::new();
     let mut word = String::new();
     let mut has_word = false;
     let mut chars = line.chars().peekable();
+    // A heredoc's delimiter, once `<<WORD` is seen: its body (the lines after this one, up to
+    // the delimiter) is input, not commands.
+    let mut heredoc: Option<String> = None;
     let flush_word = |word: &mut String, has_word: &mut bool, words: &mut Vec<String>| {
         if *has_word {
             words.push(std::mem::take(word));
@@ -61,11 +75,16 @@ pub fn split(line: &str) -> Vec<Vec<String>> {
                 while let Some(n) = chars.next() {
                     match n {
                         '"' => break,
-                        '\\' => {
-                            if let Some(e) = chars.next() {
+                        // In double quotes a backslash only escapes $ ` " \ and a newline.
+                        '\\' => match chars.next() {
+                            Some(e @ ('$' | '`' | '"' | '\\')) => word.push(e),
+                            Some('\n') => {}
+                            Some(e) => {
+                                word.push('\\');
                                 word.push(e);
                             }
-                        }
+                            None => word.push('\\'),
+                        },
                         _ => word.push(n),
                     }
                 }
@@ -82,7 +101,25 @@ pub fn split(line: &str) -> Vec<Vec<String>> {
             '\n' | ';' => {
                 flush_word(&mut word, &mut has_word, &mut words);
                 if !words.is_empty() {
-                    commands.push(std::mem::take(&mut words));
+                    commands.push((std::mem::take(&mut words), piped));
+                }
+                piped = false;
+                if c == '\n'
+                    && let Some(delimiter) = heredoc.take()
+                {
+                    // Skip the body, through the delimiter's line.
+                    loop {
+                        let mut body_line = String::new();
+                        for n in chars.by_ref() {
+                            if n == '\n' {
+                                break;
+                            }
+                            body_line.push(n);
+                        }
+                        if body_line.trim() == delimiter || chars.peek().is_none() {
+                            break;
+                        }
+                    }
                 }
             }
             '|' | '&' => {
@@ -92,12 +129,44 @@ pub fn split(line: &str) -> Vec<Vec<String>> {
                     has_word = true;
                     continue;
                 }
-                if chars.peek() == Some(&c) {
+                let doubled = chars.peek() == Some(&c);
+                if doubled {
                     chars.next();
                 }
                 flush_word(&mut word, &mut has_word, &mut words);
                 if !words.is_empty() {
-                    commands.push(std::mem::take(&mut words));
+                    commands.push((std::mem::take(&mut words), piped));
+                }
+                piped = c == '|' && !doubled;
+                continue;
+            }
+            '<' if chars.peek() == Some(&'<') => {
+                chars.next();
+                if chars.peek() == Some(&'<') {
+                    // A here-string (`<<<`): its word follows, as for any redirection.
+                    chars.next();
+                    flush_word(&mut word, &mut has_word, &mut words);
+                    words.push("<<<".into());
+                    continue;
+                }
+                if chars.peek() == Some(&'-') {
+                    chars.next();
+                }
+                while chars.peek() == Some(&' ') {
+                    chars.next();
+                }
+                let mut delimiter = String::new();
+                while let Some(&n) = chars.peek() {
+                    if n.is_whitespace() || matches!(n, ';' | '|' | '&' | '>' | '<') {
+                        break;
+                    }
+                    if n != '\'' && n != '"' {
+                        delimiter.push(n);
+                    }
+                    chars.next();
+                }
+                if !delimiter.is_empty() {
+                    heredoc = Some(delimiter);
                 }
             }
             '>' | '<' => {
@@ -132,7 +201,7 @@ pub fn split(line: &str) -> Vec<Vec<String>> {
     }
     flush_word(&mut word, &mut has_word, &mut words);
     if !words.is_empty() {
-        commands.push(words);
+        commands.push((words, piped));
     }
     commands
 }
@@ -153,7 +222,38 @@ fn wrapper_args(word: &str) -> Option<usize> {
 pub fn classify(line: &str) -> Vec<Act> {
     let mut acts = Vec::new();
     let mut dir: Option<String> = None;
-    for mut words in split(line) {
+    for (mut words, piped) in split_piped(line) {
+        // A subshell's parentheses: `(cd a && make)`.
+        if let Some(first) = words.first_mut()
+            && first.len() > 1
+            && first.starts_with('(')
+        {
+            first.remove(0);
+        }
+        if let Some(last) = words.last_mut()
+            && last.len() > 1
+            && last.ends_with(')')
+            && !last.contains('(')
+        {
+            last.pop();
+        }
+        // Shell grammar: `do cmd`, `then cmd` run `cmd`; `for …`, `done`, `fi` run nothing.
+        while words.first().is_some_and(|w| {
+            matches!(
+                w.as_str(),
+                "do" | "then" | "else" | "elif" | "if" | "while" | "until" | "!" | "{" | "("
+            )
+        }) {
+            words.remove(0);
+        }
+        if words.first().is_some_and(|w| {
+            matches!(
+                w.as_str(),
+                "for" | "case" | "select" | "function" | "done" | "fi" | "esac" | "}" | ")" | ";;"
+            ) || w.ends_with("()")
+        }) {
+            continue;
+        }
         // Leading assignments (`FOO=1 cmd`) and wrappers.
         while let Some(first) = words.first() {
             if first.contains('=') && !first.starts_with('-') && !first.starts_with('=') {
@@ -272,6 +372,27 @@ pub fn classify(line: &str) -> Vec<Act> {
                     ],
                 );
                 let pattern = explicit.or_else(|| (!rest.is_empty()).then(|| rest.remove(0)));
+                // With no file to search, grep reads its input (unless recursive), and rg or ag
+                // read a pipe when fed one: a filter on another command's output, not a search.
+                let recursive = args.iter().any(|a| {
+                    a == "-r"
+                        || a == "-R"
+                        || a == "--recursive"
+                        || (a.starts_with('-')
+                            && !a.starts_with("--")
+                            && (a.contains('r') || a.contains('R')))
+                });
+                let filters = rest.is_empty()
+                    && match program.as_str() {
+                        "grep" | "egrep" | "fgrep" => !recursive,
+                        _ => piped,
+                    };
+                if filters {
+                    acts.push(Act::Run {
+                        program: program.clone(),
+                    });
+                    continue;
+                }
                 let path = rest.first().map(|p| at(p));
                 acts.push(Act::Search {
                     via: program.clone(),
@@ -351,7 +472,7 @@ fn split_redirects(args: &[String]) -> (Vec<String>, Vec<String>) {
         let a = &args[i];
         let is_redirect = a.starts_with('>')
             || a.starts_with('<')
-            || (a.len() > 1 && a[1..].starts_with('>') && a.as_bytes()[0].is_ascii_digit());
+            || (a.len() > 1 && a.as_bytes()[0].is_ascii_digit() && a[1..].starts_with('>'));
         if is_redirect {
             let writes = a.contains('>') && !a.contains('&');
             let to_stderr = a.starts_with('2');
@@ -448,6 +569,89 @@ mod tests {
         assert_eq!(
             split("echo hi > out.txt"),
             [vec!["echo", "hi", ">", "out.txt"]]
+        );
+    }
+
+    #[test]
+    fn filtering_output_is_not_searching() {
+        assert_eq!(
+            classify("git log --oneline | grep fix"),
+            [
+                Act::Run {
+                    program: "git".into()
+                },
+                Act::Run {
+                    program: "grep".into()
+                }
+            ]
+        );
+        assert_eq!(
+            classify("cargo test 2>&1 | rg FAILED"),
+            [
+                Act::Run {
+                    program: "cargo".into()
+                },
+                Act::Run {
+                    program: "rg".into()
+                }
+            ]
+        );
+        // Searching files still is.
+        assert_eq!(
+            classify("grep -rn route ."),
+            [Act::Search {
+                via: "grep".into(),
+                pattern: Some("route".into()),
+                path: Some(".".into())
+            }]
+        );
+        assert_eq!(
+            classify("rg route"),
+            [Act::Search {
+                via: "rg".into(),
+                pattern: Some("route".into()),
+                path: None
+            }]
+        );
+    }
+
+    #[test]
+    fn heredocs_and_shell_grammar() {
+        // The heredoc body is input to cat, not commands.
+        assert_eq!(
+            split("cat > f.txt <<'EOF'\nfor x in y\nrm -rf /\nEOF\nls src"),
+            [vec!["cat", ">", "f.txt"], vec!["ls", "src"]]
+        );
+        assert_eq!(
+            classify("for f in a b; do cat \"$f\"; done"),
+            [r("$f", None, None, "cat")]
+        );
+        assert_eq!(
+            classify("if true; then make; fi"),
+            [
+                Act::Run {
+                    program: "true".into()
+                },
+                Act::Run {
+                    program: "make".into()
+                }
+            ]
+        );
+        // Inside double quotes, a backslash before another character stays.
+        assert_eq!(
+            split(r#"grep "\-\-kind\|x" f"#),
+            [vec!["grep", r"\-\-kind\|x", "f"]]
+        );
+        assert_eq!(
+            classify("(cd crates && cat a.rs)"),
+            [r("crates/a.rs", None, None, "cat")]
+        );
+        // Non-ASCII text in a command doesn't trip the redirection check.
+        assert_eq!(
+            classify("echo → done"),
+            [Act::Run {
+                program: "echo".into()
+            }]
         );
     }
 
