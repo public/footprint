@@ -122,6 +122,10 @@ pub enum Event {
     TaskEnd {
         session: String,
         task: usize,
+        /// The repository of the checkout it describes, when it isn't the session's (absent:
+        /// the session's). A task that touched several checkouts has one record for each.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repo: Option<String>,
         /// The commit checked out then, if known.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         commit: Option<String>,

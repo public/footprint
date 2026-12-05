@@ -454,11 +454,13 @@ impl From<&Event> for Row {
             }
             Event::TaskEnd {
                 task,
+                repo,
                 commit,
                 changed,
                 ..
             } => {
                 r.kind = "task_end".into();
+                r.repo = repo.clone();
                 r.task = n(*task);
                 r.commit = commit.clone();
                 r.changed = serde_json::to_string(changed).ok();
@@ -550,6 +552,7 @@ impl Row {
             "task_end" => Event::TaskEnd {
                 session,
                 task: task(),
+                repo: self.repo.clone(),
                 commit: self.commit.clone(),
                 changed: changed(),
             },

@@ -6,7 +6,8 @@
 //! than a moment, or can't be written, the records go to `<dir>/spill.jsonl` instead, and the
 //! next call that reaches the database moves them in. It records what transcripts don't: the commit and dirty state when
 //! the session and each task began, and the files each task changed (`git diff` against the
-//! task's starting commit, plus untracked files). Tool calls go through the same mapping as
+//! task's starting commit, plus untracked files), in the session's checkout and in every other
+//! checkout the task's tool calls touched. Tool calls go through the same mapping as
 //! the transcript adapter, with the exact size of each result.
 //!
 //! It must never get in the agent's way: it writes nothing to standard output (some hooks'
@@ -21,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::checkouts::Checkouts;
-use super::claude::{repo_root, tool_events};
+use super::claude::{repo_root, tool_events, tool_paths};
 use crate::events::{EVENTS_VERSION, Event};
 
 /// What `fp hook` remembers between calls in one session.
@@ -31,6 +32,17 @@ struct State {
     /// The current task, or -1 before the first prompt.
     task: i64,
     task_commit: Option<String>,
+    /// Checkouts other than the session's that the current task touched, in the order it
+    /// first did.
+    #[serde(default)]
+    touched: Vec<Touched>,
+}
+
+/// A checkout a task touched, and the commit checked out there when it first did.
+#[derive(Serialize, Deserialize)]
+struct Touched {
+    root: String,
+    commit: Option<String>,
 }
 
 /// footprint's data directory unless told otherwise: the database's, `$XDG_DATA_HOME/footprint`
@@ -87,6 +99,7 @@ pub fn handle(input: &str, dir: &Path) -> Result<()> {
         "UserPromptSubmit" => {
             state.task += 1;
             state.task_commit = head(&repo);
+            state.touched.clear();
             out.push(Event::Task {
                 session: session.clone(),
                 task: state.task as usize,
@@ -98,6 +111,7 @@ pub fn handle(input: &str, dir: &Path) -> Result<()> {
             let name = s("tool_name").unwrap_or("");
             let input = hook.get("tool_input").cloned().unwrap_or(Value::Null);
             let bytes = hook.get("tool_response").map_or(0, response_bytes);
+            touch(&mut state, &repo, &cwd, name, &input);
             tool_events(
                 &session,
                 &repo,
@@ -110,12 +124,16 @@ pub fn handle(input: &str, dir: &Path) -> Result<()> {
                 &mut out,
             );
         }
-        "Stop" => out.push(Event::TaskEnd {
-            session: session.clone(),
-            task,
-            commit: head(&repo),
-            changed: changed_since(&repo, state.task_commit.as_deref()),
-        }),
+        "Stop" => {
+            out.push(Event::TaskEnd {
+                session: session.clone(),
+                task,
+                repo: None,
+                commit: head(&repo),
+                changed: changed_since(&repo, state.task_commit.as_deref()),
+            });
+            out.extend(other_task_ends(&state, &session, task));
+        }
         "SessionEnd" => out.push(Event::End {
             session: session.clone(),
             commit: head(&repo),
@@ -126,6 +144,49 @@ pub fn handle(input: &str, dir: &Path) -> Result<()> {
 
     std::fs::write(&state_path, serde_json::to_string(&state)?)?;
     store(dir, &out)
+}
+
+/// Remember the checkouts a tool call touched, other than the session's, with the commit
+/// checked out in each the first time.
+fn touch(state: &mut State, session_root: &Path, cwd: &Path, name: &str, input: &Value) {
+    let checkouts = Checkouts::default();
+    for path in tool_paths(name, input) {
+        let Some(place) = checkouts.locate(cwd, &path) else {
+            continue;
+        };
+        let root = place.root.to_string_lossy().into_owned();
+        if place.root == session_root || state.touched.iter().any(|t| t.root == root) {
+            continue;
+        }
+        state.touched.push(Touched {
+            commit: head(&place.root),
+            root,
+        });
+    }
+}
+
+/// A `task_end` for each other checkout the task touched that is still there: its commit,
+/// and the files changed since the task first touched it.
+fn other_task_ends(state: &State, session: &str, task: usize) -> Vec<Event> {
+    // As for reads and edits: absent when it is the session's own.
+    let session_repo = state.repo.as_deref().map(Path::new);
+    state
+        .touched
+        .iter()
+        .filter_map(|t| {
+            let root = Path::new(&t.root);
+            let place = Checkouts::default().locate(root, ".")?;
+            (place.root == root).then_some(())?;
+            Some(Event::TaskEnd {
+                session: session.to_owned(),
+                task,
+                repo: (Some(place.repo.as_path()) != session_repo)
+                    .then(|| place.repo.to_string_lossy().into_owned()),
+                commit: head(root),
+                changed: changed_since(root, t.commit.as_deref()),
+            })
+        })
+        .collect()
 }
 
 /// Add records to the database, or to the spill file if it can't be reached; and move any
@@ -314,6 +375,98 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    /// A task that reads in a worktree of another repository and builds in that repository:
+    /// one `task_end` for each checkout, with the files changed there. A checkout changed but
+    /// never touched isn't diffed, and the next task starts with none touched.
+    #[test]
+    fn a_task_end_for_each_checkout_touched() {
+        let root = std::env::temp_dir().join(format!("fp-hook-trees-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let events = root.join("events");
+        let commit_one = |repo: &Path| {
+            std::fs::create_dir_all(repo.join("src")).unwrap();
+            git_in(repo, &["init", "-q"]);
+            std::fs::write(repo.join("src/a.rs"), "fn a() {}\n").unwrap();
+            git_in(repo, &["add", "-A"]);
+            git_in(repo, &["commit", "-q", "-m", "1"]);
+        };
+        let (own, other, untouched) = (root.join("own"), root.join("other"), root.join("idle"));
+        commit_one(&own);
+        commit_one(&other);
+        commit_one(&untouched);
+        let tree = root.join("work/topic");
+        git_in(
+            &other,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "topic",
+                &tree.to_string_lossy(),
+            ],
+        );
+
+        let cwd = own.to_string_lossy().into_owned();
+        let call = |v: serde_json::Value| handle(&v.to_string(), &events).unwrap();
+        let prompt = || {
+            call(
+                serde_json::json!({"session_id":"s2","cwd":cwd,"hook_event_name":"UserPromptSubmit","prompt":"x"}),
+            )
+        };
+        let tool = |name: &str, input: serde_json::Value| {
+            call(
+                serde_json::json!({"session_id":"s2","cwd":cwd,"hook_event_name":"PostToolUse",
+                "tool_name":name,"tool_input":input,"tool_response":{"content":"x"}}),
+            )
+        };
+        let stop =
+            || call(serde_json::json!({"session_id":"s2","cwd":cwd,"hook_event_name":"Stop"}));
+        call(serde_json::json!({"session_id":"s2","cwd":cwd,"hook_event_name":"SessionStart"}));
+        prompt();
+        tool(
+            "Read",
+            serde_json::json!({"file_path":tree.join("src/a.rs")}),
+        );
+        tool(
+            "Bash",
+            serde_json::json!({"command":format!("cd {} && cargo build", other.display())}),
+        );
+        std::fs::write(tree.join("src/a.rs"), "fn a() { 1; }\n").unwrap();
+        std::fs::write(other.join("src/b.rs"), "fn b() {}\n").unwrap();
+        std::fs::write(untouched.join("src/c.rs"), "fn c() {}\n").unwrap();
+        stop();
+        prompt();
+        stop();
+
+        let conn = crate::db::open(&events.join("footprint.db"), BUSY).unwrap();
+        let records = crate::db::export(&conn, Some("s2"), Some("hook")).unwrap();
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&root);
+        let ends: Vec<(usize, Option<String>, Vec<String>)> = records
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::TaskEnd {
+                    task,
+                    repo,
+                    changed,
+                    ..
+                } => Some((task, repo, changed)),
+                _ => None,
+            })
+            .collect();
+        let other = Some(other.to_string_lossy().into_owned());
+        assert_eq!(
+            ends,
+            [
+                (0, None, vec![]),
+                (0, other.clone(), vec!["src/a.rs".to_owned()]),
+                (0, other, vec!["src/b.rs".to_owned()]),
+                (1, None, vec![]),
+            ]
+        );
     }
 
     #[test]

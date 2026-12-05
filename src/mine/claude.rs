@@ -451,6 +451,32 @@ fn search_place(
     Some((repo, (!rel.is_empty()).then_some(rel)))
 }
 
+/// The paths a tool call named, relative to its working directory: the files it read,
+/// searched or edited, and for a shell command, the directories it ran in (its own and each
+/// `cd` or `git -C` target). Which checkouts a task touched is the checkouts of these.
+pub fn tool_paths(name: &str, input: &Value) -> Vec<String> {
+    let s = |k: &str| input.get(k).and_then(Value::as_str).map(str::to_owned);
+    match name {
+        "Read" | "Edit" | "MultiEdit" | "Write" => s("file_path").into_iter().collect(),
+        "NotebookEdit" => s("notebook_path").into_iter().collect(),
+        "Grep" | "Glob" => vec![s("path").unwrap_or_else(|| ".".into())],
+        "Bash" => {
+            let command = s("command").unwrap_or_default();
+            let mut paths = vec![".".to_owned()];
+            paths.extend(shell::directories(&command));
+            for act in shell::classify(&command) {
+                match act {
+                    Act::Read { path, .. } | Act::Edit { path, .. } => paths.push(path),
+                    Act::Search { path, .. } => paths.extend(path),
+                    Act::Run { .. } => {}
+                }
+            }
+            paths
+        }
+        _ => Vec::new(),
+    }
+}
+
 fn content(message: &Value) -> impl Iterator<Item = &Value> {
     message
         .get("content")
