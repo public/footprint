@@ -70,7 +70,136 @@ pub struct CommitRecord {
     pub skipped: Option<&'static str>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub bot: bool,
+    /// What its message says about it (the message itself isn't kept).
+    #[serde(flatten)]
+    pub message: Message,
     pub files: Vec<FileChange>,
+}
+
+/// What a commit message says: its conventional-commit type and scope
+/// (https://www.conventionalcommits.org), whether it is a fix, and the issues it names.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Message {
+    /// `feat`, `fix`, `refactor`… from `type(scope)!: subject`.
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    pub change_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub breaking: bool,
+    /// How it was found to fix something: `type` (its type is `fix`), or `keyword` (no
+    /// conventional type, and its subject starts with fix/bugfix or speaks of a bug).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fix: Option<&'static str>,
+    /// Issues it names: `#123`, `GH-123`, and ids in `(…)` at the end of the subject or
+    /// after `Part of`, `Closes`, `Fixes` or `Refs` (Beads' `wk-6ynry.31`, Jira's `ABC-12`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<String>,
+}
+
+/// Conventional-commit types (the specification's `feat` and `fix`, and the common set from
+/// @commitlint/config-conventional). Another word before a colon is an area
+/// (`client: retry on reset`), not a type.
+const TYPES: &[&str] = &[
+    "feat", "fix", "docs", "style", "refactor", "perf", "test", "build", "ci", "chore", "revert",
+];
+
+/// Read a commit's subject and body.
+pub fn message(subject: &str, body: &str) -> Message {
+    let mut m = Message::default();
+    let subject = subject.trim();
+    if let Some((head, _)) = subject.split_once(": ") {
+        let breaking = head.ends_with('!');
+        let head = head.trim_end_matches('!');
+        let (kind, scope) = match head.split_once('(') {
+            Some((k, rest)) if rest.ends_with(')') => (k, Some(&rest[..rest.len() - 1])),
+            Some(_) => ("", None),
+            None => (head, None),
+        };
+        if TYPES.contains(&kind) {
+            m.change_type = Some(kind.to_owned());
+            m.scope = scope.filter(|s| !s.is_empty()).map(str::to_owned);
+            m.breaking = breaking || body.contains("BREAKING CHANGE");
+        }
+    }
+    m.fix = match m.change_type.as_deref() {
+        Some("fix") => Some("type"),
+        Some(_) => None,
+        None => {
+            // After an area prefix (`client: fix the retry`), the subject proper.
+            let rest = subject.split_once(": ").map_or(subject, |(_, r)| r);
+            let lower = rest.to_lowercase();
+            let first = lower.split_whitespace().next().unwrap_or("");
+            (matches!(first, "fix" | "fixes" | "fixed" | "bugfix" | "hotfix")
+                || lower
+                    .split(|c: char| !c.is_alphanumeric())
+                    .any(|w| w == "bug" || w == "bugs"))
+            .then_some("keyword")
+        }
+    };
+    m.issues = issue_refs(subject, body);
+    m
+}
+
+fn issue_refs(subject: &str, body: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |id: &str| {
+        let id = id.trim_matches(|c: char| matches!(c, '.' | ',' | ';' | ':' | '(' | ')'));
+        if is_issue_id(id) && !out.iter().any(|o| o == id) {
+            out.push(id.to_owned());
+        }
+    };
+    let text = format!("{subject}\n{body}");
+    for word in text.split_whitespace() {
+        let w = word.trim_matches(|c: char| matches!(c, '.' | ',' | ';' | ':' | '(' | ')'));
+        if let Some(n) = w.strip_prefix('#')
+            && !n.is_empty()
+            && n.chars().all(|c| c.is_ascii_digit())
+        {
+            add(w);
+        }
+    }
+    // `(id)` closing the subject; `(id, id)` too.
+    if let Some(open) = subject.rfind('(')
+        && subject.ends_with(')')
+    {
+        for id in subject[open + 1..subject.len() - 1].split([',', ' ']) {
+            add(id);
+        }
+    }
+    // `Part of id.`, `Closes id`, … (the word before the id).
+    let words: Vec<&str> = text.split_whitespace().collect();
+    for pair in words.windows(2) {
+        let lead = pair[0].to_lowercase();
+        if matches!(
+            lead.as_str(),
+            "of" | "closes" | "fixes" | "refs" | "resolves"
+        ) {
+            add(pair[1]);
+        }
+    }
+    out
+}
+
+/// `#123`, or `prefix-id` where the prefix is letters and the id has a digit or is a
+/// Beads-style base-36 id (`GH-12`, `ABC-123`, `wk-6ynry.31`, `fp-i3i`).
+fn is_issue_id(id: &str) -> bool {
+    if let Some(n) = id.strip_prefix('#') {
+        return !n.is_empty() && n.chars().all(|c| c.is_ascii_digit());
+    }
+    let Some((prefix, rest)) = id.split_once('-') else {
+        return false;
+    };
+    let base = rest.split('.').next().unwrap_or("");
+    (2..=10).contains(&prefix.len())
+        && prefix.chars().all(|c| c.is_ascii_alphabetic())
+        && (3..=12).contains(&base.len())
+        && base.chars().all(|c| c.is_ascii_alphanumeric())
+        && base.chars().any(|c| c.is_ascii_digit())
+        && rest
+            .split('.')
+            .skip(1)
+            .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -102,7 +231,7 @@ pub fn mine(repo: &Path, options: &Options) -> Result<Vec<CommitRecord>> {
         .arg("-C")
         .arg(repo)
         .args(["log", "-z", "-M", "--numstat"])
-        .arg("--format=%x1e%H%x1f%P%x1f%at%x1f%ae%x1f")
+        .arg("--format=%x1e%H%x1f%P%x1f%at%x1f%ae%x1f%s%x1f%b%x1f")
         .args(&options.log_args)
         .output()
         .context("running git log")?;
@@ -118,11 +247,13 @@ pub fn mine(repo: &Path, options: &Options) -> Result<Vec<CommitRecord>> {
 
     let mut out = Vec::new();
     for chunk in text.split('\x1e').filter(|c| !c.is_empty()) {
-        let mut fields = chunk.splitn(5, '\x1f');
+        let mut fields = chunk.splitn(7, '\x1f');
         let commit = fields.next().unwrap_or("").to_owned();
         let parents: Vec<&str> = fields.next().unwrap_or("").split_whitespace().collect();
         let time = fields.next().unwrap_or("0").parse().unwrap_or(0);
         let email = fields.next().unwrap_or("");
+        let subject = fields.next().unwrap_or("");
+        let body = fields.next().unwrap_or("");
         let changes = parse_numstat(fields.next().unwrap_or(""));
 
         let files: Vec<FileChange> = changes
@@ -152,6 +283,7 @@ pub fn mine(repo: &Path, options: &Options) -> Result<Vec<CommitRecord>> {
             time,
             skipped,
             bot: looks_like_bot(email),
+            message: message(subject, body),
             files,
         });
     }
@@ -280,6 +412,39 @@ impl Modules {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conventional_messages() {
+        let m = message("fix(edge): strip client headers (wk-6ynry.31)", "");
+        assert_eq!(m.change_type.as_deref(), Some("fix"));
+        assert_eq!(m.scope.as_deref(), Some("edge"));
+        assert_eq!(m.fix, Some("type"));
+        assert_eq!(m.issues, ["wk-6ynry.31"]);
+        let m = message("feat!: drop v1", "Part of fp-i3i.\nCloses #12");
+        assert_eq!(
+            (m.change_type.as_deref(), m.breaking, m.fix),
+            (Some("feat"), true, None)
+        );
+        assert_eq!(m.issues, ["#12", "fp-i3i"]);
+        let m = message("refactor: split lexer", "BREAKING CHANGE: lexer API");
+        assert!(m.breaking);
+    }
+
+    #[test]
+    fn messages_without_a_type() {
+        assert_eq!(message("Fix crash on empty input", "").fix, Some("keyword"));
+        assert_eq!(message("Handle the bug in parser", "").fix, Some("keyword"));
+        assert_eq!(message("Add debugging output", "").fix, None);
+        assert_eq!(message("Update README", "").change_type, None);
+        // A colon isn't a type unless the head is one lowercase word.
+        assert_eq!(message("Note: this changes X", "").change_type, None);
+        assert_eq!(message("WIP stuff: more", "").change_type, None);
+        // An area prefix isn't a type; the keyword is read after it.
+        let m = message("client: fix the retry on reset", "");
+        assert_eq!((m.change_type, m.fix), (None, Some("keyword")));
+        // Words that only look like ids aren't.
+        assert!(message("Merge e-mail and x-ray work", "").issues.is_empty());
+    }
 
     #[test]
     fn numstat_entries_and_renames() {
