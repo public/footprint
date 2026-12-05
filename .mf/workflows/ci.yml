@@ -1,0 +1,15 @@
+# footprint's CI. The `rust` runner profile provides stable Rust (with clippy and
+# rustfmt) and a read-only crate cache, so everything runs offline.
+jobs:
+  test:
+    runs-on: rust
+    timeout-minutes: 20
+    steps:
+      - name: format
+        run: cargo fmt --check
+      - name: build
+        run: cargo build --offline --locked
+      - name: clippy
+        run: cargo clippy --offline --locked --all-targets -- -D warnings
+      - name: tests
+        run: cargo test --offline --locked
