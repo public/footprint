@@ -25,6 +25,14 @@ a `run`, and also a `read` or `edit` with via `python` for each file the script 
 (a literal path, or a name bound once to one): a read there has no line range and no bytes,
 since the script's output, which stays the run's, isn't the file.
 
+A text search in a shell command (grep, rg, git grep) is a `search`, and also a `read` with
+via the search's program for each file its output shows: `path:N:` match lines and `path-N-`
+context lines give the read's `start_line` and `end_line` (the first and last line shown, not
+every line between), `-l` lists give a read with no range. Such a read's `bytes` are that
+file's output lines, and the search keeps the rest of the call's bytes, so a call's bytes are
+still counted once. Only the first 2,000 output lines are looked at, and only when the command
+line holds one search.
+
 ## What is never stored
 
 No source text, no command output, no full command lines (they can carry secrets). The one

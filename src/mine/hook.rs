@@ -121,6 +121,8 @@ pub fn handle(input: &str, dir: &Path) -> Result<()> {
                 &input,
                 &cwd,
                 bytes,
+                hook.pointer("/tool_response/stdout")
+                    .and_then(Value::as_str),
                 &mut out,
             );
         }

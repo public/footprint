@@ -7,6 +7,7 @@
 //! quotes, pipes and command separators, and knows the common programs. Anything else is a
 //! plain `run` of its program, counted so the share left unread is visible.
 
+mod hits;
 mod lex;
 mod python;
 
@@ -109,6 +110,70 @@ pub fn directories(line: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// One file a search showed: its path as seen from where the command ran, the first and last
+/// line shown (none with `-l`), and the bytes of its output lines.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hit {
+    pub path: String,
+    pub start_line: Option<usize>,
+    pub end_line: Option<usize>,
+    pub bytes: u64,
+}
+
+/// The programs whose output names files and lines.
+const GREPS: &[&str] = &["grep", "egrep", "fgrep", "rg", "ag", "ack", "git grep"];
+
+/// The files and lines the one text search in `line` (grep, rg, git grep) showed, from the
+/// command line's `output`, with the search's program. `None` unless exactly one command
+/// searches, since their outputs can't be told apart. (Reads alongside print file text, whose
+/// lines rarely parse as hits.)
+pub fn search_hits(line: &str, output: &str) -> Option<(String, Vec<Hit>)> {
+    let mut found = None;
+    for (cmd, _) in commands(line) {
+        if cmd.program == "cd" {
+            continue;
+        }
+        for act in program_acts(&cmd) {
+            match act {
+                Act::Search { via, .. } if found.is_none() && GREPS.contains(&via.as_str()) => {
+                    found = Some((cmd, via));
+                    break;
+                }
+                Act::Search { .. } => return None,
+                _ => {}
+            }
+        }
+    }
+    let (cmd, via) = found?;
+    let (dir, args) = if via == "git grep" {
+        let (dir, rest) = git_parts(&cmd);
+        (dir.or_else(|| cmd.dir.clone()), &rest[1.min(rest.len())..])
+    } else {
+        (cmd.dir.clone(), &cmd.args[..])
+    };
+    let files_only = args.iter().any(|a| {
+        a == "--files-with-matches"
+            || a == "--name-only"
+            || (a.starts_with('-')
+                && !a.starts_with("--")
+                && a[1..].bytes().all(|b| b.is_ascii_alphabetic())
+                && a.contains('l'))
+    });
+    let hits = hits::parse(output, files_only)
+        .into_iter()
+        .map(|f| Hit {
+            path: match &dir {
+                Some(d) if !f.path.starts_with('/') => format!("{d}/{}", f.path),
+                _ => f.path,
+            },
+            start_line: f.lines.iter().min().copied(),
+            end_line: f.lines.iter().max().copied(),
+            bytes: f.bytes,
+        })
+        .collect();
+    Some((via, hits))
 }
 
 /// A `git worktree add` in a command line.
@@ -805,6 +870,40 @@ mod tests {
             classify("python3 -m json.tool <<EOF\nopen('d', 'w')\nEOF"),
             [run()]
         );
+    }
+
+    #[test]
+    fn search_hits_from_output() {
+        let hit = |path: &str, s: Option<usize>, e: Option<usize>, bytes: u64| Hit {
+            path: path.into(),
+            start_line: s,
+            end_line: e,
+            bytes,
+        };
+        let out = "src/a.rs:3:x\nsrc/a.rs-4-y\nsrc/b.rs:9:z\n";
+        assert_eq!(
+            search_hits("cd crates/k && rg -n -C1 route src | head", out),
+            Some((
+                "rg".into(),
+                vec![
+                    hit("crates/k/src/a.rs", Some(3), Some(4), 26),
+                    hit("crates/k/src/b.rs", Some(9), Some(9), 13)
+                ]
+            ))
+        );
+        assert_eq!(
+            search_hits("cd /r && git grep -n route", "a.rs:1:x\n"),
+            Some(("git grep".into(), vec![hit("/r/a.rs", Some(1), Some(1), 9)]))
+        );
+        assert_eq!(
+            search_hits("grep -rl route src", "src/a.rs\n"),
+            Some(("grep".into(), vec![hit("src/a.rs", None, None, 9)]))
+        );
+        // Two searches' output can't be told apart; a filter or a listing isn't one.
+        assert_eq!(search_hits("rg -n a src; rg -n b src", out), None);
+        assert_eq!(search_hits("ls src && rg -n a src", out), None);
+        assert_eq!(search_hits("cargo test | grep -n FAIL", out), None);
+        assert_eq!(search_hits("ls src", "src/a.rs:1:x\n"), None);
     }
 
     #[test]

@@ -244,6 +244,9 @@ impl<'a> Walker<'a> {
                 let Some(message) = e.get("message") else {
                     return;
                 };
+                let results = content(message)
+                    .filter(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"))
+                    .count();
                 for block in content(message) {
                     if block.get("type").and_then(Value::as_str) != Some("tool_result") {
                         continue;
@@ -255,6 +258,12 @@ impl<'a> Walker<'a> {
                         continue;
                     };
                     let bytes = result_bytes(block.get("content"));
+                    // A shell command's output: its standard output when the line holds only
+                    // this result, else the result's text.
+                    let stdout = (results == 1)
+                        .then(|| e.pointer("/toolUseResult/stdout").and_then(Value::as_str))
+                        .flatten();
+                    let text = result_text(block.get("content"));
                     tool_events(
                         self.session,
                         self.repo,
@@ -264,6 +273,7 @@ impl<'a> Walker<'a> {
                         &input,
                         &cwd,
                         bytes,
+                        stdout.or(text.as_deref()),
                         out,
                     );
                 }
@@ -275,7 +285,8 @@ impl<'a> Walker<'a> {
 
 /// Records for one tool call of a Claude Code session and the size of its result. Shared by
 /// the transcript adapter and `fp hook`. `checkouts` places paths under worktrees deleted
-/// since.
+/// since. `output` is the result's text, when known: a text search's output (grep, rg, git
+/// grep) gives a partial read of each file it shows, with that file's share of `bytes`.
 #[allow(clippy::too_many_arguments)]
 pub fn tool_events(
     session: &str,
@@ -286,6 +297,7 @@ pub fn tool_events(
     input: &Value,
     cwd: &Path,
     bytes: u64,
+    output: Option<&str>,
     out: &mut Vec<Event>,
 ) {
     let s = |k: &str| input.get(k).and_then(Value::as_str);
@@ -342,7 +354,35 @@ pub fn tool_events(
             })
         }
         "Bash" => {
-            let acts = shell::classify(s("command").unwrap_or(""));
+            let command = s("command").unwrap_or("");
+            let acts = shell::classify(command);
+            // The files a search showed, each a partial read with its own output lines' bytes,
+            // which the search no longer carries.
+            let mut hits = Vec::new();
+            if let Some((via, found)) = output.and_then(|o| shell::search_hits(command, o)) {
+                for hit in found {
+                    if let Some((in_repo, path)) = file_place(repo, checkouts, cwd, &hit.path) {
+                        hits.push(Event::Read {
+                            session: session.clone(),
+                            task,
+                            repo: in_repo,
+                            path,
+                            start_line: hit.start_line,
+                            end_line: hit.end_line,
+                            bytes: Some(hit.bytes),
+                            via: via.clone(),
+                        });
+                    }
+                }
+            }
+            let hit_bytes: u64 = hits
+                .iter()
+                .map(|e| match e {
+                    Event::Read { bytes, .. } => bytes.unwrap_or(0),
+                    _ => 0,
+                })
+                .sum();
+            let bytes = bytes.saturating_sub(hit_bytes);
             // The output is one block for the whole command line: it goes with the one
             // read or search when there is one, else with the first act. A file a Python
             // script read never carries it: the script's output isn't the file.
@@ -411,6 +451,7 @@ pub fn tool_events(
                     }),
                 }
             }
+            out.extend(hits);
         }
         _ => out.push(Event::Run {
             session,
@@ -488,6 +529,21 @@ fn content(message: &Value) -> impl Iterator<Item = &Value> {
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
+}
+
+/// A tool result's text, whether a string or a list of text blocks.
+fn result_text(content: Option<&Value>) -> Option<String> {
+    match content {
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(Value::Array(blocks)) => Some(
+            blocks
+                .iter()
+                .filter_map(|b| b.get("text").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join(""),
+        ),
+        _ => None,
+    }
 }
 
 /// The size of a tool result's text, whether a string or a list of text blocks.
@@ -631,6 +687,7 @@ mod tests {
             &serde_json::json!({ "command": command }),
             &repo,
             42,
+            None,
             &mut out,
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -651,6 +708,52 @@ mod tests {
                 ("read", "python", None)
             ]
         );
+    }
+
+    /// A search's hits are partial reads with their own bytes, taken from the search's.
+    #[test]
+    fn search_hits_are_partial_reads() {
+        let dir = std::env::temp_dir().join(format!("fp-claude-hits-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let mut out = Vec::new();
+        let output = "src/a.rs:3:x\nsrc/a.rs:7:y\n/elsewhere/b.rs:1:z\n";
+        tool_events(
+            "s",
+            &repo,
+            &Checkouts::default(),
+            0,
+            "Bash",
+            &serde_json::json!({ "command": "rg -n route" }),
+            &repo,
+            output.len() as u64,
+            Some(output),
+            &mut out,
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        // The file outside every checkout isn't recorded; its bytes stay the search's.
+        assert!(matches!(
+            &out[0],
+            Event::Search {
+                bytes: Some(20),
+                ..
+            }
+        ));
+        assert_eq!(
+            out[1],
+            Event::Read {
+                session: "s".into(),
+                task: 0,
+                repo: None,
+                path: "src/a.rs".into(),
+                start_line: Some(3),
+                end_line: Some(7),
+                bytes: Some(26),
+                via: "rg".into(),
+            }
+        );
+        assert_eq!(out.len(), 2);
     }
 
     /// A worktree the session added and that is gone by the time it is mined: reads and
