@@ -1,0 +1,84 @@
+//! The overview's findings from each source, on the Rust fixture with made-up history and
+//! agent activity.
+
+mod common;
+
+use common::Fixture;
+use footprint::db::{FileActivity, RepoActivity};
+use footprint::history::FileHistory;
+use footprint::overview::{Source, build, text};
+
+#[test]
+fn findings_come_from_every_source_strongest_first() {
+    let fx = Fixture::load("rust");
+    let store = fx.id("core/src/store.rs");
+    let mut history = vec![FileHistory::default(); fx.files.len()];
+    history[store] = FileHistory {
+        changes: 20,
+        co_changed: 12,
+        co_changed_across_modules: 4,
+        ripple: Some(0.9),
+    };
+    let mut agents = RepoActivity {
+        sessions: 3,
+        tasks: 9,
+        ..RepoActivity::default()
+    };
+    agents.files.insert(
+        "core/src/store.rs".into(),
+        FileActivity {
+            reads: 12,
+            read_bytes: 50_000,
+            edited_in: 1,
+            tasks: 6,
+        },
+    );
+    let root =
+        std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/rust"));
+    let relative = footprint::overview::relative_to(&root);
+    let o = build(
+        "fixture",
+        &fx.files,
+        &fx.graph,
+        Some(&history),
+        Some(20),
+        Some(&agents),
+        &relative,
+    );
+
+    let store_path = &fx.files[store].path;
+    let kinds: Vec<(&str, Source)> = o
+        .findings
+        .iter()
+        .filter(|f| &f.path == store_path)
+        .map(|f| (f.kind, f.source))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            ("read_heavy", Source::Agents),
+            ("co_change", Source::History),
+            ("ripple", Source::History),
+        ]
+    );
+    // The file with agent evidence comes first.
+    assert_eq!(&o.findings[0].path, store_path);
+    // Read in 6 tasks, edited in 1: mostly read to understand other code.
+    assert!(o.findings[0].action.starts_with("mostly read"));
+    // The cycle in the fixture is a finding too, and the totals add up.
+    assert!(o.findings.iter().any(|f| f.kind == "cycle"));
+    assert_eq!(o.overall.cycles, 1);
+    let t = text(&o, 10);
+    assert!(t.contains("Needs attention") && t.contains("Not measured: duplication."));
+}
+
+#[test]
+fn without_history_or_agents_it_says_so() {
+    let fx = Fixture::load("rust");
+    let relative = |_: &str| None;
+    let o = build("fixture", &fx.files, &fx.graph, None, None, None, &relative);
+    assert!(o.findings.iter().all(|f| f.source == Source::Code));
+    let t = text(&o, 10);
+    assert!(t.contains("git history (not a git repository)"));
+    assert!(t.contains("agent activity (no sessions recorded"));
+}

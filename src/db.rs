@@ -220,6 +220,84 @@ pub fn export(
     Ok(out)
 }
 
+/// What agents did to one file of a repository.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
+pub struct FileActivity {
+    /// Reads of it, and the bytes they brought into context.
+    pub reads: u64,
+    pub read_bytes: u64,
+    /// Tasks that edited it: by an edit tool or command, or by the files a task changed.
+    pub edited_in: u64,
+    /// Tasks that read or edited it.
+    pub tasks: u64,
+}
+
+/// Agent activity in one repository: how many sessions and tasks touched it, and per file
+/// (paths relative to the repository root).
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
+pub struct RepoActivity {
+    pub sessions: u64,
+    pub tasks: u64,
+    #[serde(skip)]
+    pub files: std::collections::HashMap<String, FileActivity>,
+}
+
+/// What agents did in the repository whose root is `repo`, from every source. A record
+/// without its own `repo` belongs to its session's.
+pub fn repo_activity(conn: &Connection, repo: &str) -> Result<RepoActivity> {
+    const IN_REPO: &str = "
+        WITH s AS (SELECT DISTINCT session, source, repo FROM events WHERE kind = 'session'),
+        e AS (
+            SELECT events.*, COALESCE(events.repo, s.repo) AS in_repo
+            FROM events JOIN s USING (session, source)
+        )";
+    let mut out = RepoActivity::default();
+    let (sessions, tasks): (i64, i64) = conn.query_row(
+        &format!(
+            "{IN_REPO} SELECT COUNT(DISTINCT session), COUNT(DISTINCT session || ':' || task)
+             FROM e WHERE in_repo = ?1 AND kind IN ('read', 'edit', 'search', 'task_end')"
+        ),
+        [repo],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    out.sessions = sessions.max(0) as u64;
+    out.tasks = tasks.max(0) as u64;
+
+    let mut stmt = conn.prepare(&format!(
+        "{IN_REPO},
+        touches AS (
+            SELECT path, session, task, kind, bytes FROM e
+            WHERE in_repo = ?1 AND kind IN ('read', 'edit') AND path IS NOT NULL
+            UNION ALL
+            SELECT j.value, e.session, e.task, 'edit', NULL
+            FROM e, json_each(e.changed) AS j
+            WHERE e.in_repo = ?1 AND e.kind = 'task_end' AND e.changed IS NOT NULL
+        )
+        SELECT path,
+            SUM(kind = 'read'),
+            COALESCE(SUM(CASE WHEN kind = 'read' THEN bytes END), 0),
+            COUNT(DISTINCT CASE WHEN kind = 'edit' THEN session || ':' || task END),
+            COUNT(DISTINCT session || ':' || task)
+        FROM touches GROUP BY path"
+    ))?;
+    let rows = stmt.query_map([repo], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            FileActivity {
+                reads: r.get::<_, i64>(1)?.max(0) as u64,
+                read_bytes: r.get::<_, i64>(2)?.max(0) as u64,
+                edited_in: r.get::<_, i64>(3)?.max(0) as u64,
+                tasks: r.get::<_, i64>(4)?.max(0) as u64,
+            },
+        ))
+    })?;
+    for row in rows {
+        let (path, activity) = row?;
+        out.files.insert(path, activity);
+    }
+    Ok(out)
+}
+
 /// Counts per source and kind, for a glance at what is stored.
 pub fn stats(conn: &Connection) -> Result<Vec<(String, String, i64, i64)>> {
     let mut stmt = conn.prepare(
@@ -582,6 +660,30 @@ mod tests {
                 other => Err(other),
             })
             .unwrap();
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn activity_per_file_in_one_repository() {
+        let path = temp_db("activity");
+        let mut conn = open(&path, Duration::from_millis(200)).unwrap();
+        let events = crate::events::parse(SAMPLE).unwrap();
+        append(&mut conn, "t", &events).unwrap();
+        let a = repo_activity(&conn, "/home/me/src/app").unwrap();
+        assert_eq!((a.sessions, a.tasks), (1, 1));
+        let policy = &a.files["crates/cli/src/policy.rs"];
+        // Read once (2,100 bytes), edited by a tool and listed as changed: one editing task.
+        assert_eq!(
+            *policy,
+            FileActivity {
+                reads: 1,
+                read_bytes: 2100,
+                edited_in: 1,
+                tasks: 1
+            }
+        );
+        assert_eq!(a.files["crates/cli/src/main.rs"].edited_in, 0);
+        assert!(repo_activity(&conn, "/elsewhere").unwrap().files.is_empty());
         let _ = std::fs::remove_file(&path);
     }
 

@@ -174,18 +174,24 @@ struct SessionsArgs {
 struct SummaryArgs {
     /// Files or directories to measure. Defaults to the current directory.
     paths: Vec<PathBuf>,
-    /// Print every file's and function's metrics, and the graph, as JSON.
+    /// Print the overview, and every file's and function's metrics, as JSON.
     #[arg(long)]
     json: bool,
+    /// Print the older lists (largest files, most complex functions, …) instead of the
+    /// overview.
+    #[arg(long)]
+    lists: bool,
+    /// Leave out git history, even in a git repository.
+    #[arg(long)]
+    no_history: bool,
+    /// Leave out what agents did, even when the database has records for this repository.
+    #[arg(long)]
+    no_agents: bool,
     /// Leave out paths matching this glob (gitignore syntax, relative to each path given);
     /// repeatable: `--exclude third_party/ --exclude '**/*_generated.rs'`.
     #[arg(long, value_name = "GLOB")]
     exclude: Vec<String>,
-    /// Add each file's git history: changes, co-changing files, and how often its dependents
-    /// change with it.
-    #[arg(long)]
-    history: bool,
-    /// How many entries each list in the summary shows.
+    /// How many files the overview lists (each list, with --lists).
     #[arg(long, default_value_t = 10)]
     top: usize,
     /// How many dependency edges reach follows from each file.
@@ -284,14 +290,40 @@ fn run() -> Result<ExitCode> {
             let roots = roots(args.paths);
             let (files, skipped) = measure_all(&roots, &args.exclude)?;
             let graph = graph::build(&files, args.hops);
-            let history = if args.history {
-                Some(history_of(&roots, &files, &graph)?)
-            } else {
-                None
+            let repo = roots.first().and_then(|r| footprint::history::repo_of(r));
+            let (history, commits) = match &repo {
+                Some(repo) if !args.no_history => {
+                    let (h, n) = history_in(repo, &files, &graph)?;
+                    (Some(h), Some(n))
+                }
+                _ => (None, None),
             };
+            let agents = match &repo {
+                Some(repo) if !args.no_agents => agent_activity(repo),
+                _ => None,
+            };
+            let name = repo
+                .as_deref()
+                .or(roots.first().map(PathBuf::as_path))
+                .and_then(|p| std::path::absolute(p).ok())
+                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                .unwrap_or_else(|| ".".into());
+            let base = repo.clone().unwrap_or_else(|| {
+                std::path::absolute(roots.first().cloned().unwrap_or_default()).unwrap_or_default()
+            });
+            let overview = footprint::overview::build(
+                &name,
+                &files,
+                &graph,
+                history.as_deref(),
+                commits,
+                agents.as_ref(),
+                &footprint::overview::relative_to(&base),
+            );
             if args.json {
                 let report = Report {
                     schema_version: SCHEMA_VERSION,
+                    overview: &overview,
                     files: &files,
                     graph: &graph,
                     history: history.as_deref(),
@@ -299,8 +331,10 @@ fn run() -> Result<ExitCode> {
                 };
                 serde_json::to_writer(&mut out, &report)?;
                 writeln!(out)?;
-            } else {
+            } else if args.lists {
                 write!(out, "{}", summary(&files, &graph, &skipped, args.top))?;
+            } else {
+                write!(out, "{}", footprint::overview::text(&overview, args.top))?;
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -453,6 +487,33 @@ fn run() -> Result<ExitCode> {
             })
         }
     }
+}
+
+/// Git history for `files` from `repo`, and how many commits it read.
+fn history_in(
+    repo: &std::path::Path,
+    files: &[footprint::measure::FileMetrics],
+    graph: &footprint::graph::Graph,
+) -> Result<(Vec<footprint::history::FileHistory>, usize)> {
+    let options = footprint::mine::git::Options {
+        max_files: 50,
+        exclude: Vec::new(),
+        log_args: Vec::new(),
+    };
+    let commits = footprint::mine::git::mine(repo, &options)?;
+    let n = commits.len();
+    Ok((footprint::history::analyse(files, graph, repo, &commits), n))
+}
+
+/// What agents did in `repo`, if the database exists and has anything for it.
+fn agent_activity(repo: &std::path::Path) -> Option<footprint::db::RepoActivity> {
+    let path = footprint::db::default_path()?;
+    if !path.is_file() {
+        return None;
+    }
+    let conn = footprint::db::open(&path, std::time::Duration::from_secs(2)).ok()?;
+    let repo = footprint::resolve::normalise(&std::path::absolute(repo).ok()?);
+    footprint::db::repo_activity(&conn, &repo.to_string_lossy()).ok()
 }
 
 /// Git history for `files`, from the repository the first of `paths` is in.

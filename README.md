@@ -8,24 +8,33 @@ cycles and how much code it reaches.
 ## Use
 
 ```sh
-fp                       # summary of the current directory
-fp src other/dir         # specific paths
+fp                       # the overview of the current directory's project
 fp show src/store.rs     # one file: what it depends on, what uses it, its reach
 fp check --max-cognitive 50 --max-file-tokens 40000   # exit 1 past limits
-fp --json > metrics.json # everything, for scripts and agents
+fp --json > overview.json # the same overview, and every metric, for programs
 fp --exclude third_party/ --exclude 'experiments/**'   # leave vendored code out
 ```
 
-Paths are printed relative to the working directory (as git prints them),
-or absolute outside it. Every command takes `--exclude GLOB` (gitignore
-syntax, repeatable) on top of the `.gitignore` files it already honours.
+**`fp`** gives one overview of a project, from everything it has:
 
-**The summary** lists, per language, files, lines, lexical tokens, functions,
-mean cognitive complexity and mean external ratio; then the largest files,
-the functions using the most imported names, the most complex functions, the
-most depended-on files, the widest reach, dependency cycles and Rust files no
-`mod` declares. `--top N` sets how long the lists are; `--hops N` how far
-reach goes (default 2).
+- the code: size and complexity, imports and dependencies, with tests as code
+  of their own role (sized separately, linked to what they test);
+- git history, whenever the project is in a git repository: what changes
+  often, what changes together, whose dependents change with it;
+- what agents did, whenever the database (see `fp hook`) has records for the
+  repository: what they read, how much, and what they changed.
+
+It lists the files that need attention, each with *findings*: a statement,
+the evidence, and a suggested action, tagged by where the evidence comes from
+(`agents`, `history`, `code`). Files with evidence of what agents actually did
+come first, then history, then structure alone. A file is flagged against the
+rest of its own repository (its worst few percent, with a floor so a tidy
+project isn't flagged for its least-bad file). Then come the project's totals,
+and what wasn't measured. `--top N` lists more files, `--no-history` and
+`--no-agents` leave sources out, and `--lists` prints the older per-metric
+lists instead. Paths are printed relative to the working directory (as git
+prints them). Every command takes `--exclude GLOB` (gitignore syntax,
+repeatable) on top of the `.gitignore` files it already honours.
 
 **`fp show <file>`** measures the repository around the file (the nearest
 directory with `.git`, or `--root`) and prints its size, complexity and

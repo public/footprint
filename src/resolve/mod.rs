@@ -91,7 +91,7 @@ impl Index {
 }
 
 /// `path` with `.` and `..` components folded away, without touching the filesystem.
-pub(crate) fn normalise(path: &Path) -> PathBuf {
+pub fn normalise(path: &Path) -> PathBuf {
     use std::path::Component;
     let mut out = PathBuf::new();
     for part in path.components() {
