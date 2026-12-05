@@ -15,10 +15,15 @@ prompt's number in the session from 0.
 | `tokens` | One model call: uncached input, cache reads, cache writes, output. |
 | `read` | A file or part of one was read: path, line range, bytes returned, and how (`Read`, `cat`, `sed`). |
 | `search` | A search: tool or program, pattern, where, bytes returned. |
-| `edit` | A file was changed: path, and how. |
+| `edit` | A file was changed: path, and how (`Edit`, `sed -i`, `cat >`). |
 | `run` | Any other command: the program name only, and bytes returned. |
 | `task_end` | The agent finished answering a prompt: the commit then, and the files changed since the task began, if known (hooks record it). One per checkout the task touched, each with `repo` when it isn't the session's. |
 | `end` | The session ended: final commit, and the files changed since it began, if known. |
+
+A shell command that runs an inline Python script (`python3 - <<'EOF'`, `python3 -c '…'`) is
+a `run`, and also a `read` or `edit` with via `python` for each file the script plainly opens
+(a literal path, or a name bound once to one): a read there has no line range and no bytes,
+since the script's output, which stays the run's, isn't the file.
 
 ## What is never stored
 

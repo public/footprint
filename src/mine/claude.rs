@@ -344,10 +344,15 @@ pub fn tool_events(
         "Bash" => {
             let acts = shell::classify(s("command").unwrap_or(""));
             // The output is one block for the whole command line: it goes with the one
-            // read or search when there is one, else with the first, else the first run.
+            // read or search when there is one, else with the first act. A file a Python
+            // script read never carries it: the script's output isn't the file.
             let carrier = acts
                 .iter()
-                .position(|a| matches!(a, Act::Read { .. } | Act::Search { .. }))
+                .position(|a| match a {
+                    Act::Read { via, .. } => via != "python",
+                    Act::Search { .. } => true,
+                    _ => false,
+                })
                 .or_else(|| (!acts.is_empty()).then_some(0));
             for (i, act) in acts.into_iter().enumerate() {
                 let b = (Some(i) == carrier).then_some(bytes);
@@ -605,6 +610,46 @@ mod tests {
                 bytes: Some(3),
                 via: "sed".into(),
             }
+        );
+    }
+
+    /// A Python script's reads and edits are recorded, and its output stays the run's.
+    #[test]
+    fn a_python_script_keeps_its_output_on_the_run() {
+        let dir = std::env::temp_dir().join(format!("fp-claude-py-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let mut out = Vec::new();
+        let command = "python3 - <<'EOF'\np = 'a.rs'\nopen('a.rs', 'w').write(open(p).read())\nEOF";
+        tool_events(
+            "s",
+            &repo,
+            &Checkouts::default(),
+            0,
+            "Bash",
+            &serde_json::json!({ "command": command }),
+            &repo,
+            42,
+            &mut out,
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        let summary: Vec<(&str, &str, Option<u64>)> = out
+            .iter()
+            .map(|e| match e {
+                Event::Run { program, bytes, .. } => ("run", program.as_str(), *bytes),
+                Event::Read { via, bytes, .. } => ("read", via.as_str(), *bytes),
+                Event::Edit { via, .. } => ("edit", via.as_str(), None),
+                _ => ("other", "", None),
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("run", "python3", Some(42)),
+                ("edit", "python", None),
+                ("read", "python", None)
+            ]
         );
     }
 

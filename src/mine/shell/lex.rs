@@ -8,15 +8,31 @@ use std::str::Chars;
 /// newlines), each a list of words with quotes removed. Redirections stay as words (`>`,
 /// `>>`, `<`, `2>&1`). Heredoc bodies and `$(…)` contents are not interpreted.
 pub fn split(line: &str) -> Vec<Vec<String>> {
-    split_piped(line)
-        .into_iter()
-        .map(|(words, _)| words)
-        .collect()
+    split_simple(line).into_iter().map(|c| c.words).collect()
 }
 
 /// As `split`, with each command marked when it reads the previous one's output (it follows a
 /// single `|`).
 pub fn split_piped(line: &str) -> Vec<(Vec<String>, bool)> {
+    split_simple(line)
+        .into_iter()
+        .map(|c| (c.words, c.piped))
+        .collect()
+}
+
+/// One simple command of a command line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Simple {
+    pub words: Vec<String>,
+    /// Whether it reads the previous command's output (it follows a single `|`).
+    pub piped: bool,
+    /// The body of a heredoc it reads (`<<EOF` … `EOF`), without the delimiter's line: its
+    /// input, not commands.
+    pub heredoc: Option<String>,
+}
+
+/// As `split`, with each command's pipe mark and heredoc body.
+pub fn split_simple(line: &str) -> Vec<Simple> {
     let mut lexer = Lexer {
         chars: line.chars().peekable(),
         commands: Vec::new(),
@@ -46,16 +62,17 @@ pub fn split_piped(line: &str) -> Vec<(Vec<String>, bool)> {
 /// The state of reading one command line.
 struct Lexer<'a> {
     chars: Peekable<Chars<'a>>,
-    commands: Vec<(Vec<String>, bool)>,
+    commands: Vec<Simple>,
     /// Whether the command being read follows a `|`.
     piped: bool,
     words: Vec<String>,
     word: String,
     /// Whether a word has started (`''` is an empty word, not none).
     has_word: bool,
-    /// A heredoc's delimiter, once `<<WORD` is seen: its body (the lines after this one, up
-    /// to the delimiter) is input, not commands.
-    heredoc: Option<String>,
+    /// A heredoc's delimiter, once `<<WORD` is seen, and the index the command reading it
+    /// has (or will have) in `commands`: its body (the lines after this one, up to the
+    /// delimiter) is that command's input, not commands.
+    heredoc: Option<(String, usize)>,
 }
 
 impl Lexer<'_> {
@@ -74,9 +91,19 @@ impl Lexer<'_> {
     /// End the command being read; the next one follows a pipe when `piped`.
     fn end_command(&mut self, piped: bool) {
         self.end_word();
+        if self.words.is_empty()
+            && let Some((_, owner)) = &mut self.heredoc
+            && *owner == self.commands.len()
+        {
+            // A heredoc on no command reads into nothing.
+            *owner = usize::MAX;
+        }
         if !self.words.is_empty() {
-            self.commands
-                .push((std::mem::take(&mut self.words), self.piped));
+            self.commands.push(Simple {
+                words: std::mem::take(&mut self.words),
+                piped: self.piped,
+                heredoc: None,
+            });
         }
         self.piped = piped;
     }
@@ -123,14 +150,18 @@ impl Lexer<'_> {
     fn separator(&mut self, c: char) {
         self.end_command(false);
         if c == '\n'
-            && let Some(delimiter) = self.heredoc.take()
+            && let Some((delimiter, owner)) = self.heredoc.take()
         {
-            self.skip_heredoc_body(&delimiter);
+            let body = self.heredoc_body(&delimiter);
+            if let Some(cmd) = self.commands.get_mut(owner) {
+                cmd.heredoc = Some(body);
+            }
         }
     }
 
-    /// Skip a heredoc's body, through the delimiter's line.
-    fn skip_heredoc_body(&mut self, delimiter: &str) {
+    /// Read a heredoc's body, through the delimiter's line.
+    fn heredoc_body(&mut self, delimiter: &str) -> String {
+        let mut body = String::new();
         loop {
             let mut body_line = String::new();
             for n in self.chars.by_ref() {
@@ -139,10 +170,16 @@ impl Lexer<'_> {
                 }
                 body_line.push(n);
             }
-            if body_line.trim() == delimiter || self.chars.peek().is_none() {
+            if body_line.trim() == delimiter {
+                break;
+            }
+            body.push_str(&body_line);
+            body.push('\n');
+            if self.chars.peek().is_none() {
                 break;
             }
         }
+        body
     }
 
     /// `|`, `||`, `&&` end a command; `&` alone backgrounds it; `2>&1` stays a word.
@@ -185,7 +222,7 @@ impl Lexer<'_> {
             self.chars.next();
         }
         if !delimiter.is_empty() {
-            self.heredoc = Some(delimiter);
+            self.heredoc = Some((delimiter, self.commands.len()));
         }
     }
 

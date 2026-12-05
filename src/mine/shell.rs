@@ -8,6 +8,7 @@
 //! plain `run` of its program, counted so the share left unread is visible.
 
 mod lex;
+mod python;
 
 pub use lex::{split, split_piped};
 
@@ -68,7 +69,12 @@ pub fn classify(line: &str) -> Vec<Act> {
 fn commands(line: &str) -> Vec<(Command, Vec<String>)> {
     let mut out = Vec::new();
     let mut dir: Option<String> = None;
-    for (words, piped) in split_piped(line) {
+    for lex::Simple {
+        words,
+        piped,
+        heredoc,
+    } in lex::split_simple(line)
+    {
         let Some(words) = command_words(words) else {
             continue;
         };
@@ -79,6 +85,7 @@ fn commands(line: &str) -> Vec<(Command, Vec<String>)> {
             args,
             piped,
             dir: dir.clone(),
+            heredoc,
         };
         if cmd.program == "cd" {
             dir = cmd.args.first().map(|d| cmd.at(d));
@@ -237,6 +244,8 @@ struct Command {
     piped: bool,
     /// The directory an earlier `cd` moved to.
     dir: Option<String>,
+    /// The body of a heredoc it reads.
+    heredoc: Option<String>,
 }
 
 impl Command {
@@ -302,12 +311,59 @@ fn program_acts(cmd: &Command) -> Vec<Act> {
             vec![cmd.search("git grep", pattern, rest.get(1))]
         }
         ("git", Some("ls-files")) => vec![cmd.search("git ls-files", None, None)],
+        (p, _) if is_python(p) => python(cmd),
         ("tee", _) => operands(args, &[])
             .iter()
             .map(|p| cmd.edit(p, "tee"))
             .collect(),
         _ => vec![cmd.run()],
     }
+}
+
+/// `python`, `python3`, `python3.12`.
+fn is_python(program: &str) -> bool {
+    program == "python"
+        || program
+            .strip_prefix("python3")
+            .is_some_and(|v| v.chars().all(|c| c.is_ascii_digit() || c == '.'))
+}
+
+/// A Python run, and the files its script reads and writes (with via `python`) when the
+/// script is on the command line: `-c '…'`, or a heredoc when it runs standard input
+/// (`python3 - <<'EOF'`, `python3 <<EOF`). The run comes first and stays, so its output
+/// stays counted as a run's.
+fn python(cmd: &Command) -> Vec<Act> {
+    let mut acts = vec![cmd.run()];
+    let args = &cmd.args;
+    let mut script = None;
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        match a {
+            "-c" => {
+                script = args.get(i + 1);
+                break;
+            }
+            "-W" | "-X" => i += 2,
+            _ if a.starts_with("-m") => break,
+            "-" => {
+                script = cmd.heredoc.as_ref();
+                break;
+            }
+            _ if a.starts_with('-') => i += 1,
+            _ => break,
+        }
+    }
+    if i >= args.len() {
+        script = cmd.heredoc.as_ref();
+    }
+    for access in script.map(|s| python::accesses(s)).unwrap_or_default() {
+        acts.push(match access {
+            python::Access::Read(p) => read(cmd.at(&p), None, None, "python"),
+            python::Access::Write(p) => cmd.edit(&p, "python"),
+        });
+    }
+    acts
 }
 
 /// `head -n 20`, `head -n20`, or the old `head -20`: lines 1 to N (10 by default).
@@ -701,6 +757,53 @@ mod tests {
                 pattern: None,
                 path: None
             }]
+        );
+    }
+
+    #[test]
+    fn heredoc_bodies_go_with_their_command() {
+        let cmds = lex::split_simple("python3 - <<'EOF' | tail -3\nprint(1)\nEOF\nls");
+        let bodies: Vec<_> = cmds.iter().map(|c| c.heredoc.as_deref()).collect();
+        assert_eq!(bodies, [Some("print(1)\n"), None, None]);
+        assert_eq!(cmds[1].words, ["tail", "-3"]);
+    }
+
+    #[test]
+    fn python_scripts() {
+        let run = || Act::Run {
+            program: "python3".into(),
+        };
+        let edit = |p: &str| Act::Edit {
+            path: p.into(),
+            via: "python".into(),
+        };
+        assert_eq!(
+            classify(
+                "cd crates/x && python3 - <<'EOF'\np = 'src/a.rs'\ns = open(p).read()\n\
+                 open(p, 'w').write(s)\nEOF"
+            ),
+            [
+                run(),
+                r("crates/x/src/a.rs", None, None, "python"),
+                edit("crates/x/src/a.rs")
+            ]
+        );
+        assert_eq!(
+            classify("python3 -c \"from pathlib import Path; Path('b.md').write_text('')\""),
+            [run(), edit("b.md")]
+        );
+        assert_eq!(
+            classify("python3 <<EOF\nopen('/r/c.toml', 'a')\nEOF"),
+            [run(), edit("/r/c.toml")]
+        );
+        // There the heredoc is the script's input, not the script.
+        assert_eq!(
+            classify("python3 tool.py <<EOF\nopen('d', 'w')\nEOF"),
+            [run()]
+        );
+        assert_eq!(
+            classify("python3 -m json.tool <<EOF\nopen('d', 'w')\nEOF"),
+            [run()]
         );
     }
 
