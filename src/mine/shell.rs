@@ -7,6 +7,10 @@
 //! quotes, pipes and command separators, and knows the common programs. Anything else is a
 //! plain `run` of its program, counted so the share left unread is visible.
 
+mod lex;
+
+pub use lex::{split, split_piped};
+
 /// What one command line did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Act {
@@ -30,182 +34,6 @@ pub enum Act {
     },
 }
 
-/// Split a command line into simple commands (separated by `|`, `&&`, `||`, `;` and
-/// newlines), each a list of words with quotes removed. Redirections stay as words (`>`,
-/// `>>`, `<`, `2>&1`). Heredoc bodies and `$(…)` contents are not interpreted.
-pub fn split(line: &str) -> Vec<Vec<String>> {
-    split_piped(line)
-        .into_iter()
-        .map(|(words, _)| words)
-        .collect()
-}
-
-/// As `split`, with each command marked when it reads the previous one's output (it follows a
-/// single `|`).
-pub fn split_piped(line: &str) -> Vec<(Vec<String>, bool)> {
-    let mut commands: Vec<(Vec<String>, bool)> = Vec::new();
-    // Whether the command being read follows a `|`.
-    let mut piped = false;
-    let mut words: Vec<String> = Vec::new();
-    let mut word = String::new();
-    let mut has_word = false;
-    let mut chars = line.chars().peekable();
-    // A heredoc's delimiter, once `<<WORD` is seen: its body (the lines after this one, up to
-    // the delimiter) is input, not commands.
-    let mut heredoc: Option<String> = None;
-    let flush_word = |word: &mut String, has_word: &mut bool, words: &mut Vec<String>| {
-        if *has_word {
-            words.push(std::mem::take(word));
-            *has_word = false;
-        }
-    };
-    while let Some(c) = chars.next() {
-        match c {
-            '\'' => {
-                has_word = true;
-                for n in chars.by_ref() {
-                    if n == '\'' {
-                        break;
-                    }
-                    word.push(n);
-                }
-            }
-            '"' => {
-                has_word = true;
-                while let Some(n) = chars.next() {
-                    match n {
-                        '"' => break,
-                        // In double quotes a backslash only escapes $ ` " \ and a newline.
-                        '\\' => match chars.next() {
-                            Some(e @ ('$' | '`' | '"' | '\\')) => word.push(e),
-                            Some('\n') => {}
-                            Some(e) => {
-                                word.push('\\');
-                                word.push(e);
-                            }
-                            None => word.push('\\'),
-                        },
-                        _ => word.push(n),
-                    }
-                }
-            }
-            '\\' => {
-                if let Some(n) = chars.next()
-                    && n != '\n'
-                {
-                    word.push(n);
-                    has_word = true;
-                }
-            }
-            ' ' | '\t' => flush_word(&mut word, &mut has_word, &mut words),
-            '\n' | ';' => {
-                flush_word(&mut word, &mut has_word, &mut words);
-                if !words.is_empty() {
-                    commands.push((std::mem::take(&mut words), piped));
-                }
-                piped = false;
-                if c == '\n'
-                    && let Some(delimiter) = heredoc.take()
-                {
-                    // Skip the body, through the delimiter's line.
-                    loop {
-                        let mut body_line = String::new();
-                        for n in chars.by_ref() {
-                            if n == '\n' {
-                                break;
-                            }
-                            body_line.push(n);
-                        }
-                        if body_line.trim() == delimiter || chars.peek().is_none() {
-                            break;
-                        }
-                    }
-                }
-            }
-            '|' | '&' => {
-                // `|`, `||`, `&&` end a command; `&` alone backgrounds it; `2>&1` stays a word.
-                if c == '&' && word.ends_with('>') {
-                    word.push(c);
-                    has_word = true;
-                    continue;
-                }
-                let doubled = chars.peek() == Some(&c);
-                if doubled {
-                    chars.next();
-                }
-                flush_word(&mut word, &mut has_word, &mut words);
-                if !words.is_empty() {
-                    commands.push((std::mem::take(&mut words), piped));
-                }
-                piped = c == '|' && !doubled;
-                continue;
-            }
-            '<' if chars.peek() == Some(&'<') => {
-                chars.next();
-                if chars.peek() == Some(&'<') {
-                    // A here-string (`<<<`): its word follows, as for any redirection.
-                    chars.next();
-                    flush_word(&mut word, &mut has_word, &mut words);
-                    words.push("<<<".into());
-                    continue;
-                }
-                if chars.peek() == Some(&'-') {
-                    chars.next();
-                }
-                while chars.peek() == Some(&' ') {
-                    chars.next();
-                }
-                let mut delimiter = String::new();
-                while let Some(&n) = chars.peek() {
-                    if n.is_whitespace() || matches!(n, ';' | '|' | '&' | '>' | '<') {
-                        break;
-                    }
-                    if n != '\'' && n != '"' {
-                        delimiter.push(n);
-                    }
-                    chars.next();
-                }
-                if !delimiter.is_empty() {
-                    heredoc = Some(delimiter);
-                }
-            }
-            '>' | '<' => {
-                // A redirection is its own word, with any digits before it (`2>`).
-                let digits = !word.is_empty() && word.chars().all(|d| d.is_ascii_digit());
-                if !digits {
-                    flush_word(&mut word, &mut has_word, &mut words);
-                }
-                word.push(c);
-                if chars.peek() == Some(&'>') {
-                    word.push(chars.next().unwrap());
-                }
-                if chars.peek() == Some(&'&') {
-                    word.push(chars.next().unwrap());
-                    while let Some(&d) = chars.peek() {
-                        if d.is_ascii_digit() || d == '-' {
-                            word.push(d);
-                            chars.next();
-                        } else {
-                            break;
-                        }
-                    }
-                }
-                has_word = true;
-                flush_word(&mut word, &mut has_word, &mut words);
-            }
-            _ => {
-                word.push(c);
-                has_word = true;
-            }
-        }
-    }
-    flush_word(&mut word, &mut has_word, &mut words);
-    if !words.is_empty() {
-        commands.push((words, piped));
-    }
-    commands
-}
-
 /// Words that run another command (`sudo cat x`, `timeout 5 grep …`), and how many arguments
 /// of their own they take before it.
 fn wrapper_args(word: &str) -> Option<usize> {
@@ -222,236 +50,274 @@ fn wrapper_args(word: &str) -> Option<usize> {
 pub fn classify(line: &str) -> Vec<Act> {
     let mut acts = Vec::new();
     let mut dir: Option<String> = None;
-    for (mut words, piped) in split_piped(line) {
-        // A subshell's parentheses: `(cd a && make)`.
-        if let Some(first) = words.first_mut()
-            && first.len() > 1
-            && first.starts_with('(')
-        {
-            first.remove(0);
-        }
-        if let Some(last) = words.last_mut()
-            && last.len() > 1
-            && last.ends_with(')')
-            && !last.contains('(')
-        {
-            last.pop();
-        }
-        // Shell grammar: `do cmd`, `then cmd` run `cmd`; `for …`, `done`, `fi` run nothing.
-        while words.first().is_some_and(|w| {
-            matches!(
-                w.as_str(),
-                "do" | "then" | "else" | "elif" | "if" | "while" | "until" | "!" | "{" | "("
-            )
-        }) {
-            words.remove(0);
-        }
-        if words.first().is_some_and(|w| {
-            matches!(
-                w.as_str(),
-                "for" | "case" | "select" | "function" | "done" | "fi" | "esac" | "}" | ")" | ";;"
-            ) || w.ends_with("()")
-        }) {
-            continue;
-        }
-        // Leading assignments (`FOO=1 cmd`) and wrappers.
-        while let Some(first) = words.first() {
-            if first.contains('=') && !first.starts_with('-') && !first.starts_with('=') {
-                words.remove(0);
-            } else if let Some(n) = wrapper_args(first) {
-                words.remove(0);
-                // Their flags, and the arguments they take.
-                while words.first().is_some_and(|w| w.starts_with('-')) {
-                    words.remove(0);
-                }
-                for _ in 0..n.min(words.len()) {
-                    words.remove(0);
-                }
-            } else {
-                break;
-            }
-        }
-        let Some(first) = words.first().cloned() else {
+    for (words, piped) in split_piped(line) {
+        let Some(words) = command_words(words) else {
             continue;
         };
-        let program = first.rsplit('/').next().unwrap_or(&first).to_owned();
-        let at = |p: &str| match &dir {
-            Some(d) if !p.starts_with('/') && !p.starts_with('~') => format!("{d}/{p}"),
-            _ => p.to_owned(),
-        };
+        let program = words[0].rsplit('/').next().unwrap_or(&words[0]).to_owned();
         let (args, redirects) = split_redirects(&words[1..]);
+        let cmd = Command {
+            program,
+            args,
+            piped,
+            dir: dir.clone(),
+        };
         for target in redirects {
             acts.push(Act::Edit {
-                path: at(&target),
-                via: format!("{program} >"),
+                path: cmd.at(&target),
+                via: format!("{} >", cmd.program),
             });
         }
-        match program.as_str() {
-            "cd" => {
-                dir = args.first().map(|d| at(d));
-            }
-            "cat" | "bat" | "less" | "more" | "nl" | "tac" => {
-                for p in operands(&args, &[]) {
-                    acts.push(read(at(&p), None, None, &program));
-                }
-            }
-            "head" => {
-                // `head -n 20`, `head -n20`, or the old `head -20`.
-                let n = option_value(&args, &["-n"])
-                    .or_else(|| {
-                        args.iter()
-                            .find(|a| {
-                                a.len() > 1
-                                    && a.starts_with('-')
-                                    && a[1..].chars().all(|c| c.is_ascii_digit())
-                            })
-                            .map(|a| a[1..].to_owned())
-                    })
-                    .and_then(|v| v.trim_start_matches('-').parse().ok());
-                for p in operands(&args, &["-n", "-c"]) {
-                    acts.push(read(at(&p), Some(1), Some(n.unwrap_or(10)), "head"));
-                }
-            }
-            "tail" => {
-                for p in operands(&args, &["-n", "-c"]) {
-                    acts.push(read(at(&p), None, None, "tail"));
-                }
-            }
-            "sed" => {
-                let in_place = args
-                    .iter()
-                    .any(|a| a == "-i" || a.starts_with("-i") || a == "--in-place");
-                let script_given_by_e = args.iter().any(|a| a == "-e");
-                let mut rest = operands(&args, &["-e", "-f"]);
-                let script = if script_given_by_e {
-                    option_value(&args, &["-e"])
-                } else if rest.is_empty() {
-                    None
-                } else {
-                    Some(rest.remove(0))
-                };
-                for p in rest {
-                    if in_place {
-                        acts.push(Act::Edit {
-                            path: at(&p),
-                            via: "sed -i".into(),
-                        });
-                    } else {
-                        let (start, end) = script.as_deref().map(sed_range).unwrap_or((None, None));
-                        acts.push(read(at(&p), start, end, "sed"));
-                    }
-                }
-            }
-            "awk" | "gawk" => {
-                let mut rest = operands(&args, &["-F", "-v", "-f"]);
-                if !rest.is_empty() {
-                    rest.remove(0);
-                }
-                for p in rest {
-                    acts.push(read(at(&p), None, None, &program));
-                }
-            }
-            "grep" | "egrep" | "fgrep" | "rg" | "ag" | "ack" => {
-                let explicit = option_value(&args, &["-e", "--regexp"]);
-                let mut rest = operands(
-                    &args,
-                    &[
-                        "-e",
-                        "--regexp",
-                        "-A",
-                        "-B",
-                        "-C",
-                        "-m",
-                        "-g",
-                        "--glob",
-                        "-t",
-                        "--type",
-                        "--include",
-                        "--exclude",
-                        "-f",
-                    ],
-                );
-                let pattern = explicit.or_else(|| (!rest.is_empty()).then(|| rest.remove(0)));
-                // With no file to search, grep reads its input (unless recursive), and rg or ag
-                // read a pipe when fed one: a filter on another command's output, not a search.
-                let recursive = args.iter().any(|a| {
-                    a == "-r"
-                        || a == "-R"
-                        || a == "--recursive"
-                        || (a.starts_with('-')
-                            && !a.starts_with("--")
-                            && (a.contains('r') || a.contains('R')))
-                });
-                let filters = rest.is_empty()
-                    && match program.as_str() {
-                        "grep" | "egrep" | "fgrep" => !recursive,
-                        _ => piped,
-                    };
-                if filters {
-                    acts.push(Act::Run {
-                        program: program.clone(),
-                    });
-                    continue;
-                }
-                let path = rest.first().map(|p| at(p));
-                acts.push(Act::Search {
-                    via: program.clone(),
-                    pattern,
-                    path,
-                });
-            }
-            "find" | "fd" | "fdfind" => {
-                let pattern = option_value(&args, &["-name", "-iname", "-path"]).or_else(|| {
-                    (program != "find")
-                        .then(|| operands(&args, &[]).into_iter().next())
-                        .flatten()
-                });
-                let path = if program == "find" {
-                    args.first().filter(|a| !a.starts_with('-')).map(|p| at(p))
-                } else {
-                    None
-                };
-                acts.push(Act::Search {
-                    via: program.clone(),
-                    pattern,
-                    path,
-                });
-            }
-            "ls" | "tree" => {
-                let path = operands(&args, &[]).first().map(|p| at(p));
-                acts.push(Act::Search {
-                    via: program.clone(),
-                    pattern: None,
-                    path,
-                });
-            }
-            "git" if matches!(args.first().map(String::as_str), Some("grep")) => {
-                let rest = operands(&args[1..], &["-e"]);
-                acts.push(Act::Search {
-                    via: "git grep".into(),
-                    pattern: option_value(&args, &["-e"]).or_else(|| rest.first().cloned()),
-                    path: rest.get(1).map(|p| at(p)),
-                });
-            }
-            "git" if matches!(args.first().map(String::as_str), Some("ls-files")) => {
-                acts.push(Act::Search {
-                    via: "git ls-files".into(),
-                    pattern: None,
-                    path: None,
-                });
-            }
-            "tee" => {
-                for p in operands(&args, &[]) {
-                    acts.push(Act::Edit {
-                        path: at(&p),
-                        via: "tee".into(),
-                    });
-                }
-            }
-            _ => acts.push(Act::Run { program }),
+        if cmd.program == "cd" {
+            dir = cmd.args.first().map(|d| cmd.at(d));
+            continue;
         }
+        acts.extend(program_acts(&cmd));
     }
     acts
+}
+
+/// The words of the program a simple command runs: shell grammar (`do`, `then`, subshell
+/// parentheses), leading assignments and wrappers (`sudo`, `timeout 5`) taken off; `None` when
+/// it runs nothing (`done`, `for …`).
+fn command_words(mut words: Vec<String>) -> Option<Vec<String>> {
+    strip_subshell(&mut words);
+    // `do cmd`, `then cmd` run `cmd`.
+    while words.first().is_some_and(|w| {
+        matches!(
+            w.as_str(),
+            "do" | "then" | "else" | "elif" | "if" | "while" | "until" | "!" | "{" | "("
+        )
+    }) {
+        words.remove(0);
+    }
+    // `for …`, `done`, `fi` run nothing.
+    if words.first().is_some_and(|w| {
+        matches!(
+            w.as_str(),
+            "for" | "case" | "select" | "function" | "done" | "fi" | "esac" | "}" | ")" | ";;"
+        ) || w.ends_with("()")
+    }) {
+        return None;
+    }
+    strip_prefixes(&mut words);
+    (!words.is_empty()).then_some(words)
+}
+
+/// A subshell's parentheses: `(cd a && make)`.
+fn strip_subshell(words: &mut [String]) {
+    if let Some(first) = words.first_mut()
+        && first.len() > 1
+        && first.starts_with('(')
+    {
+        first.remove(0);
+    }
+    if let Some(last) = words.last_mut()
+        && last.len() > 1
+        && last.ends_with(')')
+        && !last.contains('(')
+    {
+        last.pop();
+    }
+}
+
+/// Leading assignments (`FOO=1 cmd`) and wrappers, with their flags and arguments.
+fn strip_prefixes(words: &mut Vec<String>) {
+    while let Some(first) = words.first() {
+        if first.contains('=') && !first.starts_with('-') && !first.starts_with('=') {
+            words.remove(0);
+        } else if let Some(n) = wrapper_args(first) {
+            words.remove(0);
+            while words.first().is_some_and(|w| w.starts_with('-')) {
+                words.remove(0);
+            }
+            words.drain(..n.min(words.len()));
+        } else {
+            break;
+        }
+    }
+}
+
+/// One simple command, ready to classify.
+struct Command {
+    /// The program's name, without its directory.
+    program: String,
+    /// Its arguments, without redirections.
+    args: Vec<String>,
+    /// Whether it reads the previous command's output.
+    piped: bool,
+    /// The directory an earlier `cd` moved to.
+    dir: Option<String>,
+}
+
+impl Command {
+    /// `path` as seen from where the command runs.
+    fn at(&self, path: &str) -> String {
+        match &self.dir {
+            Some(d) if !path.starts_with('/') && !path.starts_with('~') => format!("{d}/{path}"),
+            _ => path.to_owned(),
+        }
+    }
+
+    fn read(&self, path: &str, start_line: Option<usize>, end_line: Option<usize>) -> Act {
+        read(self.at(path), start_line, end_line, &self.program)
+    }
+
+    fn search(&self, via: &str, pattern: Option<String>, path: Option<&String>) -> Act {
+        Act::Search {
+            via: via.to_owned(),
+            pattern,
+            path: path.map(|p| self.at(p)),
+        }
+    }
+
+    fn edit(&self, path: &str, via: &str) -> Act {
+        Act::Edit {
+            path: self.at(path),
+            via: via.to_owned(),
+        }
+    }
+
+    fn run(&self) -> Act {
+        Act::Run {
+            program: self.program.clone(),
+        }
+    }
+}
+
+/// What a command did, by its program.
+fn program_acts(cmd: &Command) -> Vec<Act> {
+    let args = &cmd.args;
+    match (cmd.program.as_str(), args.first().map(String::as_str)) {
+        ("cat" | "bat" | "less" | "more" | "nl" | "tac", _) => operands(args, &[])
+            .iter()
+            .map(|p| cmd.read(p, None, None))
+            .collect(),
+        ("head", _) => head(cmd),
+        ("tail", _) => operands(args, &["-n", "-c"])
+            .iter()
+            .map(|p| cmd.read(p, None, None))
+            .collect(),
+        ("sed", _) => sed(cmd),
+        ("awk" | "gawk", _) => operands(args, &["-F", "-v", "-f"])
+            .iter()
+            .skip(1)
+            .map(|p| cmd.read(p, None, None))
+            .collect(),
+        ("grep" | "egrep" | "fgrep" | "rg" | "ag" | "ack", _) => vec![grep(cmd)],
+        ("find" | "fd" | "fdfind", _) => vec![find(cmd)],
+        ("ls" | "tree", _) => vec![cmd.search(&cmd.program, None, operands(args, &[]).first())],
+        ("git", Some("grep")) => {
+            let rest = operands(&args[1..], &["-e"]);
+            let pattern = option_value(args, &["-e"]).or_else(|| rest.first().cloned());
+            vec![cmd.search("git grep", pattern, rest.get(1))]
+        }
+        ("git", Some("ls-files")) => vec![cmd.search("git ls-files", None, None)],
+        ("tee", _) => operands(args, &[])
+            .iter()
+            .map(|p| cmd.edit(p, "tee"))
+            .collect(),
+        _ => vec![cmd.run()],
+    }
+}
+
+/// `head -n 20`, `head -n20`, or the old `head -20`: lines 1 to N (10 by default).
+fn head(cmd: &Command) -> Vec<Act> {
+    let args = &cmd.args;
+    let old_style = || {
+        args.iter()
+            .find(|a| {
+                a.len() > 1 && a.starts_with('-') && a[1..].bytes().all(|c| c.is_ascii_digit())
+            })
+            .map(|a| a[1..].to_owned())
+    };
+    let n = option_value(args, &["-n"])
+        .or_else(old_style)
+        .and_then(|v| v.trim_start_matches('-').parse().ok())
+        .unwrap_or(10);
+    operands(args, &["-n", "-c"])
+        .iter()
+        .map(|p| cmd.read(p, Some(1), Some(n)))
+        .collect()
+}
+
+/// `sed -n 'A,Bp' f` reads lines A to B; `sed -i … f` edits f.
+fn sed(cmd: &Command) -> Vec<Act> {
+    let args = &cmd.args;
+    let in_place = args
+        .iter()
+        .any(|a| a.starts_with("-i") || a == "--in-place");
+    let mut rest = operands(args, &["-e", "-f"]);
+    let script = if args.iter().any(|a| a == "-e") {
+        option_value(args, &["-e"])
+    } else if rest.is_empty() {
+        None
+    } else {
+        Some(rest.remove(0))
+    };
+    let (start, end) = script.as_deref().map(sed_range).unwrap_or((None, None));
+    rest.iter()
+        .map(|p| {
+            if in_place {
+                cmd.edit(p, "sed -i")
+            } else {
+                cmd.read(p, start, end)
+            }
+        })
+        .collect()
+}
+
+/// The flags of grep and its relatives that take a value.
+const GREP_VALUED: &[&str] = &[
+    "-e",
+    "--regexp",
+    "-A",
+    "-B",
+    "-C",
+    "-m",
+    "-g",
+    "--glob",
+    "-t",
+    "--type",
+    "--include",
+    "--exclude",
+    "-f",
+];
+
+/// A search, or a filter on another command's output: with no file to search, grep reads its
+/// input (unless recursive), and rg or ag read a pipe when fed one.
+fn grep(cmd: &Command) -> Act {
+    let args = &cmd.args;
+    let mut rest = operands(args, GREP_VALUED);
+    let pattern = option_value(args, &["-e", "--regexp"])
+        .or_else(|| (!rest.is_empty()).then(|| rest.remove(0)));
+    let recursive = args.iter().any(|a| {
+        a == "--recursive"
+            || (a.starts_with('-') && !a.starts_with("--") && (a.contains('r') || a.contains('R')))
+    });
+    let filters = rest.is_empty()
+        && match cmd.program.as_str() {
+            "grep" | "egrep" | "fgrep" => !recursive,
+            _ => cmd.piped,
+        };
+    if filters {
+        cmd.run()
+    } else {
+        cmd.search(&cmd.program, pattern, rest.first())
+    }
+}
+
+/// `find DIR -name P`, or `fd P`.
+fn find(cmd: &Command) -> Act {
+    let args = &cmd.args;
+    let is_find = cmd.program == "find";
+    let pattern = option_value(args, &["-name", "-iname", "-path"]).or_else(|| {
+        (!is_find)
+            .then(|| operands(args, &[]).into_iter().next())
+            .flatten()
+    });
+    let path = args.first().filter(|a| is_find && !a.starts_with('-'));
+    cmd.search(&cmd.program, pattern, path)
 }
 
 fn read(path: String, start_line: Option<usize>, end_line: Option<usize>, via: &str) -> Act {
