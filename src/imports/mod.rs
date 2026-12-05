@@ -9,6 +9,7 @@ use serde::Serialize;
 
 use crate::lang::Language;
 
+mod go;
 mod python;
 mod rust;
 mod typescript;
@@ -54,6 +55,6 @@ pub fn facts(language: Language, tree: &Tree, code: &[u8]) -> FileFacts {
         Language::Rust => rust::facts(tree, code),
         Language::Python => python::facts(tree, code),
         Language::TypeScript => typescript::facts(tree, code),
-        Language::Go => FileFacts::default(),
+        Language::Go => go::facts(tree, code),
     }
 }

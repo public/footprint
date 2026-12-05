@@ -2,8 +2,8 @@
 
 `fp` measures how much context code asks of an agent that has to change it. It
 reads Python, TypeScript, Rust and Go, and reports size and complexity per file
-and per function, and, for Rust, Python and TypeScript so far, each file's
-place in the dependency graph: coupling, cycles and how much code it reaches.
+and per function, and each file's place in the dependency graph: coupling,
+cycles and how much code it reaches.
 
 ```sh
 fp                 # summary of the current directory
@@ -25,7 +25,7 @@ summed cyclomatic and cognitive complexity.
 Per function, named with the classes, impls or modules around it: its line
 span, lines, lexical tokens, parameters, cyclomatic and cognitive complexity.
 
-Per file, from the dependency graph (Rust, Python and TypeScript; Go next):
+Per file, from the dependency graph:
 
 - the files it depends on, afferent and efferent coupling, and instability
   (Ce / (Ca + Ce); empty when a file has no edges);
@@ -59,6 +59,13 @@ or `main`, with `dist/` read as `src/` when nothing is built). `require()`
 and `import()` with a literal module count. Node's built-ins are the standard
 library; an import of an existing file footprint doesn't read (a stylesheet,
 a `.vue` file) is neither an edge nor unresolved. `.js` files aren't read yet.
+
+A Go import names a package, which is a directory: the edge goes to each of
+its non-test files. Packages are named by the nearest `go.mod`, so the
+modules of one repository resolve to each other. A path whose first element
+has no dot is the standard library; a library is named by the module
+`go.mod` requires. Files of one package use each other without imports, so
+there are no edges between them.
 
 "Lexical tokens" are the parser's tokens, not an LLM tokenizer's: they track
 size, but are not a context-window cost.

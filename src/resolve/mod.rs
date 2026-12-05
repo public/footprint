@@ -12,6 +12,7 @@ use crate::imports::Import;
 use crate::lang::Language;
 use crate::measure::FileMetrics;
 
+mod go;
 mod python;
 mod python_stdlib;
 mod rust;
@@ -51,6 +52,7 @@ pub trait ScopedResolver: Sync {
 /// A resolver for every language that has one, scoped to `files`.
 pub fn scoped(files: &[FileMetrics]) -> BTreeMap<Language, Box<dyn ScopedResolver + '_>> {
     let mut out: BTreeMap<Language, Box<dyn ScopedResolver + '_>> = BTreeMap::new();
+    out.insert(Language::Go, Box::new(go::Scoped::new(files)));
     out.insert(Language::Python, Box::new(python::Scoped::new(files)));
     out.insert(Language::Rust, Box::new(rust::Scoped::new(files)));
     out.insert(

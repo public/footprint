@@ -1,0 +1,3 @@
+# footprint's mf settings, read from main.
+# Beads keeps Dolt's bookkeeping branches here; they aren't code.
+ignore_branches = ["__dolt_*"]
