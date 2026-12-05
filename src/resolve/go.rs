@@ -3,14 +3,17 @@
 //! Ported from ast-metrics (internal/engine/golang/deps/resolver.go and golang/module/
 //! module.go; MIT): a package is a directory, named by the nearest `go.mod`'s module path and
 //! the directory below it; an import names every non-test file of the package; an import
-//! path whose first element has no dot is the standard library; failing those, an
-//! unambiguous suffix of a directory path. Changes from it:
+//! path whose first element has no dot is the standard library; for code outside any module,
+//! an unambiguous suffix of a directory path. Changes from it:
 //!
 //! - A third-party library is named by the longest module path the importing module
 //!   `require`s that prefixes the import (`golang.org/x/sync` for `golang.org/x/sync/errgroup`),
 //!   not just by its first element.
 //! - An import under the file's own module path that names no analysed package is
 //!   unresolved, not a library.
+//! - Files a `//go:build ignore` constraint keeps out of every build aren't targets.
+//! - The directory-suffix guess is only for code outside any module, so a third-party import
+//!   can't land on a local directory that happens to end the same way.
 //!
 //! Files of the same package use each other without imports; those aren't edges.
 
@@ -54,7 +57,8 @@ impl Scoped {
             let Some(dir) = abs.parent() else {
                 continue;
             };
-            let is_test = file.path.ends_with("_test.go");
+            // Tests and files no build includes are no package's targets.
+            let is_test = file.path.ends_with("_test.go") || file.facts.excluded;
             if let Some((root, module)) = dirs.module_above(dir) {
                 if !is_test {
                     let rel = dir.strip_prefix(&root).unwrap_or(Path::new(""));
@@ -68,7 +72,8 @@ impl Scoped {
                 }
                 modules.insert(id, module);
             }
-            if !is_test {
+            // Directory suffixes stand in for import paths only for code outside any module.
+            if !is_test && !modules.contains_key(&id) {
                 for suffix in dir_suffixes(Path::new(&file.path).parent().unwrap_or(Path::new("")))
                 {
                     suffixes.add(suffix, id);
@@ -98,13 +103,15 @@ impl ScopedResolver for Scoped {
         if !first.is_empty() && !first.contains('.') {
             return Target::Std(first.to_owned());
         }
-        for suffix in path_suffixes(path) {
-            let found = self.suffixes.get_unambiguous(&suffix);
-            if !found.is_empty() {
-                return Target::Files(found);
+        let module = self.modules.get(&file);
+        if module.is_none() {
+            for suffix in path_suffixes(path) {
+                let found = self.suffixes.get_unambiguous(&suffix);
+                if !found.is_empty() {
+                    return Target::Files(found);
+                }
             }
         }
-        let module = self.modules.get(&file);
         if let Some(m) = module
             && (path == m.path || path.starts_with(&format!("{}/", m.path)))
         {

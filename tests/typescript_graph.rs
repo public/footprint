@@ -27,6 +27,10 @@ fn edges_follow_relative_aliased_and_reexported_imports() {
             edge("src/app.tsx", "packages/shared/src/index.ts"),
             edge("src/app.tsx", "src/models.ts"),
             edge("src/app.tsx", "src/service.ts"),
+            // Default imports land on the file whose `export default` it is, not on what that
+            // file itself imports by default.
+            edge("src/c.ts", "src/components/a.tsx"),
+            edge("src/components/a.tsx", "src/components/b.tsx"),
             // `import util = require('./util/helpers')`.
             edge("src/legacy.ts", "src/util/helpers.ts"),
         ])

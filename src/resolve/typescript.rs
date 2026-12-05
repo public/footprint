@@ -193,6 +193,7 @@ impl<'a> Scoped<'a> {
             return self.classify(file, spec);
         };
         if !import.name.is_empty()
+            && import.name != "*"
             && let Some(defining) = self.reexported(target, &import.name, followed)
         {
             return Target::Files(vec![defining]);
@@ -362,7 +363,7 @@ impl<'a> Scoped<'a> {
                 return Some(self.reexported(target, name, followed).unwrap_or(target));
             }
         }
-        for import in facts.imports.iter().filter(|i| i.name.is_empty()) {
+        for import in facts.imports.iter().filter(|i| i.name == "*") {
             if let Some(target) = self.find(file, &import.module) {
                 if self.files[target].facts.declared.iter().any(|d| d == name) {
                     return Some(target);

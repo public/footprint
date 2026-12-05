@@ -11,6 +11,9 @@
 //!   apart from third-party libraries.
 //! - `from pkg import Name`, where `pkg/__init__.py` only re-exports `Name`, is followed to the
 //!   file that defines it, as for Rust.
+//! - A script (a file outside any package) finds modules beside it, as Python puts its
+//!   directory first on the import path; and when several files share a module name, the one
+//!   beside the importer is preferred.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -32,6 +35,10 @@ pub struct Scoped<'a> {
     located: HashMap<FileId, (String, bool)>,
     /// First segments of the project's own modules.
     roots: HashSet<String>,
+    /// Absolute directory of each file, and whether it is inside a package.
+    dirs: HashMap<FileId, (PathBuf, bool)>,
+    /// Every Python file by absolute path.
+    by_path: HashMap<PathBuf, FileId>,
 }
 
 impl<'a> Scoped<'a> {
@@ -41,11 +48,21 @@ impl<'a> Scoped<'a> {
         let mut suffixes = Index::default();
         let mut located = HashMap::new();
         let mut roots = HashSet::new();
+        let mut dir_of = HashMap::new();
+        let mut by_path = HashMap::new();
         for (id, file) in files.iter().enumerate() {
             if file.language != Language::Python {
                 continue;
             }
             let path = Path::new(&file.path);
+            if let Ok(abs) = std::path::absolute(path) {
+                let abs = super::normalise(&abs);
+                if let Some(dir) = abs.parent() {
+                    let in_package = dirs.is_package(dir);
+                    dir_of.insert(id, (dir.to_path_buf(), in_package));
+                }
+                by_path.insert(abs, id);
+            }
             for suffix in dotted_suffixes(path) {
                 suffixes.add(suffix, id);
             }
@@ -66,6 +83,8 @@ impl<'a> Scoped<'a> {
             suffixes,
             located,
             roots,
+            dirs: dir_of,
+            by_path,
         }
     }
 
@@ -90,11 +109,11 @@ impl<'a> Scoped<'a> {
 
         if !import.name.is_empty() {
             let submodule = join(&module, &import.name);
-            if let Some(f) = self.exact(&submodule) {
+            if let Some(f) = self.exact(file, &submodule) {
                 return Target::Files(f);
             }
         }
-        if let Some(f) = self.exact(&module) {
+        if let Some(f) = self.exact(file, &module) {
             if !import.name.is_empty()
                 && let [only] = f[..]
                 && let Some(defining) = self.reexported(only, &import.name, followed)
@@ -104,6 +123,10 @@ impl<'a> Scoped<'a> {
             return Target::Files(f);
         }
 
+        // A script's own directory comes first on its import path.
+        if !relative && let Some(f) = self.beside_script(file, &module, &import.name) {
+            return Target::Files(vec![f]);
+        }
         let first = module.split('.').next().unwrap_or("");
         if !relative && is_stdlib(first) {
             return Target::Std(first.to_owned());
@@ -121,9 +144,42 @@ impl<'a> Scoped<'a> {
         }
     }
 
-    fn exact(&self, module: &str) -> Option<Vec<FileId>> {
+    /// The files that are `module`. When several are (loose scripts with the same name and no
+    /// project root to tell them apart), the one beside the importer if there is one.
+    fn exact(&self, file: FileId, module: &str) -> Option<Vec<FileId>> {
         let found = self.modules.get(module.trim_matches('.'));
+        if found.len() > 1
+            && let Some((dir, _)) = self.dirs.get(&file)
+        {
+            let beside: Vec<FileId> = found
+                .iter()
+                .copied()
+                .filter(|f| self.dirs.get(f).is_some_and(|(d, _)| d == dir))
+                .collect();
+            if beside.len() == 1 {
+                return Some(beside);
+            }
+        }
         (!found.is_empty()).then_some(found)
+    }
+
+    /// For a file outside any package (a script), the module beside it: `import helper` from
+    /// `misc/tool.py` is `misc/helper.py`.
+    fn beside_script(&self, file: FileId, module: &str, name: &str) -> Option<FileId> {
+        let (dir, in_package) = self.dirs.get(&file)?;
+        if *in_package || module.is_empty() {
+            return None;
+        }
+        let base = dir.join(module.replace('.', "/"));
+        let mut candidates = Vec::new();
+        if !name.is_empty() {
+            candidates.push(base.join(format!("{name}.py")));
+        }
+        candidates.push(base.with_extension("py"));
+        candidates.push(base.join("__init__.py"));
+        candidates
+            .into_iter()
+            .find_map(|c| self.by_path.get(&c).copied())
     }
 
     /// When the package `file` doesn't define `name` but imports it, the file that does.

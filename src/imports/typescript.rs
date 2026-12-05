@@ -102,11 +102,16 @@ fn imports(node: Node<'_>, code: &[u8], out: &mut Vec<Import>) {
     }
 }
 
-/// `export { a, b as c } from "m"` and `export * from "m"`.
+/// `export { a, b as c } from "m"`, `export * as ns from "m"` (the whole module) and
+/// `export * from "m"` (name `*`: every name `m` exports, re-exported).
 fn exports_from(node: Node<'_>, module: &str, code: &[u8], out: &mut Vec<Import>) {
     let before = out.len();
     let mut cursor = node.walk();
+    let mut namespace = false;
     for part in node.named_children(&mut cursor) {
+        if part.kind() == "namespace_export" {
+            namespace = true;
+        }
         if part.kind() == "export_clause" {
             let mut specs = part.walk();
             for spec in part.named_children(&mut specs) {
@@ -117,7 +122,8 @@ fn exports_from(node: Node<'_>, module: &str, code: &[u8], out: &mut Vec<Import>
         }
     }
     if out.len() == before {
-        out.push(import(module.to_owned(), String::new()));
+        let name = if namespace { "" } else { "*" };
+        out.push(import(module.to_owned(), name.into()));
     }
 }
 
@@ -159,10 +165,13 @@ fn declared(item: Node<'_>, code: &[u8], out: &mut Vec<String>) {
             }
         }
         "export_statement" => {
+            let mut cursor = item.walk();
+            let is_default = item.children(&mut cursor).any(|c| c.kind() == "default");
+            if is_default || item.child_by_field_name("value").is_some() {
+                out.push("default".into());
+            }
             if let Some(decl) = item.child_by_field_name("declaration") {
                 declared(decl, code, out);
-            } else if item.child_by_field_name("value").is_some() {
-                out.push("default".into());
             }
         }
         _ => {}
@@ -228,9 +237,14 @@ mod tests {
     fn re_exports() {
         assert_eq!(
             imports_of(
-                "export { a, b as c } from './x';\nexport * from './y';\nexport const z = 1;\n"
+                "export { a, b as c } from './x';\nexport * from './y';\nexport * as ns from './w';\nexport const z = 1;\n"
             ),
-            [pair("./x", "a"), pair("./x", "b"), pair("./y", "")]
+            [
+                pair("./x", "a"),
+                pair("./x", "b"),
+                pair("./y", "*"),
+                pair("./w", "")
+            ]
         );
     }
 
@@ -250,5 +264,7 @@ mod tests {
             "export function f() {}\nclass C {}\nexport interface I {}\ntype T = 1;\nexport const a = 1, b = 2;\nenum E {}\nexport default 3;\n",
         );
         assert_eq!(f.declared, ["f", "C", "I", "T", "a", "b", "E", "default"]);
+        let g = facts_of("export default function A() {}\nexport default class K {}\n");
+        assert_eq!(g.declared, ["default", "A", "default", "K"]);
     }
 }

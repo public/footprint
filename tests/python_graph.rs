@@ -25,6 +25,8 @@ fn edges_follow_absolute_relative_and_reexported_imports() {
             edge("src/app/cli.py", "src/app/__init__.py"),
             // A script outside the src/ layout, in a directory without __init__.py.
             edge("scripts/tool.py", "src/app/util/helpers.py"),
+            // `import helper` from a script finds the module beside it.
+            edge("scripts/tool.py", "scripts/helper.py"),
         ])
     );
 }

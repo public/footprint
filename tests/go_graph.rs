@@ -17,6 +17,8 @@ fn an_import_names_every_file_of_the_package() {
             edge("main.go", "internal/store/store.go"),
             edge("api/api.go", "internal/store/store.go"),
             edge("api/handlers.go", "internal/store/store.go"),
+            // A `//go:build ignore` script imports, but isn't part of package api.
+            edge("api/gen.go", "internal/store/store.go"),
             // A test file imports like any other, but is no package's target.
             edge("internal/store/store_test.go", "api/api.go"),
             edge("internal/store/store_test.go", "api/handlers.go"),
@@ -46,7 +48,7 @@ fn libraries_std_and_unresolved() {
 fn coupling_and_no_cycles() {
     let fx = Fixture::load("go");
     let store = fx.file("internal/store/store.go");
-    assert_eq!((store.afferent, store.efferent), (3, 0));
+    assert_eq!((store.afferent, store.efferent), (4, 0));
     assert!(fx.cycles().is_empty());
     assert_eq!(fx.file("main.go").reach_files, 3);
 }

@@ -32,7 +32,8 @@ pub struct Import {
     /// The module path as written, e.g. `crate::proto` or `std::collections`.
     pub module: String,
     /// The item taken from the module (`Body` in `use crate::proto::Body`); empty when the
-    /// whole module is meant.
+    /// whole module is meant; `*` for TypeScript's `export * from`, which re-exports every
+    /// name.
     pub name: String,
     pub kind: ImportKind,
     /// A file the import names directly, relative to the importing file's directory (Rust's
@@ -47,6 +48,8 @@ pub struct FileFacts {
     /// Names of the items the file declares at its top level (types, traits, functions…). A
     /// resolver uses them to tell an item a file defines from one it re-exports.
     pub declared: Vec<String>,
+    /// The build never includes the file (Go's `//go:build ignore`): it is no package's.
+    pub excluded: bool,
 }
 
 /// Read a file's imports and declarations from its parsed tree.
