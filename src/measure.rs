@@ -99,7 +99,14 @@ pub fn measure_file(
     collect_functions(&unit, &mut Vec::new(), &mut functions);
     let facts = imports::facts(language, ast.as_tree_sitter(), code);
     let uses = locality::uses(language, ast.as_tree_sitter(), code);
-    locality::annotate(&uses, &facts, &mut functions);
+    let names = locality::Names::new(&uses, &facts);
+    for f in &mut functions {
+        let l = names.of(f.start_line, f.end_line);
+        f.imported_names = l.imported_names;
+        f.local_names = l.local_names;
+        f.external_ratio = l.external_ratio;
+        f.definition_span = l.definition_span;
+    }
     let m = &unit.metrics;
     let is_test = testcode::is_test_file(language, role_path);
     let inline = if is_test {

@@ -23,7 +23,6 @@ use big_code_analysis::tree_sitter::{Node, Tree};
 
 use crate::imports::FileFacts;
 use crate::lang::Language;
-use crate::measure::FunctionMetrics;
 
 /// Identifier node kinds that can be uses, per language.
 fn use_kinds(language: Language) -> &'static [&'static str] {
@@ -104,49 +103,77 @@ pub fn uses(language: Language, tree: &Tree, code: &[u8]) -> Vec<(usize, String)
     out
 }
 
-/// Fill in each function's imported and local names, external ratio and definition span.
-pub fn annotate(uses: &[(usize, String)], facts: &FileFacts, functions: &mut [FunctionMetrics]) {
-    let imported: HashSet<&str> = facts
-        .imports
-        .iter()
-        .filter_map(|i| i.binds.as_deref())
-        .collect();
-    // A name declared twice (overloads, redefinitions) is placed at its first declaration.
-    let mut declared: BTreeMap<&str, usize> = BTreeMap::new();
-    for d in &facts.declared {
-        declared.entry(d.name.as_str()).or_insert(d.line);
+/// A function's locality: how many names it takes from imports and from elsewhere in its file,
+/// and how far away those definitions are.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Locality {
+    pub imported_names: usize,
+    pub local_names: usize,
+    pub external_ratio: Option<f64>,
+    pub definition_span: Option<f64>,
+}
+
+/// A file's names: what its imports bind, where it declares its items, and where it uses
+/// names; asked for the locality of any span of lines.
+pub struct Names<'a> {
+    uses: &'a [(usize, String)],
+    imported: HashSet<&'a str>,
+    declared: BTreeMap<&'a str, usize>,
+}
+
+impl<'a> Names<'a> {
+    /// `uses` sorted by line, as `uses` returns them.
+    pub fn new(uses: &'a [(usize, String)], facts: &'a FileFacts) -> Self {
+        let imported = facts
+            .imports
+            .iter()
+            .filter_map(|i| i.binds.as_deref())
+            .collect();
+        // A name declared twice (overloads, redefinitions) is placed at its first declaration.
+        let mut declared = BTreeMap::new();
+        for d in &facts.declared {
+            declared.entry(d.name.as_str()).or_insert(d.line);
+        }
+        Names {
+            uses,
+            imported,
+            declared,
+        }
     }
 
-    for f in functions.iter_mut() {
-        let start = uses.partition_point(|(line, _)| *line < f.start_line);
-        let end = uses.partition_point(|(line, _)| *line <= f.end_line);
+    /// The locality of the function on lines `start_line..=end_line`.
+    pub fn of(&self, start_line: usize, end_line: usize) -> Locality {
+        let start = self.uses.partition_point(|(line, _)| *line < start_line);
+        let end = self.uses.partition_point(|(line, _)| *line <= end_line);
         let mut ext = BTreeSet::new();
         let mut local = BTreeMap::new();
-        for (_, name) in &uses[start..end] {
+        for (_, name) in &self.uses[start..end] {
             let name = name.as_str();
-            if let Some(&line) = declared.get(name) {
+            if let Some(&line) = self.declared.get(name) {
                 // The function's own name, or a definition nested inside it, is no distance.
-                if line < f.start_line || line > f.end_line {
+                if line < start_line || line > end_line {
                     local.insert(name, line);
                 }
-            } else if imported.contains(name) {
+            } else if self.imported.contains(name) {
                 ext.insert(name);
             }
         }
-        f.imported_names = ext.len();
-        f.local_names = local.len();
         let total = ext.len() + local.len();
-        f.external_ratio = (total > 0).then(|| ext.len() as f64 / total as f64);
-        f.definition_span = (!local.is_empty()).then(|| {
-            let distance = |line: usize| {
-                if line < f.start_line {
-                    f.start_line - line
-                } else {
-                    line - f.end_line
-                }
-            };
-            local.values().map(|&l| distance(l) as f64).sum::<f64>() / local.len() as f64
-        });
+        let distance = |line: usize| {
+            if line < start_line {
+                start_line - line
+            } else {
+                line - end_line
+            }
+        };
+        Locality {
+            imported_names: ext.len(),
+            local_names: local.len(),
+            external_ratio: (total > 0).then(|| ext.len() as f64 / total as f64),
+            definition_span: (!local.is_empty()).then(|| {
+                local.values().map(|&l| distance(l) as f64).sum::<f64>() / local.len() as f64
+            }),
+        }
     }
 }
 
@@ -154,40 +181,57 @@ pub fn annotate(uses: &[(usize, String)], facts: &FileFacts, functions: &mut [Fu
 mod tests {
     use std::path::Path;
 
-    use crate::measure::{FileMetrics, measure_source};
+    use big_code_analysis::tree_sitter::Parser;
 
-    fn measure(path: &str, code: &str) -> FileMetrics {
-        let (language, grammar) = crate::lang::Language::of(Path::new(path)).unwrap();
-        measure_source(Path::new(path), language, grammar, code.as_bytes()).unwrap()
+    use super::*;
+
+    /// A file's names, from `code` read as the language `path` names.
+    struct File {
+        uses: Vec<(usize, String)>,
+        facts: FileFacts,
     }
 
-    fn function<'a>(f: &'a FileMetrics, name: &str) -> &'a crate::measure::FunctionMetrics {
-        f.functions.iter().find(|g| g.name == name).unwrap()
+    fn parse(path: &str, code: &str) -> File {
+        let (language, grammar) = Language::of(Path::new(path)).unwrap();
+        let mut parser = Parser::new();
+        parser
+            .set_language(&grammar.tree_sitter_language().unwrap())
+            .unwrap();
+        let tree = parser.parse(code, None).unwrap();
+        File {
+            uses: uses(language, &tree, code.as_bytes()),
+            facts: crate::imports::facts(language, &tree, code.as_bytes()),
+        }
+    }
+
+    /// The locality of the function on `lines`.
+    fn function(f: &File, lines: (usize, usize)) -> Locality {
+        Names::new(&f.uses, &f.facts).of(lines.0, lines.1)
     }
 
     #[test]
     fn python() {
-        let f = measure(
+        let f = parse(
             "m.py",
             "import numpy as np\nfrom os import path\n\nLIMIT = 3\n\n\ndef helper(x):\n    return x\n\n\ndef work(v):\n    a = np.array(v)\n    b = path.join(a)\n    return helper(b) + LIMIT + v.size\n",
         );
-        let work = function(&f, "work");
+        let work = function(&f, (11, 14));
         // np, path imported; helper (line 7) and LIMIT (line 4) local. `size` is a member.
         assert_eq!((work.imported_names, work.local_names), (2, 2));
         assert_eq!(work.external_ratio, Some(0.5));
         // work starts on line 11: helper is 4 lines up, LIMIT 7.
         assert_eq!(work.definition_span, Some(5.5));
         // A function using nothing from outside has no ratio.
-        assert_eq!(function(&f, "helper").external_ratio, None);
+        assert_eq!(function(&f, (7, 8)).external_ratio, None);
     }
 
     #[test]
     fn typescript() {
-        let f = measure(
+        let f = parse(
             "m.ts",
             "import { a, b as c } from './x';\nimport * as ns from 'y';\n\ntype T = number;\n\nexport function run(v: T): T {\n  return a(v) + c(v) + ns.k + v;\n}\n",
         );
-        let run = function(&f, "run");
+        let run = function(&f, (6, 8));
         assert_eq!((run.imported_names, run.local_names), (3, 1));
         assert_eq!(run.external_ratio, Some(0.75));
         assert_eq!(run.definition_span, Some(2.0));
@@ -195,22 +239,22 @@ mod tests {
 
     #[test]
     fn tsx_generics_and_elements() {
-        let f = measure(
+        let f = parse(
             "m.tsx",
             "import { Button } from './b';\nimport type { User } from './u';\n\nexport function View(): Promise<User> {\n  return render(<Button label=\"x\" />);\n}\n",
         );
-        let view = function(&f, "View");
+        let view = function(&f, (4, 6));
         // User inside Promise<…>, and the <Button /> tag, are uses of imported names.
         assert_eq!(view.imported_names, 2);
     }
 
     #[test]
     fn rust() {
-        let f = measure(
+        let f = parse(
             "m.rs",
             "use std::collections::HashMap;\nuse crate::store::{Ledger, open, Config};\n\nstruct Local;\n\nfn work() -> HashMap<u8, Local> {\n    let l: Ledger = open();\n    let _ = l.field;\n    let _ = Config { depth: 1 };\n    crate::other::thing();\n    HashMap::new()\n}\n",
         );
-        let work = function(&f, "work");
+        let work = function(&f, (6, 12));
         // HashMap, Ledger, open and Config (a struct literal) imported; `thing` is the end of a
         // path, not a use. Local is local.
         assert_eq!((work.imported_names, work.local_names), (4, 1));
@@ -219,11 +263,11 @@ mod tests {
 
     #[test]
     fn go() {
-        let f = measure(
+        let f = parse(
             "m.go",
             "package m\n\nimport (\n\t\"fmt\"\n\tst \"example.com/x/store\"\n)\n\ntype Local struct{}\n\nfunc Work() Local {\n\tfmt.Println(st.Open())\n\treturn Local{}\n}\n",
         );
-        let work = function(&f, "Work");
+        let work = function(&f, (10, 13));
         assert_eq!((work.imported_names, work.local_names), (2, 1));
         assert_eq!(work.external_ratio, Some(2.0 / 3.0));
         assert_eq!(work.definition_span, Some(2.0));
