@@ -19,17 +19,15 @@ impl Fixture {
     /// Measure `tests/fixtures/<name>` and build its graph, following two hops.
     pub fn load(name: &str) -> Self {
         let root = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
-        let (files, skipped) = measure_all(&[PathBuf::from(&root)]);
+        let (files, skipped) = measure_all(&[PathBuf::from(&root)], &[]).unwrap();
         assert!(skipped.is_empty(), "{skipped:?}");
         let graph = graph::build(&files, 2);
         Fixture { root, files, graph }
     }
 
     pub fn id(&self, rel: &str) -> usize {
-        let want = format!("{}/{rel}", self.root);
-        self.files
-            .iter()
-            .position(|f| f.path == want)
+        (0..self.files.len())
+            .find(|&i| self.rel(i) == rel)
             .unwrap_or_else(|| panic!("no file {rel}"))
     }
 
@@ -37,8 +35,14 @@ impl Fixture {
         self.files.iter().position(|f| f.path == path).unwrap()
     }
 
+    /// A file's path relative to the fixture root (reported paths are relative to the working
+    /// directory).
     pub fn rel(&self, id: usize) -> String {
-        self.files[id].path[self.root.len() + 1..].to_owned()
+        let abs = std::path::absolute(&self.files[id].path).unwrap();
+        abs.strip_prefix(&self.root)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned()
     }
 
     pub fn file(&self, rel: &str) -> &FileGraph {

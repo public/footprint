@@ -56,12 +56,25 @@ fn skipped(language: Language, node: Node<'_>) -> bool {
 
 /// Whether an identifier names something rather than using it: the name a definition gives,
 /// a keyword argument's name, or the member in `x.attr`.
+///
+/// Grammars put a definition's name in a `name` field, and also the tail of a path (`a::b`,
+/// `pkg.T`); both are skipped. A few nodes use `name` for a use instead, and are kept: a
+/// generic type's base (`Promise<T>`), a JSX element's tag (`<Button />`) and a Rust struct
+/// literal's type (`Ledger { .. }`).
 fn is_definition_or_member(node: Node<'_>) -> bool {
     let Some(parent) = node.parent() else {
         return false;
     };
     let is_field = |field: &str| parent.child_by_field_name(field) == Some(node);
-    is_field("name") || (parent.kind() == "attribute" && is_field("attribute"))
+    let name_is_a_use = matches!(
+        parent.kind(),
+        "generic_type"
+            | "jsx_opening_element"
+            | "jsx_closing_element"
+            | "jsx_self_closing_element"
+            | "struct_expression"
+    );
+    (is_field("name") && !name_is_a_use) || (parent.kind() == "attribute" && is_field("attribute"))
 }
 
 /// Every use in a file, as (line, name), sorted by line. Lines are 1-based.
@@ -181,14 +194,26 @@ mod tests {
     }
 
     #[test]
+    fn tsx_generics_and_elements() {
+        let f = measure(
+            "m.tsx",
+            "import { Button } from './b';\nimport type { User } from './u';\n\nexport function View(): Promise<User> {\n  return render(<Button label=\"x\" />);\n}\n",
+        );
+        let view = function(&f, "View");
+        // User inside Promise<…>, and the <Button /> tag, are uses of imported names.
+        assert_eq!(view.imported_names, 2);
+    }
+
+    #[test]
     fn rust() {
         let f = measure(
             "m.rs",
-            "use std::collections::HashMap;\nuse crate::store::{Ledger, open};\n\nstruct Local;\n\nfn work() -> HashMap<u8, Local> {\n    let l: Ledger = open();\n    let _ = l.field;\n    crate::other::thing();\n    HashMap::new()\n}\n",
+            "use std::collections::HashMap;\nuse crate::store::{Ledger, open, Config};\n\nstruct Local;\n\nfn work() -> HashMap<u8, Local> {\n    let l: Ledger = open();\n    let _ = l.field;\n    let _ = Config { depth: 1 };\n    crate::other::thing();\n    HashMap::new()\n}\n",
         );
         let work = function(&f, "work");
-        // HashMap, Ledger, open imported (`thing` is the end of a path, not a use); Local local.
-        assert_eq!((work.imported_names, work.local_names), (3, 1));
+        // HashMap, Ledger, open and Config (a struct literal) imported; `thing` is the end of a
+        // path, not a use. Local is local.
+        assert_eq!((work.imported_names, work.local_names), (4, 1));
         assert_eq!(work.definition_span, Some(2.0));
     }
 

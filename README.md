@@ -13,7 +13,12 @@ fp src other/dir         # specific paths
 fp show src/store.rs     # one file: what it depends on, what uses it, its reach
 fp check --max-cognitive 50 --max-file-tokens 40000   # exit 1 past limits
 fp --json > metrics.json # everything, for scripts and agents
+fp --exclude third_party/ --exclude 'experiments/**'   # leave vendored code out
 ```
+
+Paths are printed relative to the working directory (as git prints them),
+or absolute outside it. Every command takes `--exclude GLOB` (gitignore
+syntax, repeatable) on top of the `.gitignore` files it already honours.
 
 **The summary** lists, per language, files, lines, lexical tokens, functions,
 mean cognitive complexity and mean external ratio; then the largest files,
@@ -32,8 +37,8 @@ cyclomatic complexity, tokens, imported/local names and definition span.
 **`fp check`** takes limits and prints each file or function past one, then
 exits 1 (0 when all are within, 2 on an error). Limits: `--max-file-tokens`,
 `--max-function-tokens`, `--max-cognitive`, `--max-reach-tokens`,
-`--max-cycle-size` (1 forbids cycles), `--max-imported-names`. `--json`
-prints the violations as a list.
+`--max-cycle-size` (1 forbids cycles), `--max-imported-names`; at least one is
+required. `--json` prints the violations as a list.
 
 ### For agents
 
@@ -43,6 +48,22 @@ change can break, and the reach is the upper bound. Its functions table points
 at the ones most entangled with other files (high imported/local) or hardest
 to follow (cognitive). `fp check` with the project's limits is a cheap gate
 before pushing: it reads a 900-file repository in about half a second.
+
+### Limits of the numbers
+
+- The graph is built from the paths given. `fp crates/foo` sees its sibling
+  crates as libraries, and undercounts reach and cycles; measure the whole
+  repository and narrow with `--exclude`.
+- Reach follows every dependency edge, so a crate root that re-exports its
+  modules (Rust's `lib.rs`, an `index.ts`) puts the whole crate within two
+  hops of anything that imports from the root. Don't gate on
+  `--max-reach-tokens` until that is settled (issue fp-vln).
+- A Go import is an edge to every file of the package, and files of one
+  package have no edges between them, so Go's coupling and reach aren't
+  comparable with the other languages'.
+- Locality counts names used directly. Calls through `self.`/`this.` and Go
+  names from sibling files of the same package aren't counted, so Go's
+  external ratio understates.
 
 ## Install
 

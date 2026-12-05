@@ -16,6 +16,18 @@ pub struct Limits {
     pub imported_names: Option<usize>,
 }
 
+impl Limits {
+    /// Whether any limit is set: a check with none would pass whatever the code.
+    pub fn any(&self) -> bool {
+        self.file_tokens.is_some()
+            || self.function_tokens.is_some()
+            || self.cognitive.is_some()
+            || self.reach_tokens.is_some()
+            || self.cycle_size.is_some()
+            || self.imported_names.is_some()
+    }
+}
+
 /// One place past a limit.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Violation {

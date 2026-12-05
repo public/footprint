@@ -40,6 +40,10 @@ struct SummaryArgs {
     /// Print every file's and function's metrics, and the graph, as JSON.
     #[arg(long)]
     json: bool,
+    /// Leave out paths matching this glob (gitignore syntax, relative to each path given);
+    /// repeatable: `--exclude third_party/ --exclude '**/*_generated.rs'`.
+    #[arg(long, value_name = "GLOB")]
+    exclude: Vec<String>,
     /// How many entries each list in the summary shows.
     #[arg(long, default_value_t = 10)]
     top: usize,
@@ -56,6 +60,10 @@ struct ShowArgs {
     /// files that use it are found.
     #[arg(long)]
     root: Option<PathBuf>,
+    /// Leave out paths matching this glob (gitignore syntax, relative to each path given);
+    /// repeatable: `--exclude third_party/ --exclude '**/*_generated.rs'`.
+    #[arg(long, value_name = "GLOB")]
+    exclude: Vec<String>,
     /// Print as JSON.
     #[arg(long)]
     json: bool,
@@ -68,6 +76,10 @@ struct ShowArgs {
 struct CheckArgs {
     /// Files or directories to check. Defaults to the current directory.
     paths: Vec<PathBuf>,
+    /// Leave out paths matching this glob (gitignore syntax, relative to each path given);
+    /// repeatable: `--exclude third_party/ --exclude '**/*_generated.rs'`.
+    #[arg(long, value_name = "GLOB")]
+    exclude: Vec<String>,
     /// Most lexical tokens in one file.
     #[arg(long)]
     max_file_tokens: Option<u64>,
@@ -97,6 +109,8 @@ struct CheckArgs {
 fn main() -> ExitCode {
     match run() {
         Ok(code) => code,
+        // The reader went away (`fp show x | head`): not a failure.
+        Err(e) if broken_pipe(&e) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("fp: {e:#}");
             ExitCode::from(2)
@@ -110,7 +124,7 @@ fn run() -> Result<ExitCode> {
     match cli.command {
         None => {
             let args = cli.summary;
-            let (files, skipped) = measure_all(&roots(args.paths));
+            let (files, skipped) = measure_all(&roots(args.paths), &args.exclude)?;
             let graph = graph::build(&files, args.hops);
             if args.json {
                 let report = Report {
@@ -131,7 +145,7 @@ fn run() -> Result<ExitCode> {
                 bail!("no file {}", args.file.display());
             }
             let root = args.root.unwrap_or_else(|| show::root_for(&args.file));
-            let (files, _) = measure_all(&[root]);
+            let (files, _) = measure_all(&[root], &args.exclude)?;
             let Some(id) = show::find(&files, &args.file) else {
                 bail!(
                     "{} isn't a file fp reads (Python, TypeScript, Rust or Go, not ignored)",
@@ -157,7 +171,10 @@ fn run() -> Result<ExitCode> {
                 cycle_size: args.max_cycle_size,
                 imported_names: args.max_imported_names,
             };
-            let (files, _) = measure_all(&roots(args.paths));
+            if !limits.any() {
+                bail!("no limits given: pass at least one --max-… (see fp check --help)");
+            }
+            let (files, _) = measure_all(&roots(args.paths), &args.exclude)?;
             let graph = graph::build(&files, args.hops);
             let violations = check::check(&files, &graph, &limits);
             if args.json {
@@ -173,6 +190,18 @@ fn run() -> Result<ExitCode> {
             })
         }
     }
+}
+
+fn broken_pipe(e: &anyhow::Error) -> bool {
+    e.chain().any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|io| io.kind() == std::io::ErrorKind::BrokenPipe)
+            || cause
+                .downcast_ref::<serde_json::Error>()
+                .and_then(serde_json::Error::io_error_kind)
+                == Some(std::io::ErrorKind::BrokenPipe)
+    })
 }
 
 fn roots(paths: Vec<PathBuf>) -> Vec<PathBuf> {

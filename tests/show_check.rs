@@ -51,8 +51,20 @@ fn check_reports_each_limit_crossed() {
 fn the_binary_exits_1_past_limits_and_0_within() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/rust");
     let fp = env!("CARGO_BIN_EXE_fp");
-    let within = Command::new(fp).args(["check", root]).output().unwrap();
+    let within = Command::new(fp)
+        .args(["check", "--max-cycle-size", "2", root])
+        .output()
+        .unwrap();
     assert_eq!(within.status.code(), Some(0));
+    // No limits is a mistake, not a pass.
+    let none = Command::new(fp).args(["check", root]).output().unwrap();
+    assert_eq!(none.status.code(), Some(2));
+    // --exclude leaves the app crate out, and its cycle with it.
+    let excluded = Command::new(fp)
+        .args(["check", "--max-cycle-size", "1", "--exclude", "app/", root])
+        .output()
+        .unwrap();
+    assert_eq!(excluded.status.code(), Some(0));
     let past = Command::new(fp)
         .args(["check", "--max-cycle-size", "1", root])
         .output()
