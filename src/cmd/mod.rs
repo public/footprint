@@ -1,5 +1,6 @@
 //! fp's commands, one module each; main.rs parses and dispatches.
 
+pub mod backlog;
 pub mod check;
 pub mod db;
 pub mod hook;
@@ -30,6 +31,9 @@ pub struct Load {
     /// and what `.gitattributes` marks linguist-vendored or linguist-generated.
     #[arg(long)]
     include_vendored: bool,
+    /// Read only the last N days of git history (default: all of it).
+    #[arg(long, value_name = "N")]
+    history_days: Option<u32>,
 }
 
 impl Load {
@@ -40,6 +44,7 @@ impl Load {
             exclude: self.exclude.clone(),
             hops: self.hops,
             vendored: self.include_vendored,
+            history_days: self.history_days,
             history: sources && !self.no_history,
             agents_db: if sources && !self.no_agents {
                 footprint::db::default_path()

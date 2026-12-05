@@ -103,7 +103,7 @@ pub fn absolute(cwd: &Path, path: &str) -> Option<PathBuf> {
 
 /// The repository a checkout on disk belongs to: itself, or for a worktree, the repository
 /// its `.git` file points to (`gitdir: <repository>/.git/worktrees/<name>`).
-fn repository(root: &Path) -> PathBuf {
+pub(crate) fn repository(root: &Path) -> PathBuf {
     let dot_git = root.join(".git");
     if !dot_git.is_file() {
         return root.to_path_buf();

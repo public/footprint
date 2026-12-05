@@ -156,3 +156,24 @@ fn show_and_check_use_the_findings() {
     assert_eq!(unknown.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&unknown.stderr).contains("kinds are"));
 }
+
+#[test]
+fn the_backlog_proposes_the_best_supported_files() {
+    let (dir, data) = repo("backlog");
+    let options = Options {
+        agents_db: Some(data.join("footprint.db")),
+        ..Options::default()
+    };
+    let project = Project::load(std::slice::from_ref(&dir), &options).unwrap();
+    let overview = project.overview();
+    let relative = footprint::overview::relative_to(&project.base);
+    let rel = |p: &str| relative(p).unwrap_or_default();
+    let proposals = footprint::backlog::proposals(&overview, 5, &rel);
+    // a.py: agents read it (observed) and it changed most (observed).
+    assert_eq!(proposals.len(), 1);
+    let p = &proposals[0];
+    assert_eq!((p.key.as_str(), p.path.as_str()), ("fp:a.py", "a.py"));
+    assert!(p.kinds.contains(&"read_heavy") && p.kinds.contains(&"churn"));
+    assert!(p.body.contains("Done when `fp show a.py`"));
+    assert!(footprint::backlog::proposals(&overview, 0, &rel).is_empty());
+}

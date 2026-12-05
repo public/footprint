@@ -28,6 +28,9 @@ pub struct Options {
     pub agents_db: Option<PathBuf>,
     /// Measure vendored and generated code too (see `walk::vendored`).
     pub vendored: bool,
+    /// Read only this many days of history (`None`: all of it). Recent history says how a
+    /// file behaves now, so a refactor shows in it.
+    pub history_days: Option<u32>,
 }
 
 impl Default for Options {
@@ -38,6 +41,7 @@ impl Default for Options {
             history: true,
             agents_db: crate::db::default_path(),
             vendored: false,
+            history_days: None,
         }
     }
 }
@@ -95,7 +99,10 @@ impl Project {
                     &git::Options {
                         max_files: MAX_FILES_PER_CHANGE,
                         exclude: Vec::new(),
-                        log_args: Vec::new(),
+                        log_args: options
+                            .history_days
+                            .map(|d| vec![format!("--since={d}.days")])
+                            .unwrap_or_default(),
                     },
                 )?;
                 let n = commits.len();
@@ -154,12 +161,16 @@ impl Project {
     }
 }
 
-/// What agents did in `repo`, if the database exists and has anything for it.
+/// What agents did in `repo` (the repository a worktree belongs to, for a worktree), if the
+/// database exists and has anything for it.
 fn agent_activity(db: &Path, repo: &Path) -> Option<RepoActivity> {
     if !db.is_file() {
         return None;
     }
     let conn = crate::db::open(db, Duration::from_secs(2)).ok()?;
-    let repo = crate::resolve::normalise(&std::path::absolute(repo).ok()?);
+    // Agents' records name the repository, not the worktree they worked in.
+    let repo = crate::mine::checkouts::repository(&crate::resolve::normalise(
+        &std::path::absolute(repo).ok()?,
+    ));
     crate::db::repo_activity(&conn, &repo.to_string_lossy()).ok()
 }

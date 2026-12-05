@@ -23,6 +23,9 @@ enum Command {
     /// One file's footprint: what the overview says about it, its size and complexity, the
     /// files it depends on and that depend on it, everything within reach, and its functions.
     Show(cmd::show::ShowArgs),
+    /// Refactoring issues from the overview's best-supported findings, one per file, for a
+    /// tracker (keyed `fp:<path>`).
+    Backlog(cmd::backlog::BacklogArgs),
     /// Fail (exit 1) when files or functions go past limits, or the overview has findings of
     /// given kinds; print where.
     Check(cmd::check::CheckArgs),
@@ -55,6 +58,7 @@ fn run() -> Result<ExitCode> {
     match cli.command {
         None => cmd::overview::run(cli.overview, &mut out)?,
         Some(Command::Show(args)) => cmd::show::run(args, &mut out)?,
+        Some(Command::Backlog(args)) => cmd::backlog::run(args, &mut out)?,
         Some(Command::Check(args)) => return cmd::check::run(args, &mut out),
         Some(Command::Mine(command)) => cmd::mine::run(command, &mut out)?,
         Some(Command::Hook(args)) => cmd::hook::run(&args),

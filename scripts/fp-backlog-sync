@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Keep a repository's Beads in step with `fp backlog`.
+
+For each repository given: measure its main branch (a detached worktree of origin/main
+under ~/work/fp-backlog/<name>, refreshed each run), then in the repository's Beads
+create an issue labelled fp-refactor for each proposal not yet tracked, update the title
+and description of tracked ones, and close open fp-refactor issues fp no longer flags.
+Issues are matched by external reference (fp:<path>). Without --apply it only prints
+what it would do.
+
+    fp-backlog-sync [--apply] [--max N] REPO...
+"""
+
+import argparse
+import json
+import os
+import pathlib
+import subprocess
+import sys
+
+LABEL = "fp-refactor"
+
+
+def run(cmd, cwd=None, stdin=None):
+    r = subprocess.run(cmd, cwd=cwd, input=stdin, capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.exit(f"{' '.join(cmd)}: {r.stderr.strip()}")
+    return r.stdout
+
+
+def checkout(repo: pathlib.Path) -> pathlib.Path:
+    """A detached worktree of origin/main, fetched fresh."""
+    tree = pathlib.Path.home() / "work" / "fp-backlog" / repo.name
+    run(["git", "-C", str(repo), "fetch", "-q", "origin", "main"])
+    if not tree.exists():
+        tree.parent.mkdir(parents=True, exist_ok=True)
+        run(["git", "-C", str(repo), "worktree", "add", "-q", "--detach", str(tree), "origin/main"])
+    else:
+        run(["git", "-C", str(tree), "checkout", "-q", "--detach", "origin/main"])
+    return tree
+
+
+def sync(repo: pathlib.Path, apply: bool, max_issues: int) -> None:
+    tree = checkout(repo)
+    out = run(["fp", "backlog", "--json", "--max", str(max_issues), str(tree)], cwd=tree)
+    proposals = [json.loads(line) for line in out.splitlines() if line.strip()]
+    tracked = json.loads(run(["bd", "list", "--label", LABEL, "--status", "open", "--json"], cwd=repo) or "[]")
+    by_key = {i.get("external_ref"): i for i in tracked if i.get("external_ref")}
+    keys = {p["key"] for p in proposals}
+    print(f"{repo.name}: {len(proposals)} proposals, {len(by_key)} open {LABEL} issues")
+    for p in proposals:
+        issue = by_key.get(p["key"])
+        if issue is None:
+            print(f"  create  {p['title']}")
+            if apply:
+                run(["bd", "create", p["title"], "-t", "task", "-p", "3", "-l", LABEL,
+                     "--external-ref", p["key"], "--body-file", "-"], cwd=repo, stdin=p["body"])
+        else:
+            print(f"  update  {issue['id']}  {p['title']}")
+            if apply:
+                run(["bd", "update", issue["id"], "--title", p["title"], "--body-file", "-"],
+                    cwd=repo, stdin=p["body"])
+    for key, issue in by_key.items():
+        if key not in keys:
+            print(f"  close   {issue['id']}  {issue.get('title', '')}")
+            if apply:
+                run(["bd", "close", issue["id"], "--reason",
+                     "fp no longer flags this file (weekly fp backlog run)"], cwd=repo)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("repos", nargs="+", type=pathlib.Path)
+    ap.add_argument("--apply", action="store_true", help="change Beads (default: only print)")
+    ap.add_argument("--max", type=int, default=5, help="most issues per repository")
+    args = ap.parse_args()
+    os.environ.setdefault("BEADS_ACTOR", "fp-backlog")
+    os.environ.setdefault("DO_NOT_TRACK", "1")
+    for repo in args.repos:
+        sync(repo.expanduser().resolve(), args.apply, args.max)
+
+
+if __name__ == "__main__":
+    main()
