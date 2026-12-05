@@ -6,6 +6,7 @@ use anyhow::{Context, Result};
 use big_code_analysis::prelude::*;
 use serde::Serialize;
 
+use crate::imports::{self, FileFacts};
 use crate::lang::Language;
 
 /// Line counts. `sloc` is every line the unit spans; the others split it.
@@ -37,6 +38,9 @@ pub struct FileMetrics {
     /// Sum of every function's cognitive complexity.
     pub cognitive: u64,
     pub functions: Vec<FunctionMetrics>,
+    /// Imports and declarations, for the dependency graph. Not part of the output.
+    #[serde(skip)]
+    pub facts: FileFacts,
 }
 
 /// One function's (or method's) metrics.
@@ -70,6 +74,7 @@ pub fn measure_source(
 
     let mut functions = Vec::new();
     collect_functions(&unit, &mut Vec::new(), &mut functions);
+    let facts = imports::facts(language, ast.as_tree_sitter(), code);
     let m = &unit.metrics;
     Ok(FileMetrics {
         path: display,
@@ -80,6 +85,7 @@ pub fn measure_source(
         cyclomatic: functions.iter().map(|f| f.cyclomatic).sum(),
         cognitive: functions.iter().map(|f| f.cognitive).sum(),
         functions,
+        facts,
     })
 }
 

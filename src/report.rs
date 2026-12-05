@@ -5,17 +5,20 @@ use std::fmt::Write as _;
 
 use serde::Serialize;
 
+use crate::graph::Graph;
 use crate::lang::Language;
 use crate::measure::{FileMetrics, FunctionMetrics};
 use crate::walk::Skipped;
 
 /// Version of the JSON output's shape. Bump it when a field changes meaning or goes away.
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 #[derive(Serialize)]
 pub struct Report<'a> {
     pub schema_version: u32,
     pub files: &'a [FileMetrics],
+    /// The dependency graph; `graph.files[i]` belongs to `files[i]`.
+    pub graph: &'a Graph,
     pub skipped: &'a [Skipped],
 }
 
@@ -29,7 +32,7 @@ struct Totals {
 }
 
 /// A plain-text summary: totals per language, then the largest files and the most complex functions.
-pub fn summary(files: &[FileMetrics], skipped: &[Skipped], top: usize) -> String {
+pub fn summary(files: &[FileMetrics], graph: &Graph, skipped: &[Skipped], top: usize) -> String {
     let mut by_lang: BTreeMap<Language, Totals> = BTreeMap::new();
     for f in files {
         let t = by_lang.entry(f.language).or_default();
@@ -98,6 +101,10 @@ pub fn summary(files: &[FileMetrics], skipped: &[Skipped], top: usize) -> String
         }
     }
 
+    if top > 0 {
+        graph_summary(&mut out, files, graph, top);
+    }
+
     if !skipped.is_empty() {
         let _ = writeln!(
             out,
@@ -106,4 +113,77 @@ pub fn summary(files: &[FileMetrics], skipped: &[Skipped], top: usize) -> String
         );
     }
     out
+}
+
+/// The files with the most dependents, the widest reach, cycles and undeclared files.
+fn graph_summary(out: &mut String, files: &[FileMetrics], graph: &Graph, top: usize) {
+    let ranked = |key: &dyn Fn(usize) -> u64| -> Vec<usize> {
+        let mut ids: Vec<usize> = (0..files.len()).filter(|&i| key(i) > 0).collect();
+        ids.sort_by(|&a, &b| key(b).cmp(&key(a)).then(files[a].path.cmp(&files[b].path)));
+        ids.truncate(top);
+        ids
+    };
+
+    let depended = ranked(&|i| graph.files[i].afferent as u64);
+    if !depended.is_empty() {
+        let _ = writeln!(out, "\nmost depended on (files that import it)");
+        for i in depended {
+            let _ = writeln!(out, "{:>10}  {}", graph.files[i].afferent, files[i].path);
+        }
+    }
+
+    let reach = ranked(&|i| graph.files[i].reach_tokens);
+    if !reach.is_empty() {
+        let _ = writeln!(
+            out,
+            "\nwidest reach (lexical tokens in files within {} hops)",
+            graph.hops
+        );
+        for i in reach {
+            let g = &graph.files[i];
+            let _ = writeln!(
+                out,
+                "{:>10}  {} ({} files)",
+                g.reach_tokens, files[i].path, g.reach_files
+            );
+        }
+    }
+
+    if !graph.cycles.is_empty() {
+        let in_cycles: usize = graph.cycles.iter().map(Vec::len).sum();
+        let _ = writeln!(
+            out,
+            "\n{} dependency cycle(s), {} files in them; largest:",
+            graph.cycles.len(),
+            in_cycles
+        );
+        for cycle in graph.cycles.iter().take(top.min(3)) {
+            let names: Vec<&str> = cycle
+                .iter()
+                .take(6)
+                .map(|&i| files[i].path.as_str())
+                .collect();
+            let more = cycle.len().saturating_sub(names.len());
+            let tail = if more > 0 {
+                format!(" and {more} more")
+            } else {
+                String::new()
+            };
+            let _ = writeln!(out, "{:>10}  {}{}", cycle.len(), names.join(", "), tail);
+        }
+    }
+
+    let undeclared: Vec<usize> = (0..files.len())
+        .filter(|&i| graph.files[i].undeclared)
+        .collect();
+    if !undeclared.is_empty() {
+        let _ = writeln!(
+            out,
+            "\n{} file(s) no `mod` declares (dead, unless a build script or include! brings it in):",
+            undeclared.len()
+        );
+        for &i in undeclared.iter().take(top) {
+            let _ = writeln!(out, "            {}", files[i].path);
+        }
+    }
 }

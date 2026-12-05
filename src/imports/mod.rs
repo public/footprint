@@ -1,0 +1,55 @@
+//! What each file imports and declares, read from its syntax tree.
+//!
+//! Shaped after ast-metrics' `LangAdapter.Imports` (internal/engine/treesitter/lang_adapter.go):
+//! each language turns its import syntax into language-neutral [`Import`]s, and a resolver
+//! (see [`crate::resolve`]) later maps them to files.
+
+use big_code_analysis::tree_sitter::Tree;
+use serde::Serialize;
+
+use crate::lang::Language;
+
+mod rust;
+
+/// How a file refers to another unit of code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ImportKind {
+    /// It reads items from it (`use`, `import`, `from … import`).
+    Use,
+    /// It makes it part of the program (Rust's `mod x;`). Not a reading dependency: a parent
+    /// module doesn't need its children to be understood, but a file no `mod` declares isn't
+    /// compiled at all.
+    Declare,
+}
+
+/// One imported path, split into the module and the item taken from it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Import {
+    /// The module path as written, e.g. `crate::proto` or `std::collections`.
+    pub module: String,
+    /// The item taken from the module (`Body` in `use crate::proto::Body`); empty when the
+    /// whole module is meant.
+    pub name: String,
+    pub kind: ImportKind,
+    /// A file the import names directly, relative to the importing file's directory (Rust's
+    /// `#[path = "…"]` on a `mod`). Resolvers use it instead of the module path.
+    pub file: Option<String>,
+}
+
+/// What a file brings in and what it defines at its top level.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FileFacts {
+    pub imports: Vec<Import>,
+    /// Names of the items the file declares at its top level (types, traits, functions…). A
+    /// resolver uses them to tell an item a file defines from one it re-exports.
+    pub declared: Vec<String>,
+}
+
+/// Read a file's imports and declarations from its parsed tree.
+pub fn facts(language: Language, tree: &Tree, code: &[u8]) -> FileFacts {
+    match language {
+        Language::Rust => rust::facts(tree, code),
+        Language::Python | Language::TypeScript | Language::Go => FileFacts::default(),
+    }
+}

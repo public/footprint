@@ -370,6 +370,7 @@ dependencies = [
  "big-code-analysis",
  "clap",
  "ignore",
+ "petgraph",
  "rayon",
  "serde",
  "serde_json",
