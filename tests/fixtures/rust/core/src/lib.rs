@@ -1,4 +1,5 @@
 mod kind;
+mod http;
 pub mod store;
 
 pub use kind::Kind;

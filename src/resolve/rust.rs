@@ -1,13 +1,18 @@
 //! Resolve Rust `use` and `mod` paths to files.
 //!
 //! Ported from ast-metrics (internal/engine/rust/deps/resolver.go and rust/module/module.go;
-//! MIT), with two changes:
+//! MIT): crate by manifest, module by path, the longest module prefix of a `use` path, and
+//! re-exports followed to the file that declares the item. Changes from it:
 //!
 //! - A file's crate is the nearest directory with a `Cargo.toml` that has a `[package]`, not
 //!   the nearest directory named `src` (which, for a checkout under `~/src`, is the wrong one).
 //!   `src/bin`, `tests`, `benches` and `examples` hold separate crates, as Cargo has it.
-//! - `use foo::Bar` with no anchor is tried relative to the current module before the crate
-//!   root, as the 2018 edition reads it.
+//! - `use foo::Bar` with no anchor is a module in scope, then an item of the file itself
+//!   (`use Kind::*`), then a name an earlier `use` brought in, and only on the 2015 edition a
+//!   module at the crate root. Otherwise it is an external crate.
+//! - `#[path = "…"]` on a `mod` names the file directly.
+//! - When several files are one module (a package's `lib.rs` and `main.rs`), an item resolves
+//!   to the ones that declare or re-export it.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -26,6 +31,8 @@ struct Location {
     krate: String,
     /// The module path inside it, `::`-separated; empty for the crate root.
     module: String,
+    /// The package is on the 2015 edition, where `use a::b` starts at the crate root.
+    edition_2015: bool,
 }
 
 pub struct Scoped<'a> {
@@ -141,8 +148,9 @@ impl<'a> Scoped<'a> {
                     }
                 }
                 // A module at the crate root, as the 2015 edition reads it.
-                if let Target::Files(f) =
-                    self.lookup(&from.krate, &rebased(&[], &segments), 1, followed)
+                if from.edition_2015
+                    && let Target::Files(f) =
+                        self.lookup(&from.krate, &rebased(&[], &segments), 1, followed)
                 {
                     return Target::Files(f);
                 }
@@ -165,11 +173,29 @@ impl<'a> Scoped<'a> {
             if targets.is_empty() {
                 continue;
             }
-            if end + 1 == segments.len()
-                && let [only] = targets[..]
-                && let Some(defining) = self.reexported(only, &segments[end], followed)
-            {
-                return Target::Files(defining);
+            if end + 1 == segments.len() {
+                let item = &segments[end];
+                if let [only] = targets[..] {
+                    if let Some(defining) = self.reexported(only, item, followed) {
+                        return Target::Files(defining);
+                    }
+                } else {
+                    // Several files are this module (a package's lib.rs and main.rs are both
+                    // its root): keep the ones that declare or re-export the item.
+                    let mut defining = Vec::new();
+                    for &t in &targets {
+                        if self.files[t].facts.declared.iter().any(|d| d == item) {
+                            defining.push(t);
+                        } else if let Some(f) = self.reexported(t, item, followed) {
+                            defining.extend(f);
+                        }
+                    }
+                    if !defining.is_empty() {
+                        defining.sort_unstable();
+                        defining.dedup();
+                        return Target::Files(defining);
+                    }
+                }
             }
             return Target::Files(targets);
         }
@@ -273,39 +299,36 @@ fn split(path: &str) -> Vec<&str> {
 #[derive(Default)]
 struct Packages {
     /// Directory to the library name of the package there, if the directory holds a package.
-    by_dir: HashMap<PathBuf, Option<String>>,
+    by_dir: HashMap<PathBuf, Option<Package>>,
 }
 
 impl Packages {
     /// The file's crate target and module, and the library crate name when the file is in
     /// the package's library.
     fn locate(&mut self, path: &Path) -> Option<(Location, Option<String>)> {
+        // Absolute, so a package above the directory fp was started in is still found.
+        let path = std::path::absolute(path).ok()?;
         let mut dir = path.parent();
         while let Some(d) = dir {
-            if let Some(name) = self.package_at(d) {
+            if let Some(package) = self.package_at(d) {
                 let rel = path.strip_prefix(d).ok()?;
                 let parts: Vec<&str> = rel.iter().filter_map(|p| p.to_str()).collect();
                 let is_target_dir = |sub: &str| d.join(sub).join("main.rs").is_file();
-                return Some(place(&d.to_string_lossy(), &parts, name, is_target_dir));
+                return Some(place(&d.to_string_lossy(), &parts, &package, is_target_dir));
             }
             dir = d.parent();
         }
         None
     }
 
-    /// `Some(lib name)` when `dir` holds a Cargo package.
-    fn package_at(&mut self, dir: &Path) -> Option<String> {
+    /// The Cargo package in `dir`, if there is one.
+    fn package_at(&mut self, dir: &Path) -> Option<Package> {
         if let Some(found) = self.by_dir.get(dir) {
             return found.clone();
         }
-        let manifest = if dir.as_os_str().is_empty() {
-            PathBuf::from("Cargo.toml")
-        } else {
-            dir.join("Cargo.toml")
-        };
-        let found = std::fs::read_to_string(manifest)
+        let found = std::fs::read_to_string(dir.join("Cargo.toml"))
             .ok()
-            .and_then(|m| lib_name(&m));
+            .and_then(|m| package(&m));
         self.by_dir.insert(dir.to_path_buf(), found.clone());
         found
     }
@@ -317,14 +340,15 @@ impl Packages {
 /// crate root, and so is each subdirectory with a `main.rs` (`is_target_dir` says which), as
 /// Cargo discovers targets. Other subdirectories (`tests/common/`) are modules the roots share.
 fn place(
-    package: &str,
+    dir: &str,
     parts: &[&str],
-    lib: String,
+    package: &Package,
     is_target_dir: impl Fn(&str) -> bool,
 ) -> (Location, Option<String>) {
     let at = |root: &str, module: String| Location {
-        krate: format!("{package}#{root}"),
+        krate: format!("{dir}#{root}"),
         module,
+        edition_2015: package.edition_2015,
     };
     let target = |root: &str, rest: &[&str]| {
         let module = match rest {
@@ -336,7 +360,7 @@ fn place(
     };
     match parts {
         ["src", "bin", rest @ ..] => target("src/bin", rest),
-        ["src", rest @ ..] => (at("src", module_of(rest)), Some(lib)),
+        ["src", rest @ ..] => (at("src", module_of(rest)), Some(package.lib.clone())),
         [dir @ ("tests" | "benches" | "examples"), rest @ ..] => target(dir, rest),
         _ => (at(&parts.join("/"), String::new()), None),
     }
@@ -356,12 +380,23 @@ fn module_of(rest: &[&str]) -> String {
     segments.join("::")
 }
 
-/// The library crate name a `Cargo.toml` declares, as written in paths (`-` becomes `_`), or
-/// `None` when it declares no package.
-fn lib_name(manifest: &str) -> Option<String> {
+/// What footprint needs from a package's `Cargo.toml`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Package {
+    /// The library crate name as written in paths (`-` becomes `_`).
+    lib: String,
+    /// `edition` is 2015 or unset (Cargo's default). An inherited edition
+    /// (`edition.workspace = true`) is taken to be a later one.
+    edition_2015: bool,
+}
+
+/// The package a `Cargo.toml` declares, or `None` for a manifest without `[package]` (a
+/// virtual workspace).
+fn package(manifest: &str) -> Option<Package> {
     let mut section = "";
-    let mut package = None;
+    let mut name = None;
     let mut lib = None;
+    let mut edition_2015 = true;
     for line in manifest.lines() {
         let line = line.trim();
         if line.starts_with('[') {
@@ -371,20 +406,19 @@ fn lib_name(manifest: &str) -> Option<String> {
         let Some((k, v)) = line.split_once('=') else {
             continue;
         };
-        if k.trim() != "name" {
-            continue;
-        }
-        let v = v
-            .trim()
-            .trim_matches(|c| c == '"' || c == '\'')
-            .replace('-', "_");
-        match section {
-            "[package]" => package = Some(v),
-            "[lib]" => lib = Some(v),
+        let v = v.trim().trim_matches(|c| c == '"' || c == '\'');
+        match (section, k.trim()) {
+            ("[package]", "name") => name = Some(v.replace('-', "_")),
+            ("[package]", "edition") => edition_2015 = v == "2015",
+            ("[package]", "edition.workspace") => edition_2015 = false,
+            ("[lib]", "name") => lib = Some(v.replace('-', "_")),
             _ => {}
         }
     }
-    package.map(|p| lib.unwrap_or(p))
+    name.map(|n| Package {
+        lib: lib.unwrap_or(n),
+        edition_2015,
+    })
 }
 
 #[cfg(test)]
@@ -403,12 +437,17 @@ mod tests {
 
     #[test]
     fn crate_targets() {
-        let p = |parts: &[&str]| place("pkg", parts, "pkg".into(), |dir| dir == "src/bin/tool");
+        let pkg = Package {
+            lib: "pkg".into(),
+            edition_2015: false,
+        };
+        let p = |parts: &[&str]| place("pkg", parts, &pkg, |dir| dir == "src/bin/tool");
         assert_eq!(
             p(&["src", "lib.rs"]).0,
             Location {
                 krate: "pkg#src".into(),
-                module: "".into()
+                module: "".into(),
+                edition_2015: false,
             }
         );
         assert_eq!(p(&["src", "lib.rs"]).1.as_deref(), Some("pkg"));
@@ -419,7 +458,8 @@ mod tests {
             p(&["tests", "it.rs"]).0,
             Location {
                 krate: "pkg#tests".into(),
-                module: "".into()
+                module: "".into(),
+                edition_2015: false,
             }
         );
         assert_eq!(p(&["tests", "common", "mod.rs"]).0.module, "common");
@@ -427,7 +467,8 @@ mod tests {
             p(&["build.rs"]).0,
             Location {
                 krate: "pkg#build.rs".into(),
-                module: "".into()
+                module: "".into(),
+                edition_2015: false,
             }
         );
     }
@@ -442,15 +483,22 @@ mod tests {
     }
 
     #[test]
-    fn library_names() {
+    fn manifests() {
+        let lib = |m: &str| package(m).map(|p| p.lib);
         assert_eq!(
-            lib_name("[package]\nname = \"wicket-proto\"\n").as_deref(),
+            lib("[package]\nname = \"wicket-proto\"\n").as_deref(),
             Some("wicket_proto")
         );
         assert_eq!(
-            lib_name("[package]\nname = \"a\"\n[lib]\nname = \"b\"\n").as_deref(),
+            lib("[package]\nname = \"a\"\n[lib]\nname = \"b\"\n").as_deref(),
             Some("b")
         );
-        assert_eq!(lib_name("[workspace]\nmembers = []\n"), None);
+        assert_eq!(package("[workspace]\nmembers = []\n"), None);
+
+        let old = |m: &str| package(m).unwrap().edition_2015;
+        assert!(old("[package]\nname = \"a\"\n"));
+        assert!(old("[package]\nname = \"a\"\nedition = \"2015\"\n"));
+        assert!(!old("[package]\nname = \"a\"\nedition = \"2021\"\n"));
+        assert!(!old("[package]\nname = \"a\"\nedition.workspace = true\n"));
     }
 }

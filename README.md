@@ -2,16 +2,20 @@
 
 `fp` measures how much context code asks of an agent that has to change it. It
 reads Python, TypeScript, Rust and Go, and reports size and complexity per file
-and per function. Next come cross-file reach, coupling and cycles.
+and per function, and, for Rust so far, each file's place in the dependency
+graph: coupling, cycles and how much code it reaches.
 
 ```sh
 fp                 # summary of the current directory
 fp src other/dir   # specific paths
-fp --json > m.json # every file's and function's metrics
+fp --json > m.json # every file's and function's metrics, and the graph
+fp --hops 3        # follow dependencies three edges out (default 2)
 ```
 
 It honours `.gitignore`, reads files in parallel, and parses each file once
 (tree-sitter, through [big-code-analysis](https://crates.io/crates/big-code-analysis)).
+Its design follows [ast-metrics](https://github.com/Halleck45/ast-metrics):
+per-language import extraction and resolvers feeding one graph.
 
 ## What it measures today
 
@@ -20,6 +24,24 @@ summed cyclomatic and cognitive complexity.
 
 Per function, named with the classes, impls or modules around it: its line
 span, lines, lexical tokens, parameters, cyclomatic and cognitive complexity.
+
+Per file, from the dependency graph (Rust; Python, TypeScript and Go next):
+
+- the files it depends on, afferent and efferent coupling, and instability
+  (Ce / (Ca + Ce); empty when a file has no edges);
+- third-party libraries it imports, and imports that name no analysed file;
+- the size of the dependency cycle it is in;
+- reach: the files, and their lexical tokens, within `--hops` edges;
+- whether nothing declares it (a Rust file no `mod` names isn't compiled,
+  unless a build script or `include!` brings it in).
+
+Rust imports are resolved without running cargo: crates by `Cargo.toml`,
+modules by path (`#[path]` included), `use` paths by longest module prefix,
+re-exports followed to the defining file. `mod` declarations count only
+for finding undeclared files, not as dependencies. Known gaps: fully
+qualified paths with no `use` make no edge; `use a as b` aliases and glob
+re-exports aren't followed; renamed dependencies and vendored copies of
+the same crate can resolve to the wrong one.
 
 "Lexical tokens" are the parser's tokens, not an LLM tokenizer's: they track
 size, but are not a context-window cost.

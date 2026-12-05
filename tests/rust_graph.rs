@@ -60,8 +60,11 @@ fn edges_follow_uses_reexports_aliases_and_test_modules() {
             edge("core/src/lib.rs", "core/src/kind.rs"),
             // `use crate::Ledger` is declared in lib.rs; `use crate::Kind` is re-exported there
             // from kind.rs, and followed.
+            // Only lib.rs, though main.rs is a root of the same package too: lib.rs declares it.
             edge("core/src/store.rs", "core/src/lib.rs"),
             edge("core/src/store.rs", "core/src/kind.rs"),
+            // The package's own binary reaches its library by name.
+            edge("core/src/main.rs", "core/src/lib.rs"),
             // `use fx_core::store`: another workspace crate, by its library name.
             edge("app/src/main.rs", "core/src/store.rs"),
             edge("app/src/main.rs", "app/src/cmd.rs"),
@@ -96,8 +99,9 @@ fn libraries_and_std() {
     let fx = Fixture::load();
     let g = |rel: &str| fx.graph.files[fx.id(rel)].clone();
     assert_eq!(g("app/src/main.rs").libraries, ["serde"]);
-    // `std` is the standard library, not a third-party one.
-    assert!(g("core/src/store.rs").libraries.is_empty());
+    // `std` is the standard library, not a third-party one; `http` is the external crate
+    // even though the crate root has a `mod http`, because the package isn't 2015.
+    assert_eq!(g("core/src/store.rs").libraries, ["http"]);
     let unresolved: usize = fx.graph.files.iter().map(|f| f.unresolved).sum();
     assert_eq!(unresolved, 0);
 }
