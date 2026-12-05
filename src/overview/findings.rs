@@ -1,0 +1,347 @@
+//! The findings from each source about one file: what agents did, what history shows, what
+//! the code's structure suggests, and its functions. Each is flagged against thresholds drawn
+//! from the repository's own distribution.
+
+use super::model::{Finding, Source};
+use crate::db::FileActivity;
+use crate::graph::{FileGraph, Graph};
+use crate::history::FileHistory;
+use crate::measure::{FileMetrics, FunctionMetrics};
+
+/// The value at or above which a value is in the top `fraction` of `values` (0 when empty).
+fn top(values: &mut [u64], fraction: f64) -> u64 {
+    if values.is_empty() {
+        return 0;
+    }
+    values.sort_unstable();
+    let i = ((values.len() as f64) * (1.0 - fraction)).floor() as usize;
+    values[i.min(values.len() - 1)]
+}
+
+/// Where a value starts to stand out: the top few percent of the repository, with a floor.
+pub(super) struct Thresholds {
+    large: u64,
+    hub: u64,
+    complex: u64,
+    imports: u64,
+    complex_test: u64,
+    /// `u64::MAX` without history.
+    churn: u64,
+    co_change: u64,
+    read_heavy: u64,
+}
+
+impl Thresholds {
+    /// Thresholds over the code files `code` (and every file's functions).
+    pub(super) fn new(
+        files: &[FileMetrics],
+        graph: &Graph,
+        history: Option<&[FileHistory]>,
+        activity: &[Option<&FileActivity>],
+        code: &[usize],
+    ) -> Self {
+        let thr = |get: &dyn Fn(usize) -> u64, fraction: f64, floor: u64| {
+            let mut v: Vec<u64> = code.iter().map(|&i| get(i)).collect();
+            top(&mut v, fraction).max(floor)
+        };
+        let fn_thr = |tests: bool, get: &dyn Fn(&FunctionMetrics) -> u64, floor: u64| {
+            let mut v: Vec<u64> = files
+                .iter()
+                .filter(|f| tests || !f.is_test)
+                .flat_map(|f| &f.functions)
+                .filter(|g| g.is_test == tests)
+                .map(get)
+                .collect();
+            top(&mut v, 0.01).max(floor)
+        };
+        let (churn, co_change) = match history {
+            Some(h) => (
+                thr(&|i| u64::from(h[i].changes), 0.05, 5),
+                thr(&|i| u64::from(h[i].co_changed), 0.05, 8),
+            ),
+            None => (u64::MAX, u64::MAX),
+        };
+        Thresholds {
+            large: thr(&|i| files[i].code_tokens, 0.05, 3000),
+            hub: thr(&|i| graph.files[i].afferent as u64, 0.05, 10),
+            complex: fn_thr(false, &|f| f.cognitive, 25),
+            imports: fn_thr(false, &|f| f.imported_names as u64, 15),
+            complex_test: fn_thr(true, &|f| f.cognitive, 25),
+            churn,
+            co_change,
+            read_heavy: thr(&|i| activity[i].map_or(0, |a| a.read_bytes), 0.05, 20_000),
+        }
+    }
+}
+
+/// What agents did with a code file.
+pub(super) fn agents(f: &FileMetrics, a: &FileActivity, t: &Thresholds, out: &mut Vec<Finding>) {
+    if f.is_test || a.read_bytes < t.read_heavy {
+        return;
+    }
+    add(
+        out,
+        &f.path,
+        "read_heavy",
+        Source::Agents,
+        serde_json::json!({"read_bytes": a.read_bytes, "reads": a.reads, "tasks": a.tasks, "edited_in": a.edited_in}),
+        format!(
+            "Agents read {} of it in {} tasks, and edited it in {}",
+            kb(a.read_bytes),
+            a.tasks,
+            a.edited_in
+        ),
+        if a.edited_in * 3 < a.tasks {
+            "mostly read to understand other code: a clearer interface or a split would cut that reading"
+        } else {
+            "read and changed often: keep it small and focused"
+        },
+    );
+}
+
+/// What a code file's history shows.
+pub(super) fn history(
+    f: &FileMetrics,
+    g: &FileGraph,
+    h: &FileHistory,
+    t: &Thresholds,
+    out: &mut Vec<Finding>,
+) {
+    if f.is_test {
+        return;
+    }
+    if u64::from(h.co_changed) >= t.co_change {
+        add(
+            out,
+            &f.path,
+            "co_change",
+            Source::History,
+            serde_json::json!({"co_changed": h.co_changed, "across_modules": h.co_changed_across_modules, "changes": h.changes}),
+            format!(
+                "Changes together with {} other files ({} in other modules)",
+                h.co_changed, h.co_changed_across_modules
+            ),
+            "a hidden coupling: make the shared contract explicit, or move the parts that change together",
+        );
+    } else if u64::from(h.changes) >= t.churn {
+        add(
+            out,
+            &f.path,
+            "churn",
+            Source::History,
+            serde_json::json!({"changes": h.changes}),
+            format!(
+                "Changed in {} commits, among the most in the repository",
+                h.changes
+            ),
+            "a hotspot: worth keeping simple and well tested",
+        );
+    }
+    if let Some(r) = h.ripple
+        && r >= 0.75
+        && h.changes >= 5
+    {
+        add(
+            out,
+            &f.path,
+            "ripple",
+            Source::History,
+            serde_json::json!({"ripple": r, "changes": h.changes, "dependents": g.afferent}),
+            format!(
+                "When it changes, files that depend on it change too ({:.0}% of {} changes)",
+                r * 100.0,
+                h.changes
+            ),
+            "its interface keeps moving: stabilise it, or merge it with what always changes with it",
+        );
+    }
+}
+
+/// What a code file's size, tests and place in the graph suggest.
+pub(super) fn code(
+    f: &FileMetrics,
+    g: &FileGraph,
+    h: Option<&FileHistory>,
+    t: &Thresholds,
+    out: &mut Vec<Finding>,
+) {
+    if f.is_test {
+        return;
+    }
+    if f.code_tokens >= t.large {
+        add(
+            out,
+            &f.path,
+            "large",
+            Source::Code,
+            serde_json::json!({"code_tokens": f.code_tokens, "test_tokens": f.test_tokens}),
+            format!("Large: {} tokens of code", f.code_tokens),
+            "split it by responsibility",
+        );
+    }
+    if f.test_tokens > f.code_tokens && f.test_tokens >= 2000 {
+        add(
+            out,
+            &f.path,
+            "inline_tests",
+            Source::Code,
+            serde_json::json!({"code_tokens": f.code_tokens, "test_tokens": f.test_tokens}),
+            format!(
+                "Reading its {} tokens of code means reading {} of inline tests too",
+                f.code_tokens, f.test_tokens
+            ),
+            "move the tests to their own file",
+        );
+    }
+    if g.afferent as u64 >= t.hub {
+        add(
+            out,
+            &f.path,
+            "hub",
+            Source::Code,
+            serde_json::json!({"dependents": g.afferent, "test_dependents": g.test_dependents}),
+            format!(
+                "{} and {} depend on it",
+                plural(g.afferent, "code file"),
+                plural(g.test_dependents, "test file")
+            ),
+            "changes to it reach far: keep its interface small and stable",
+        );
+    }
+    untested(f, g, h, t, out);
+    if g.undeclared {
+        add(
+            out,
+            &f.path,
+            "undeclared",
+            Source::Code,
+            serde_json::json!({}),
+            "No `mod` declares it, so it isn't compiled (unless a build script includes it)".into(),
+            "declare it or delete it",
+        );
+    }
+}
+
+/// A code file no test reaches, that changes often or is large.
+fn untested(
+    f: &FileMetrics,
+    g: &FileGraph,
+    h: Option<&FileHistory>,
+    t: &Thresholds,
+    out: &mut Vec<Finding>,
+) {
+    let tested = g.inline_tests || !g.tested_by.is_empty();
+    let busy = h.is_some_and(|h| h.changes >= 3) || f.code_tokens >= t.large / 2;
+    if tested || !busy || f.functions.is_empty() {
+        return;
+    }
+    let changes = h.map(|h| h.changes);
+    add(
+        out,
+        &f.path,
+        "untested",
+        Source::Code,
+        serde_json::json!({"code_tokens": f.code_tokens, "changes": changes}),
+        match changes {
+            Some(c) => format!("No tests reach it, and it changed in {c} commits"),
+            None => format!("No tests reach its {} tokens of code", f.code_tokens),
+        },
+        "add tests before the next change",
+    );
+}
+
+/// The file's functions and tests that are hard to follow or reach into many other files.
+pub(super) fn functions(f: &FileMetrics, t: &Thresholds, out: &mut Vec<Finding>) {
+    for func in &f.functions {
+        let (limit, kind, action) = if func.is_test {
+            (t.complex_test, "complex_test", "split the test")
+        } else {
+            (t.complex, "complex_function", "split it into named steps")
+        };
+        if func.cognitive >= limit {
+            out.push(Finding {
+                path: f.path.clone(),
+                function: Some(func.name.clone()),
+                line: Some(func.start_line),
+                kind,
+                source: Source::Code,
+                evidence: serde_json::json!({"cognitive": func.cognitive, "lines": func.sloc}),
+                message: format!(
+                    "{} {} (line {}): cognitive complexity {}",
+                    if func.is_test { "Test" } else { "Function" },
+                    func.name,
+                    func.start_line,
+                    func.cognitive
+                ),
+                action: action.into(),
+            });
+        }
+        if !func.is_test && func.imported_names as u64 >= t.imports {
+            out.push(Finding {
+                path: f.path.clone(),
+                function: Some(func.name.clone()),
+                line: Some(func.start_line),
+                kind: "imports_function",
+                source: Source::Code,
+                evidence: serde_json::json!({"imported_names": func.imported_names, "local_names": func.local_names}),
+                message: format!(
+                    "Function {} (line {}) uses {} names from other files",
+                    func.name, func.start_line, func.imported_names
+                ),
+                action: "understanding it means reading those files: narrow what it reaches for"
+                    .into(),
+            });
+        }
+    }
+}
+
+/// A finding about a whole file.
+pub(super) fn add(
+    findings: &mut Vec<Finding>,
+    path: &str,
+    kind: &'static str,
+    source: Source,
+    evidence: serde_json::Value,
+    message: String,
+    action: &str,
+) {
+    findings.push(Finding {
+        path: path.to_owned(),
+        function: None,
+        line: None,
+        kind,
+        source,
+        evidence,
+        message,
+        action: action.to_owned(),
+    });
+}
+
+pub(super) fn plural(n: usize, noun: &str) -> String {
+    if n == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{n} {noun}s")
+    }
+}
+
+fn kb(bytes: u64) -> String {
+    if bytes >= 1_048_576 {
+        format!("{:.1} MB", bytes as f64 / 1_048_576.0)
+    } else {
+        format!("{} KB", bytes.div_ceil(1024))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thresholds_are_the_top_of_the_distribution() {
+        let mut v: Vec<u64> = (1..=100).collect();
+        assert_eq!(top(&mut v, 0.05), 96);
+        assert_eq!(top(&mut [], 0.05), 0);
+        assert_eq!(top(&mut [7], 0.05), 7);
+    }
+}

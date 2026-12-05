@@ -1,0 +1,154 @@
+//! The overview as text: the files that need attention with their findings, then the totals
+//! and what wasn't measured.
+
+use std::fmt::Write as _;
+
+use super::findings::plural;
+use super::model::{Finding, Overview, Source};
+
+/// The overview as text: what was measured, the files needing attention (at most `files` of
+/// them), and the project's totals.
+pub fn text(o: &Overview, files: usize) -> String {
+    let mut out = String::new();
+    let m = &o.measured;
+    let langs: Vec<String> = m
+        .languages
+        .iter()
+        .map(|(l, n)| format!("{} {n}", l.name()))
+        .collect();
+    let mut sources = vec![format!("{} files ({})", m.files, langs.join(", "))];
+    if let Some(c) = m.commits {
+        sources.push(format!("{c} commits"));
+    }
+    if let (Some(s), Some(t)) = (m.agent_sessions, m.agent_tasks)
+        && s > 0
+    {
+        sources.push(format!("{s} agent sessions ({t} tasks)"));
+    }
+    let _ = writeln!(out, "{}: {}", o.repo, sources.join(", "));
+
+    let mut paths: Vec<&str> = Vec::new();
+    for f in &o.findings {
+        if !paths.contains(&f.path.as_str()) {
+            paths.push(&f.path);
+        }
+    }
+    if paths.is_empty() {
+        let _ = writeln!(out, "\nNothing stands out.");
+    } else {
+        let _ = writeln!(out, "\nNeeds attention");
+        for path in paths.iter().take(files) {
+            let _ = writeln!(out, "  {path}");
+            let of_file: Vec<&Finding> = o.findings.iter().filter(|f| f.path == *path).collect();
+            file_findings(&mut out, &of_file);
+        }
+        if paths.len() > files {
+            let _ = writeln!(
+                out,
+                "  … {} more files (--top N to see more, --json for all)",
+                paths.len() - files
+            );
+        }
+    }
+
+    let a = &o.overall;
+    let total = a.code_tokens + a.test_tokens;
+    let share = |x: u64| {
+        if total == 0 {
+            0.0
+        } else {
+            x as f64 * 100.0 / total as f64
+        }
+    };
+    let _ = writeln!(out, "\nOverall");
+    let _ = writeln!(
+        out,
+        "  code {} tokens, tests {} ({:.0}%, {:.0}% inline in code files)",
+        thousands(a.code_tokens),
+        thousands(a.test_tokens),
+        share(a.test_tokens),
+        share(a.inline_test_tokens)
+    );
+    let _ = writeln!(
+        out,
+        "  {} of {} code files have no tests reaching them",
+        a.untested_code_files, a.code_files
+    );
+    if a.cycles > 0 {
+        let _ = writeln!(
+            out,
+            "  {}, the largest of {} files",
+            plural(a.cycles, "dependency cycle"),
+            a.largest_cycle
+        );
+    }
+
+    let mut missing = Vec::new();
+    if m.commits.is_none() {
+        missing.push("git history (not a git repository)");
+    }
+    if m.agent_sessions.is_none_or(|s| s == 0) {
+        missing.push("agent activity (no sessions recorded for this repository)");
+    }
+    missing.push("duplication");
+    let _ = writeln!(out, "\nNot measured: {}.", missing.join("; "));
+    out
+}
+
+/// A file's findings; several complex functions (or tests) of one file share one line.
+fn file_findings(out: &mut String, findings: &[&Finding]) {
+    let mut done: Vec<&str> = Vec::new();
+    for f in findings {
+        let same: Vec<&&Finding> = findings.iter().filter(|g| g.kind == f.kind).collect();
+        let groups = matches!(f.kind, "complex_function" | "complex_test") && same.len() > 1;
+        if !groups {
+            out.push_str(&finding_text(f));
+        } else if !done.contains(&f.kind) {
+            done.push(f.kind);
+            let list: Vec<String> = same
+                .iter()
+                .map(|g| {
+                    format!(
+                        "{} {} (line {})",
+                        g.function.as_deref().unwrap_or("?"),
+                        g.evidence["cognitive"],
+                        g.line.unwrap_or(0)
+                    )
+                })
+                .collect();
+            let what = if f.kind == "complex_test" {
+                "tests"
+            } else {
+                "functions"
+            };
+            out.push_str(&finding_text(&Finding {
+                message: format!(
+                    "{} {what} with high cognitive complexity: {}",
+                    same.len(),
+                    list.join(", ")
+                ),
+                ..(*f).clone()
+            }));
+        }
+    }
+}
+
+/// One finding as two indented lines: where it came from and what it says, then what to do.
+pub fn finding_text(f: &Finding) -> String {
+    let tag = match f.source {
+        Source::Agents => "agents ",
+        Source::History => "history",
+        Source::Code => "code   ",
+    };
+    format!("    {tag}  {}\n             → {}\n", f.message, f.action)
+}
+
+fn thousands(n: u64) -> String {
+    if n >= 1_000_000 {
+        format!("{:.1}M", n as f64 / 1_000_000.0)
+    } else if n >= 10_000 {
+        format!("{}k", n / 1000)
+    } else {
+        n.to_string()
+    }
+}
