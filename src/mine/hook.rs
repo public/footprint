@@ -20,6 +20,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::checkouts::Checkouts;
 use super::claude::{repo_root, tool_events};
 use crate::events::{EVENTS_VERSION, Event};
 
@@ -97,7 +98,17 @@ pub fn handle(input: &str, dir: &Path) -> Result<()> {
             let name = s("tool_name").unwrap_or("");
             let input = hook.get("tool_input").cloned().unwrap_or(Value::Null);
             let bytes = hook.get("tool_response").map_or(0, response_bytes);
-            tool_events(&session, &repo, task, name, &input, &cwd, bytes, &mut out);
+            tool_events(
+                &session,
+                &repo,
+                &Checkouts::default(),
+                task,
+                name,
+                &input,
+                &cwd,
+                bytes,
+                &mut out,
+            );
         }
         "Stop" => out.push(Event::TaskEnd {
             session: session.clone(),

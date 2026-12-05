@@ -49,6 +49,24 @@ fn wrapper_args(word: &str) -> Option<usize> {
 /// before.
 pub fn classify(line: &str) -> Vec<Act> {
     let mut acts = Vec::new();
+    for (cmd, redirects) in commands(line) {
+        for target in redirects {
+            acts.push(Act::Edit {
+                path: cmd.at(&target),
+                via: format!("{} >", cmd.program),
+            });
+        }
+        if cmd.program != "cd" {
+            acts.extend(program_acts(&cmd));
+        }
+    }
+    acts
+}
+
+/// The simple commands of `line`, each with the files its output is redirected to, and the
+/// directory an earlier `cd` moved to.
+fn commands(line: &str) -> Vec<(Command, Vec<String>)> {
+    let mut out = Vec::new();
     let mut dir: Option<String> = None;
     for (words, piped) in split_piped(line) {
         let Some(words) = command_words(words) else {
@@ -62,19 +80,90 @@ pub fn classify(line: &str) -> Vec<Act> {
             piped,
             dir: dir.clone(),
         };
-        for target in redirects {
-            acts.push(Act::Edit {
-                path: cmd.at(&target),
-                via: format!("{} >", cmd.program),
-            });
-        }
         if cmd.program == "cd" {
             dir = cmd.args.first().map(|d| cmd.at(d));
+        }
+        out.push((cmd, redirects));
+    }
+    out
+}
+
+/// The directories `line` runs commands in besides the shell's own: each `cd` target and
+/// `git -C` directory, as written (joined to an earlier `cd` target).
+pub fn directories(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for (cmd, _) in commands(line) {
+        if cmd.program == "cd" {
+            out.extend(cmd.args.first().map(|d| cmd.at(d)));
+        } else if cmd.program == "git"
+            && let (Some(dir), _) = git_parts(&cmd)
+        {
+            out.push(dir);
+        }
+    }
+    out
+}
+
+/// A `git worktree add` in a command line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorktreeAdd {
+    /// The directory git ran in, from `git -C` or an earlier `cd`, as written; `None` for the
+    /// shell's own.
+    pub dir: Option<String>,
+    /// The new worktree's path, as written (relative to `dir`).
+    pub path: String,
+}
+
+/// Each `git worktree add` in `line`.
+pub fn worktree_adds(line: &str) -> Vec<WorktreeAdd> {
+    let mut out = Vec::new();
+    for (cmd, _) in commands(line) {
+        if cmd.program != "git" {
             continue;
         }
-        acts.extend(program_acts(&cmd));
+        let (dir, rest) = git_parts(&cmd);
+        if rest.first().map(String::as_str) != Some("worktree")
+            || rest.get(1).map(String::as_str) != Some("add")
+        {
+            continue;
+        }
+        let valued = ["-b", "-B", "--reason", "--orphan"];
+        if let Some(path) = operands(&rest[2..], &valued).into_iter().next() {
+            out.push(WorktreeAdd {
+                dir: dir.or_else(|| cmd.dir.clone()),
+                path,
+            });
+        }
     }
-    acts
+    out
+}
+
+/// A git command's directory (`-C`, joined to an earlier `cd` target and to earlier `-C`s)
+/// and the words from its subcommand on.
+fn git_parts(cmd: &Command) -> (Option<String>, &[String]) {
+    let args = &cmd.args;
+    let mut dir: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        match a {
+            "-C" => {
+                if let Some(d) = args.get(i + 1) {
+                    dir = Some(match &dir {
+                        Some(prev) if !d.starts_with('/') && !d.starts_with('~') => {
+                            format!("{prev}/{d}")
+                        }
+                        _ => cmd.at(d),
+                    });
+                }
+                i += 2;
+            }
+            "-c" | "--git-dir" | "--work-tree" | "--namespace" => i += 2,
+            _ if a.starts_with('-') => i += 1,
+            _ => break,
+        }
+    }
+    (dir, &args[i.min(args.len())..])
 }
 
 /// The words of the program a simple command runs: shell grammar (`do`, `then`, subshell
@@ -612,6 +701,35 @@ mod tests {
                 pattern: None,
                 path: None
             }]
+        );
+    }
+
+    #[test]
+    fn worktrees_added_and_directories() {
+        let add = |dir: Option<&str>, path: &str| WorktreeAdd {
+            dir: dir.map(str::to_owned),
+            path: path.to_owned(),
+        };
+        assert_eq!(
+            worktree_adds("git worktree add -b topic ../w/topic main"),
+            [add(None, "../w/topic")]
+        );
+        assert_eq!(
+            worktree_adds("cd /r/repo && git fetch -q && git worktree add /w/x -B b origin/main"),
+            [add(Some("/r/repo"), "/w/x")]
+        );
+        assert_eq!(
+            worktree_adds("git -C /r/repo -c a=b worktree add --detach w"),
+            [add(Some("/r/repo"), "w")]
+        );
+        assert_eq!(
+            worktree_adds("cd /r && git -C repo worktree add /w/y"),
+            [add(Some("/r/repo"), "/w/y")]
+        );
+        assert!(worktree_adds("git worktree list && git worktree remove /w/x").is_empty());
+        assert_eq!(
+            directories("cd /a && git -C b status; cd c"),
+            ["/a", "/a/b", "/a/c"]
         );
     }
 }

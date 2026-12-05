@@ -8,8 +8,9 @@
 //! - Each tool call is matched to its result, whose size is the bytes that came back into
 //!   context. `Read`, `Edit`, `Write`, `Grep` and `Glob` map directly; `Bash` commands go
 //!   through `shell::classify`; other tools are runs named `tool:<name>`.
-//! - Paths are made relative to the repository the session ran in (found from its working
-//!   directory); anything outside it is dropped.
+//! - Paths are made relative to the git checkout they are in, and name its repository when
+//!   it isn't the session's (see `super::checkouts`). Worktrees the transcript added and that
+//!   have since been deleted still count; anything outside every checkout is dropped.
 //! - A subagent's records join the main session, under the task that was running when it
 //!   started.
 
@@ -19,9 +20,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde_json::Value;
 
+use super::checkouts::Checkouts;
 use super::shell::{self, Act};
 use crate::events::{EVENTS_VERSION, Event};
-use crate::resolve::normalise;
 
 /// Records for one session transcript and its subagents. `None` when the session didn't run
 /// inside a git repository.
@@ -38,7 +39,9 @@ pub fn mine(transcript: &Path) -> Result<Option<Vec<Event>>> {
     else {
         return Ok(None);
     };
-    let Some(repo) = repo_root(Path::new(cwd)) else {
+    let subagents = subagent_transcripts(transcript)?;
+    let checkouts = learn_checkouts(cwd, &lines, &subagents);
+    let Some(repo) = checkouts.locate(Path::new(cwd), ".").map(|p| p.root) else {
         return Ok(None);
     };
 
@@ -61,7 +64,7 @@ pub fn mine(transcript: &Path) -> Result<Option<Vec<Event>>> {
         }),
     }];
 
-    let mut walker = Walker::new(&session, &repo);
+    let mut walker = Walker::new(&session, &repo, &checkouts);
     let mut task_starts: Vec<(String, usize)> = Vec::new();
     for e in &lines {
         if is_human_prompt(e) {
@@ -86,29 +89,19 @@ pub fn mine(transcript: &Path) -> Result<Option<Vec<Event>>> {
         walker.event(e, &mut out);
     }
 
-    let subagents = transcript.with_extension("").join("subagents");
-    if let Ok(entries) = std::fs::read_dir(&subagents) {
-        let mut paths: Vec<PathBuf> = entries
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
-            .collect();
-        paths.sort();
-        for path in paths {
-            let lines = read_lines(&path)?;
-            let started = lines
-                .iter()
-                .find_map(|e| e.get("timestamp").and_then(Value::as_str))
-                .unwrap_or("");
-            // The task running when it started: the last prompt at or before then.
-            walker.task = task_starts
-                .iter()
-                .rev()
-                .find(|(at, _)| at.as_str() <= started)
-                .map_or(0, |(_, t)| *t);
-            for e in &lines {
-                walker.event(e, &mut out);
-            }
+    for lines in &subagents {
+        let started = lines
+            .iter()
+            .find_map(|e| e.get("timestamp").and_then(Value::as_str))
+            .unwrap_or("");
+        // The task running when it started: the last prompt at or before then.
+        walker.task = task_starts
+            .iter()
+            .rev()
+            .find(|(at, _)| at.as_str() <= started)
+            .map_or(0, |(_, t)| *t);
+        for e in lines {
+            walker.event(e, &mut out);
         }
     }
 
@@ -118,6 +111,43 @@ pub fn mine(transcript: &Path) -> Result<Option<Vec<Event>>> {
         changed: Vec::new(),
     });
     Ok(Some(out))
+}
+
+/// The lines of each subagent transcript of a session, in file name order.
+fn subagent_transcripts(transcript: &Path) -> Result<Vec<Vec<Value>>> {
+    let dir = transcript.with_extension("").join("subagents");
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Ok(Vec::new());
+    };
+    let mut paths: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
+        .collect();
+    paths.sort();
+    paths.iter().map(|p| read_lines(p)).collect()
+}
+
+/// The worktrees a session and its subagents added, from every shell command they ran, in
+/// order, before any path is placed (a subagent may work in a worktree its session added
+/// later in the file).
+fn learn_checkouts(session_cwd: &str, lines: &[Value], subagents: &[Vec<Value>]) -> Checkouts {
+    let mut checkouts = Checkouts::default();
+    for e in lines.iter().chain(subagents.iter().flatten()) {
+        if e.get("type").and_then(Value::as_str) != Some("assistant") {
+            continue;
+        }
+        let cwd = Path::new(e.get("cwd").and_then(Value::as_str).unwrap_or(session_cwd));
+        for block in e.get("message").map(content).into_iter().flatten() {
+            if block.get("type").and_then(Value::as_str) == Some("tool_use")
+                && block.get("name").and_then(Value::as_str) == Some("Bash")
+                && let Some(command) = block.pointer("/input/command").and_then(Value::as_str)
+            {
+                checkouts.learn(cwd, command);
+            }
+        }
+    }
+    checkouts
 }
 
 fn read_lines(path: &Path) -> Result<Vec<Value>> {
@@ -148,6 +178,7 @@ fn is_human_prompt(e: &Value) -> bool {
 struct Walker<'a> {
     session: &'a str,
     repo: &'a Path,
+    checkouts: &'a Checkouts,
     task: usize,
     /// Tool calls waiting for their result: id to (tool, input, working directory).
     pending: HashMap<String, (String, Value, PathBuf)>,
@@ -156,10 +187,11 @@ struct Walker<'a> {
 }
 
 impl<'a> Walker<'a> {
-    fn new(session: &'a str, repo: &'a Path) -> Self {
+    fn new(session: &'a str, repo: &'a Path, checkouts: &'a Checkouts) -> Self {
         Walker {
             session,
             repo,
+            checkouts,
             task: 0,
             pending: HashMap::new(),
             counted: HashSet::new(),
@@ -226,6 +258,7 @@ impl<'a> Walker<'a> {
                     tool_events(
                         self.session,
                         self.repo,
+                        self.checkouts,
                         self.task,
                         &name,
                         &input,
@@ -241,11 +274,13 @@ impl<'a> Walker<'a> {
 }
 
 /// Records for one tool call of a Claude Code session and the size of its result. Shared by
-/// the transcript adapter and `fp hook`.
+/// the transcript adapter and `fp hook`. `checkouts` places paths under worktrees deleted
+/// since.
 #[allow(clippy::too_many_arguments)]
 pub fn tool_events(
     session: &str,
     repo: &Path,
+    checkouts: &Checkouts,
     task: usize,
     name: &str,
     input: &Value,
@@ -257,7 +292,9 @@ pub fn tool_events(
     let session = session.to_owned();
     match name {
         "Read" => {
-            if let Some((in_repo, path)) = s("file_path").and_then(|p| file_place(repo, cwd, p)) {
+            if let Some((in_repo, path)) =
+                s("file_path").and_then(|p| file_place(repo, checkouts, cwd, p))
+            {
                 let offset = input.get("offset").and_then(Value::as_u64);
                 let limit = input.get("limit").and_then(Value::as_u64);
                 let start = offset.or(limit.map(|_| 1));
@@ -279,7 +316,7 @@ pub fn tool_events(
         }
         "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => {
             let file = s("file_path").or_else(|| s("notebook_path"));
-            if let Some((in_repo, path)) = file.and_then(|p| file_place(repo, cwd, p)) {
+            if let Some((in_repo, path)) = file.and_then(|p| file_place(repo, checkouts, cwd, p)) {
                 out.push(Event::Edit {
                     session,
                     task,
@@ -291,7 +328,7 @@ pub fn tool_events(
         }
         "Grep" | "Glob" => {
             // A search outside every git checkout isn't recorded, as a read there isn't.
-            let Some((in_repo, path)) = search_place(repo, cwd, s("path")) else {
+            let Some((in_repo, path)) = search_place(repo, checkouts, cwd, s("path")) else {
                 return;
             };
             out.push(Event::Search {
@@ -321,7 +358,7 @@ pub fn tool_events(
                         end_line,
                         via,
                     } => {
-                        if let Some((in_repo, path)) = file_place(repo, cwd, &path) {
+                        if let Some((in_repo, path)) = file_place(repo, checkouts, cwd, &path) {
                             out.push(Event::Read {
                                 session: session.clone(),
                                 task,
@@ -335,7 +372,9 @@ pub fn tool_events(
                         }
                     }
                     Act::Search { via, pattern, path } => {
-                        let Some((in_repo, path)) = search_place(repo, cwd, path.as_deref()) else {
+                        let Some((in_repo, path)) =
+                            search_place(repo, checkouts, cwd, path.as_deref())
+                        else {
                             continue;
                         };
                         out.push(Event::Search {
@@ -349,7 +388,7 @@ pub fn tool_events(
                         })
                     }
                     Act::Edit { path, via } => {
-                        if let Some((in_repo, path)) = file_place(repo, cwd, &path) {
+                        if let Some((in_repo, path)) = file_place(repo, checkouts, cwd, &path) {
                             out.push(Event::Edit {
                                 session: session.clone(),
                                 task,
@@ -377,63 +416,38 @@ pub fn tool_events(
     }
 }
 
-/// `path` made absolute against `cwd`, with `~` expanded.
-fn absolute(cwd: &Path, path: &str) -> Option<PathBuf> {
-    let expanded = match path.strip_prefix("~/") {
-        Some(rest) => std::env::var_os("HOME").map(|h| PathBuf::from(h).join(rest))?,
-        None if path == "~" => std::env::var_os("HOME").map(PathBuf::from)?,
-        None => PathBuf::from(path),
-    };
-    Some(normalise(&cwd.join(expanded)))
-}
-
-/// The repository a path is in and the path relative to its checkout: the nearest
-/// directory above it with a `.git`, a worktree standing for the repository its `.git` file
-/// points to. `None` outside any git checkout.
-pub fn locate(cwd: &Path, path: &str) -> Option<(PathBuf, String)> {
-    let abs = absolute(cwd, path)?;
-    let root = abs.ancestors().find(|d| d.join(".git").exists())?;
-    let rel = abs.strip_prefix(root).ok()?.to_string_lossy().into_owned();
-    let dot_git = root.join(".git");
-    let repo = if dot_git.is_file() {
-        // A worktree: `gitdir: <repository>/.git/worktrees/<name>`.
-        std::fs::read_to_string(&dot_git)
-            .ok()
-            .and_then(|t| {
-                let target = PathBuf::from(t.trim().strip_prefix("gitdir:")?.trim());
-                let git_dir = target
-                    .ancestors()
-                    .find(|a| a.file_name().is_some_and(|n| n == ".git"))?;
-                git_dir.parent().map(Path::to_path_buf)
-            })
-            .unwrap_or_else(|| root.to_path_buf())
-    } else {
-        root.to_path_buf()
-    };
-    Some((repo, rel))
-}
-
 /// Where a path is, as a record gives it: the repository when it isn't the session's own
 /// (`None` when it is), and the path relative to its checkout.
-fn place(session_repo: &Path, cwd: &Path, path: &str) -> Option<(Option<String>, String)> {
-    let (repo, rel) = locate(cwd, path)?;
-    let other = (repo != session_repo).then(|| repo.to_string_lossy().into_owned());
-    Some((other, rel))
+fn place(
+    session_repo: &Path,
+    checkouts: &Checkouts,
+    cwd: &Path,
+    path: &str,
+) -> Option<(Option<String>, String)> {
+    let p = checkouts.locate(cwd, path)?;
+    let other = (p.repo != session_repo).then(|| p.repo.to_string_lossy().into_owned());
+    Some((other, p.rel))
 }
 
 /// A file a record can name: in some git checkout, and not the checkout's root itself.
-fn file_place(session_repo: &Path, cwd: &Path, path: &str) -> Option<(Option<String>, String)> {
-    place(session_repo, cwd, path).filter(|(_, rel)| !rel.is_empty())
+fn file_place(
+    session_repo: &Path,
+    checkouts: &Checkouts,
+    cwd: &Path,
+    path: &str,
+) -> Option<(Option<String>, String)> {
+    place(session_repo, checkouts, cwd, path).filter(|(_, rel)| !rel.is_empty())
 }
 
 /// Where a search looked: its path (none for a checkout's root), or the working directory's
 /// checkout when it named none. `None` when that is outside every git checkout.
 fn search_place(
     session_repo: &Path,
+    checkouts: &Checkouts,
     cwd: &Path,
     path: Option<&str>,
 ) -> Option<(Option<String>, Option<String>)> {
-    let (repo, rel) = place(session_repo, cwd, path.unwrap_or("."))?;
+    let (repo, rel) = place(session_repo, checkouts, cwd, path.unwrap_or("."))?;
     Some((repo, (!rel.is_empty()).then_some(rel)))
 }
 
@@ -479,12 +493,12 @@ mod tests {
         .unwrap();
         let other = dir.join("elsewhere");
         std::fs::create_dir_all(&other).unwrap();
-        let in_tree = place(&repo, &tree, "src/a.rs");
-        let outside = place(&repo, &other, "x.rs");
+        let in_tree = place(&repo, &Checkouts::default(), &tree, "src/a.rs");
+        let outside = place(&repo, &Checkouts::default(), &other, "x.rs");
         // Another repository is recorded as such.
         let second = dir.join("second");
         std::fs::create_dir_all(second.join(".git")).unwrap();
-        let in_second = place(&repo, &second, "lib.py");
+        let in_second = place(&repo, &Checkouts::default(), &second, "lib.py");
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(in_tree, Some((None, "src/a.rs".to_owned())));
         assert_eq!(outside, None);
@@ -565,6 +579,71 @@ mod tests {
                 bytes: Some(3),
                 via: "sed".into(),
             }
+        );
+    }
+
+    /// A worktree the session added and that is gone by the time it is mined: reads and
+    /// edits in it, by absolute path and from a working directory inside it, still count;
+    /// a deleted directory the transcript never added doesn't.
+    #[test]
+    fn paths_in_a_deleted_worktree() {
+        let dir = std::env::temp_dir().join(format!("fp-claude-gone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let cwd = repo.to_string_lossy().into_owned();
+        let wt = dir.join("work/topic").to_string_lossy().into_owned();
+        let gone = dir.join("work/unknown").to_string_lossy().into_owned();
+        let call = |id: &str, cwd: &str, name: &str, input: serde_json::Value| {
+            [
+                serde_json::json!({"type":"assistant","cwd":cwd,"message":{"id":format!("m{id}"),"content":[{"type":"tool_use","id":id,"name":name,"input":input}]}}),
+                serde_json::json!({"type":"user","cwd":cwd,"message":{"content":[{"type":"tool_result","tool_use_id":id,"content":"x"}]}}),
+            ]
+        };
+        let mut lines = vec![
+            serde_json::json!({"type":"user","cwd":cwd,"timestamp":"2026-12-05T10:00:00Z","origin":{"kind":"human"},"message":{"content":"go"}}),
+        ];
+        lines.extend(call(
+            "t1",
+            &cwd,
+            "Bash",
+            serde_json::json!({"command":format!("cd {cwd} && git worktree add -b topic {wt}")}),
+        ));
+        lines.extend(call(
+            "t2",
+            &cwd,
+            "Bash",
+            serde_json::json!({"command":format!("sed -n '1,5p' {wt}/src/a.rs")}),
+        ));
+        lines.extend(call(
+            "t3",
+            &wt,
+            "Edit",
+            serde_json::json!({"file_path":"src/b.rs"}),
+        ));
+        lines.extend(call(
+            "t4",
+            &cwd,
+            "Bash",
+            serde_json::json!({"command":format!("cat {gone}/src/c.rs")}),
+        ));
+        let transcript = dir.join("s2.jsonl");
+        let text: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+        std::fs::write(&transcript, text.join("\n")).unwrap();
+
+        let events = mine(&transcript).unwrap().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let touched: Vec<(&str, &Option<String>, &str)> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Read { repo, path, .. } => Some(("read", repo, path.as_str())),
+                Event::Edit { repo, path, .. } => Some(("edit", repo, path.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            touched,
+            [("read", &None, "src/a.rs"), ("edit", &None, "src/b.rs")]
         );
     }
 }

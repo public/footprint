@@ -27,7 +27,8 @@ free-text field is a search's `pattern`, which is the agent's query. Paths are r
 git checkout they are in. When that isn't the session's repository, a `read`, `search` or
 `edit` carries `repo`, the other repository's root (a worktree counts as the repository it
 belongs to), so a session started in one repository and working in another loses nothing.
-Paths outside every git checkout are dropped.
+A worktree the transcript added (`git worktree add`) and that has since been deleted still
+counts as the repository the command ran in. Paths outside every git checkout are dropped.
 
 ## Where records are kept
 
