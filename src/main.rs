@@ -45,6 +45,19 @@ enum MineCommand {
     /// For sampled changes, each edited file with fp's metrics from before the change, and
     /// how far the change spread, as JSON lines.
     Join(JoinArgs),
+    /// Which metrics say anything beyond size, from `fp mine join` output (one file per
+    /// repository).
+    Report(ReportArgs),
+}
+
+#[derive(Args)]
+struct ReportArgs {
+    /// Files written by `fp mine join`; each is one repository, named by its file name.
+    #[arg(required = true)]
+    files: Vec<PathBuf>,
+    /// Print as JSON.
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Args)]
@@ -272,6 +285,30 @@ fn run() -> Result<ExitCode> {
             for row in rows {
                 serde_json::to_writer(&mut out, &row)?;
                 writeln!(out)?;
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Some(Command::Mine(MineCommand::Report(args))) => {
+            let mut reports = Vec::new();
+            for file in &args.files {
+                let text = std::fs::read_to_string(file)?;
+                let rows: Vec<footprint::mine::join::Row> = text
+                    .lines()
+                    .filter(|l| !l.trim().is_empty())
+                    .map(serde_json::from_str)
+                    .collect::<Result<_, _>>()?;
+                let name = file
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("repo")
+                    .to_owned();
+                reports.push(footprint::mine::report::analyse(&name, &rows));
+            }
+            if args.json {
+                serde_json::to_writer(&mut out, &reports)?;
+                writeln!(out)?;
+            } else {
+                write!(out, "{}", footprint::mine::report::text(&reports))?;
             }
             Ok(ExitCode::SUCCESS)
         }

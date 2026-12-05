@@ -1,0 +1,193 @@
+//! Which metrics say anything beyond size: `fp mine report` over `fp mine join` rows.
+//!
+//! Per repository (one input file each):
+//!
+//! 1. each metric's Spearman correlation with the file's size in lines: is it size?
+//! 2. pairs of metrics correlated above 0.9: redundant with each other;
+//! 3. each metric against how far the change spread (the other code files it changed): raw,
+//!    with the change's size in lines controlled, and with that and the file's size
+//!    controlled. The last column is the one that matters: signal beyond size.
+//!
+//! Correlations inside ±2/√n are noise. Rows of one commit share its spread, so they aren't
+//! independent: read n as an upper bound on the evidence.
+
+use std::fmt::Write as _;
+
+use serde::Serialize;
+
+use super::join::Row;
+use crate::stats::{partial_spearman, spearman};
+
+type Extract = fn(&Row) -> Option<f64>;
+
+/// The metrics reported, by name.
+pub const METRICS: &[(&str, Extract)] = &[
+    ("lexical_tokens", |r| Some(r.metrics.lexical_tokens as f64)),
+    ("bytes", |r| Some(r.metrics.bytes as f64)),
+    ("test_tokens", |r| Some(r.metrics.test_tokens as f64)),
+    ("functions", |r| Some(r.metrics.functions as f64)),
+    ("max_cognitive", |r| Some(r.metrics.max_cognitive as f64)),
+    ("afferent", |r| Some(r.metrics.afferent as f64)),
+    ("efferent", |r| Some(r.metrics.efferent as f64)),
+    ("reach_tokens", |r| Some(r.metrics.reach_tokens as f64)),
+    ("cycle_size", |r| Some(r.metrics.cycle_size as f64)),
+    ("max_imported_names", |r| {
+        Some(r.metrics.max_imported_names as f64)
+    }),
+    ("mean_external_ratio", |r| r.metrics.mean_external_ratio),
+    ("mean_definition_span", |r| r.metrics.mean_definition_span),
+];
+
+#[derive(Clone, Debug, Serialize)]
+pub struct MetricResult {
+    pub metric: &'static str,
+    /// Rows where the metric is defined.
+    pub n: usize,
+    pub with_size: Option<f64>,
+    pub with_spread: Option<f64>,
+    pub with_spread_beyond_patch: Option<f64>,
+    pub with_spread_beyond_patch_and_size: Option<f64>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct RepoReport {
+    pub repo: String,
+    pub rows: usize,
+    pub changes: usize,
+    pub metrics: Vec<MetricResult>,
+    /// Metric pairs with |ρ| above 0.9.
+    pub redundant: Vec<(&'static str, &'static str, f64)>,
+}
+
+pub fn analyse(repo: &str, rows: &[Row]) -> RepoReport {
+    let changes = rows
+        .iter()
+        .map(|r| r.commit.as_str())
+        .collect::<std::collections::HashSet<_>>()
+        .len();
+    let mut metrics = Vec::new();
+    for &(name, get) in METRICS {
+        let defined: Vec<&Row> = rows.iter().filter(|r| get(r).is_some()).collect();
+        let x: Vec<f64> = defined.iter().map(|r| get(r).unwrap()).collect();
+        let size: Vec<f64> = defined.iter().map(|r| r.metrics.sloc as f64).collect();
+        let spread: Vec<f64> = defined
+            .iter()
+            .map(|r| r.code_files_changed.saturating_sub(1) as f64)
+            .collect();
+        let patch: Vec<f64> = defined.iter().map(|r| r.lines_changed as f64).collect();
+        metrics.push(MetricResult {
+            metric: name,
+            n: defined.len(),
+            with_size: spearman(&x, &size),
+            with_spread: spearman(&x, &spread),
+            with_spread_beyond_patch: partial_spearman(&x, &spread, &[&patch]),
+            with_spread_beyond_patch_and_size: partial_spearman(&x, &spread, &[&patch, &size]),
+        });
+    }
+
+    let mut redundant = Vec::new();
+    for (i, &(a, ga)) in METRICS.iter().enumerate() {
+        for &(b, gb) in &METRICS[i + 1..] {
+            let both: Vec<(f64, f64)> =
+                rows.iter().filter_map(|r| Some((ga(r)?, gb(r)?))).collect();
+            let xs: Vec<f64> = both.iter().map(|p| p.0).collect();
+            let ys: Vec<f64> = both.iter().map(|p| p.1).collect();
+            if let Some(rho) = spearman(&xs, &ys)
+                && rho.abs() > 0.9
+            {
+                redundant.push((a, b, rho));
+            }
+        }
+    }
+    RepoReport {
+        repo: repo.to_owned(),
+        rows: rows.len(),
+        changes,
+        metrics,
+        redundant,
+    }
+}
+
+pub fn text(reports: &[RepoReport]) -> String {
+    let mut out = String::new();
+    let cell = |v: Option<f64>| v.map_or_else(|| "    -".to_owned(), |v| format!("{v:>5.2}"));
+    for r in reports {
+        let noise = 2.0 / (r.rows as f64).sqrt();
+        let _ = writeln!(
+            out,
+            "{}: {} edited files in {} changes (noise band ±{noise:.2})",
+            r.repo, r.rows, r.changes
+        );
+        let _ = writeln!(
+            out,
+            "  {:<22} {:>6} {:>6} {:>8} {:>8} {:>8}",
+            "metric", "n", "~size", "~spread", "-patch", "-p,size"
+        );
+        for m in &r.metrics {
+            let _ = writeln!(
+                out,
+                "  {:<22} {:>6} {:>6} {:>8} {:>8} {:>8}",
+                m.metric,
+                m.n,
+                cell(m.with_size),
+                cell(m.with_spread),
+                cell(m.with_spread_beyond_patch),
+                cell(m.with_spread_beyond_patch_and_size)
+            );
+        }
+        if !r.redundant.is_empty() {
+            let pairs: Vec<String> = r
+                .redundant
+                .iter()
+                .map(|(a, b, rho)| format!("{a}~{b} {rho:.2}"))
+                .collect();
+            let _ = writeln!(out, "  redundant (|ρ| > 0.9): {}", pairs.join(", "));
+        }
+        let _ = writeln!(out);
+    }
+    let _ = writeln!(
+        out,
+        "~size: Spearman ρ with the file's lines. ~spread: with the other code files the change\nedited. -patch: the change's lines controlled. -p,size: the change's lines and the file's\nlines controlled, the signal beyond size. Rows of one change aren't independent."
+    );
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mine::join::Metrics;
+
+    fn row(commit: &str, spread: usize, sloc: u64, afferent: usize) -> Row {
+        Row {
+            kind: "change_file".into(),
+            commit: commit.into(),
+            path: "x.rs".into(),
+            language: crate::lang::Language::Rust,
+            files_changed: spread + 1,
+            code_files_changed: spread + 1,
+            modules_changed: 1,
+            lines_changed: 10,
+            file_lines_changed: 5,
+            metrics: Metrics {
+                sloc,
+                lexical_tokens: sloc * 5,
+                afferent,
+                ..Metrics::default()
+            },
+        }
+    }
+
+    #[test]
+    fn a_metric_that_tracks_spread_and_one_that_is_size() {
+        // afferent rises with spread; tokens are size exactly.
+        let rows: Vec<Row> = (0..40)
+            .map(|i| row(&format!("c{i}"), i % 8, 100 + (i * 37 % 50) as u64, i % 8))
+            .collect();
+        let r = analyse("t", &rows);
+        let get = |name: &str| r.metrics.iter().find(|m| m.metric == name).unwrap().clone();
+        assert!(get("afferent").with_spread.unwrap() > 0.99);
+        assert!((get("lexical_tokens").with_size.unwrap() - 1.0).abs() < 1e-9);
+        assert_eq!(r.changes, 40);
+        assert!(text(&[r]).contains("afferent"));
+    }
+}

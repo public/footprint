@@ -11,16 +11,16 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::git::CommitRecord;
 use crate::graph;
 use crate::walk::measure_all;
 
 /// One edited file of one change.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Row {
-    pub kind: &'static str,
+    pub kind: String,
     pub commit: String,
     pub path: String,
     pub language: crate::lang::Language,
@@ -35,7 +35,7 @@ pub struct Row {
     pub metrics: Metrics,
 }
 
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Metrics {
     pub sloc: u64,
     pub bytes: u64,
@@ -167,7 +167,7 @@ fn rows_for(commit: &CommitRecord, tree: &Path, options: &Options) -> Result<Vec
         let mean =
             |xs: Vec<f64>| (!xs.is_empty()).then(|| xs.iter().sum::<f64>() / xs.len() as f64);
         rows.push(Row {
-            kind: "change_file",
+            kind: "change_file".into(),
             commit: commit.commit.clone(),
             path: change.path.clone(),
             language: f.language,

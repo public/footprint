@@ -12,5 +12,6 @@ pub mod mine;
 pub mod report;
 pub mod resolve;
 pub mod show;
+pub mod stats;
 pub mod testcode;
 pub mod walk;

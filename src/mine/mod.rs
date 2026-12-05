@@ -3,4 +3,5 @@
 pub mod claude;
 pub mod git;
 pub mod join;
+pub mod report;
 pub mod shell;

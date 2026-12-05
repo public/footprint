@@ -65,6 +65,20 @@ before pushing: it reads a 900-file repository in about half a second.
   names from sibling files of the same package aren't counted, so Go's
   external ratio understates.
 
+## Checking the metrics against real changes
+
+```sh
+fp mine git REPO > commits.jsonl        # what each commit changed
+fp mine join REPO --sample 100 > repo.jsonl   # edited files, metrics from before
+fp mine report a.jsonl b.jsonl c.jsonl  # which metrics predict spread beyond size
+fp mine sessions TRANSCRIPTS > events.jsonl   # what agents read and edited
+```
+
+`fp mine report` gives each metric's correlation with file size, the pairs of
+metrics that are near-duplicates, and its correlation with how many other code
+files the change edited, raw and with the change's and the file's size
+controlled. That last column is the signal beyond size.
+
 ## Install
 
 ```sh

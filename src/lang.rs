@@ -3,10 +3,10 @@
 use std::path::Path;
 
 use big_code_analysis::LANG;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// The languages footprint measures.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Language {
     Python,
