@@ -31,6 +31,25 @@ enum Command {
     Show(ShowArgs),
     /// Fail (exit 1) when files or functions go past limits; print where.
     Check(CheckArgs),
+    /// Turn agent sessions into activity records (see docs/events.md).
+    #[command(subcommand)]
+    Mine(MineCommand),
+}
+
+#[derive(Subcommand)]
+enum MineCommand {
+    /// Session transcripts to records, as JSON lines on standard output.
+    Sessions(SessionsArgs),
+}
+
+#[derive(Args)]
+struct SessionsArgs {
+    /// Transcript files, or directories holding them (one level down).
+    #[arg(required = true)]
+    paths: Vec<PathBuf>,
+    /// The agent harness that wrote them.
+    #[arg(long, default_value = "claude-code", value_parser = ["claude-code"])]
+    harness: String,
 }
 
 #[derive(Args)]
@@ -162,6 +181,10 @@ fn run() -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
+        Some(Command::Mine(MineCommand::Sessions(args))) => {
+            mine_sessions(args, &mut out)?;
+            Ok(ExitCode::SUCCESS)
+        }
         Some(Command::Check(args)) => {
             let limits = Limits {
                 file_tokens: args.max_file_tokens,
@@ -190,6 +213,34 @@ fn run() -> Result<ExitCode> {
             })
         }
     }
+}
+
+fn mine_sessions(args: SessionsArgs, out: &mut impl Write) -> Result<()> {
+    let mut transcripts = Vec::new();
+    for path in &args.paths {
+        if path.is_dir() {
+            let mut found: Vec<PathBuf> = std::fs::read_dir(path)?
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "jsonl"))
+                .collect();
+            found.sort();
+            transcripts.extend(found);
+        } else {
+            transcripts.push(path.clone());
+        }
+    }
+    let mut skipped = 0;
+    for transcript in transcripts {
+        match footprint::mine::claude::mine(&transcript)? {
+            Some(events) => footprint::events::write(&events, out)?,
+            None => skipped += 1,
+        }
+    }
+    if skipped > 0 {
+        eprintln!("fp: skipped {skipped} session(s) that didn't run in a git repository");
+    }
+    Ok(())
 }
 
 fn broken_pipe(e: &anyhow::Error) -> bool {
