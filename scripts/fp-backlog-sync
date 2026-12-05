@@ -8,7 +8,13 @@ and description of tracked ones, and close open fp-refactor issues fp no longer 
 Issues are matched by external reference (fp:<path>). Without --apply it only prints
 what it would do.
 
-    fp-backlog-sync [--apply] [--max N] REPO...
+Options fit a repository's conventions: --parent puts new issues under an epic, --label
+adds labels, --skip-covered leaves out a file an open child of the parent already names,
+and --depends PATH=ID makes the issue for PATH wait on ID (repeatable). Close reasons stay
+under 255 characters.
+
+    fp-backlog-sync [--apply] [--max N] [--parent ID] [--label L]... [--skip-covered]
+                    [--depends PATH=ID]... REPO...
 """
 
 import argparse
@@ -40,21 +46,42 @@ def checkout(repo: pathlib.Path) -> pathlib.Path:
     return tree
 
 
-def sync(repo: pathlib.Path, apply: bool, max_issues: int) -> None:
+def covered(repo: pathlib.Path, parent: str) -> list:
+    """Open children of the parent: their titles and descriptions name files already taken."""
+    rows = json.loads(run(["bd", "list", "--parent", parent, "--status", "open", "--json"], cwd=repo) or "[]")
+    return [r for r in rows if LABEL not in (r.get("labels") or [])]
+
+
+def sync(repo: pathlib.Path, args) -> None:
+    apply, max_issues = args.apply, args.max
+    depends = dict(d.split("=", 1) for d in args.depends)
     tree = checkout(repo)
     out = run(["fp", "backlog", "--json", "--max", str(max_issues), str(tree)], cwd=tree)
     proposals = [json.loads(line) for line in out.splitlines() if line.strip()]
     tracked = json.loads(run(["bd", "list", "--label", LABEL, "--status", "open", "--json"], cwd=repo) or "[]")
     by_key = {i.get("external_ref"): i for i in tracked if i.get("external_ref")}
     keys = {p["key"] for p in proposals}
+    taken = covered(repo, args.parent) if args.skip_covered and args.parent else []
+    labels = ",".join([LABEL] + args.label)
     print(f"{repo.name}: {len(proposals)} proposals, {len(by_key)} open {LABEL} issues")
     for p in proposals:
         issue = by_key.get(p["key"])
+        cover = next((t for t in taken
+                      if p["path"] in (t.get("title", "") + " " + (t.get("description") or ""))), None)
+        if issue is None and cover is not None:
+            print(f"  skip    {p['path']} (named by open {cover['id']})")
+            continue
         if issue is None:
-            print(f"  create  {p['title']}")
+            print(f"  create  {p['title']}" + (f"  (waits on {depends[p['path']]})" if p["path"] in depends else ""))
             if apply:
-                run(["bd", "create", p["title"], "-t", "task", "-p", "3", "-l", LABEL,
-                     "--external-ref", p["key"], "--body-file", "-"], cwd=repo, stdin=p["body"])
+                cmd = ["bd", "create", p["title"], "-t", "task", "-p", "3", "-l", labels,
+                       "--external-ref", p["key"], "--body-file", "-", "--json"]
+                if args.parent:
+                    cmd += ["--parent", args.parent]
+                created = json.loads(run(cmd, cwd=repo, stdin=p["body"]))
+                new_id = created["id"] if isinstance(created, dict) else created[0]["id"]
+                for blocker in filter(None, depends.get(p["path"], "").split(",")):
+                    run(["bd", "dep", "add", new_id, blocker], cwd=repo)
         else:
             print(f"  update  {issue['id']}  {p['title']}")
             if apply:
@@ -73,11 +100,17 @@ def main() -> None:
     ap.add_argument("repos", nargs="+", type=pathlib.Path)
     ap.add_argument("--apply", action="store_true", help="change Beads (default: only print)")
     ap.add_argument("--max", type=int, default=5, help="most issues per repository")
+    ap.add_argument("--parent", help="epic to put new issues under")
+    ap.add_argument("--label", action="append", default=[], help="another label for new issues")
+    ap.add_argument("--skip-covered", action="store_true",
+                    help="skip a file an open child of --parent already names")
+    ap.add_argument("--depends", action="append", default=[], metavar="PATH=ID[,ID]",
+                    help="make the issue for PATH wait on these issues")
     args = ap.parse_args()
     os.environ.setdefault("BEADS_ACTOR", "fp-backlog")
     os.environ.setdefault("DO_NOT_TRACK", "1")
     for repo in args.repos:
-        sync(repo.expanduser().resolve(), args.apply, args.max)
+        sync(repo.expanduser().resolve(), args)
 
 
 if __name__ == "__main__":
