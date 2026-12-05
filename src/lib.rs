@@ -3,6 +3,7 @@
 pub mod check;
 pub mod events;
 pub mod graph;
+pub mod history;
 pub mod imports;
 pub mod lang;
 pub mod locality;

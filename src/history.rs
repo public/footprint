@@ -1,0 +1,130 @@
+//! What a file's git history says about changing it: how often it changes, which files
+//! change with it, and whether changing it makes the files that depend on it change too.
+//!
+//! The research notes (docs/research/01-agent-cost-of-code.md) name co-change as the
+//! best-replicated signal that isn't size. Computed from `mine::git` records, keeping only
+//! commits that stand for one change (no merges, no sweeping commits, no bots), with each
+//! old path mapped to the file's current name through the renames that followed.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use serde::Serialize;
+
+use crate::graph::Graph;
+use crate::measure::FileMetrics;
+use crate::mine::git::CommitRecord;
+
+/// Co-changes below this count are coincidence, not coupling.
+pub const MIN_SUPPORT: u32 = 2;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct FileHistory {
+    /// Commits that changed it.
+    pub changes: u32,
+    /// Files that changed with it in at least `MIN_SUPPORT` commits.
+    pub co_changed: u32,
+    /// Of those, the ones in another module.
+    pub co_changed_across_modules: u32,
+    /// Of the commits that changed it, the share that also changed a file depending on it.
+    /// `None` when nothing depends on it or it never changed.
+    pub ripple: Option<f64>,
+}
+
+/// History for each of `files` (same order), from `commits` (newest first, as `git log`
+/// gives them) of the repository at `repo`.
+pub fn analyse(
+    files: &[FileMetrics],
+    graph: &Graph,
+    repo: &Path,
+    commits: &[CommitRecord],
+) -> Vec<FileHistory> {
+    let repo = std::path::absolute(repo).unwrap_or_else(|_| repo.to_path_buf());
+    let repo = crate::resolve::normalise(&repo);
+    let id_of: HashMap<String, usize> = files
+        .iter()
+        .enumerate()
+        .filter_map(|(id, f)| {
+            let abs = crate::resolve::normalise(&std::path::absolute(&f.path).ok()?);
+            let rel = abs.strip_prefix(&repo).ok()?.to_string_lossy().into_owned();
+            Some((rel, id))
+        })
+        .collect();
+
+    let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); files.len()];
+    for (from, g) in graph.files.iter().enumerate() {
+        for &to in &g.dependencies {
+            dependents[to].push(from);
+        }
+    }
+    let mut out = vec![FileHistory::default(); files.len()];
+    let mut pairs: HashMap<(usize, usize), u32> = HashMap::new();
+    let mut module_of: HashMap<usize, String> = HashMap::new();
+    let mut rippled = vec![0u32; files.len()];
+    // An old path's current name, learned from renames as history is read backwards.
+    let mut renamed: HashMap<String, String> = HashMap::new();
+    let current = |renamed: &HashMap<String, String>, path: &str| -> String {
+        let mut p = path.to_owned();
+        for _ in 0..64 {
+            match renamed.get(&p) {
+                Some(next) if *next != p => p = next.clone(),
+                _ => break,
+            }
+        }
+        p
+    };
+
+    for commit in commits {
+        let counts = commit.skipped.is_none() && !commit.bot;
+        let mut ids: Vec<usize> = Vec::new();
+        for change in &commit.files {
+            let now = current(&renamed, &change.path);
+            if let Some(&id) = id_of.get(&now) {
+                ids.push(id);
+                module_of.entry(id).or_insert_with(|| change.module.clone());
+            }
+            if let Some(old) = &change.renamed_from {
+                renamed.insert(old.clone(), now);
+            }
+        }
+        if !counts {
+            continue;
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        for (i, &a) in ids.iter().enumerate() {
+            out[a].changes += 1;
+            for &b in &ids[i + 1..] {
+                *pairs.entry((a, b)).or_default() += 1;
+            }
+            if dependents[a].iter().any(|d| ids.binary_search(d).is_ok()) {
+                rippled[a] += 1;
+            }
+        }
+    }
+
+    for (&(a, b), &n) in &pairs {
+        if n < MIN_SUPPORT {
+            continue;
+        }
+        let across = module_of.get(&a) != module_of.get(&b);
+        for id in [a, b] {
+            out[id].co_changed += 1;
+            out[id].co_changed_across_modules += u32::from(across);
+        }
+    }
+    for (id, h) in out.iter_mut().enumerate() {
+        let has_dependents = graph.files[id].afferent > 0;
+        h.ripple = (has_dependents && h.changes > 0)
+            .then(|| f64::from(rippled[id]) / f64::from(h.changes));
+    }
+    out
+}
+
+/// The repository a path is in: the nearest directory at or above it with a `.git`.
+pub fn repo_of(path: &Path) -> Option<std::path::PathBuf> {
+    let abs = std::path::absolute(path).ok()?;
+    abs.ancestors()
+        .find(|d| d.join(".git").exists())
+        .map(Path::to_path_buf)
+}

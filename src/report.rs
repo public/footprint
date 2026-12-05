@@ -19,6 +19,9 @@ pub struct Report<'a> {
     pub files: &'a [FileMetrics],
     /// The dependency graph; `graph.files[i]` belongs to `files[i]`.
     pub graph: &'a Graph,
+    /// Git history per file, same order, with `--history`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub history: Option<&'a [crate::history::FileHistory]>,
     pub skipped: &'a [Skipped],
 }
 

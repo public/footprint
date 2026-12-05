@@ -1,0 +1,90 @@
+//! Co-change and ripple from a small history built in a temporary git repository.
+
+use std::path::Path;
+use std::process::Command;
+
+use footprint::graph;
+use footprint::history;
+use footprint::mine::git::{Options, mine};
+use footprint::walk::measure_all;
+
+fn git(dir: &Path, args: &[&str]) {
+    let ok = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+        .args(args)
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok, "git {args:?}");
+}
+
+fn commit(dir: &Path, files: &[(&str, &str)], message: &str) {
+    for (path, text) in files {
+        std::fs::write(dir.join(path), text).unwrap();
+    }
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", message]);
+}
+
+#[test]
+fn co_change_ripple_and_renames() {
+    let dir = std::env::temp_dir().join(format!("fp-history-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    git(&dir, &["init", "-q"]);
+
+    // b.py depends on a.py.
+    commit(
+        &dir,
+        &[
+            ("a.py", "X = 1\n"),
+            ("b.py", "import a\n"),
+            ("c.py", "Y = 1\n"),
+        ],
+        "1",
+    );
+    commit(
+        &dir,
+        &[("a.py", "X = 2\n"), ("b.py", "import a\nZ = 1\n")],
+        "2",
+    );
+    commit(
+        &dir,
+        &[("a.py", "X = 3\n"), ("b.py", "import a\nZ = 2\n")],
+        "3",
+    );
+    commit(&dir, &[("a.py", "X = 4\n"), ("c.py", "Y = 2\n")], "4");
+    git(&dir, &["mv", "c.py", "d.py"]);
+    git(&dir, &["commit", "-q", "-m", "5"]);
+    commit(&dir, &[("a.py", "X = 5\n"), ("d.py", "Y = 3\n")], "6");
+
+    let (files, _) = measure_all(std::slice::from_ref(&dir), &[]).unwrap();
+    let graph = graph::build(&files, 2);
+    let options = Options {
+        max_files: 50,
+        exclude: Vec::new(),
+        log_args: Vec::new(),
+    };
+    let commits = mine(&dir, &options).unwrap();
+    let hist = history::analyse(&files, &graph, &dir, &commits);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let of = |name: &str| {
+        let id = files.iter().position(|f| f.path.ends_with(name)).unwrap();
+        hist[id].clone()
+    };
+    let a = of("a.py");
+    // Commits 1, 2, 3, 4 and 6.
+    assert_eq!(a.changes, 5);
+    // b.py (commits 1-3) and d.py, which was c.py in commits 1 and 4: renames are followed.
+    assert_eq!(a.co_changed, 2);
+    assert_eq!(a.co_changed_across_modules, 0);
+    // Its dependent b.py changed with it in 3 of its 5 changes.
+    assert_eq!(a.ripple, Some(0.6));
+    // Nothing depends on b.py.
+    assert_eq!(of("b.py").ripple, None);
+    // As c.py in commits 1 and 4, the rename itself (5), and 6.
+    assert_eq!(of("d.py").changes, 4);
+}

@@ -82,6 +82,10 @@ struct SummaryArgs {
     /// repeatable: `--exclude third_party/ --exclude '**/*_generated.rs'`.
     #[arg(long, value_name = "GLOB")]
     exclude: Vec<String>,
+    /// Add each file's git history: changes, co-changing files, and how often its dependents
+    /// change with it.
+    #[arg(long)]
+    history: bool,
     /// How many entries each list in the summary shows.
     #[arg(long, default_value_t = 10)]
     top: usize,
@@ -108,6 +112,10 @@ struct ShowArgs {
     /// How many dependency edges reach follows.
     #[arg(long, default_value_t = 2)]
     hops: usize,
+    /// Add each file's git history: changes, co-changing files, and how often its dependents
+    /// change with it.
+    #[arg(long)]
+    history: bool,
 }
 
 #[derive(Args)]
@@ -162,13 +170,20 @@ fn run() -> Result<ExitCode> {
     match cli.command {
         None => {
             let args = cli.summary;
-            let (files, skipped) = measure_all(&roots(args.paths), &args.exclude)?;
+            let roots = roots(args.paths);
+            let (files, skipped) = measure_all(&roots, &args.exclude)?;
             let graph = graph::build(&files, args.hops);
+            let history = if args.history {
+                Some(history_of(&roots, &files, &graph)?)
+            } else {
+                None
+            };
             if args.json {
                 let report = Report {
                     schema_version: SCHEMA_VERSION,
                     files: &files,
                     graph: &graph,
+                    history: history.as_deref(),
                     skipped: &skipped,
                 };
                 serde_json::to_writer(&mut out, &report)?;
@@ -191,7 +206,11 @@ fn run() -> Result<ExitCode> {
                 );
             };
             let graph = graph::build(&files, args.hops);
-            let shown = show::shown(&files, &graph, id);
+            let mut shown = show::shown(&files, &graph, id);
+            if args.history {
+                let history = history_of(std::slice::from_ref(&args.file), &files, &graph)?;
+                shown.history = history.into_iter().nth(id);
+            }
             if args.json {
                 serde_json::to_writer(&mut out, &shown)?;
                 writeln!(out)?;
@@ -244,6 +263,24 @@ fn run() -> Result<ExitCode> {
             })
         }
     }
+}
+
+/// Git history for `files`, from the repository the first of `paths` is in.
+fn history_of(
+    paths: &[PathBuf],
+    files: &[footprint::measure::FileMetrics],
+    graph: &footprint::graph::Graph,
+) -> Result<Vec<footprint::history::FileHistory>> {
+    let Some(repo) = paths.first().and_then(|p| footprint::history::repo_of(p)) else {
+        bail!("--history needs a git repository");
+    };
+    let options = footprint::mine::git::Options {
+        max_files: 50,
+        exclude: Vec::new(),
+        log_args: Vec::new(),
+    };
+    let commits = footprint::mine::git::mine(&repo, &options)?;
+    Ok(footprint::history::analyse(files, graph, &repo, &commits))
 }
 
 fn mine_sessions(args: SessionsArgs, out: &mut impl Write) -> Result<()> {

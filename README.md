@@ -92,6 +92,13 @@ a file to change its code reads those too.
 Per function, named with the classes, impls or modules around it: its line
 span, source lines, lexical tokens, parameters, cyclomatic and cognitive complexity.
 
+Per file, from git history (with `--history`, on the summary's JSON and on
+`fp show`): how many commits changed it, how many files changed with it in at
+least two commits (and how many of those are in other modules), and when it
+changed, how often a file depending on it changed too. Merges, commits of more
+than 50 files, bots, lockfiles and vendored paths are left out; renames are
+followed. `fp mine git` prints the commits themselves.
+
 Per function, from the names it uses (no studied tool measures these):
 
 - imported names: distinct names it uses that an import brings into the file;

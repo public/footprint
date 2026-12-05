@@ -24,6 +24,9 @@ pub struct Shown<'a> {
     pub reach: Vec<Neighbour<'a>>,
     /// The other files of its dependency cycle, if it is in one.
     pub cycle: Vec<&'a str>,
+    /// Its git history, with `--history`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub history: Option<crate::history::FileHistory>,
 }
 
 #[derive(Serialize)]
@@ -88,6 +91,7 @@ pub fn shown<'a>(files: &'a [FileMetrics], graph: &'a Graph, id: usize) -> Shown
             .map(neighbour)
             .collect(),
         cycle,
+        history: None,
     }
 }
 
@@ -132,6 +136,16 @@ pub fn text(s: &Shown<'_>) -> String {
         g.reach_tokens,
         s.hops
     );
+    if let Some(h) = &s.history {
+        let ripple = h
+            .ripple
+            .map_or_else(|| "-".to_owned(), |r| format!("{:.0}%", r * 100.0));
+        let _ = writeln!(
+            out,
+            "  history     {} changes; changes with {} files ({} in other modules); dependents changed too in {}",
+            h.changes, h.co_changed, h.co_changed_across_modules, ripple
+        );
+    }
     if !g.libraries.is_empty() {
         let _ = writeln!(out, "  libraries   {}", g.libraries.join(", "));
     }
