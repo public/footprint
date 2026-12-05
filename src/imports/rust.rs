@@ -60,6 +60,12 @@ pub fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
                 }
                 continue;
             }
+            "scoped_identifier" | "scoped_type_identifier" => {
+                if let Some(import) = inline_path(node, code) {
+                    facts.imports.push(import);
+                }
+                continue;
+            }
             _ => {}
         }
         for i in (0..node.named_child_count() as u32).rev() {
@@ -95,6 +101,25 @@ fn binaries_run(code: &[u8]) -> Vec<String> {
         at = start + len;
     }
     names
+}
+
+/// A path written in code rather than imported (`crate::store::open(…)`, `super::Config`):
+/// a use of its module when it starts at the crate, the parent or this module. It binds no
+/// name. Other paths (`std::…`, a crate's, `Type::method`) name nothing in this crate, or
+/// name it through a `use` already read.
+fn inline_path(node: Node<'_>, code: &[u8]) -> Option<Import> {
+    let path = text(node, code);
+    // Generic arguments end the module part: `crate::a::B::<T>::new`.
+    let path = path.split("::<").next()?.split('<').next()?;
+    let path: String = path.chars().filter(|c| !c.is_whitespace()).collect();
+    let first = path.split("::").next()?;
+    if !matches!(first, "crate" | "super" | "self") || !path.contains("::") {
+        return None;
+    }
+    let full = from_file_module(&inline_modules(node, code), &path);
+    let (module, name) = split_leaf(&full);
+    // `self::item` is this module's own item.
+    (module != "self").then(|| Import::uses(module, name))
 }
 
 /// The file a `#[path = "…"]` attribute on a `mod` item points at.
@@ -355,6 +380,30 @@ mod tests {
         assert_eq!(
             uses_of("fn f() { use crate::a::B; }"),
             [pair("crate::a", "B")]
+        );
+    }
+
+    #[test]
+    fn inline_paths_into_this_crate_are_uses() {
+        let got = uses_of(
+            "fn f(c: crate::config::Config) -> super::Out {\n    crate::store::spool_add(1);\n    crate::a::B::<u8>::new();\n    std::fs::read(\"x\");\n    Vec::new();\n    self::g();\n}\n",
+        );
+        assert_eq!(
+            got,
+            [
+                pair("crate::config", "Config"),
+                pair("super", "Out"),
+                pair("crate::store", "spool_add"),
+                pair("crate::a", "B"),
+            ]
+        );
+        // `self::g` alone is this module's own item: no module to depend on.
+        assert!(facts_of("fn f() { self::g(); }").imports.is_empty());
+        // Inline paths bind no names (locality counts only names a `use` brings in).
+        assert!(
+            facts_of("fn f() { crate::a::b(); }").imports[0]
+                .binds
+                .is_none()
         );
     }
 

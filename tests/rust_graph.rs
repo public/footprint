@@ -89,3 +89,18 @@ fn files_no_mod_declares() {
     // proofs.rs is declared through `#[path]`; crate roots and tests/common.rs need no `mod`.
     assert_eq!(fx.undeclared(), ["core/src/orphan.rs"]);
 }
+
+#[test]
+fn paths_written_in_code_are_dependencies() {
+    // net/conn.rs imports nothing: it names crate::config::Config, crate::store::spool_add
+    // and super::helper in its code.
+    let fx = Fixture::load("rust_inline");
+    assert_eq!(
+        fx.edges(),
+        BTreeSet::from([
+            edge("src/net/conn.rs", "src/config.rs"),
+            edge("src/net/conn.rs", "src/store.rs"),
+            edge("src/net/conn.rs", "src/net/mod.rs"),
+        ])
+    );
+}
