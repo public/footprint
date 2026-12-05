@@ -110,7 +110,8 @@ pub fn build(files: &[FileMetrics], hops: usize) -> Graph {
                             libraries.insert(name);
                         }
                         (Target::Std(_) | Target::Elsewhere, _) => {}
-                        (Target::Unresolved, _) => unresolved += 1,
+                        (Target::Unresolved, _) if !import.in_code => unresolved += 1,
+                        (Target::Unresolved, _) => {}
                     }
                 }
             }

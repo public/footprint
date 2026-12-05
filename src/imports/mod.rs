@@ -42,6 +42,9 @@ pub struct Import {
     /// The name the import introduces into the file (`B` for `use a::B`, `c` for `import a.b
     /// as c`, `fmt` for Go's `import "fmt"`), if any.
     pub binds: Option<String>,
+    /// Written in code (`other_crate::module::f()`) rather than in an import: when it resolves
+    /// to nothing, it isn't an unresolved import (it may name an item of the file's own).
+    pub in_code: bool,
 }
 
 impl Import {
@@ -53,6 +56,7 @@ impl Import {
             kind: ImportKind::Use,
             file: None,
             binds: None,
+            in_code: false,
         }
     }
 
@@ -67,6 +71,14 @@ impl Import {
     /// The same import, introducing `binds` into the file.
     pub fn binding(self, binds: Option<String>) -> Self {
         Import { binds, ..self }
+    }
+
+    /// The same import, written in code rather than in an import.
+    pub fn written_in_code(self) -> Self {
+        Import {
+            in_code: true,
+            ..self
+        }
     }
 
     /// The same import, naming `file` directly.

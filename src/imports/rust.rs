@@ -103,23 +103,28 @@ fn binaries_run(code: &[u8]) -> Vec<String> {
     names
 }
 
-/// A path written in code rather than imported (`crate::store::open(…)`, `super::Config`):
-/// a use of its module when it starts at the crate, the parent or this module. It binds no
-/// name. Other paths (`std::…`, a crate's, `Type::method`) name nothing in this crate, or
-/// name it through a `use` already read.
+/// A path written in code rather than imported (`crate::store::open(…)`, `super::Config`,
+/// `other_crate::sockpath::listen(…)`): a use of its module, resolved as a `use` of the same
+/// path would be. It binds no name. Paths starting with a type (`Vec::new`, `Kind::A`: a
+/// capitalised first segment) or in the standard library are left out.
 fn inline_path(node: Node<'_>, code: &[u8]) -> Option<Import> {
     let path = text(node, code);
     // Generic arguments end the module part: `crate::a::B::<T>::new`.
     let path = path.split("::<").next()?.split('<').next()?;
     let path: String = path.chars().filter(|c| !c.is_whitespace()).collect();
     let first = path.split("::").next()?;
-    if !matches!(first, "crate" | "super" | "self") || !path.contains("::") {
+    let module_like = first
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_lowercase() || c == '_')
+        && first.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !module_like || matches!(first, "std" | "core" | "alloc") || !path.contains("::") {
         return None;
     }
     let full = from_file_module(&inline_modules(node, code), &path);
     let (module, name) = split_leaf(&full);
     // `self::item` is this module's own item.
-    (module != "self").then(|| Import::uses(module, name))
+    (module != "self").then(|| Import::uses(module, name).written_in_code())
 }
 
 /// The file a `#[path = "…"]` attribute on a `mod` item points at.
@@ -396,6 +401,11 @@ mod tests {
                 pair("crate::store", "spool_add"),
                 pair("crate::a", "B"),
             ]
+        );
+        // Another crate's module by full path is a use too; std and types are not.
+        assert_eq!(
+            uses_of("fn f() { other::sock::listen(); Vec::<u8>::new(); std::fs::read(1); }"),
+            [pair("other::sock", "listen")]
         );
         // `self::g` alone is this module's own item: no module to depend on.
         assert!(facts_of("fn f() { self::g(); }").imports.is_empty());
