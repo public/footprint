@@ -25,3 +25,22 @@ prompt's number in the session from 0.
 No source text, no command output, no full command lines (they can carry secrets). The one
 free-text field is a search's `pattern`, which is the agent's query. Paths are relative to the
 repository root; reads and edits outside it are dropped.
+
+## Where records are kept
+
+`fp hook` writes to a SQLite database, `~/.local/share/footprint/footprint.db`
+(`$XDG_DATA_HOME/footprint/footprint.db` when that is set). It has one table, `events`, a
+column per field and a row per record in arrival order, with views per kind: `reads`,
+`searches`, `edits`, `runs`, `tokens`, `tasks`. Each row's `source` says where it came from:
+`hook`, `transcript` (from `fp mine sessions --into-db`, which replaces a session's earlier
+mining), or an import's name. If the database is busy for more than 200 ms, or can't be
+written, a hook appends to `spill.jsonl` beside it instead, and the next hook that reaches the
+database moves those records in.
+
+```sh
+fp db stats                                   # what is stored
+fp db export --session ID > session.jsonl     # back out as JSON lines
+fp db import trajectories.jsonl --source swe-bench
+sqlite3 ~/.local/share/footprint/footprint.db \
+  "SELECT path, SUM(bytes) FROM reads GROUP BY path ORDER BY 2 DESC LIMIT 10"
+```

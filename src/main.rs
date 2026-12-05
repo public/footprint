@@ -37,12 +37,59 @@ enum Command {
     /// Record a Claude Code hook call (its JSON on standard input) as activity records. Prints
     /// nothing and always exits 0, so it never gets in the agent's way.
     Hook(HookArgs),
+    /// The store of agent activity records (a SQLite database; see docs/events.md).
+    #[command(subcommand)]
+    Db(DbCommand),
+}
+
+#[derive(Subcommand)]
+enum DbCommand {
+    /// Load records from a JSON-lines file.
+    Import(DbImportArgs),
+    /// Write records out as JSON lines.
+    Export(DbExportArgs),
+    /// How many records of each kind each source has.
+    Stats(DbPathArg),
+}
+
+#[derive(Args)]
+struct DbPathArg {
+    /// The database. Defaults to $XDG_DATA_HOME/footprint/footprint.db, else
+    /// ~/.local/share/footprint/footprint.db.
+    #[arg(long)]
+    db: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct DbImportArgs {
+    /// A JSON-lines file of records (fp mine sessions output, a hook's spill, an export).
+    file: PathBuf,
+    /// What to call where they came from.
+    #[arg(long, default_value = "import")]
+    source: String,
+    /// Replace what this source already has for the file's sessions, rather than adding.
+    #[arg(long)]
+    replace: bool,
+    #[command(flatten)]
+    db: DbPathArg,
+}
+
+#[derive(Args)]
+struct DbExportArgs {
+    /// Only this session's records.
+    #[arg(long)]
+    session: Option<String>,
+    /// Only this source's records.
+    #[arg(long)]
+    source: Option<String>,
+    #[command(flatten)]
+    db: DbPathArg,
 }
 
 #[derive(Args)]
 struct HookArgs {
-    /// Where records go. Defaults to $XDG_DATA_HOME/footprint/events, else
-    /// ~/.local/share/footprint/events.
+    /// footprint's data directory, holding the database. Defaults to $XDG_DATA_HOME/footprint,
+    /// else ~/.local/share/footprint.
     #[arg(long)]
     dir: Option<PathBuf>,
 }
@@ -115,6 +162,12 @@ struct SessionsArgs {
     /// The agent harness that wrote them.
     #[arg(long, default_value = "claude-code", value_parser = ["claude-code"])]
     harness: String,
+    /// Store the records in the database (replacing earlier mining of the same sessions)
+    /// instead of printing them.
+    #[arg(long)]
+    into_db: bool,
+    #[command(flatten)]
+    db: DbPathArg,
 }
 
 #[derive(Args)]
@@ -333,6 +386,37 @@ fn run() -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Some(Command::Hook(_)) => Ok(ExitCode::SUCCESS),
+        Some(Command::Db(DbCommand::Import(args))) => {
+            let text = std::fs::read_to_string(&args.file)?;
+            let events = footprint::events::parse(&text)?;
+            let mut conn = open_db(&args.db)?;
+            if args.replace {
+                footprint::db::replace_sessions(&mut conn, &args.source, &events)?;
+            } else {
+                footprint::db::append(&mut conn, &args.source, &events)?;
+            }
+            eprintln!("fp: imported {} record(s) as {}", events.len(), args.source);
+            Ok(ExitCode::SUCCESS)
+        }
+        Some(Command::Db(DbCommand::Export(args))) => {
+            let conn = open_db(&args.db)?;
+            let events =
+                footprint::db::export(&conn, args.session.as_deref(), args.source.as_deref())?;
+            footprint::events::write(&events, &mut out)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Some(Command::Db(DbCommand::Stats(args))) => {
+            let conn = open_db(&args)?;
+            writeln!(
+                out,
+                "{:<12} {:<10} {:>9} {:>9}",
+                "source", "kind", "records", "sessions"
+            )?;
+            for (source, kind, n, sessions) in footprint::db::stats(&conn)? {
+                writeln!(out, "{source:<12} {kind:<10} {n:>9} {sessions:>9}")?;
+            }
+            Ok(ExitCode::SUCCESS)
+        }
         Some(Command::Mine(MineCommand::Sessions(args))) => {
             mine_sessions(args, &mut out)?;
             Ok(ExitCode::SUCCESS)
@@ -400,17 +484,39 @@ fn mine_sessions(args: SessionsArgs, out: &mut impl Write) -> Result<()> {
             transcripts.push(path.clone());
         }
     }
+    let mut conn = if args.into_db {
+        Some(open_db(&args.db)?)
+    } else {
+        None
+    };
     let mut skipped = 0;
+    let mut stored = 0;
     for transcript in transcripts {
         match footprint::mine::claude::mine(&transcript)? {
-            Some(events) => footprint::events::write(&events, out)?,
+            Some(events) => match conn.as_mut() {
+                Some(conn) => {
+                    footprint::db::replace_sessions(conn, "transcript", &events)?;
+                    stored += 1;
+                }
+                None => footprint::events::write(&events, out)?,
+            },
             None => skipped += 1,
         }
+    }
+    if conn.is_some() {
+        eprintln!("fp: stored {stored} session(s)");
     }
     if skipped > 0 {
         eprintln!("fp: skipped {skipped} session(s) that didn't run in a git repository");
     }
     Ok(())
+}
+
+fn open_db(arg: &DbPathArg) -> Result<rusqlite::Connection> {
+    let Some(path) = arg.db.clone().or_else(footprint::db::default_path) else {
+        bail!("no database path: pass --db");
+    };
+    footprint::db::open(&path, std::time::Duration::from_secs(10))
 }
 
 fn broken_pipe(e: &anyhow::Error) -> bool {

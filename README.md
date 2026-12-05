@@ -72,6 +72,7 @@ fp mine git REPO > commits.jsonl        # what each commit changed
 fp mine join REPO --sample 100 > repo.jsonl   # edited files, metrics from before
 fp mine report a.jsonl b.jsonl c.jsonl  # which metrics predict spread beyond size
 fp mine sessions TRANSCRIPTS > events.jsonl   # what agents read and edited
+fp mine sessions --into-db TRANSCRIPTS        # the same, into the database
 ```
 
 `fp mine report` gives each metric's correlation with file size, the pairs of
@@ -84,8 +85,9 @@ controlled. That last column is the signal beyond size.
 `fp hook` turns Claude Code hook calls into the same records, adding what
 transcripts lack: the commit and dirty state when each task began, and the
 files each task changed. It prints nothing, always exits 0, and takes about
-20 ms. Records go to `~/.local/share/footprint/events/<session>.jsonl`. To turn
-it on for every session, add to `~/.claude/settings.json`:
+20 ms. Records go to a SQLite database, `~/.local/share/footprint/footprint.db`
+(see docs/events.md; `fp db stats`, `fp db export`, or plain SQL). To turn it on
+for every session, add to `~/.claude/settings.json`:
 
 ```json
 {

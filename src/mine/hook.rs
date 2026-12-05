@@ -1,8 +1,10 @@
 //! `fp hook`: Claude Code hooks to activity records, as they happen.
 //!
 //! Configured for `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop` and `SessionEnd`,
-//! it reads the hook's JSON on standard input and appends records to
-//! `<dir>/<session>.jsonl`. It records what transcripts don't: the commit and dirty state when
+//! it reads the hook's JSON on standard input and adds records to the database in `<dir>`
+//! (`footprint.db`, see `crate::db`), as source `hook`. When the database is busy for more
+//! than a moment, or can't be written, the records go to `<dir>/spill.jsonl` instead, and the
+//! next call that reaches the database moves them in. It records what transcripts don't: the commit and dirty state when
 //! the session and each task began, and the files each task changed (`git diff` against the
 //! task's starting commit, plus untracked files). Tool calls go through the same mapping as
 //! the transcript adapter, with the exact size of each result.
@@ -30,14 +32,14 @@ struct State {
     task_commit: Option<String>,
 }
 
-/// Where records go unless told otherwise: `$XDG_DATA_HOME/footprint/events`, else
-/// `~/.local/share/footprint/events`.
+/// footprint's data directory unless told otherwise: the database's, `$XDG_DATA_HOME/footprint`
+/// or `~/.local/share/footprint`.
 pub fn default_dir() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))?;
-    Some(base.join("footprint/events"))
+    crate::db::default_path().and_then(|p| p.parent().map(Path::to_path_buf))
 }
+
+/// How long a hook waits for the database before spilling.
+const BUSY: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// Handle one hook call: `input` is the hook's JSON.
 pub fn handle(input: &str, dir: &Path) -> Result<()> {
@@ -47,8 +49,8 @@ pub fn handle(input: &str, dir: &Path) -> Result<()> {
         return Ok(());
     };
     let cwd = PathBuf::from(s("cwd").unwrap_or("."));
-    std::fs::create_dir_all(dir)?;
-    let state_path = dir.join(format!("{session}.state"));
+    std::fs::create_dir_all(dir.join("state"))?;
+    let state_path = dir.join("state").join(format!("{session}.state"));
     let mut state: State = std::fs::read_to_string(&state_path)
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
@@ -111,14 +113,36 @@ pub fn handle(input: &str, dir: &Path) -> Result<()> {
         _ => {}
     }
 
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dir.join(format!("{session}.jsonl")))?;
-    let mut buf = Vec::new();
-    crate::events::write(&out, &mut buf)?;
-    file.write_all(&buf)?;
     std::fs::write(&state_path, serde_json::to_string(&state)?)?;
+    store(dir, &out)
+}
+
+/// Add records to the database, or to the spill file if it can't be reached; and move any
+/// spilled records in once it can.
+fn store(dir: &Path, events: &[Event]) -> Result<()> {
+    let db = dir.join("footprint.db");
+    let spill = dir.join("spill.jsonl");
+    let stored = crate::db::open(&db, BUSY).and_then(|mut conn| {
+        crate::db::append(&mut conn, "hook", events)?;
+        // Take the spill file before reading it, so two hooks never both move it in.
+        let taken = dir.join(format!("spill.{}.jsonl", std::process::id()));
+        if std::fs::rename(&spill, &taken).is_ok() {
+            let text = std::fs::read_to_string(&taken)?;
+            let spilled = crate::events::parse(&text)?;
+            crate::db::append(&mut conn, "hook", &spilled)?;
+            std::fs::remove_file(&taken)?;
+        }
+        Ok(())
+    });
+    if stored.is_err() {
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&spill)?;
+        let mut buf = Vec::new();
+        crate::events::write(events, &mut buf)?;
+        file.write_all(&buf)?;
+    }
     Ok(())
 }
 
@@ -250,9 +274,10 @@ mod tests {
         std::fs::write(repo.join("src/b.rs"), "fn b() {}\n").unwrap();
         call(serde_json::json!({"session_id":"s/1","cwd":cwd,"hook_event_name":"Stop"}));
 
-        let text = std::fs::read_to_string(events.join("s_1.jsonl")).unwrap();
+        let conn = crate::db::open(&events.join("footprint.db"), BUSY).unwrap();
+        let records = crate::db::export(&conn, Some("s_1"), Some("hook")).unwrap();
+        drop(conn);
         let _ = std::fs::remove_dir_all(&root);
-        let records = crate::events::parse(&text).unwrap();
         assert!(matches!(
             records[0],
             Event::Session {
@@ -278,6 +303,33 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn a_locked_database_spills_and_the_spill_is_moved_in_later() {
+        let dir = std::env::temp_dir().join(format!("fp-hook-spill-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sample =
+            crate::events::parse(include_str!("../../tests/fixtures/events/sample.jsonl")).unwrap();
+        // Another writer holds the database.
+        let db = dir.join("footprint.db");
+        let holder = crate::db::open(&db, BUSY).unwrap();
+        holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let started = std::time::Instant::now();
+        store(&dir, &sample[..3]).unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert!(dir.join("spill.jsonl").exists());
+        holder.execute_batch("ROLLBACK").unwrap();
+        drop(holder);
+        // The next write reaches the database and brings the spilled records with it.
+        store(&dir, &sample[3..]).unwrap();
+        assert!(!dir.join("spill.jsonl").exists());
+        let conn = crate::db::open(&db, BUSY).unwrap();
+        let all = crate::db::export(&conn, None, None).unwrap();
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(all.len(), sample.len());
     }
 
     #[test]
