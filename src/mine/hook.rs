@@ -377,7 +377,8 @@ mod tests {
         }
     }
 
-    /// A task that reads in a worktree of another repository and builds in that repository:
+    /// A task that reads in a worktree of another repository, edits in a worktree of its own
+    /// and builds in the other repository:
     /// one `task_end` for each checkout, with the files changed there. A checkout changed but
     /// never touched isn't diffed, and the next task starts with none touched.
     #[test]
@@ -397,6 +398,19 @@ mod tests {
         commit_one(&other);
         commit_one(&untouched);
         let tree = root.join("work/topic");
+        // A worktree of the session's own repository is another checkout too.
+        let own_tree = root.join("work/own-topic");
+        git_in(
+            &own,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "own",
+                &own_tree.to_string_lossy(),
+            ],
+        );
         git_in(
             &other,
             &[
@@ -431,11 +445,16 @@ mod tests {
             serde_json::json!({"file_path":tree.join("src/a.rs")}),
         );
         tool(
+            "Edit",
+            serde_json::json!({"file_path":own_tree.join("src/a.rs")}),
+        );
+        tool(
             "Bash",
             serde_json::json!({"command":format!("cd {} && cargo build", other.display())}),
         );
         std::fs::write(tree.join("src/a.rs"), "fn a() { 1; }\n").unwrap();
         std::fs::write(other.join("src/b.rs"), "fn b() {}\n").unwrap();
+        std::fs::write(own_tree.join("src/d.rs"), "fn d() {}\n").unwrap();
         std::fs::write(untouched.join("src/c.rs"), "fn c() {}\n").unwrap();
         stop();
         prompt();
@@ -463,6 +482,7 @@ mod tests {
             [
                 (0, None, vec![]),
                 (0, other.clone(), vec!["src/a.rs".to_owned()]),
+                (0, None, vec!["src/d.rs".to_owned()]),
                 (0, other, vec!["src/b.rs".to_owned()]),
                 (1, None, vec![]),
             ]
