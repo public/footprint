@@ -1,0 +1,189 @@
+//! What a coding agent did in a session, in one format whatever the agent: the files it read
+//! and edited, what it searched for, what it ran, and the tokens each step cost.
+//!
+//! Every adapter (a Claude Code transcript, a live hook, a published trajectory) writes these
+//! records, one JSON object per line, so the same analysis runs on all of them. The format
+//! holds no source text and no command output: paths, line ranges, sizes and counts, plus the
+//! one free-text field a search's pattern. A command keeps only its program name, since a
+//! command line can carry secrets. Paths are relative to the repository root; activity outside
+//! the repository isn't recorded. See docs/events.md.
+
+use serde::{Deserialize, Serialize};
+
+/// Version of the record shapes. Bump it when a field changes meaning or goes away.
+pub const EVENTS_VERSION: u32 = 1;
+
+/// One record. `session` ties records together; `task` numbers the user's prompts within a
+/// session from 0, and is absent on the records about the session as a whole.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Event {
+    /// A session began.
+    Session {
+        version: u32,
+        session: String,
+        /// Which agent harness produced it (`claude-code`, …).
+        harness: String,
+        /// The repository's root directory, absolute, if the session ran inside one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repo: Option<String>,
+        /// The commit checked out when the session began, if known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        commit: Option<String>,
+        /// Whether the working tree had uncommitted changes then, if known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dirty: Option<bool>,
+        /// The model, if recorded.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        /// When, as RFC 3339, if recorded.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<String>,
+    },
+    /// The user gave a prompt: a new task begins.
+    Task {
+        session: String,
+        task: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<String>,
+        /// The commit checked out at this point, if known (hooks record it).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        commit: Option<String>,
+    },
+    /// What one model call cost, in tokens.
+    Tokens {
+        session: String,
+        task: usize,
+        /// Input not read from the cache.
+        input: u64,
+        cache_read: u64,
+        cache_write: u64,
+        output: u64,
+    },
+    /// The agent read a file, or part of one.
+    Read {
+        session: String,
+        task: usize,
+        path: String,
+        /// First and last lines read, 1-based, when only part of the file was.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start_line: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        end_line: Option<usize>,
+        /// Bytes that came back into the agent's context, if known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bytes: Option<u64>,
+        /// How the read was done: a tool's name (`Read`) or a program (`cat`, `sed`).
+        via: String,
+    },
+    /// The agent searched for text or files.
+    Search {
+        session: String,
+        task: usize,
+        /// The tool or program (`Grep`, `rg`, `find`).
+        via: String,
+        /// What it searched for, as given.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pattern: Option<String>,
+        /// Where it searched, if narrower than the repository.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+        /// Bytes that came back, if known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bytes: Option<u64>,
+    },
+    /// The agent changed a file.
+    Edit {
+        session: String,
+        task: usize,
+        path: String,
+        /// The tool or program (`Edit`, `Write`, `sed -i`).
+        via: String,
+    },
+    /// The agent ran a command that wasn't a read, search or edit.
+    Run {
+        session: String,
+        task: usize,
+        /// The program, without its arguments.
+        program: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bytes: Option<u64>,
+    },
+    /// The session ended.
+    End {
+        session: String,
+        /// The commit checked out at the end, if known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        commit: Option<String>,
+        /// Files changed since the session began (from `git diff`), when known.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        changed: Vec<String>,
+    },
+}
+
+impl Event {
+    pub fn session(&self) -> &str {
+        match self {
+            Event::Session { session, .. }
+            | Event::Task { session, .. }
+            | Event::Tokens { session, .. }
+            | Event::Read { session, .. }
+            | Event::Search { session, .. }
+            | Event::Edit { session, .. }
+            | Event::Run { session, .. }
+            | Event::End { session, .. } => session,
+        }
+    }
+}
+
+/// Read records from JSON lines, skipping blank lines.
+pub fn parse(text: &str) -> serde_json::Result<Vec<Event>> {
+    text.lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(serde_json::from_str)
+        .collect()
+}
+
+/// Write records as JSON lines.
+pub fn write(events: &[Event], out: &mut impl std::io::Write) -> std::io::Result<()> {
+    for e in events {
+        serde_json::to_writer(&mut *out, e)?;
+        out.write_all(b"\n")?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = include_str!("../tests/fixtures/events/sample.jsonl");
+
+    #[test]
+    fn the_sample_round_trips() {
+        let events = parse(SAMPLE).unwrap();
+        assert_eq!(events.len(), 9);
+        let mut out = Vec::new();
+        write(&events, &mut out).unwrap();
+        assert_eq!(parse(std::str::from_utf8(&out).unwrap()).unwrap(), events);
+        assert!(events.iter().all(|e| e.session() == "s1"));
+    }
+
+    #[test]
+    fn optional_fields_stay_out_of_the_output() {
+        let e = Event::Read {
+            session: "s".into(),
+            task: 0,
+            path: "src/a.rs".into(),
+            start_line: None,
+            end_line: None,
+            bytes: Some(10),
+            via: "Read".into(),
+        };
+        let json = serde_json::to_string(&e).unwrap();
+        assert_eq!(
+            json,
+            r#"{"kind":"read","session":"s","task":0,"path":"src/a.rs","bytes":10,"via":"Read"}"#
+        );
+    }
+}

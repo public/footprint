@@ -1,0 +1,26 @@
+# Agent activity records
+
+footprint turns what a coding agent did into one record format, whatever the agent: Claude
+Code transcripts, live hooks and published trajectories all write it. The records are JSON
+lines; the Rust types are in `src/events.rs`, and `tests/fixtures/events/sample.jsonl` is an
+example session.
+
+Each record has a `kind` and a `session`. Records about one prompt also carry `task`, the
+prompt's number in the session from 0.
+
+| kind | what it records |
+|---|---|
+| `session` | The session began: harness, repository root, commit and dirty state if known, model, time. Carries `version` (currently 1). |
+| `task` | The user gave a prompt; optionally the commit at that moment. |
+| `tokens` | One model call: uncached input, cache reads, cache writes, output. |
+| `read` | A file or part of one was read: path, line range, bytes returned, and how (`Read`, `cat`, `sed`). |
+| `search` | A search: tool or program, pattern, where, bytes returned. |
+| `edit` | A file was changed: path, and how. |
+| `run` | Any other command: the program name only, and bytes returned. |
+| `end` | The session ended: final commit, and the files changed since it began, if known. |
+
+## What is never stored
+
+No source text, no command output, no full command lines (they can carry secrets). The one
+free-text field is a search's `pattern`, which is the agent's query. Paths are relative to the
+repository root; reads and edits outside it are dropped.
