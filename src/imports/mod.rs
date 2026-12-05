@@ -39,6 +39,29 @@ pub struct Import {
     /// A file the import names directly, relative to the importing file's directory (Rust's
     /// `#[path = "…"]` on a `mod`). Resolvers use it instead of the module path.
     pub file: Option<String>,
+    /// The name the import introduces into the file (`B` for `use a::B`, `c` for `import a.b
+    /// as c`, `fmt` for Go's `import "fmt"`), if any.
+    pub binds: Option<String>,
+}
+
+/// A name a file declares at its top level, and the line it is declared on (1-based).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Declared {
+    pub name: String,
+    pub line: usize,
+}
+
+impl Declared {
+    pub fn new(name: impl Into<String>, line: usize) -> Self {
+        Declared {
+            name: name.into(),
+            line,
+        }
+    }
+
+    pub fn is(&self, name: &str) -> bool {
+        self.name == name
+    }
 }
 
 /// What a file brings in and what it defines at its top level.
@@ -47,7 +70,7 @@ pub struct FileFacts {
     pub imports: Vec<Import>,
     /// Names of the items the file declares at its top level (types, traits, functions…). A
     /// resolver uses them to tell an item a file defines from one it re-exports.
-    pub declared: Vec<String>,
+    pub declared: Vec<Declared>,
     /// The build never includes the file (Go's `//go:build ignore`): it is no package's.
     pub excluded: bool,
 }

@@ -1,0 +1,206 @@
+//! How much of a function's vocabulary comes from other files, and how far away the
+//! definitions it uses from its own file are.
+//!
+//! No studied tool measures these (see the research notes): they stand in for the
+//! "definition-to-usage span" and "external symbol ratio" of the metrics reference. Both are
+//! read from the syntax tree, without type information:
+//!
+//! - a function's *imported names* are the distinct names it uses that an import of its file
+//!   binds (`B` for `use a::B`, `np` for `import numpy as np`, `http` for Go's `net/http`);
+//! - its *local names* are the distinct names it uses that its file declares at top level;
+//! - *external ratio* is imported / (imported + local);
+//! - *definition span* is the mean distance in lines from the function to the top-level
+//!   definitions of the local names it uses.
+//!
+//! A use is an identifier in an expression or type, not a member name (`x.attr`, `a::b`'s
+//! `b`), not the name a definition gives, and not inside an import. Locals and parameters
+//! that shadow a file-level name are counted as that name: a rare case, accepted for a
+//! single pass with no scope analysis.
+
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+
+use big_code_analysis::tree_sitter::{Node, Tree};
+
+use crate::imports::FileFacts;
+use crate::lang::Language;
+use crate::measure::FunctionMetrics;
+
+/// Identifier node kinds that can be uses, per language.
+fn use_kinds(language: Language) -> &'static [&'static str] {
+    match language {
+        Language::Python => &["identifier"],
+        Language::TypeScript | Language::Rust => &["identifier", "type_identifier"],
+        Language::Go => &["identifier", "type_identifier", "package_identifier"],
+    }
+}
+
+/// Node kinds whose identifiers aren't uses: imports and package clauses.
+fn skipped(language: Language, node: Node<'_>) -> bool {
+    match language {
+        Language::Python => matches!(
+            node.kind(),
+            "import_statement" | "import_from_statement" | "future_import_statement"
+        ),
+        Language::TypeScript => {
+            node.kind() == "import_statement"
+                || (node.kind() == "export_statement"
+                    && node.child_by_field_name("source").is_some())
+        }
+        Language::Rust => {
+            node.kind() == "use_declaration"
+                || (node.kind() == "mod_item" && node.child_by_field_name("body").is_none())
+        }
+        Language::Go => matches!(node.kind(), "import_declaration" | "package_clause"),
+    }
+}
+
+/// Whether an identifier names something rather than using it: the name a definition gives,
+/// a keyword argument's name, or the member in `x.attr`.
+fn is_definition_or_member(node: Node<'_>) -> bool {
+    let Some(parent) = node.parent() else {
+        return false;
+    };
+    let is_field = |field: &str| parent.child_by_field_name(field) == Some(node);
+    is_field("name") || (parent.kind() == "attribute" && is_field("attribute"))
+}
+
+/// Every use in a file, as (line, name), sorted by line. Lines are 1-based.
+pub fn uses(language: Language, tree: &Tree, code: &[u8]) -> Vec<(usize, String)> {
+    let kinds = use_kinds(language);
+    let mut out = Vec::new();
+    let mut stack = vec![tree.root_node()];
+    while let Some(node) = stack.pop() {
+        if skipped(language, node) {
+            continue;
+        }
+        if kinds.contains(&node.kind()) {
+            if !is_definition_or_member(node)
+                && let Ok(name) = node.utf8_text(code)
+            {
+                out.push((node.start_position().row + 1, name.to_owned()));
+            }
+            continue;
+        }
+        for i in (0..node.child_count() as u32).rev() {
+            if let Some(child) = node.child(i) {
+                stack.push(child);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Fill in each function's imported and local names, external ratio and definition span.
+pub fn annotate(uses: &[(usize, String)], facts: &FileFacts, functions: &mut [FunctionMetrics]) {
+    let imported: HashSet<&str> = facts
+        .imports
+        .iter()
+        .filter_map(|i| i.binds.as_deref())
+        .collect();
+    // A name declared twice (overloads, redefinitions) is placed at its first declaration.
+    let mut declared: BTreeMap<&str, usize> = BTreeMap::new();
+    for d in &facts.declared {
+        declared.entry(d.name.as_str()).or_insert(d.line);
+    }
+
+    for f in functions.iter_mut() {
+        let start = uses.partition_point(|(line, _)| *line < f.start_line);
+        let end = uses.partition_point(|(line, _)| *line <= f.end_line);
+        let mut ext = BTreeSet::new();
+        let mut local = BTreeMap::new();
+        for (_, name) in &uses[start..end] {
+            let name = name.as_str();
+            if let Some(&line) = declared.get(name) {
+                // The function's own name, or a definition nested inside it, is no distance.
+                if line < f.start_line || line > f.end_line {
+                    local.insert(name, line);
+                }
+            } else if imported.contains(name) {
+                ext.insert(name);
+            }
+        }
+        f.imported_names = ext.len();
+        f.local_names = local.len();
+        let total = ext.len() + local.len();
+        f.external_ratio = (total > 0).then(|| ext.len() as f64 / total as f64);
+        f.definition_span = (!local.is_empty()).then(|| {
+            let distance = |line: usize| {
+                if line < f.start_line {
+                    f.start_line - line
+                } else {
+                    line - f.end_line
+                }
+            };
+            local.values().map(|&l| distance(l) as f64).sum::<f64>() / local.len() as f64
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use crate::measure::{FileMetrics, measure_source};
+
+    fn measure(path: &str, code: &str) -> FileMetrics {
+        let (language, grammar) = crate::lang::Language::of(Path::new(path)).unwrap();
+        measure_source(Path::new(path), language, grammar, code.as_bytes()).unwrap()
+    }
+
+    fn function<'a>(f: &'a FileMetrics, name: &str) -> &'a crate::measure::FunctionMetrics {
+        f.functions.iter().find(|g| g.name == name).unwrap()
+    }
+
+    #[test]
+    fn python() {
+        let f = measure(
+            "m.py",
+            "import numpy as np\nfrom os import path\n\nLIMIT = 3\n\n\ndef helper(x):\n    return x\n\n\ndef work(v):\n    a = np.array(v)\n    b = path.join(a)\n    return helper(b) + LIMIT + v.size\n",
+        );
+        let work = function(&f, "work");
+        // np, path imported; helper (line 7) and LIMIT (line 4) local. `size` is a member.
+        assert_eq!((work.imported_names, work.local_names), (2, 2));
+        assert_eq!(work.external_ratio, Some(0.5));
+        // work starts on line 11: helper is 4 lines up, LIMIT 7.
+        assert_eq!(work.definition_span, Some(5.5));
+        // A function using nothing from outside has no ratio.
+        assert_eq!(function(&f, "helper").external_ratio, None);
+    }
+
+    #[test]
+    fn typescript() {
+        let f = measure(
+            "m.ts",
+            "import { a, b as c } from './x';\nimport * as ns from 'y';\n\ntype T = number;\n\nexport function run(v: T): T {\n  return a(v) + c(v) + ns.k + v;\n}\n",
+        );
+        let run = function(&f, "run");
+        assert_eq!((run.imported_names, run.local_names), (3, 1));
+        assert_eq!(run.external_ratio, Some(0.75));
+        assert_eq!(run.definition_span, Some(2.0));
+    }
+
+    #[test]
+    fn rust() {
+        let f = measure(
+            "m.rs",
+            "use std::collections::HashMap;\nuse crate::store::{Ledger, open};\n\nstruct Local;\n\nfn work() -> HashMap<u8, Local> {\n    let l: Ledger = open();\n    let _ = l.field;\n    crate::other::thing();\n    HashMap::new()\n}\n",
+        );
+        let work = function(&f, "work");
+        // HashMap, Ledger, open imported (`thing` is the end of a path, not a use); Local local.
+        assert_eq!((work.imported_names, work.local_names), (3, 1));
+        assert_eq!(work.definition_span, Some(2.0));
+    }
+
+    #[test]
+    fn go() {
+        let f = measure(
+            "m.go",
+            "package m\n\nimport (\n\t\"fmt\"\n\tst \"example.com/x/store\"\n)\n\ntype Local struct{}\n\nfunc Work() Local {\n\tfmt.Println(st.Open())\n\treturn Local{}\n}\n",
+        );
+        let work = function(&f, "Work");
+        assert_eq!((work.imported_names, work.local_names), (2, 1));
+        assert_eq!(work.external_ratio, Some(2.0 / 3.0));
+        assert_eq!(work.definition_span, Some(2.0));
+    }
+}

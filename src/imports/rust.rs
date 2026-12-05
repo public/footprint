@@ -5,7 +5,7 @@
 
 use big_code_analysis::tree_sitter::{Node, Tree};
 
-use super::{FileFacts, Import, ImportKind};
+use super::{Declared, FileFacts, Import, ImportKind};
 
 /// Top-level item kinds whose `name` a file declares.
 const DECLARING: &[&str] = &[
@@ -30,7 +30,10 @@ pub fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
         if DECLARING.contains(&item.kind())
             && let Some(name) = item.child_by_field_name("name")
         {
-            facts.declared.push(text(name, code).to_owned());
+            facts.declared.push(Declared::new(
+                text(name, code),
+                item.start_position().row + 1,
+            ));
         }
     }
 
@@ -54,6 +57,7 @@ pub fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
                         name: String::new(),
                         kind: ImportKind::Declare,
                         file: path_attribute(node, code),
+                        binds: Some(text(name, code).to_owned()),
                     });
                 }
                 continue;
@@ -102,7 +106,7 @@ fn text<'a>(node: Node<'_>, code: &'a [u8]) -> &'a str {
 /// Every path a `use` declaration brings in, groups expanded.
 fn uses(node: Node<'_>, code: &[u8], out: &mut Vec<Import>) {
     let inline = inline_modules(node, code);
-    let mut add = |full: &str| {
+    let mut add = |full: &str, binds: Option<String>| {
         let full = full.trim();
         if full.is_empty() {
             return;
@@ -114,10 +118,11 @@ fn uses(node: Node<'_>, code: &[u8], out: &mut Vec<Import>) {
             name,
             kind: ImportKind::Use,
             file: None,
+            binds,
         });
     };
     let start = node.child_by_field_name("argument").unwrap_or(node);
-    walk_use(start, "", code, &mut add);
+    walk_use(start, "", None, code, &mut add);
 }
 
 fn join(prefix: &str, path: &str) -> String {
@@ -131,7 +136,22 @@ fn join(prefix: &str, path: &str) -> String {
     )
 }
 
-fn walk_use(node: Node<'_>, prefix: &str, code: &[u8], add: &mut impl FnMut(&str)) {
+/// The last segment of a path: the name a `use` of it binds.
+fn leaf(path: &str) -> Option<String> {
+    let last = path.rsplit("::").next()?.trim();
+    (!last.is_empty() && !matches!(last, "crate" | "super" | "self")).then(|| last.to_owned())
+}
+
+/// Every path in a `use` tree, with the name each binds (its alias, else its last segment;
+/// none for a glob).
+fn walk_use(
+    node: Node<'_>,
+    prefix: &str,
+    alias: Option<&str>,
+    code: &[u8],
+    add: &mut impl FnMut(&str, Option<String>),
+) {
+    let binds = |path: &str| alias.map(str::to_owned).or_else(|| leaf(path));
     match node.kind() {
         "scoped_use_list" => {
             let prefix = match node.child_by_field_name("path") {
@@ -139,34 +159,40 @@ fn walk_use(node: Node<'_>, prefix: &str, code: &[u8], add: &mut impl FnMut(&str
                 None => prefix.to_owned(),
             };
             if let Some(list) = node.child_by_field_name("list") {
-                walk_use(list, &prefix, code, add);
+                walk_use(list, &prefix, None, code, add);
             }
         }
         "use_list" => {
             for i in 0..node.named_child_count() as u32 {
                 if let Some(child) = node.named_child(i) {
-                    walk_use(child, prefix, code, add);
+                    walk_use(child, prefix, None, code, add);
                 }
             }
         }
         "use_as_clause" => {
+            let alias = node.child_by_field_name("alias").map(|a| text(a, code));
             if let Some(path) = node.child_by_field_name("path") {
-                walk_use(path, prefix, code, add);
+                walk_use(path, prefix, alias, code, add);
             }
         }
         "use_wildcard" => match node.named_child(0) {
-            Some(path) => add(&join(prefix, text(path, code))),
-            None if !prefix.is_empty() => add(prefix),
+            Some(path) => add(&join(prefix, text(path, code)), None),
+            None if !prefix.is_empty() => add(prefix, None),
             None => {}
         },
-        "self" => add(if prefix.is_empty() { "self" } else { prefix }),
+        "self" => {
+            let path = if prefix.is_empty() { "self" } else { prefix };
+            add(path, binds(path))
+        }
         "scoped_identifier" | "identifier" | "crate" | "super" => {
-            add(&join(prefix, text(node, code)))
+            let path = join(prefix, text(node, code));
+            let b = binds(&path);
+            add(&path, b)
         }
         _ => {
             for i in 0..node.child_count() as u32 {
                 if let Some(child) = node.child(i) {
-                    walk_use(child, prefix, code, add);
+                    walk_use(child, prefix, alias, code, add);
                 }
             }
         }
@@ -327,6 +353,15 @@ mod tests {
     #[test]
     fn top_level_declarations() {
         let f = facts_of("pub struct S;\nenum E {}\nfn f() {}\ntrait T {}\nmod m;\nimpl S {}\n");
-        assert_eq!(f.declared, ["S", "E", "f", "T", "m"]);
+        let names: Vec<&str> = f.declared.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, ["S", "E", "f", "T", "m"]);
+        assert_eq!(f.declared[2], Declared::new("f", 3));
+    }
+
+    #[test]
+    fn uses_bind_their_last_segment_or_alias() {
+        let f = facts_of("use a::B;\nuse c::{D as E, self};\nuse g::*;\n");
+        let binds: Vec<Option<&str>> = f.imports.iter().map(|i| i.binds.as_deref()).collect();
+        assert_eq!(binds, [Some("B"), Some("E"), Some("c"), None]);
     }
 }

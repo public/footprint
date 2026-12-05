@@ -194,7 +194,7 @@ impl<'a> Scoped<'a> {
         }
         followed.push((file, name.to_owned()));
         let facts = &self.files[file].facts;
-        if facts.declared.iter().any(|d| d == name) {
+        if facts.declared.iter().any(|d| d.is(name)) {
             return None;
         }
         for import in &facts.imports {

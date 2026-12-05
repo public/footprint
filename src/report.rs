@@ -29,6 +29,8 @@ struct Totals {
     tokens: u64,
     functions: u64,
     cognitive: u64,
+    ratio_sum: f64,
+    ratio_count: u64,
 }
 
 /// A plain-text summary: totals per language, then the largest files and the most complex functions.
@@ -41,13 +43,19 @@ pub fn summary(files: &[FileMetrics], graph: &Graph, skipped: &[Skipped], top: u
         t.tokens += f.lexical_tokens;
         t.functions += f.functions.len() as u64;
         t.cognitive += f.cognitive;
+        for g in &f.functions {
+            if let Some(r) = g.external_ratio {
+                t.ratio_sum += r;
+                t.ratio_count += 1;
+            }
+        }
     }
 
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "{:<11} {:>7} {:>10} {:>12} {:>10} {:>14}",
-        "language", "files", "lines", "tokens", "functions", "cognitive/fn"
+        "{:<11} {:>7} {:>10} {:>12} {:>10} {:>13} {:>10}",
+        "language", "files", "lines", "tokens", "functions", "cognitive/fn", "external"
     );
     for (lang, t) in &by_lang {
         let per_fn = if t.functions == 0 {
@@ -55,15 +63,21 @@ pub fn summary(files: &[FileMetrics], graph: &Graph, skipped: &[Skipped], top: u
         } else {
             t.cognitive as f64 / t.functions as f64
         };
+        let external = if t.ratio_count == 0 {
+            0.0
+        } else {
+            t.ratio_sum / t.ratio_count as f64
+        };
         let _ = writeln!(
             out,
-            "{:<11} {:>7} {:>10} {:>12} {:>10} {:>14.2}",
+            "{:<11} {:>7} {:>10} {:>12} {:>10} {:>13.2} {:>10.2}",
             lang.name(),
             t.files,
             t.sloc,
             t.tokens,
             t.functions,
-            per_fn
+            per_fn,
+            external
         );
     }
 
@@ -89,6 +103,27 @@ pub fn summary(files: &[FileMetrics], graph: &Graph, skipped: &[Skipped], top: u
                 .then(fa.path.cmp(&fb.path))
                 .then(a.start_line.cmp(&b.start_line))
         });
+        let mut outward: Vec<&(&FileMetrics, &FunctionMetrics)> = complex
+            .iter()
+            .filter(|(_, g)| g.imported_names > 0)
+            .collect();
+        outward.sort_by(|(fa, a), (fb, b)| {
+            b.imported_names
+                .cmp(&a.imported_names)
+                .then(fa.path.cmp(&fb.path))
+                .then(a.start_line.cmp(&b.start_line))
+        });
+        if !outward.is_empty() {
+            let _ = writeln!(out, "\nfunctions using the most imported names");
+            for (f, g) in outward.iter().take(top) {
+                let _ = writeln!(
+                    out,
+                    "{:>10}  {}:{} {}",
+                    g.imported_names, f.path, g.start_line, g.name
+                );
+            }
+        }
+
         if !complex.is_empty() {
             let _ = writeln!(out, "\nmost complex functions (cognitive)");
             for (f, g) in complex.iter().take(top) {

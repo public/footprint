@@ -7,7 +7,7 @@
 
 use big_code_analysis::tree_sitter::{Node, Tree};
 
-use super::{FileFacts, Import, ImportKind};
+use super::{Declared, FileFacts, Import, ImportKind};
 
 pub fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
     let root = tree.root_node();
@@ -49,11 +49,16 @@ pub fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
 }
 
 fn import(module: String, name: String) -> Import {
+    bound(module, name, None)
+}
+
+fn bound(module: String, name: String, binds: Option<String>) -> Import {
     Import {
         module,
         name,
         kind: ImportKind::Use,
         file: None,
+        binds,
     }
 }
 
@@ -65,14 +70,22 @@ fn imports(node: Node<'_>, code: &[u8], out: &mut Vec<Import>) {
         None => {
             // `import x = require("m")`
             let mut cursor = node.walk();
-            let Some(source) = node
+            let Some(clause) = node
                 .named_children(&mut cursor)
                 .find(|c| c.kind() == "import_require_clause")
-                .and_then(|c| c.child_by_field_name("source"))
             else {
                 return;
             };
-            unquote(source, code)
+            let Some(source) = clause.child_by_field_name("source") else {
+                return;
+            };
+            let mut inner = clause.walk();
+            let binds = clause
+                .named_children(&mut inner)
+                .find(|c| c.kind() == "identifier")
+                .map(|id| text(id, code).to_owned());
+            out.push(bound(unquote(source, code), String::new(), binds));
+            return;
         }
     };
     let before = out.len();
@@ -84,14 +97,31 @@ fn imports(node: Node<'_>, code: &[u8], out: &mut Vec<Import>) {
         let mut inner = clause.walk();
         for part in clause.named_children(&mut inner) {
             match part.kind() {
-                "identifier" => out.push(import(module.clone(), "default".into())),
+                "identifier" => out.push(bound(
+                    module.clone(),
+                    "default".into(),
+                    Some(text(part, code).to_owned()),
+                )),
                 "named_imports" => {
                     let mut specs = part.walk();
                     for spec in part.named_children(&mut specs) {
                         if let Some(name) = spec.child_by_field_name("name") {
-                            out.push(import(module.clone(), unquote(name, code)));
+                            let item = unquote(name, code);
+                            let binds = spec
+                                .child_by_field_name("alias")
+                                .map(|a| text(a, code).to_owned())
+                                .unwrap_or_else(|| item.clone());
+                            out.push(bound(module.clone(), item, Some(binds)));
                         }
                     }
+                }
+                "namespace_import" => {
+                    let mut ids = part.walk();
+                    let binds = part
+                        .named_children(&mut ids)
+                        .find(|c| c.kind() == "identifier")
+                        .map(|id| text(id, code).to_owned());
+                    out.push(bound(module.clone(), String::new(), binds));
                 }
                 _ => {}
             }
@@ -140,7 +170,8 @@ fn called_module(call: Node<'_>, code: &[u8]) -> Option<String> {
 }
 
 /// Names a top-level statement declares.
-fn declared(item: Node<'_>, code: &[u8], out: &mut Vec<String>) {
+fn declared(item: Node<'_>, code: &[u8], out: &mut Vec<Declared>) {
+    let line = item.start_position().row + 1;
     match item.kind() {
         "function_declaration"
         | "generator_function_declaration"
@@ -150,7 +181,7 @@ fn declared(item: Node<'_>, code: &[u8], out: &mut Vec<String>) {
         | "type_alias_declaration"
         | "enum_declaration" => {
             if let Some(name) = item.child_by_field_name("name") {
-                out.push(text(name, code).to_owned());
+                out.push(Declared::new(text(name, code), line));
             }
         }
         "lexical_declaration" | "variable_declaration" => {
@@ -160,7 +191,7 @@ fn declared(item: Node<'_>, code: &[u8], out: &mut Vec<String>) {
                     && let Some(name) = d.child_by_field_name("name")
                     && name.kind() == "identifier"
                 {
-                    out.push(text(name, code).to_owned());
+                    out.push(Declared::new(text(name, code), line));
                 }
             }
         }
@@ -168,7 +199,7 @@ fn declared(item: Node<'_>, code: &[u8], out: &mut Vec<String>) {
             let mut cursor = item.walk();
             let is_default = item.children(&mut cursor).any(|c| c.kind() == "default");
             if is_default || item.child_by_field_name("value").is_some() {
-                out.push("default".into());
+                out.push(Declared::new("default", line));
             }
             if let Some(decl) = item.child_by_field_name("declaration") {
                 declared(decl, code, out);
@@ -263,8 +294,30 @@ mod tests {
         let f = facts_of(
             "export function f() {}\nclass C {}\nexport interface I {}\ntype T = 1;\nexport const a = 1, b = 2;\nenum E {}\nexport default 3;\n",
         );
-        assert_eq!(f.declared, ["f", "C", "I", "T", "a", "b", "E", "default"]);
+        let names =
+            |f: &FileFacts| -> Vec<String> { f.declared.iter().map(|d| d.name.clone()).collect() };
+        assert_eq!(names(&f), ["f", "C", "I", "T", "a", "b", "E", "default"]);
         let g = facts_of("export default function A() {}\nexport default class K {}\n");
-        assert_eq!(g.declared, ["default", "A", "default", "K"]);
+        assert_eq!(names(&g), ["default", "A", "default", "K"]);
+        assert_eq!(g.declared[3].line, 2);
+    }
+
+    #[test]
+    fn imports_bind_names() {
+        let f = facts_of(
+            "import D, { a, b as c } from './m';\nimport * as ns from 'p';\nimport './side';\nimport fs = require('fs');\n",
+        );
+        let binds: Vec<Option<&str>> = f.imports.iter().map(|i| i.binds.as_deref()).collect();
+        assert_eq!(
+            binds,
+            [
+                Some("D"),
+                Some("a"),
+                Some("c"),
+                Some("ns"),
+                None,
+                Some("fs")
+            ]
+        );
     }
 }

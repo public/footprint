@@ -6,7 +6,7 @@
 
 use big_code_analysis::tree_sitter::{Node, Tree};
 
-use super::{FileFacts, Import, ImportKind};
+use super::{Declared, FileFacts, Import, ImportKind};
 
 pub fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
     let root = tree.root_node();
@@ -22,9 +22,11 @@ pub fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
         match node.kind() {
             "import_statement" => {
                 for name in field_nodes(node, "name") {
-                    facts
-                        .imports
-                        .push(import(module_of(name, code), String::new()));
+                    let module = module_of(name, code);
+                    // `import a.b` binds `a`; `import a.b as c` binds `c`.
+                    let binds = alias_of(name, code)
+                        .or_else(|| module.split('.').next().map(str::to_owned));
+                    facts.imports.push(import(module, String::new(), binds));
                 }
                 continue;
             }
@@ -36,12 +38,14 @@ pub fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
                 let names = field_nodes(node, "name");
                 if names.is_empty() {
                     // `from m import *`
-                    facts.imports.push(import(module.clone(), String::new()));
-                }
-                for name in names {
                     facts
                         .imports
-                        .push(import(module.clone(), module_of(name, code)));
+                        .push(import(module.clone(), String::new(), None));
+                }
+                for name in names {
+                    let item = module_of(name, code);
+                    let binds = alias_of(name, code).or_else(|| Some(item.clone()));
+                    facts.imports.push(import(module.clone(), item, binds));
                 }
                 continue;
             }
@@ -63,10 +67,11 @@ pub fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
     facts
 }
 
-fn import(module: String, name: String) -> Import {
+fn import(module: String, name: String, binds: Option<String>) -> Import {
     Import {
         module,
         name,
+        binds,
         kind: ImportKind::Use,
         file: None,
     }
@@ -75,6 +80,14 @@ fn import(module: String, name: String) -> Import {
 fn field_nodes<'t>(node: Node<'t>, field: &str) -> Vec<Node<'t>> {
     let mut cursor = node.walk();
     node.children_by_field_name(field, &mut cursor).collect()
+}
+
+/// The `as` alias of an import, if it has one.
+fn alias_of(name: Node<'_>, code: &[u8]) -> Option<String> {
+    (name.kind() == "aliased_import")
+        .then(|| name.child_by_field_name("alias"))
+        .flatten()
+        .map(|a| text(a, code).to_owned())
 }
 
 /// The dotted name an import names, without its `as` alias.
@@ -88,11 +101,12 @@ fn module_of(name: Node<'_>, code: &[u8]) -> String {
 }
 
 /// Names a top-level statement defines: functions, classes and assigned variables.
-fn declared(item: Node<'_>, code: &[u8], out: &mut Vec<String>) {
+fn declared(item: Node<'_>, code: &[u8], out: &mut Vec<Declared>) {
+    let line = item.start_position().row + 1;
     match item.kind() {
         "function_definition" | "class_definition" => {
             if let Some(name) = item.child_by_field_name("name") {
-                out.push(text(name, code).to_owned());
+                out.push(Declared::new(text(name, code), line));
             }
         }
         "decorated_definition" => {
@@ -107,7 +121,7 @@ fn declared(item: Node<'_>, code: &[u8], out: &mut Vec<String>) {
                     && let Some(left) = assign.child_by_field_name("left")
                     && left.kind() == "identifier"
                 {
-                    out.push(text(left, code).to_owned());
+                    out.push(Declared::new(text(left, code), line));
                 }
             }
         }
@@ -184,6 +198,15 @@ mod tests {
     fn top_level_declarations() {
         let f =
             facts_of("import os\nX = 1\ndef f(): pass\n@dec\nclass C: pass\nif True:\n    Y = 2\n");
-        assert_eq!(f.declared, ["X", "f", "C"]);
+        let names: Vec<&str> = f.declared.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, ["X", "f", "C"]);
+        assert_eq!(f.declared[2].line, 5);
+    }
+
+    #[test]
+    fn imports_bind_names() {
+        let f = facts_of("import a.b\nimport c.d as e\nfrom m import n, o as p\nfrom q import *\n");
+        let binds: Vec<Option<&str>> = f.imports.iter().map(|i| i.binds.as_deref()).collect();
+        assert_eq!(binds, [Some("a"), Some("e"), Some("n"), Some("p"), None]);
     }
 }

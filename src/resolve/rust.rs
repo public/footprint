@@ -127,7 +127,7 @@ impl<'a> Scoped<'a> {
                 }
                 let facts = &self.files[file].facts;
                 // An item of this file (`use Kind::*` for an enum declared here).
-                if facts.declared.iter().any(|d| d == first) {
+                if facts.declared.iter().any(|d| d.is(first)) {
                     return Target::Files(vec![file]);
                 }
                 // A name an earlier `use` brought in (`use crate::a::schema; use schema::X;`).
@@ -184,7 +184,7 @@ impl<'a> Scoped<'a> {
                     // its root): keep the ones that declare or re-export the item.
                     let mut defining = Vec::new();
                     for &t in &targets {
-                        if self.files[t].facts.declared.iter().any(|d| d == item) {
+                        if self.files[t].facts.declared.iter().any(|d| d.is(item)) {
                             defining.push(t);
                         } else if let Some(f) = self.reexported(t, item, followed) {
                             defining.extend(f);
@@ -215,7 +215,7 @@ impl<'a> Scoped<'a> {
         }
         followed.push((file, item.to_owned()));
         let facts = &self.files[file].facts;
-        if facts.declared.iter().any(|d| d == item) {
+        if facts.declared.iter().any(|d| d.is(item)) {
             return None;
         }
         let from = self.locations.get(&file)?;

@@ -8,6 +8,7 @@ use serde::Serialize;
 
 use crate::imports::{self, FileFacts};
 use crate::lang::Language;
+use crate::locality;
 
 /// Line counts. `sloc` is every line the unit spans; the others split it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -56,6 +57,14 @@ pub struct FunctionMetrics {
     pub params: u64,
     pub cyclomatic: u64,
     pub cognitive: u64,
+    /// Distinct names it uses that an import of the file brings in.
+    pub imported_names: usize,
+    /// Distinct names it uses that the file declares at top level.
+    pub local_names: usize,
+    /// imported / (imported + local); `None` when it uses neither.
+    pub external_ratio: Option<f64>,
+    /// Mean lines from the function to the top-level definitions of the local names it uses.
+    pub definition_span: Option<f64>,
 }
 
 /// Measure one file's source.
@@ -75,6 +84,8 @@ pub fn measure_source(
     let mut functions = Vec::new();
     collect_functions(&unit, &mut Vec::new(), &mut functions);
     let facts = imports::facts(language, ast.as_tree_sitter(), code);
+    let uses = locality::uses(language, ast.as_tree_sitter(), code);
+    locality::annotate(&uses, &facts, &mut functions);
     let m = &unit.metrics;
     Ok(FileMetrics {
         path: display,
@@ -121,6 +132,10 @@ fn collect_functions<'a>(
             params: m.nargs.own_args(),
             cyclomatic: m.cyclomatic.cyclomatic(),
             cognitive: m.cognitive.cognitive(),
+            imported_names: 0,
+            local_names: 0,
+            external_ratio: None,
+            definition_span: None,
         });
     }
     for child in &space.spaces {

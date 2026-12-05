@@ -25,6 +25,19 @@ summed cyclomatic and cognitive complexity.
 Per function, named with the classes, impls or modules around it: its line
 span, lines, lexical tokens, parameters, cyclomatic and cognitive complexity.
 
+Per function, from the names it uses (no studied tool measures these):
+
+- imported names: distinct names it uses that an import brings into the file;
+- local names: distinct names it uses that the file declares at top level;
+- external ratio: imported / (imported + local), how much of what it uses an
+  agent has to look up in other files;
+- definition span: the mean distance in lines from the function to the
+  top-level definitions it uses.
+
+A use is an identifier in an expression or type: not a member (`x.attr`), not
+the end of a path (`a::b`), not a definition's own name, not an import. There
+is no scope analysis, so a local that shadows a file-level name counts as it.
+
 Per file, from the dependency graph:
 
 - the files it depends on, afferent and efferent coupling, and instability

@@ -354,7 +354,7 @@ impl<'a> Scoped<'a> {
         }
         followed.push((file, name.to_owned()));
         let facts = &self.files[file].facts;
-        if facts.declared.iter().any(|d| d == name) {
+        if facts.declared.iter().any(|d| d.is(name)) {
             return None;
         }
         // `export { name } from './x'`, then `export * from './x'` that declares it.
@@ -365,7 +365,7 @@ impl<'a> Scoped<'a> {
         }
         for import in facts.imports.iter().filter(|i| i.name == "*") {
             if let Some(target) = self.find(file, &import.module) {
-                if self.files[target].facts.declared.iter().any(|d| d == name) {
+                if self.files[target].facts.declared.iter().any(|d| d.is(name)) {
                     return Some(target);
                 }
                 if let Some(deeper) = self.reexported(target, name, followed) {

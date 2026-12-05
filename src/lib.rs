@@ -3,6 +3,7 @@
 pub mod graph;
 pub mod imports;
 pub mod lang;
+pub mod locality;
 pub mod measure;
 pub mod report;
 pub mod resolve;
