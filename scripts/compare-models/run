@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""Run the same tasks with one model through Claude Code, and record what it did for fp.
+
+For each task: a worktree of the task's repository at its base commit; `claude --bare -p`
+with the chosen model and the task's problem statement (read, search and edit tools only,
+unless --allow-run); the session stream mined with `fp mine sessions`, its task stamped
+with the base commit, and imported into OUT/<label>.db. `--bare` skips your hooks, memory
+and CLAUDE.md, so runs are comparable and don't touch your own fp database.
+
+Authentication is Claude Code's --bare mode: ANTHROPIC_API_KEY (and ANTHROPIC_BASE_URL
+for another Anthropic-compatible endpoint, e.g. DeepSeek's) from the environment. Keys
+are never written anywhere.
+
+    run --model MODEL --tasks TASKS.jsonl --repos DIR --out DIR
+        [--label NAME] [--per-repo N] [--repo OWNER/NAME]... [--timeout S] [--allow-run]
+        [--dry-run]
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+
+READ_EDIT = [
+    "Read", "Grep", "Glob", "Edit", "MultiEdit", "Write",
+    "Bash(grep:*)", "Bash(rg:*)", "Bash(sed -n:*)", "Bash(cat:*)", "Bash(head:*)",
+    "Bash(tail:*)", "Bash(ls:*)", "Bash(find:*)", "Bash(wc:*)",
+    "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)", "Bash(git status:*)",
+]
+RUN = ["Bash(python:*)", "Bash(python3:*)", "Bash(pytest:*)", "Bash(cargo:*)", "Bash(go:*)",
+       "Bash(npm:*)", "Bash(npx:*)"]
+PROMPT = """You are working in a checkout of {repo}. Resolve this issue by changing the code;
+don't add new tests unless the fix needs them.
+
+{problem}
+"""
+
+
+def sh(cmd, **kw):
+    return subprocess.run(cmd, check=True, text=True, capture_output=True, **kw)
+
+
+def pick(tasks, per_repo, repos):
+    """A stable sample: the same tasks for every model (by hash of the instance id)."""
+    by_repo = {}
+    for t in tasks:
+        if repos and t["repo"] not in repos:
+            continue
+        by_repo.setdefault(t["repo"], []).append(t)
+    out = []
+    for repo, ts in sorted(by_repo.items()):
+        ts.sort(key=lambda t: hashlib.sha256(t["instance_id"].encode()).hexdigest())
+        out += ts[:per_repo]
+    return out
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--model", required=True, help="claude --model value (sonnet, opus, deepseek-chat …)")
+    ap.add_argument("--label", help="name for this model's results (default: --model)")
+    ap.add_argument("--tasks", required=True, type=pathlib.Path)
+    ap.add_argument("--repos", required=True, type=pathlib.Path, help="clones as DIR/owner__name")
+    ap.add_argument("--out", required=True, type=pathlib.Path)
+    ap.add_argument("--per-repo", type=int, default=20)
+    ap.add_argument("--repo", action="append", default=[], help="only these owner/name repositories")
+    ap.add_argument("--timeout", type=int, default=1200, help="seconds per task")
+    ap.add_argument("--allow-run", action="store_true",
+                    help="let the model run code (python, pytest, cargo …): only in a sandbox")
+    ap.add_argument("--dry-run", action="store_true", help="print the tasks and commands only")
+    args = ap.parse_args()
+    label = args.label or args.model
+    tasks = pick([json.loads(l) for l in args.tasks.read_text().splitlines() if l.strip()],
+                 args.per_repo, set(args.repo))
+    transcripts = args.out / "transcripts" / label
+    work = args.out / "work" / label
+    db = args.out / f"{label}.db"
+    transcripts.mkdir(parents=True, exist_ok=True)
+    tools = READ_EDIT + (RUN if args.allow_run else [])
+    print(f"{len(tasks)} tasks for {label}; results in {db}")
+    for t in tasks:
+        iid, repo = t["instance_id"], t["repo"]
+        clone = args.repos / repo.replace("/", "__")
+        stream = transcripts / f"{iid}:{label}.jsonl"
+        if stream.exists():
+            continue  # done before: runs resume
+        tree = work / iid
+        cmd = ["claude", "--bare", "-p", "--model", args.model, "--output-format", "stream-json",
+               "--verbose", "--allowedTools", *tools]
+        if args.dry_run:
+            print(f"  {iid}: worktree of {clone} at {t['base_commit'][:12]}; {' '.join(cmd[:6])} …")
+            continue
+        if not clone.exists():
+            sh(["git", "clone", "-q", f"https://github.com/{repo}.git", str(clone)])
+        if tree.exists():
+            subprocess.run(["git", "-C", str(clone), "worktree", "remove", "--force", str(tree)])
+        sh(["git", "-C", str(clone), "worktree", "add", "-q", "--detach", str(tree), t["base_commit"]])
+        prompt = PROMPT.format(repo=repo, problem=t["problem_statement"])
+        try:
+            r = subprocess.run(cmd + [prompt], cwd=tree, text=True, capture_output=True,
+                               timeout=args.timeout)
+            out = r.stdout
+        except subprocess.TimeoutExpired as e:
+            out = e.stdout.decode() if isinstance(e.stdout, bytes) else (e.stdout or "")
+        partial = stream.with_suffix(".part")
+        partial.write_text(out)
+        partial.rename(stream)
+        # Mine the stream, stamp the task's base commit, import.
+        events = sh(["fp", "mine", "sessions", str(stream)]).stdout.splitlines()
+        stamped = []
+        for line in events:
+            e = json.loads(line)
+            if e.get("kind") == "task":
+                e["commit"] = t["base_commit"]
+            stamped.append(json.dumps(e))
+        records = args.out / f"{label}.records.jsonl"
+        with open(records, "a") as f:
+            f.write("".join(s + "\n" for s in stamped))
+        if stamped:
+            tmp = args.out / f"{label}.one.jsonl"
+            tmp.write_text("".join(s + "\n" for s in stamped))
+            sh(["fp", "db", "import", str(tmp), "--source", "model-runs", "--replace", "--db", str(db)])
+            tmp.unlink()
+        subprocess.run(["git", "-C", str(clone), "worktree", "remove", "--force", str(tree)])
+        print(f"  {iid}: {len(stamped)} records")
+    shutil.rmtree(work, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()

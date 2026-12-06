@@ -56,6 +56,10 @@ pub struct ExportArgs {
     /// Only this source's records.
     #[arg(long)]
     source: Option<String>,
+    /// Only the sessions whose model's name contains this (`sonnet`, `deepseek`), to analyse
+    /// one model at a time: export into a database of its own.
+    #[arg(long)]
+    model: Option<String>,
     #[command(flatten)]
     db: DbPath,
 }
@@ -75,8 +79,12 @@ pub fn run(command: DbCommand, out: &mut impl Write) -> Result<()> {
         }
         DbCommand::Export(args) => {
             let conn = args.db.open()?;
-            let events =
-                footprint::db::export(&conn, args.session.as_deref(), args.source.as_deref())?;
+            let events = footprint::db::export_model(
+                &conn,
+                args.session.as_deref(),
+                args.source.as_deref(),
+                args.model.as_deref(),
+            )?;
             footprint::events::write(&events, out)?;
         }
         DbCommand::Stats(args) => {

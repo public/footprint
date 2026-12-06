@@ -1,2 +1,3 @@
 /target
 /.beads.gate.lock
+__pycache__/

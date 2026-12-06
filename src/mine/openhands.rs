@@ -164,7 +164,16 @@ pub fn mine(
                 repo: Some(local.to_string_lossy().into_owned()),
                 commit: Some(commit.clone()),
                 dirty: Some(false),
-                model: s("model").or_else(|| s("model_name")).map(str::to_owned),
+                // The run's name starts with the model when the record doesn't say
+                // (`gpt-4o-2024-08-06_maxiter_50_N_…`).
+                model: s("model")
+                    .or_else(|| s("model_name"))
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        let run = session.split_once(':')?.1;
+                        let model = run.split("_maxiter").next()?;
+                        (!model.is_empty() && model != run).then(|| model.to_owned())
+                    }),
                 at: None,
             },
             Event::Task {

@@ -436,6 +436,20 @@ pub fn text(reports: &[ContextReport]) -> String {
             |get: fn(&TaskContext) -> f64| placed.iter().map(|x| get(x)).collect::<Vec<f64>>();
         let collateral = col(|x| x.same_file_lines as f64);
         let target = col(|x| x.target_function_lines as f64);
+        // Does size add reading, or move it? Total and other-file lines read against file
+        // size, beyond the target functions' size.
+        let size = col(|x| x.file_lines as f64);
+        let total = col(|x| {
+            (x.target_lines + x.same_file_lines + x.inline_test_lines + x.other_file_lines) as f64
+        });
+        let other = col(|x| x.other_file_lines as f64);
+        let _ = writeln!(
+            out,
+            "  beyond target size, file lines ~ total lines read {}, ~ rest of the file {}, ~ other files {} (size adds reading if the total grows; moves it if other files fall)",
+            f(partial_spearman(&size, &total, &[&target])),
+            f(partial_spearman(&size, &collateral, &[&target])),
+            f(partial_spearman(&size, &other, &[&target]))
+        );
         let _ = writeln!(
             out,
             "  rest-of-file lines read ~ file lines {} (beyond target size {}), ~ functions {} (beyond {}); inline test lines read ~ inline test size {} (n={})",

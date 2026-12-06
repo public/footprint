@@ -1,0 +1,43 @@
+#!/usr/bin/env python3
+"""Fetch SWE-Gym's task table (instance, repository, base commit, problem statement and the
+reference patch) as JSON lines, for `run` and for `fp mine context --gold`.
+
+    fetch-tasks OUT.jsonl
+"""
+
+import json
+import sys
+import time
+import urllib.request
+
+BASE = "https://datasets-server.huggingface.co/rows?dataset=SWE-Gym%2FSWE-Gym&config=default&split=train"
+KEEP = ("instance_id", "repo", "base_commit", "problem_statement", "patch")
+
+
+def main() -> None:
+    if len(sys.argv) != 2:
+        sys.exit(__doc__)
+    rows, offset = [], 0
+    while True:
+        for attempt in range(4):
+            try:
+                with urllib.request.urlopen(f"{BASE}&offset={offset}&length=100", timeout=60) as r:
+                    page = json.load(r)
+                break
+            except OSError:
+                time.sleep(5 * (attempt + 1))
+        else:
+            sys.exit(f"fetching rows at {offset} failed")
+        batch = page.get("rows", [])
+        rows += [{k: x["row"][k] for k in KEEP} for x in batch]
+        offset += len(batch)
+        if not batch or offset >= page.get("num_rows_total", 0):
+            break
+    with open(sys.argv[1], "w") as out:
+        for r in rows:
+            out.write(json.dumps(r) + "\n")
+    print(f"{len(rows)} tasks")
+
+
+if __name__ == "__main__":
+    main()

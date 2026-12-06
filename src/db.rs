@@ -203,15 +203,29 @@ pub fn export(
     session: Option<&str>,
     source: Option<&str>,
 ) -> Result<Vec<Event>> {
+    export_model(conn, session, source, None)
+}
+
+/// As `export`, and with `model`, only the sessions whose model's name contains it (a
+/// session's model is on its `session` record).
+pub fn export_model(
+    conn: &Connection,
+    session: Option<&str>,
+    source: Option<&str>,
+    model: Option<&str>,
+) -> Result<Vec<Event>> {
     let mut stmt = conn.prepare(
         "SELECT session, kind, task, at, path, start_line, end_line, bytes, via, pattern, program,
             input, cache_read, cache_write, output, commit_sha, dirty, harness, repo, model,
             version, changed, lines, passed
          FROM events
          WHERE (?1 IS NULL OR session = ?1) AND (?2 IS NULL OR source = ?2)
+           AND (?3 IS NULL OR (session, source) IN (
+               SELECT session, source FROM events
+               WHERE kind = 'session' AND instr(model, ?3) > 0))
          ORDER BY id",
     )?;
-    let rows = stmt.query_map(params![session, source], |r| {
+    let rows = stmt.query_map(params![session, source, model], |r| {
         Ok(Row {
             session: r.get(0)?,
             kind: r.get(1)?,
@@ -1048,6 +1062,26 @@ mod tests {
             }]
         );
         assert!(!a.focus.contains_key("b.rs"));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn export_one_model() {
+        let path = temp_db("model");
+        let mut conn = open(&path, Duration::from_millis(200)).unwrap();
+        let events = crate::events::parse(
+            r#"{"kind":"session","version":1,"session":"s1","harness":"x","model":"claude-sonnet-5-5"}
+{"kind":"task","session":"s1","task":0}
+{"kind":"session","version":1,"session":"s2","harness":"x","model":"deepseek-chat"}
+{"kind":"task","session":"s2","task":0}
+"#,
+        )
+        .unwrap();
+        append(&mut conn, "runs", &events).unwrap();
+        let sonnet = export_model(&conn, None, None, Some("sonnet")).unwrap();
+        assert_eq!(sonnet.len(), 2);
+        assert!(sonnet.iter().all(|e| e.session() == "s1"));
+        assert_eq!(export_model(&conn, None, None, None).unwrap().len(), 4);
         let _ = std::fs::remove_file(&path);
     }
 
