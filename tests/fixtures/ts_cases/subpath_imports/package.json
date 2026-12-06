@@ -1,0 +1,12 @@
+{
+  "name": "subpath-imports",
+  "imports": {
+    "#*": "./libs/*",
+    "#internals/*": "./src/internals/*.ts",
+    "#dep": { "node": "dep-native", "default": "./src/polyfill.js" },
+    "#cond/*": { "node": "./dist/*.js", "browser": "./src/internals/*.ts" },
+    "#native": "dep-native",
+    "#data": "./src/data.json"
+  },
+  "dependencies": { "dep-native": "1" }
+}

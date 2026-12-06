@@ -291,9 +291,11 @@ aren't seen.
 
 TypeScript specifiers resolve as the compiler does for relative paths
 (`./x.js` may be `x.ts`; a directory is its `index` file), through the nearest
-`tsconfig.json`'s `paths` and `baseUrl` (following `extends`), and by the
-`package.json` name of the workspace's own packages (their `exports`, `types`
-or `main`, with `dist/` read as `src/` when nothing is built). `require()`
+`tsconfig.json`'s `paths` and `baseUrl` (following `extends`), `package.json`
+`imports` (`#x`), and by the `package.json` name of the workspace's own packages
+(their `exports`, `types` or `main`, with `dist/` read as `src/` when nothing is
+built). A named import goes through re-exports to the file defining the name,
+renames included; `export *` never passes on `default`. `require()`
 and `import()` with a literal module count. Node's built-ins are the standard
 library; an import of an existing file footprint doesn't read (a stylesheet,
 a `.vue` file) is neither an edge nor unresolved. `.js` files aren't read yet.

@@ -7,7 +7,7 @@
 
 use big_code_analysis::tree_sitter::{Node, Tree};
 
-use super::{Declared, FileFacts, Import};
+use super::{Declared, Exported, FileFacts, Import};
 
 pub fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
     let root = tree.root_node();
@@ -25,14 +25,14 @@ pub fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
             "export_statement" => {
                 if let Some(source) = node.child_by_field_name("source") {
                     let before = facts.imports.len();
-                    exports_from(node, &unquote(source, code), code, &mut facts.imports);
+                    exports_from(node, &unquote(source, code), code, &mut facts);
                     let passed: Vec<String> = facts.imports[before..]
                         .iter()
                         .map(|i| i.binds.clone().unwrap_or_else(|| i.name.clone()))
                         .collect();
                     facts.reexports.extend(passed);
                 } else {
-                    passed_on(node, code, &mut facts.reexports);
+                    passed_on(node, code, &mut facts);
                 }
             }
             "call_expression" => {
@@ -56,29 +56,35 @@ pub fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
     facts
 }
 
-/// The names an `export` without a source passes on: `export { a, b as c }` (a, b), and the
-/// base class of `export class Y extends X` (X).
-fn passed_on(node: Node<'_>, code: &[u8], out: &mut Vec<String>) {
+/// The names an `export` without a source passes on: `export { a, b as c }` (a, b, also
+/// exported as a and c), and the base class of `export class Y extends X` (X).
+fn passed_on(node: Node<'_>, code: &[u8], facts: &mut FileFacts) {
     let mut stack = vec![node];
     while let Some(n) = stack.pop() {
         match n.kind() {
             "export_specifier" => {
-                if let Some(name) = n.child_by_field_name("name") {
-                    out.push(text(name, code).to_owned());
+                if let Some((local, name)) = specifier(n, code) {
+                    facts.reexports.push(local.clone());
+                    facts.exports.push(Exported {
+                        name,
+                        local,
+                        from: None,
+                    });
                 }
                 continue;
             }
             "extends_clause" => {
                 let base = n.child_by_field_name("value").or_else(|| n.named_child(0));
                 if let Some(base) = base.filter(|b| b.kind() == "identifier") {
-                    out.push(text(base, code).to_owned());
+                    facts.reexports.push(text(base, code).to_owned());
                 }
                 continue;
             }
             "statement_block" | "class_body" => continue,
             _ => {}
         }
-        for i in 0..n.named_child_count() as u32 {
+        // In reverse, so they are popped in source order.
+        for i in (0..n.named_child_count() as u32).rev() {
             if let Some(c) = n.named_child(i) {
                 stack.push(c);
             }
@@ -165,28 +171,51 @@ fn imports(node: Node<'_>, code: &[u8], out: &mut Vec<Import>) {
 }
 
 /// `export { a, b as c } from "m"`, `export * as ns from "m"` (the whole module) and
-/// `export * from "m"` (name `*`: every name `m` exports, re-exported).
-fn exports_from(node: Node<'_>, module: &str, code: &[u8], out: &mut Vec<Import>) {
-    let before = out.len();
+/// `export * from "m"` (name `*`: every name `m` exports but `default`, re-exported). Each is
+/// an import of the name from `m` and an export of it under its own name.
+fn exports_from(node: Node<'_>, module: &str, code: &[u8], facts: &mut FileFacts) {
+    let mut passed: Vec<(String, String)> = Vec::new();
+    let mut whole = None;
     let mut cursor = node.walk();
-    let mut namespace = false;
     for part in node.named_children(&mut cursor) {
-        if part.kind() == "namespace_export" {
-            namespace = true;
-        }
-        if part.kind() == "export_clause" {
-            let mut specs = part.walk();
-            for spec in part.named_children(&mut specs) {
-                if let Some(name) = spec.child_by_field_name("name") {
-                    out.push(import(module.to_owned(), unquote(name, code)));
-                }
+        match part.kind() {
+            "namespace_export" => {
+                let mut ids = part.walk();
+                let name = part.named_children(&mut ids).next();
+                whole = Some(name.map(|n| unquote(n, code)).unwrap_or_default());
             }
+            "export_clause" => {
+                let mut specs = part.walk();
+                passed.extend(
+                    part.named_children(&mut specs)
+                        .filter_map(|spec| specifier(spec, code)),
+                );
+            }
+            _ => {}
         }
     }
-    if out.len() == before {
-        let name = if namespace { "" } else { "*" };
-        out.push(import(module.to_owned(), name.into()));
+    if passed.is_empty() {
+        // `export * as ns` passes on the whole module as `ns`; `export *` every name.
+        let local = if whole.is_some() { "" } else { "*" };
+        passed.push((local.to_owned(), whole.unwrap_or_else(|| "*".to_owned())));
     }
+    for (local, name) in passed {
+        facts.imports.push(import(module.to_owned(), local.clone()));
+        facts.exports.push(Exported {
+            name,
+            local,
+            from: Some(module.to_owned()),
+        });
+    }
+}
+
+/// The name an `export` specifier takes and the name it exports it as: `a as b` is (a, b).
+fn specifier(spec: Node<'_>, code: &[u8]) -> Option<(String, String)> {
+    let local = unquote(spec.child_by_field_name("name")?, code);
+    let name = spec
+        .child_by_field_name("alias")
+        .map_or_else(|| local.clone(), |a| unquote(a, code));
+    Some((local, name))
 }
 
 /// The module of `require("m")` or `import("m")`.
@@ -322,6 +351,29 @@ mod tests {
                 pair("./x", "b"),
                 pair("./y", "*"),
                 pair("./w", "")
+            ]
+        );
+    }
+
+    #[test]
+    fn exports_record_the_name_they_export() {
+        let f = facts_of(
+            "import D from './d';\nimport { a } from './a';\nexport { D as dee, a };\nexport { default as pear, b as c } from './x';\nexport * from './y';\nexport * as ns from './w';\n",
+        );
+        let exports: Vec<(&str, &str, Option<&str>)> = f
+            .exports
+            .iter()
+            .map(|e| (e.name.as_str(), e.local.as_str(), e.from.as_deref()))
+            .collect();
+        assert_eq!(
+            exports,
+            [
+                ("dee", "D", None),
+                ("a", "a", None),
+                ("pear", "default", Some("./x")),
+                ("c", "b", Some("./x")),
+                ("*", "*", Some("./y")),
+                ("ns", "", Some("./w")),
             ]
         );
     }

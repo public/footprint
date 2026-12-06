@@ -149,6 +149,20 @@ pub struct FileFacts {
     /// Names it imports and passes on (TypeScript's `export { X }`, `export … from`, and the
     /// base of an exported `class Y extends X`): a wrapper's test exercises what they name.
     pub reexports: Vec<String>,
+    /// Names it exports from somewhere else (TypeScript's `export { a as b }` and
+    /// `export … from`), so a resolver can follow an import of the name to its definition.
+    pub exports: Vec<Exported>,
+}
+
+/// A name a file exports that is defined elsewhere: `export { local as name }` (an imported
+/// binding) or `export { local as name } from "from"`. `local` is empty for a whole module
+/// (`export * as name from`) and `*` for `export * from`, which exports every name but
+/// `default`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Exported {
+    pub name: String,
+    pub local: String,
+    pub from: Option<String>,
 }
 
 /// Read a file's imports and declarations from its parsed tree.

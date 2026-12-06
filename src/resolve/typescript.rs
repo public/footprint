@@ -3,19 +3,24 @@
 //! Ported from ast-metrics (internal/engine/typescript/deps/resolver.go and
 //! typescript/module/module.go; MIT): relative specifiers are joined to the importing file's
 //! directory and matched with or without an extension, with TypeScript's substitutions
-//! (`./x.js` is `x.ts`) and `index` files; a bare specifier can name a module from the package
-//! root (the nearest `package.json`, `tsconfig.json` or `jsconfig.json`). Additions:
+//! (`./x.js` is `x.ts`) and `index` files. Unlike ast-metrics, a bare specifier is not tried
+//! from the package root: the compiler doesn't, and the only such edge on the TypeScript
+//! repository was `require("path")` landing on a `path.ts`. Additions:
 //!
-//! - `compilerOptions.paths` and `baseUrl` from the nearest `tsconfig.json` (following
-//!   `extends`), so aliases such as `@/lib/x` resolve.
+//! - `compilerOptions.paths` (the exact or longest-prefix pattern) and `baseUrl` from the
+//!   nearest `tsconfig.json` (following `extends`), so aliases such as `@/lib/x` resolve.
+//! - `package.json` `imports` (`#x`) and the `exports`, `types` or `main` of the workspace's
+//!   own packages.
 //! - Node's built-in modules are the standard library; other bare specifiers are libraries
 //!   by package name (`@scope/name` or `name`), unless their first segment is a directory of
 //!   the package, which makes them the project's own, unresolved.
-//! - Named imports from a file that only re-exports the name (`export { X } from './x'`,
-//!   `export * from './x'`) are followed to the file that declares it, as for Rust.
+//! - Named imports from a file that only re-exports the name (`export { X as Y } from './x'`,
+//!   `import { X }` then `export { X }`, `export * from './x'` but never for `default`) are
+//!   followed to the file that declares it, as for Rust.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde_json::Value;
 
@@ -89,9 +94,11 @@ pub struct Scoped<'a> {
     /// Package root of each file.
     roots: HashMap<FileId, PathBuf>,
     /// tsconfig settings that apply to each file.
-    configs: HashMap<FileId, std::sync::Arc<Config>>,
+    configs: HashMap<FileId, Arc<Config>>,
     /// The workspace's own packages, by `package.json` name.
-    packages: HashMap<String, Package>,
+    packages: HashMap<String, Arc<Package>>,
+    /// The package each file is in (its nearest `package.json`), for `imports` (`#x`).
+    scopes: HashMap<FileId, Arc<Package>>,
 }
 
 /// A package of the workspace: its directory and its `package.json`.
@@ -109,6 +116,22 @@ struct Config {
     paths: Vec<(String, Vec<PathBuf>)>,
 }
 
+impl Config {
+    /// The `paths` entry the compiler uses for `spec`, with what its `*` matched: an exact
+    /// pattern, else the matching pattern with the longest prefix before its `*`.
+    fn best_path<'s>(&self, spec: &'s str) -> Option<(&'s str, &[PathBuf])> {
+        if let Some((_, targets)) = self.paths.iter().find(|(p, _)| p == spec) {
+            return Some(("", targets));
+        }
+        self.paths
+            .iter()
+            .filter(|(p, _)| p.contains('*'))
+            .filter_map(|(p, targets)| Some((p.find('*')?, matches(p, spec)?, targets)))
+            .max_by_key(|&(prefix, _, _)| prefix)
+            .map(|(_, star, targets)| (star, targets.as_slice()))
+    }
+}
+
 impl<'a> Scoped<'a> {
     pub fn new(files: &'a [FileMetrics]) -> Self {
         let mut s = Scoped {
@@ -119,6 +142,7 @@ impl<'a> Scoped<'a> {
             roots: HashMap::new(),
             configs: HashMap::new(),
             packages: HashMap::new(),
+            scopes: HashMap::new(),
         };
         let mut dirs = Dirs::default();
         for (id, file) in files.iter().enumerate() {
@@ -158,20 +182,7 @@ impl<'a> Scoped<'a> {
             }
             s.exact.insert(abs.clone(), id);
             if let Some(dir) = abs.parent() {
-                if let Some(root) = dirs.root_above(dir) {
-                    s.roots.insert(id, root);
-                }
-                s.configs.insert(id, dirs.config_for(dir));
-                if let Some((pkg_dir, manifest)) = dirs.package_above(dir)
-                    && let Some(name) = manifest.get("name").and_then(Value::as_str)
-                {
-                    s.packages
-                        .entry(name.to_owned())
-                        .or_insert_with(|| Package {
-                            dir: pkg_dir,
-                            manifest,
-                        });
-                }
+                s.place(id, dir, &mut dirs);
             }
             s.paths.insert(id, abs);
         }
@@ -179,6 +190,23 @@ impl<'a> Scoped<'a> {
             list.sort();
         }
         s
+    }
+
+    /// Record the package root, tsconfig and package of a file in `dir`.
+    fn place(&mut self, id: FileId, dir: &Path, dirs: &mut Dirs) {
+        if let Some(root) = dirs.root_above(dir) {
+            self.roots.insert(id, root);
+        }
+        self.configs.insert(id, dirs.config_for(dir));
+        let Some(package) = dirs.package_above(dir) else {
+            return;
+        };
+        if let Some(name) = package.manifest.get("name").and_then(Value::as_str) {
+            self.packages
+                .entry(name.to_owned())
+                .or_insert_with(|| package.clone());
+        }
+        self.scopes.insert(id, package);
     }
 
     fn resolve_in(
@@ -207,12 +235,9 @@ impl<'a> Scoped<'a> {
         if is_relative(spec) {
             return self.lookup(&normalise(&from.parent()?.join(spec)));
         }
-        let config = self.configs.get(&file);
-        if let Some(config) = config {
-            for (pattern, targets) in &config.paths {
-                let Some(star) = matches(pattern, spec) else {
-                    continue;
-                };
+        if let Some(config) = self.configs.get(&file) {
+            // Only the best `paths` pattern is tried, as the compiler does.
+            if let Some((star, targets)) = config.best_path(spec) {
                 for target in targets {
                     let replaced = target.to_string_lossy().replacen('*', star, 1);
                     if let Some(f) = self.lookup(&normalise(Path::new(&replaced))) {
@@ -226,12 +251,42 @@ impl<'a> Scoped<'a> {
                 return Some(f);
             }
         }
-        if let Some(f) = self.workspace_package(spec) {
+        if spec.starts_with('#') {
+            return self.subpath_import(file, spec);
+        }
+        // No fallback to the package root: without `baseUrl` the compiler reads a bare
+        // specifier as a package, so `import debug from 'debug'` is never a root `debug.ts`.
+        self.workspace_package(spec)
+    }
+
+    /// The file a `#x` specifier names through the `imports` of the importing file's
+    /// `package.json`: a file of the package, or a module it names.
+    fn subpath_import(&self, file: FileId, spec: &str) -> Option<FileId> {
+        let package = self.scopes.get(&file)?;
+        let imports = package.manifest.get("imports")?;
+        subpath_targets(imports, spec).iter().find_map(|t| {
+            if t.starts_with("./") {
+                self.package_file(package, t)
+            } else {
+                self.workspace_package(t)
+            }
+        })
+    }
+
+    /// The analysed file an entry of a package's manifest names (`./dist/x.js`), reading a
+    /// build directory such as `dist/` as `src/` when the built file isn't there.
+    fn package_file(&self, package: &Package, entry: &str) -> Option<FileId> {
+        let entry = entry.trim_start_matches("./");
+        if let Some(f) = self.lookup(&normalise(&package.dir.join(entry))) {
             return Some(f);
         }
-        // A module named from the package root, as ast-metrics anchors it.
-        let root = self.roots.get(&file)?;
-        self.lookup(&normalise(&root.join(spec)))
+        ["dist/", "lib/", "build/", "out/"]
+            .iter()
+            .find_map(|build| {
+                let rest = entry.strip_prefix(build)?;
+                let rest = rest.strip_suffix(".d.ts").unwrap_or(rest);
+                self.lookup(&normalise(&package.dir.join("src").join(rest)))
+            })
     }
 
     /// The file a specifier names in one of the workspace's own packages, by the package's
@@ -240,19 +295,16 @@ impl<'a> Scoped<'a> {
     fn workspace_package(&self, spec: &str) -> Option<FileId> {
         let (name, sub) = package_name(spec)?;
         let package = self.packages.get(name)?;
-        let mut entries: Vec<String> = Vec::new();
         let key = if sub.is_empty() {
             ".".to_owned()
         } else {
             format!("./{sub}")
         };
-        if let Some(target) = package
+        let mut entries: Vec<String> = package
             .manifest
             .get("exports")
-            .and_then(|e| export_target(e, &key))
-        {
-            entries.push(target);
-        }
+            .map(|e| export_targets(e, &key))
+            .unwrap_or_default();
         if sub.is_empty() {
             for field in ["types", "typings", "module", "main"] {
                 if let Some(t) = package.manifest.get(field).and_then(Value::as_str) {
@@ -260,19 +312,8 @@ impl<'a> Scoped<'a> {
                 }
             }
         }
-        for entry in &entries {
-            let entry = entry.trim_start_matches("./");
-            if let Some(f) = self.lookup(&normalise(&package.dir.join(entry))) {
-                return Some(f);
-            }
-            for build in ["dist/", "lib/", "build/", "out/"] {
-                if let Some(rest) = entry.strip_prefix(build) {
-                    let rest = rest.strip_suffix(".d.ts").unwrap_or(rest);
-                    if let Some(f) = self.lookup(&normalise(&package.dir.join("src").join(rest))) {
-                        return Some(f);
-                    }
-                }
-            }
+        if let Some(f) = entries.iter().find_map(|e| self.package_file(package, e)) {
+            return Some(f);
         }
         let sub = if sub.is_empty() { "index" } else { sub };
         self.lookup(&normalise(&package.dir.join("src").join(sub)))
@@ -312,17 +353,31 @@ impl<'a> Scoped<'a> {
                 .paths
                 .get(&file)
                 .and_then(|p| p.parent())
-                .is_some_and(|dir| dir.join(spec).is_file());
+                .is_some_and(|dir| on_disk(&normalise(&dir.join(spec))));
             return if exists {
                 Target::Elsewhere
             } else {
                 Target::Unresolved
             };
         }
-        if let Some((name, _)) = package_name(spec)
-            && self.packages.contains_key(name)
+        if spec.starts_with('#') {
+            return self.classify_subpath_import(file, spec);
+        }
+        if let Some((name, sub)) = package_name(spec)
+            && let Some(package) = self.packages.get(name)
         {
-            // One of the workspace's own packages, but no analysed file answers.
+            // One of the workspace's own packages, but no analysed file answers: an export
+            // that isn't code (`./tuning` to a `.json`), or unresolved.
+            let key = if sub.is_empty() {
+                ".".to_owned()
+            } else {
+                format!("./{sub}")
+            };
+            let exports = package.manifest.get("exports");
+            let targets = exports.map(|e| export_targets(e, &key)).unwrap_or_default();
+            if targets.iter().any(|t| package.dir.join(t).is_file()) {
+                return Target::Elsewhere;
+            }
             return Target::Unresolved;
         }
         let bare = spec.strip_prefix("node:").unwrap_or(spec);
@@ -342,6 +397,29 @@ impl<'a> Scoped<'a> {
         }
     }
 
+    /// A `#x` specifier that names no analysed file: a package it maps to, a file that isn't
+    /// code, or the package's own, unresolved (a `#` specifier never names a package itself).
+    fn classify_subpath_import(&self, file: FileId, spec: &str) -> Target {
+        let Some(package) = self.scopes.get(&file) else {
+            return Target::Unresolved;
+        };
+        let targets = package
+            .manifest
+            .get("imports")
+            .map(|i| subpath_targets(i, spec))
+            .unwrap_or_default();
+        for target in &targets {
+            if target.starts_with("./") {
+                if on_disk(&normalise(&package.dir.join(target))) {
+                    return Target::Elsewhere;
+                }
+            } else if !target.starts_with('#') {
+                return self.classify(file, target);
+            }
+        }
+        Target::Unresolved
+    }
+
     /// When `file` doesn't declare `name` but re-exports it, the file that does.
     fn reexported(
         &self,
@@ -354,18 +432,39 @@ impl<'a> Scoped<'a> {
         }
         followed.push((file, name.to_owned()));
         let facts = &self.files[file].facts;
-        if facts.declared.iter().any(|d| d.is(name)) {
+        let declares = |f: FileId, n: &str| self.files[f].facts.declared.iter().any(|d| d.is(n));
+        if declares(file, name) {
             return None;
         }
-        // `export { name } from './x'`, then `export * from './x'` that declares it.
-        for import in facts.imports.iter().filter(|i| i.name == name) {
-            if let Some(target) = self.find(file, &import.module) {
-                return Some(self.reexported(target, name, followed).unwrap_or(target));
+        // `export { x as name } from './m'`, or `export { x as name }` of an imported `x`.
+        for export in facts.exports.iter().filter(|e| e.name == name) {
+            let (module, inner) = match &export.from {
+                Some(module) => (module.as_str(), export.local.as_str()),
+                None if declares(file, &export.local) => return None,
+                None => match facts
+                    .imports
+                    .iter()
+                    .find(|i| i.binds.as_deref() == Some(export.local.as_str()))
+                {
+                    Some(i) => (i.module.as_str(), i.name.as_str()),
+                    None => continue,
+                },
+            };
+            if let Some(target) = self.find(file, module) {
+                if inner.is_empty() {
+                    return Some(target);
+                }
+                return Some(self.reexported(target, inner, followed).unwrap_or(target));
             }
         }
-        for import in facts.imports.iter().filter(|i| i.name == "*") {
-            if let Some(target) = self.find(file, &import.module) {
-                if self.files[target].facts.declared.iter().any(|d| d.is(name)) {
+        // `export * from './m'` where `m` has it; never `default`.
+        if name == "default" {
+            return None;
+        }
+        let stars = facts.exports.iter().filter(|e| e.local == "*");
+        for module in stars.filter_map(|e| e.from.as_deref()) {
+            if let Some(target) = self.find(file, module) {
+                if declares(target, name) {
                     return Some(target);
                 }
                 if let Some(deeper) = self.reexported(target, name, followed) {
@@ -377,12 +476,28 @@ impl<'a> Scoped<'a> {
     }
 }
 
+impl Scoped<'_> {
+    /// Whether `import` is the first of its file's imports of its module.
+    fn first_of_module(&self, file: FileId, import: &Import) -> bool {
+        let imports = &self.files[file].facts.imports;
+        imports
+            .iter()
+            .find(|i| i.module == import.module)
+            .is_none_or(|i| i.name == import.name)
+    }
+}
+
 impl ScopedResolver for Scoped<'_> {
     fn resolve(&self, file: FileId, import: &Import) -> Target {
         if import.module.is_empty() {
             return Target::Unresolved;
         }
-        self.resolve_in(file, import, &mut Vec::new())
+        match self.resolve_in(file, import, &mut Vec::new()) {
+            // One import statement names several names, each an import: count the module
+            // as unresolved once, at its first name.
+            Target::Unresolved if !self.first_of_module(file, import) => Target::Elsewhere,
+            target => target,
+        }
     }
 }
 
@@ -404,24 +519,54 @@ fn package_name(spec: &str) -> Option<(&str, &str)> {
     })
 }
 
-/// The file an `exports` map gives for `key` (`.` or `./sub`): a string, or the first of the
-/// `types`, `import`, `default`, `require` conditions, looked through nested conditions.
-fn export_target(exports: &Value, key: &str) -> Option<String> {
-    fn pick(v: &Value) -> Option<String> {
-        match v {
-            Value::String(s) => Some(s.clone()),
-            Value::Object(m) => ["types", "import", "default", "require", "node"]
-                .iter()
-                .find_map(|c| m.get(*c).and_then(pick)),
-            Value::Array(a) => a.iter().find_map(pick),
-            _ => None,
-        }
-    }
+/// The files an `exports` map can give for `key` (`.` or `./sub`), best first.
+fn export_targets(exports: &Value, key: &str) -> Vec<String> {
     match exports {
-        Value::String(s) if key == "." => Some(s.clone()),
-        Value::Object(m) if m.keys().any(|k| k.starts_with('.')) => m.get(key).and_then(pick),
-        Value::Object(_) if key == "." => pick(exports),
-        _ => None,
+        Value::Object(m) if m.keys().any(|k| k.starts_with('.')) => subpath_targets(exports, key),
+        _ if key == "." => conditions(exports, ""),
+        _ => Vec::new(),
+    }
+}
+
+/// The targets a map of subpaths (`exports` keyed by `./x`, `imports` keyed by `#x`) gives
+/// for `key`: its own entry, else the pattern (`./x/*`, `#x/*`) with the longest prefix, its
+/// `*` replaced by what it matched, which may not step out with `..` or `.`.
+fn subpath_targets(map: &Value, key: &str) -> Vec<String> {
+    let Some(map) = map.as_object() else {
+        return Vec::new();
+    };
+    if let Some(v) = map.get(key) {
+        return conditions(v, "");
+    }
+    map.iter()
+        .filter_map(|(pattern, v)| {
+            let (prefix, suffix) = pattern.split_once('*')?;
+            let star = key.strip_prefix(prefix)?.strip_suffix(suffix)?;
+            let steps = star.split('/').any(|s| s == ".." || s == ".");
+            (!steps).then_some((prefix.len(), pattern.len(), star, v))
+        })
+        .max_by_key(|&(prefix, len, _, _)| (prefix, len))
+        .map(|(_, _, star, v)| conditions(v, star))
+        .unwrap_or_default()
+}
+
+/// The paths a target gives, `*` replaced by `star`: a string, or under conditions `types`,
+/// `import`, `default`, `require`, `node` and then any other (`browser`), nested or in a
+/// fallback array, in that order. Which conditions a build sets isn't known, so all are tried.
+fn conditions(v: &Value, star: &str) -> Vec<String> {
+    const ORDER: &[&str] = &["types", "import", "default", "require", "node"];
+    match v {
+        Value::String(s) => vec![s.replace('*', star)],
+        Value::Array(a) => a.iter().flat_map(|v| conditions(v, star)).collect(),
+        Value::Object(m) => {
+            let known = ORDER.iter().filter_map(|c| m.get(*c));
+            let other = m.iter().filter(|(k, _)| !ORDER.contains(&k.as_str()));
+            known
+                .chain(other.map(|(_, v)| v))
+                .flat_map(|v| conditions(v, star))
+                .collect()
+        }
+        _ => Vec::new(),
     }
 }
 
@@ -437,6 +582,25 @@ fn extension(path: &Path) -> Option<&'static str> {
 fn strip(path: &Path, ext: &str) -> PathBuf {
     let s = path.to_string_lossy();
     PathBuf::from(&s[..s.len() - ext.len()])
+}
+
+/// Whether a file `path` names is on disk, read or not (a vendored `x.ts` for `./x.js`): as
+/// written, with an extension substituted or added, or a directory's `index` file.
+fn on_disk(path: &Path) -> bool {
+    if path.is_file() {
+        return true;
+    }
+    let requested = extension(path);
+    let stem = requested.map_or_else(|| path.to_path_buf(), |ext| strip(path, ext));
+    let with = |base: &Path, ext: &str| {
+        let mut name = base.as_os_str().to_owned();
+        name.push(ext);
+        PathBuf::from(name).is_file()
+    };
+    EXTENSIONS.iter().any(|ext| match requested {
+        Some(req) => substitutes(req, ext) && with(&stem, ext),
+        None => with(&stem, ext) || with(&stem.join("index"), ext),
+    })
 }
 
 /// Whether a file with extension `actual` answers an import written with `requested`.
@@ -466,13 +630,13 @@ fn matches<'s>(pattern: &str, spec: &'s str) -> Option<&'s str> {
 #[derive(Default)]
 struct Dirs {
     roots: HashMap<PathBuf, Option<PathBuf>>,
-    configs: HashMap<PathBuf, std::sync::Arc<Config>>,
-    manifests: HashMap<PathBuf, Option<(PathBuf, Value)>>,
+    configs: HashMap<PathBuf, Arc<Config>>,
+    manifests: HashMap<PathBuf, Option<Arc<Package>>>,
 }
 
 impl Dirs {
     /// The nearest `package.json` at or above `dir`, with its directory.
-    fn package_above(&mut self, dir: &Path) -> Option<(PathBuf, Value)> {
+    fn package_above(&mut self, dir: &Path) -> Option<Arc<Package>> {
         if let Some(found) = self.manifests.get(dir) {
             return found.clone();
         }
@@ -481,7 +645,12 @@ impl Dirs {
             std::fs::read_to_string(&manifest)
                 .ok()
                 .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-                .map(|v| (dir.to_path_buf(), v))
+                .map(|manifest| {
+                    Arc::new(Package {
+                        dir: dir.to_path_buf(),
+                        manifest,
+                    })
+                })
         } else {
             dir.parent().and_then(|p| self.package_above(p))
         };
@@ -506,19 +675,20 @@ impl Dirs {
         found
     }
 
-    /// The settings of the nearest `tsconfig.json` at or above `dir`.
-    fn config_for(&mut self, dir: &Path) -> std::sync::Arc<Config> {
+    /// The settings of the nearest `tsconfig.json` (or `jsconfig.json`) at or above `dir`.
+    fn config_for(&mut self, dir: &Path) -> Arc<Config> {
         if let Some(found) = self.configs.get(dir) {
             return found.clone();
         }
-        let tsconfig = dir.join("tsconfig.json");
-        let found = if tsconfig.is_file() {
-            std::sync::Arc::new(read_config(&tsconfig, 0))
-        } else {
-            match dir.parent() {
-                Some(parent) => self.config_for(parent),
-                None => std::sync::Arc::default(),
-            }
+        // A JavaScript project's `jsconfig.json` counts where there is no `tsconfig.json`.
+        let file = ["tsconfig.json", "jsconfig.json"]
+            .iter()
+            .map(|name| dir.join(name))
+            .find(|f| f.is_file());
+        let found = match (file, dir.parent()) {
+            (Some(file), _) => Arc::new(read_config(&file, 0)),
+            (None, Some(parent)) => self.config_for(parent),
+            (None, None) => Arc::default(),
         };
         self.configs.insert(dir.to_path_buf(), found.clone());
         found
@@ -534,16 +704,22 @@ fn read_config(path: &Path, depth: usize) -> Config {
     else {
         return Config::default();
     };
-    let mut config = match json.get("extends").and_then(Value::as_str) {
-        Some(parent) if depth < 5 && is_relative(parent) => {
-            let mut parent_path = dir.join(parent);
-            if parent_path.extension().is_none() {
-                parent_path.set_extension("json");
-            }
-            read_config(&parent_path, depth + 1)
-        }
-        _ => Config::default(),
+    // `extends` is a file or (since TypeScript 5.0) a list of them, later ones winning.
+    let parents: Vec<&str> = match json.get("extends") {
+        Some(Value::String(s)) => vec![s],
+        Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).collect(),
+        _ => Vec::new(),
     };
+    let mut config = Config::default();
+    for parent in parents.into_iter().filter(|p| depth < 5 && is_relative(p)) {
+        let inherited = read_config(&extended_path(&dir.join(parent)), depth + 1);
+        if inherited.base_url.is_some() {
+            config.base_url = inherited.base_url;
+        }
+        if !inherited.paths.is_empty() {
+            config.paths = inherited.paths;
+        }
+    }
     let options = json.get("compilerOptions");
     if let Some(base) = options
         .and_then(|o| o.get("baseUrl"))
@@ -574,6 +750,17 @@ fn read_config(path: &Path, depth: usize) -> Config {
             .collect();
     }
     config
+}
+
+/// The file an `extends` entry names: as written if it exists, else with `.json` added
+/// (`./tsconfig.base` is `tsconfig.base.json`), as the compiler looks for it.
+fn extended_path(path: &Path) -> PathBuf {
+    if path.is_file() || path.to_string_lossy().ends_with(".json") {
+        return path.to_path_buf();
+    }
+    let mut with_json = path.as_os_str().to_owned();
+    with_json.push(".json");
+    PathBuf::from(with_json)
 }
 
 /// JSON with comments and trailing commas (what tsconfig files are) to plain JSON.
@@ -689,18 +876,75 @@ mod tests {
     fn exports_maps() {
         let e = serde_json::json!({
             ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
-            "./sub": "./dist/sub.js"
+            "./sub": "./dist/sub.js",
+            "./format/*": { "types": "./dist/*.format.d.ts" },
+            "./format/x/*": "./x/*.ts"
         });
-        assert_eq!(export_target(&e, ".").as_deref(), Some("./dist/index.d.ts"));
-        assert_eq!(export_target(&e, "./sub").as_deref(), Some("./dist/sub.js"));
+        let first = |e: &Value, k: &str| export_targets(e, k).into_iter().next();
+        assert_eq!(first(&e, ".").as_deref(), Some("./dist/index.d.ts"));
+        assert_eq!(first(&e, "./sub").as_deref(), Some("./dist/sub.js"));
         assert_eq!(
-            export_target(&serde_json::json!("./main.js"), ".").as_deref(),
+            first(&e, "./format/json").as_deref(),
+            Some("./dist/json.format.d.ts")
+        );
+        // The longest prefix wins.
+        assert_eq!(first(&e, "./format/x/y").as_deref(), Some("./x/y.ts"));
+        assert_eq!(first(&e, "./other"), None);
+        assert_eq!(
+            first(&serde_json::json!("./main.js"), ".").as_deref(),
             Some("./main.js")
         );
         assert_eq!(
-            export_target(&serde_json::json!({ "import": "./esm.js" }), ".").as_deref(),
+            first(&serde_json::json!({ "import": "./esm.js" }), ".").as_deref(),
             Some("./esm.js")
         );
+    }
+
+    #[test]
+    fn subpath_imports() {
+        let i = serde_json::json!({
+            "#dep": { "node": "dep-native", "default": "./lib/dep.js" },
+            "#internals/*": "./src/internals/*.ts",
+            "#c/*": { "node": "./dist/*.js", "browser": "./src/*.ts" }
+        });
+        assert_eq!(subpath_targets(&i, "#dep"), ["./lib/dep.js", "dep-native"]);
+        assert_eq!(
+            subpath_targets(&i, "#internals/used"),
+            ["./src/internals/used.ts"]
+        );
+        assert_eq!(subpath_targets(&i, "#c/a"), ["./dist/a.js", "./src/a.ts"]);
+        assert!(subpath_targets(&i, "#none").is_empty());
+    }
+
+    #[test]
+    fn paths_take_the_longest_prefix() {
+        let config = Config {
+            base_url: None,
+            paths: vec![
+                ("*".into(), vec![PathBuf::from("/typos/*")]),
+                ("gewoon/*".into(), vec![PathBuf::from("/common/*")]),
+                ("exact".into(), vec![PathBuf::from("/e")]),
+            ],
+        };
+        let best = |s| config.best_path(s).map(|(star, t)| (star, t[0].clone()));
+        assert_eq!(
+            best("gewoon/wood"),
+            Some(("wood", PathBuf::from("/common/*")))
+        );
+        assert_eq!(best("other"), Some(("other", PathBuf::from("/typos/*"))));
+        assert_eq!(best("exact"), Some(("", PathBuf::from("/e"))));
+    }
+
+    #[test]
+    fn files_on_disk_with_substitutions() {
+        // Files fp may not read: `./x.js` is `x.ts`, `./dir` its `index.ts`.
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ts_cases");
+        assert!(on_disk(&dir.join("barrel/main.js")));
+        assert!(on_disk(&dir.join("barrel/main")));
+        assert!(on_disk(&dir.join("subpath_imports/libs/mies")));
+        assert!(on_disk(&dir.join("subpath_imports/src/data.json")));
+        assert!(!on_disk(&dir.join("barrel/main.cjs")));
+        assert!(!on_disk(&dir.join("barrel/missing.js")));
     }
 
     #[test]
