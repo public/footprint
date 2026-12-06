@@ -43,6 +43,28 @@ pub enum MineCommand {
     /// classified reads checked against what each command printed, reads missed, and edits
     /// against the run's final patch, with the commonest misses by command shape.
     ShellEval(ShellEvalArgs),
+    /// Whether the code a task changes predicts how many tokens agents spent on it, beyond the
+    /// task's size: published runs' token counts against the reference patch's files at the
+    /// base commit (docs/research/08).
+    Tokens(TokensArgs),
+}
+
+#[derive(Args)]
+pub struct TokensArgs {
+    /// Runs as JSON lines: source, model, instance_id, turns, input_tokens,
+    /// cache_read_tokens, cache_write_tokens, output_tokens, and steps with
+    /// tool_output_bytes (see `footprint::mine::tokens::Run`).
+    #[arg(long)]
+    runs: PathBuf,
+    /// Tasks as JSON lines of {instance_id, repo, base_commit, patch}.
+    #[arg(long)]
+    tasks: PathBuf,
+    /// Directory of repository clones, `<owner>__<name>`; missing ones are cloned (no blobs).
+    #[arg(long)]
+    repos: PathBuf,
+    /// Print as JSON.
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Args)]
@@ -260,6 +282,7 @@ pub fn run(command: MineCommand, out: &mut impl Write) -> Result<()> {
         MineCommand::Sessions(args) => sessions(args, out),
         MineCommand::Trajectories(args) => trajectories(args, out),
         MineCommand::ShellEval(args) => shell_eval(args, out),
+        MineCommand::Tokens(args) => tokens(args, out),
         MineCommand::Git(args) => {
             let options = git::Options {
                 max_files: args.max_files,
@@ -660,6 +683,35 @@ fn shell_eval(args: ShellEvalArgs, out: &mut impl Write) -> Result<()> {
         writeln!(out, "{}", serde_json::to_string_pretty(&tallies)?)?;
     } else {
         write!(out, "{}", shell_eval::text(&tallies))?;
+    }
+    Ok(())
+}
+
+fn tokens(args: TokensArgs, out: &mut impl Write) -> Result<()> {
+    use footprint::mine::tokens;
+    let read_lines = |path: &PathBuf| -> Result<Vec<String>> {
+        Ok(std::fs::read_to_string(path)?
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(str::to_owned)
+            .collect())
+    };
+    let runs: Vec<tokens::Run> = read_lines(&args.runs)?
+        .iter()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    let tasks: Vec<tokens::Task> = read_lines(&args.tasks)?
+        .iter()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    let report = tokens::analyse(&runs, &tasks, &args.repos, |done, of| {
+        eprint!("\rfp: measuring {done}/{of} snapshots");
+    })?;
+    eprintln!();
+    if args.json {
+        writeln!(out, "{}", serde_json::to_string_pretty(&report)?)?;
+    } else {
+        write!(out, "{}", tokens::text(&report))?;
     }
     Ok(())
 }

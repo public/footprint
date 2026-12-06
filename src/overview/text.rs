@@ -101,12 +101,12 @@ pub fn text(o: &Overview, files: usize) -> String {
     out
 }
 
-/// A file's findings; several complex functions (or tests) of one file share one line.
+/// A file's findings; several branchy functions of one file share one line.
 fn file_findings(out: &mut String, findings: &[&Finding]) {
     let mut done: Vec<&str> = Vec::new();
     for f in findings {
         let same: Vec<&&Finding> = findings.iter().filter(|g| g.kind == f.kind).collect();
-        let groups = matches!(f.kind, "complex_function" | "complex_test") && same.len() > 1;
+        let groups = f.kind == "complex_function" && same.len() > 1;
         if !groups {
             out.push_str(&finding_text(f));
         } else if !done.contains(&f.kind) {
@@ -114,25 +114,17 @@ fn file_findings(out: &mut String, findings: &[&Finding]) {
             let list: Vec<String> = same
                 .iter()
                 .map(|g| {
+                    let n = format!("{}/{} lines", g.evidence["branches"], g.evidence["lines"]);
                     format!(
-                        "{} {} (line {})",
+                        "{} {n} (line {})",
                         g.function.as_deref().unwrap_or("?"),
-                        g.evidence["cognitive"],
                         g.line.unwrap_or(0)
                     )
                 })
                 .collect();
-            let what = if f.kind == "complex_test" {
-                "tests"
-            } else {
-                "functions"
-            };
+            let what = "functions with many branches for their length (branches/lines)";
             out.push_str(&finding_text(&Finding {
-                message: format!(
-                    "{} {what} with high cognitive complexity: {}",
-                    same.len(),
-                    list.join(", ")
-                ),
+                message: format!("{} {what}: {}", same.len(), list.join(", ")),
                 ..(*f).clone()
             }));
         }

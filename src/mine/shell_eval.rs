@@ -796,7 +796,7 @@ fn longest_run(lines: &BTreeSet<usize>, gap: usize) -> usize {
 }
 
 /// `repos/<owner>__<name>`, cloned without blobs when missing.
-fn checkout(repos: &Path, repo: &str) -> Result<PathBuf> {
+pub(crate) fn checkout(repos: &Path, repo: &str) -> Result<PathBuf> {
     let dir = repos.join(repo.replace('/', "__"));
     if !dir.exists() {
         std::fs::create_dir_all(repos)?;

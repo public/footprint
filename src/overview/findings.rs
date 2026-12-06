@@ -23,9 +23,11 @@ pub(super) struct Thresholds {
     large: u64,
     reach: u64,
     hub: u64,
+    /// Branches (cyclomatic) that stand out, and the repository's median branches per line:
+    /// a function past both has many branches for its length.
     complex: u64,
+    branch_density: f64,
     imports: u64,
-    complex_test: u64,
     /// `u64::MAX` without history.
     churn: u64,
     co_change: u64,
@@ -66,9 +68,19 @@ impl Thresholds {
             large: thr(&|i| files[i].code_tokens, 0.05, 3000),
             reach: thr(&|i| graph.files[i].reach_code_tokens, 0.05, 20_000),
             hub: thr(&|i| graph.files[i].afferent as u64, 0.05, 10),
-            complex: fn_thr(false, &|f| f.cognitive, 25),
+            complex: fn_thr(false, &|f| f.cyclomatic, 10),
+            branch_density: {
+                let mut d: Vec<f64> = files
+                    .iter()
+                    .filter(|f| !f.is_test)
+                    .flat_map(|f| &f.functions)
+                    .filter(|g| !g.is_test && g.sloc >= 5)
+                    .map(|g| g.cyclomatic as f64 / g.sloc as f64)
+                    .collect();
+                d.sort_by(f64::total_cmp);
+                d.get(d.len() / 2).copied().unwrap_or(0.0)
+            },
             imports: fn_thr(false, &|f| f.imported_names as u64, 15),
-            complex_test: fn_thr(true, &|f| f.cognitive, 25),
             churn,
             co_change,
             read_heavy: thr(&|i| activity[i].map_or(0, |a| a.read_bytes), 0.05, 20_000),
@@ -539,32 +551,28 @@ fn untested(
     );
 }
 
-/// The file's functions and tests that are hard to follow or reach into many other files.
+/// The file's functions with many branches for their length, and functions that reach into
+/// many other files.
 pub(super) fn functions(f: &FileMetrics, t: &Thresholds, out: &mut Vec<Finding>) {
     for func in &f.functions {
-        let (limit, kind, action) = if func.is_test {
-            (t.complex_test, "complex_test", "split the test")
-        } else {
-            (t.complex, "complex_function", "split it into named steps")
-        };
-        if func.cognitive >= limit {
+        let branchy = !func.is_test
+            && func.cyclomatic >= t.complex
+            && func.cyclomatic as f64 / func.sloc.max(1) as f64 > t.branch_density;
+        if branchy {
             out.push(Finding {
                 path: f.path.clone(),
                 function: Some(func.name.clone()),
                 line: Some(func.start_line),
-                kind,
-                purpose: super::model::basis(kind).0,
-                support: super::model::basis(kind).1,
+                kind: "complex_function",
+                purpose: super::model::basis("complex_function").0,
+                support: super::model::basis("complex_function").1,
                 source: Source::Code,
-                evidence: serde_json::json!({"cognitive": func.cognitive, "lines": func.sloc}),
+                evidence: serde_json::json!({"branches": func.cyclomatic, "lines": func.sloc, "cognitive": func.cognitive}),
                 message: format!(
-                    "{} {} (line {}): cognitive complexity {}",
-                    if func.is_test { "Test" } else { "Function" },
-                    func.name,
-                    func.start_line,
-                    func.cognitive
+                    "Function {} (line {}): {} branches in {} lines",
+                    func.name, func.start_line, func.cyclomatic, func.sloc
                 ),
-                action: action.into(),
+                action: "name its cases: split the branching into named steps, or a table or match the branches look up".into(),
             });
         }
         if !func.is_test && func.imported_names as u64 >= t.imports {

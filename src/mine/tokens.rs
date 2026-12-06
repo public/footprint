@@ -1,0 +1,607 @@
+//! Do code metrics predict how many tokens agents spend on a task? `fp mine tokens`.
+//!
+//! Reading is one way code costs an agent tokens; turns (fix loops, hops between modules),
+//! tool output (test runs, large search results) and writing are others, and on every turn the
+//! context carries everything read so far. This takes published runs with their token counts
+//! (several models, often several runs per task) and asks whether the code a task changes,
+//! measured at the task's base commit, predicts what the task cost beyond the task's size.
+//!
+//! - **Outcomes**, per run: total tokens (input, cache reads and writes, output), turns, output
+//!   tokens, and tool output carried forward (each step's output bytes times the turns left
+//!   after it: what stays in context). Per task: the median over a model's runs, as a
+//!   percentile among the tasks that model ran, averaged over models, so a model's scale and
+//!   habits don't weigh.
+//! - **Predictors**: the code files the reference patch changes, as the base commit has them:
+//!   their size, reach, dependents, two-way neighbours, cycle, affected tests, and how many
+//!   directories and modules they span.
+//! - **Controls**: the patch's changed lines and files, the task's size as far as the data says.
+//!
+//! Correlations are Spearman's, raw and with the controls held; anything within ±2/√n (n tasks)
+//! is noise. Runs keep only counts and command shapes; no source text is read into them.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::Path;
+
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+
+use crate::project::{self, Project};
+use crate::stats::{partial_spearman, spearman};
+
+/// One step of a run, as the runs file gives it.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Step {
+    pub input_tokens: Option<f64>,
+    pub cache_read_tokens: Option<f64>,
+    pub output_tokens: Option<f64>,
+    pub tool_output_bytes: Option<f64>,
+}
+
+/// One run: a model's attempt at a task.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Run {
+    pub source: String,
+    pub model: String,
+    /// The agent's configuration (scaffold, model, effort), when the source has several per
+    /// model: runs are compared within one.
+    pub agent_config_id: Option<String>,
+    pub instance_id: String,
+    pub resolved: Option<bool>,
+    pub turns: Option<f64>,
+    /// Tool calls, for scaffolds that don't count turns.
+    pub tool_calls: Option<f64>,
+    /// Input tokens, cache reads and writes included.
+    pub input_tokens: Option<f64>,
+    pub cache_read_tokens: Option<f64>,
+    pub cache_write_tokens: Option<f64>,
+    pub output_tokens: Option<f64>,
+    /// Reasoning ("thinking") tokens, where the source reports them apart.
+    pub reasoning_tokens: Option<f64>,
+    pub cost_usd: Option<f64>,
+    pub steps: Vec<Step>,
+}
+
+/// A task: where its repository was, and the reference patch.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Task {
+    pub instance_id: String,
+    pub repo: String,
+    pub base_commit: String,
+    #[serde(default)]
+    pub patch: String,
+}
+
+/// The outcomes measured per run.
+pub const OUTCOMES: &[&str] = &[
+    "total_tokens",
+    "turns",
+    "output_tokens",
+    "reasoning_tokens",
+    "carried_output",
+];
+
+impl Run {
+    fn outcome(&self, name: &str) -> Option<f64> {
+        match name {
+            // Input counts cache reads and writes already.
+            "total_tokens" => match (self.input_tokens, self.output_tokens) {
+                (None, None) => None,
+                (i, o) => Some(i.unwrap_or(0.0) + o.unwrap_or(0.0)),
+            },
+            "turns" => self
+                .turns
+                .or(self.tool_calls)
+                .or((!self.steps.is_empty()).then_some(self.steps.len() as f64)),
+            "output_tokens" => self.output_tokens,
+            "reasoning_tokens" => self.reasoning_tokens,
+            "carried_output" => {
+                let n = self.steps.len();
+                let any = self.steps.iter().any(|s| s.tool_output_bytes.is_some());
+                any.then(|| {
+                    self.steps
+                        .iter()
+                        .enumerate()
+                        .map(|(k, s)| s.tool_output_bytes.unwrap_or(0.0) * (n - k) as f64)
+                        .sum()
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
+/// What the reference patch changes: per file, the lines it changes; and the files and lines in
+/// all.
+pub fn patch_changes(patch: &str) -> BTreeMap<String, usize> {
+    let mut out: BTreeMap<String, usize> = BTreeMap::new();
+    let mut current: Option<String> = None;
+    for l in patch.lines() {
+        if let Some(rest) = l.strip_prefix("diff --git ") {
+            current = rest.split(" b/").nth(1).map(|p| p.trim().to_owned());
+            if let Some(p) = &current {
+                out.entry(p.clone()).or_default();
+            }
+        } else if ((l.starts_with('+') && !l.starts_with("+++"))
+            || (l.starts_with('-') && !l.starts_with("---")))
+            && let Some(p) = &current
+        {
+            *out.entry(p.clone()).or_default() += 1;
+        }
+    }
+    out
+}
+
+/// The old-side lines the patch changes, per file: removed lines, and for a pure insertion the
+/// line it follows.
+pub fn patch_old_lines(patch: &str) -> BTreeMap<String, BTreeSet<usize>> {
+    let mut out: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+    let mut current: Option<String> = None;
+    let mut old = 0usize;
+    for l in patch.lines() {
+        if let Some(rest) = l.strip_prefix("diff --git ") {
+            current = rest.split(" b/").nth(1).map(|p| p.trim().to_owned());
+        } else if let Some(h) = l.strip_prefix("@@ -") {
+            old = h
+                .split([',', ' '])
+                .next()
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(0);
+        } else if l.starts_with("---") || l.starts_with("+++") {
+        } else if let Some(p) = &current {
+            match l.as_bytes().first() {
+                Some(b'-') => {
+                    out.entry(p.clone()).or_default().insert(old);
+                    old += 1;
+                }
+                Some(b'+') => {
+                    out.entry(p.clone())
+                        .or_default()
+                        .insert(old.saturating_sub(1).max(1));
+                }
+                _ => old += 1,
+            }
+        }
+    }
+    out
+}
+
+/// The predictors and controls for one task, from its repository at the base commit.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct TaskCode {
+    pub instance_id: String,
+    pub values: BTreeMap<&'static str, f64>,
+}
+
+/// Predictors first, then the controls.
+pub const PREDICTORS: &[&str] = &[
+    // The functions the patch changes (innermost holding a changed line).
+    "functions_changed",
+    "fn_cognitive_max",
+    "fn_cyclomatic_max",
+    "fn_params_max",
+    "fn_lines_sum",
+    "fn_imported_names_max",
+    "file_cognitive_max",
+    // The files.
+    "code_files_changed",
+    "size_sum",
+    "size_max",
+    "reach_sum",
+    "reach_max",
+    "dependents_max",
+    "two_way_partners",
+    "cycle_max",
+    "affected_tests_max",
+    "dirs_spanned",
+    "modules_spanned",
+];
+pub const CONTROLS: &[&str] = &["patch_lines", "patch_files"];
+/// Harder controls: the repository's size in code tokens, and the size of what the predictor
+/// describes: the changed functions' tokens for function metrics, the changed files' for others.
+pub const REPO_CONTROL: &str = "repo_code_tokens";
+const FN_SIZE: &str = "fn_tokens_sum";
+
+fn measure(p: &Project, repo_dir: &Path, task: &Task) -> TaskCode {
+    let relative = crate::overview::relative_to(&p.base);
+    let index: HashMap<String, usize> = p
+        .files
+        .iter()
+        .enumerate()
+        .filter_map(|(i, f)| Some((relative(&f.path)?, i)))
+        .collect();
+    let changes = patch_changes(&task.patch);
+    let mut v: BTreeMap<&'static str, f64> = BTreeMap::new();
+    v.insert("patch_files", changes.len() as f64);
+    v.insert(
+        REPO_CONTROL,
+        p.files
+            .iter()
+            .filter(|f| !f.is_test)
+            .map(|f| f.code_tokens as f64)
+            .sum(),
+    );
+    v.insert("patch_lines", changes.values().sum::<usize>() as f64);
+    let code: Vec<usize> = changes
+        .keys()
+        .filter_map(|path| index.get(path).copied())
+        .filter(|&i| !p.files[i].is_test)
+        .collect();
+    let g = &p.graph.files;
+    let max = |f: &dyn Fn(usize) -> f64| code.iter().map(|&i| f(i)).fold(0.0, f64::max);
+    let sum = |f: &dyn Fn(usize) -> f64| code.iter().map(|&i| f(i)).sum::<f64>();
+    v.insert("code_files_changed", code.len() as f64);
+    let old_lines = patch_old_lines(&task.patch);
+    let mut fns: Vec<&crate::measure::FunctionMetrics> = Vec::new();
+    for &i in &code {
+        let Some(lines) = relative(&p.files[i].path).and_then(|r| old_lines.get(&r).cloned())
+        else {
+            continue;
+        };
+        let funcs: Vec<&crate::measure::FunctionMetrics> =
+            p.files[i].functions.iter().filter(|f| !f.is_test).collect();
+        let mut hit: BTreeSet<usize> = BTreeSet::new();
+        for &line in &lines {
+            let innermost = funcs
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| f.start_line <= line && line <= f.end_line)
+                .min_by_key(|(_, f)| f.end_line - f.start_line);
+            if let Some((k, _)) = innermost {
+                hit.insert(k);
+            }
+        }
+        fns.extend(hit.into_iter().map(|k| funcs[k]));
+    }
+    let fmax = |f: &dyn Fn(&crate::measure::FunctionMetrics) -> f64| {
+        fns.iter().map(|x| f(x)).fold(0.0, f64::max)
+    };
+    v.insert("functions_changed", fns.len() as f64);
+    v.insert("fn_cognitive_max", fmax(&|f| f.cognitive as f64));
+    v.insert("fn_cyclomatic_max", fmax(&|f| f.cyclomatic as f64));
+    v.insert("fn_params_max", fmax(&|f| f.params as f64));
+    v.insert("fn_lines_sum", fns.iter().map(|f| f.sloc as f64).sum());
+    v.insert("fn_imported_names_max", fmax(&|f| f.imported_names as f64));
+    v.insert(FN_SIZE, fns.iter().map(|f| f.lexical_tokens as f64).sum());
+    v.insert(
+        "file_cognitive_max",
+        max(&|i| p.files[i].max_cognitive as f64),
+    );
+    v.insert("size_sum", sum(&|i| p.files[i].code_tokens as f64));
+    v.insert("size_max", max(&|i| p.files[i].code_tokens as f64));
+    v.insert("reach_sum", sum(&|i| g[i].reach_code_tokens as f64));
+    v.insert("reach_max", max(&|i| g[i].reach_code_tokens as f64));
+    v.insert("dependents_max", max(&|i| g[i].afferent as f64));
+    v.insert("cycle_max", max(&|i| g[i].cycle_size as f64));
+    v.insert("affected_tests_max", max(&|i| g[i].affected_tests as f64));
+    let mut partners: BTreeSet<usize> = BTreeSet::new();
+    for &i in &code {
+        for &d in &g[i].dependencies {
+            if g[d].dependencies.contains(&i) {
+                partners.insert(d);
+            }
+        }
+    }
+    v.insert("two_way_partners", partners.len() as f64);
+    let dirs: BTreeSet<&str> = changes
+        .keys()
+        .filter(|path| index.get(*path).is_some_and(|&i| !p.files[i].is_test))
+        .map(|path| path.rsplit_once('/').map_or("", |(d, _)| d))
+        .collect();
+    v.insert("dirs_spanned", dirs.len() as f64);
+    let mut modules = super::git::Modules::new(repo_dir);
+    let mods: BTreeSet<String> = changes
+        .keys()
+        .filter(|path| index.get(*path).is_some_and(|&i| !p.files[i].is_test))
+        .map(|path| modules.of(path))
+        .collect();
+    v.insert("modules_spanned", mods.len() as f64);
+    TaskCode {
+        instance_id: task.instance_id.clone(),
+        values: v,
+    }
+}
+
+/// Each outcome's per-task score: the median of an agent configuration's runs (a model in a
+/// scaffold), as a percentile among that configuration's tasks, averaged over the
+/// configurations that ran the task.
+pub fn scores(runs: &[Run]) -> BTreeMap<&'static str, HashMap<String, f64>> {
+    let mut out = BTreeMap::new();
+    for &name in OUTCOMES {
+        let mut by_model: BTreeMap<(String, String), BTreeMap<String, Vec<f64>>> = BTreeMap::new();
+        for r in runs {
+            if let Some(x) = r.outcome(name) {
+                let config = r.agent_config_id.clone().unwrap_or_else(|| r.model.clone());
+                by_model
+                    .entry((r.source.clone(), config))
+                    .or_default()
+                    .entry(r.instance_id.clone())
+                    .or_default()
+                    .push(x);
+            }
+        }
+        let mut sums: HashMap<String, (f64, usize)> = HashMap::new();
+        for tasks in by_model.values() {
+            if tasks.len() < 5 {
+                continue;
+            }
+            let medians: Vec<(String, f64)> = tasks
+                .iter()
+                .map(|(t, xs)| (t.clone(), median(xs.clone())))
+                .collect();
+            let values: Vec<f64> = medians.iter().map(|m| m.1).collect();
+            let ranks = crate::stats::ranks(&values);
+            let n = values.len() as f64;
+            for ((t, _), r) in medians.iter().zip(ranks) {
+                let e = sums.entry(t.clone()).or_default();
+                e.0 += (r - 1.0) / (n - 1.0).max(1.0);
+                e.1 += 1;
+            }
+        }
+        out.insert(
+            name,
+            sums.into_iter()
+                .map(|(t, (s, n))| (t, s / n as f64))
+                .collect(),
+        );
+    }
+    out
+}
+
+fn median(mut v: Vec<f64>) -> f64 {
+    v.sort_by(f64::total_cmp);
+    let n = v.len();
+    if n == 0 {
+        0.0
+    } else if n % 2 == 1 {
+        v[n / 2]
+    } else {
+        (v[n / 2 - 1] + v[n / 2]) / 2.0
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Correlation {
+    pub outcome: &'static str,
+    pub predictor: &'static str,
+    pub n: usize,
+    pub raw: Option<f64>,
+    pub beyond_task_size: Option<f64>,
+    /// Beyond the task's size, the repository's size and (for other predictors) the changed
+    /// files' size.
+    pub beyond_repo_and_size: Option<f64>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct TokensReport {
+    pub runs: usize,
+    pub models: usize,
+    pub tasks_measured: usize,
+    pub tasks_skipped: usize,
+    pub correlations: Vec<Correlation>,
+    pub tasks: Vec<TaskCode>,
+}
+
+/// Measure every task's repository at its base commit and correlate.
+pub fn analyse(
+    runs: &[Run],
+    tasks: &[Task],
+    repos: &Path,
+    mut progress: impl FnMut(usize, usize),
+) -> Result<TokensReport> {
+    let wanted: BTreeSet<&str> = runs.iter().map(|r| r.instance_id.as_str()).collect();
+    let mut by_snapshot: BTreeMap<(String, String), Vec<&Task>> = BTreeMap::new();
+    for t in tasks
+        .iter()
+        .filter(|t| wanted.contains(t.instance_id.as_str()))
+    {
+        by_snapshot
+            .entry((t.repo.clone(), t.base_commit.clone()))
+            .or_default()
+            .push(t);
+    }
+    let scratch = std::env::temp_dir().join(format!("fp-tokens-{}", std::process::id()));
+    let (mut measured, mut skipped) = (Vec::new(), 0);
+    let total = by_snapshot.len();
+    for (n, ((repo, commit), ts)) in by_snapshot.iter().enumerate() {
+        progress(n, total);
+        let dir = match super::shell_eval::checkout(repos, repo) {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("fp: {repo}: {e:#}");
+                skipped += ts.len();
+                continue;
+            }
+        };
+        let tree = scratch.join(commit);
+        if let Err(e) = super::join::export(&dir, commit, &tree) {
+            eprintln!("fp: {repo} {commit}: {e:#}");
+            skipped += ts.len();
+            continue;
+        }
+        let loaded = Project::load(
+            std::slice::from_ref(&tree),
+            &project::Options {
+                history: false,
+                agents_db: None,
+                ..project::Options::default()
+            },
+        );
+        let p = match loaded {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("fp: {repo} {commit}: {e:#}");
+                let _ = std::fs::remove_dir_all(&tree);
+                skipped += ts.len();
+                continue;
+            }
+        };
+        for t in ts {
+            measured.push(measure(&p, &tree, t));
+        }
+        let _ = std::fs::remove_dir_all(&tree);
+    }
+    let _ = std::fs::remove_dir_all(&scratch);
+    let scores = scores(runs);
+    let mut correlations = Vec::new();
+    for &outcome in OUTCOMES {
+        let s = &scores[outcome];
+        let rows: Vec<&TaskCode> = measured
+            .iter()
+            .filter(|t| s.contains_key(&t.instance_id) && t.values["code_files_changed"] > 0.0)
+            .collect();
+        let y: Vec<f64> = rows.iter().map(|t| s[&t.instance_id]).collect();
+        let col = |name: &str| -> Vec<f64> { rows.iter().map(|t| t.values[name]).collect() };
+        let controls: Vec<Vec<f64>> = CONTROLS.iter().map(|c| col(c)).collect();
+        let control_refs: Vec<&[f64]> = controls.iter().map(Vec::as_slice).collect();
+        let repo = col(REPO_CONTROL);
+        let size = col("size_sum");
+        let fn_size = col(FN_SIZE);
+        for &predictor in PREDICTORS.iter().chain(CONTROLS).chain([&REPO_CONTROL]) {
+            let x = col(predictor);
+            let is_control = CONTROLS.contains(&predictor) || predictor == REPO_CONTROL;
+            let mut hard: Vec<&[f64]> = control_refs.clone();
+            hard.push(&repo);
+            if predictor.starts_with("fn_") && predictor != "fn_lines_sum" {
+                hard.push(&fn_size);
+            } else if !predictor.starts_with("size") && !predictor.starts_with("fn_") {
+                hard.push(&size);
+            }
+            correlations.push(Correlation {
+                outcome,
+                predictor,
+                n: rows.len(),
+                raw: spearman(&x, &y),
+                beyond_task_size: (!is_control)
+                    .then(|| partial_spearman(&x, &y, &control_refs))
+                    .flatten(),
+                beyond_repo_and_size: (!is_control)
+                    .then(|| partial_spearman(&x, &y, &hard))
+                    .flatten(),
+            });
+        }
+    }
+    let models: BTreeSet<(&str, &str)> = runs
+        .iter()
+        .map(|r| {
+            (
+                r.source.as_str(),
+                r.agent_config_id.as_deref().unwrap_or(r.model.as_str()),
+            )
+        })
+        .collect();
+    Ok(TokensReport {
+        runs: runs.len(),
+        models: models.len(),
+        tasks_measured: measured.len(),
+        tasks_skipped: skipped,
+        correlations,
+        tasks: measured,
+    })
+}
+
+pub fn text(r: &TokensReport) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "{} runs by {} agent configurations; {} tasks measured at their base commit ({} skipped)",
+        r.runs, r.models, r.tasks_measured, r.tasks_skipped
+    );
+    let f = |v: Option<f64>| v.map_or_else(|| "    -".to_owned(), |v| format!("{v:+.2}"));
+    for &outcome in OUTCOMES {
+        let rows: Vec<&Correlation> = r
+            .correlations
+            .iter()
+            .filter(|c| c.outcome == outcome)
+            .collect();
+        let n = rows.first().map_or(0, |c| c.n);
+        if n == 0 {
+            continue;
+        }
+        let _ = writeln!(
+            out,
+            "\n{outcome} (per task, model-normalised; n={n}, |ρ| under {:.2} is noise)",
+            2.0 / (n as f64).sqrt()
+        );
+        let _ = writeln!(
+            out,
+            "  {:<20} {:>6} {:>12} {:>18}",
+            "", "raw", "beyond task", "+ repo, file size"
+        );
+        for c in rows {
+            let _ = writeln!(
+                out,
+                "  {:<20} {:>6} {:>12} {:>18}",
+                c.predictor,
+                f(c.raw),
+                f(c.beyond_task_size),
+                f(c.beyond_repo_and_size)
+            );
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn patch_lines_per_file() {
+        let p = "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n@@ -1,2 +1,2 @@\n-a\n+b\n c\ndiff --git a/y.py b/y.py\n--- a/y.py\n+++ b/y.py\n@@ -0,0 +1 @@\n+d\n";
+        let c = patch_changes(p);
+        assert_eq!(c.get("x.py"), Some(&2));
+        assert_eq!(c.get("y.py"), Some(&1));
+    }
+
+    #[test]
+    fn old_side_lines() {
+        let p = "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n@@ -10,3 +10,3 @@\n a\n-b\n+c\n d\n@@ -40,2 +40,3 @@\n e\n+f\n g\n";
+        let l = patch_old_lines(p);
+        assert_eq!(l["x.py"].iter().copied().collect::<Vec<_>>(), [11, 40]);
+    }
+
+    #[test]
+    fn outcomes_and_scores() {
+        let run = |model: &str, task: &str, total: f64| Run {
+            source: "s".into(),
+            model: model.into(),
+            instance_id: task.into(),
+            input_tokens: Some(total),
+            output_tokens: Some(0.0),
+            steps: vec![
+                Step {
+                    tool_output_bytes: Some(10.0),
+                    ..Step::default()
+                },
+                Step {
+                    tool_output_bytes: Some(4.0),
+                    ..Step::default()
+                },
+            ],
+            ..Run::default()
+        };
+        let r = run("m", "t", 5.0);
+        assert_eq!(r.outcome("total_tokens"), Some(5.0));
+        // 10 bytes carried over 2 turns, 4 over 1.
+        assert_eq!(r.outcome("carried_output"), Some(24.0));
+        assert_eq!(r.outcome("turns"), Some(2.0));
+        // Two models ranking five tasks the same way: the scores follow that order.
+        let mut runs = Vec::new();
+        for m in ["a", "b"] {
+            for (i, t) in ["t1", "t2", "t3", "t4", "t5"].iter().enumerate() {
+                runs.push(run(
+                    m,
+                    t,
+                    (i as f64 + 1.0) * if m == "a" { 1.0 } else { 100.0 },
+                ));
+            }
+        }
+        let s = scores(&runs);
+        let total = &s["total_tokens"];
+        assert!(total["t1"] < total["t3"] && total["t3"] < total["t5"]);
+        assert!((total["t5"] - 1.0).abs() < 1e-9);
+    }
+}

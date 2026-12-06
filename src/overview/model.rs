@@ -42,7 +42,9 @@ impl Purpose {
 
     pub fn question(self) -> &'static str {
         match self {
-            Purpose::Reading => "how much code an agent reads to change it",
+            Purpose::Reading => {
+                "how much an agent reads, and spends in turns and tokens, to change it"
+            }
             Purpose::Spread => "how far a change to it spreads to other files",
             Purpose::Rework => "how likely a change to it is to need fixing later",
             Purpose::Testing => "how many tests a change to it makes CI run that it can't affect",
@@ -124,7 +126,7 @@ pub fn basis(kind: &str) -> (Purpose, Support, &'static str) {
         "large" => (
             Purpose::Reading,
             Support::Weak,
-            "larger files went round more fix loops (wicket); in larger files agents read more of the file but not more in total, since they read fewer other files (10 public repositories)",
+            "larger files went round more fix loops (wicket), and tasks changing them took more turns and tokens beyond the task's and repository's size (SWE-rebench Python tasks, not shown in other languages); agents read more of the file but not more in total (10 public repositories)",
         ),
         "inline_tests" => (
             Purpose::Reading,
@@ -166,10 +168,10 @@ pub fn basis(kind: &str) -> (Purpose, Support, &'static str) {
             Support::Weak,
             "files with more test code were fixed later less often (wicket)",
         ),
-        "complex_function" | "complex_test" => (
-            Purpose::Health,
-            Support::NotShown,
-            "cognitive complexity didn't predict agents' cost or rework",
+        "complex_function" => (
+            Purpose::Reading,
+            Support::Weak,
+            "tasks changing functions with more branches for their length took more turns and tokens, beyond the functions' length and the task's and repository's size (SWE-rebench, 243 tasks; within noise in the Python ones); cognitive complexity and exit points didn't, once length was held",
         ),
         _ => (Purpose::Health, Support::Fact, "a fact about the code"),
     }
@@ -194,7 +196,6 @@ pub const KINDS: &[&str] = &[
     "undeclared",
     "cycle",
     "complex_function",
-    "complex_test",
     "imports_function",
 ];
 
@@ -267,6 +268,6 @@ mod tests {
             assert!(!why.is_empty(), "{kind}");
         }
         assert_eq!(basis("wide_reach").0, Purpose::Reading);
-        assert_eq!(basis("complex_function").1, Support::NotShown);
+        assert_eq!(basis("complex_function").1, Support::Weak);
     }
 }

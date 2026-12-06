@@ -134,7 +134,7 @@ on agent sessions and git histories (`fp mine reads`, `fp mine agents`,
 | `read_heavy` | reading | observed | What agents read in this repository. |
 | `unfocused_reads` | reading | observed | When agents change the file, the share of what they read in it that lies outside the code they change (from 3 tasks with recorded lines; the hook records changed lines). It describes where reading goes; splitting only helps where the parts read apart also change apart. |
 | `wide_reach` | reading | strong | Agents read a change's dependencies: 79% of code reads in 10 public repositories (SWE-Gym OpenHands runs) and most in wicket; reach also predicts how far changes spread (wicket history). |
-| `large` | reading | weak | Larger files went round more fix loops (wicket, `fp mine loops`). In larger files agents read more of the file before editing but not more in total: they read correspondingly less of other files (10 SWE-Gym repositories, `fp mine context --ranged-only`), so a split moves reading rather than removing it unless the parts change separately. |
+| `large` | reading | weak | Larger files went round more fix loops (wicket, `fp mine loops`). In larger files agents read more of the file before editing but not more in total: they read correspondingly less of other files (10 SWE-Gym repositories, `fp mine context --ranged-only`), so a split moves reading rather than removing it unless the parts change separately. Tasks changing larger files took more turns (+0.36) and tokens (+0.30) beyond the task's and the repository's size in SWE-rebench's Python tasks (n = 110, 36 agent configurations), not beyond noise in its other languages (`fp mine tokens`, research note 08): a large file costs round trips more than reading. |
 | `inline_tests` | reading | not shown | Inline test size didn't predict agents' cost; test code went with less rework. |
 | `imports_function` | reading | not shown | Imported names didn't predict agents' cost. |
 | `co_change`, `ripple` | spread | observed | This repository's history. `co_change` names the code files it changes with most often (tests aren't partners) and whether they are in another module. On wicket, tasks whose edits spanned more modules took more turns (+0.30) and more reading after the first edit (+0.35), beyond files and edits; more files within one module didn't (`fp mine loops`). |
@@ -146,7 +146,7 @@ on agent sessions and git histories (`fp mine reads`, `fp mine agents`,
 | `cycle` | spread | not shown | Cycle size didn't predict agents' cost consistently. |
 | `churn` | rework | observed | This repository's history. |
 | `untested` | rework | weak | Files with more test code were fixed later less often (wicket). |
-| `complex_function`, `complex_test` | health | not shown | Cognitive complexity didn't predict agents' cost or rework. |
+| `complex_function` | reading | weak | A function with many branches for its length: branches (cyclomatic) in the repository's top 1% (at least 10), and more branches per line than the repository's median. Tasks changing such functions took more turns and tokens beyond the functions' length and the task's and repository's size (SWE-rebench, 243 tasks, +0.17; +0.28 outside Python, within noise in Python; `fp mine tokens`, research note 08). Cognitive complexity and exit points predicted nothing once length was held, and complexity didn't predict reading or rework. |
 | `undeclared` | health | fact | A fact about the code. |
 
 *Observed* findings report what happened rather than predict it. *Strong* held
@@ -168,6 +168,7 @@ fp mine trajectories --format openhands --repos CLONES --instances INSTANCES.jso
 fp mine reads CLONES/owner__repo              # does fp's reading list hold what tasks read
 fp mine shell-eval --tasks TASKS.jsonl --repos CLONES --checkout-alias /testbed TRAJS/*
                                               # is fp reading shell commands right
+fp mine tokens --runs RUNS.jsonl --tasks TASKS.jsonl --repos CLONES   # do metrics predict tokens per task
 ```
 
 `fp mine shell-eval` scores how fp reads agents' shell commands against bash-only agents'
