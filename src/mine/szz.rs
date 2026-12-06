@@ -42,6 +42,8 @@ pub fn mine(
     commits: &[CommitRecord],
     mut progress: impl FnMut(usize, usize),
 ) -> Result<Vec<Inducing>> {
+    // Test files by the repository's own rules (`[tests]` in its `footprint.toml`).
+    let rules = crate::testcode::TestRules::new(&crate::config::Config::load(repo, None)?.tests)?;
     let fixes: Vec<&CommitRecord> = commits
         .iter()
         .filter(|c| c.message.fix.is_some() && c.skipped.is_none() && !c.parent.is_empty())
@@ -53,9 +55,7 @@ pub fn mine(
                 continue;
             };
             let old = file.renamed_from.as_deref().unwrap_or(&file.path);
-            if crate::testcode::is_test_file(language, Path::new(old))
-                || file.deleted.unwrap_or(0) == 0
-            {
+            if rules.is_test_file(language, Path::new(old)) || file.deleted.unwrap_or(0) == 0 {
                 continue;
             }
             let lines = removed_lines(repo, fix, old, &file.path, language)?;

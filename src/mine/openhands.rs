@@ -125,6 +125,7 @@ pub fn mine(
     row: &Value,
     repos: &Path,
     instances: &HashMap<String, Instance>,
+    aliases: &[PathBuf],
 ) -> Result<Mined, Skip> {
     let s = |k: &str| row.get(k).and_then(Value::as_str);
     let instance = s("instance_id").ok_or(Skip::NotATrajectory)?;
@@ -146,7 +147,7 @@ pub fn mine(
         .map(str::to_owned)
         .or_else(|| known.map(|i| i.base_commit.clone()))
         .ok_or(Skip::NoInstance)?;
-    let root = checkout_root(messages).ok_or(Skip::NoCheckout)?;
+    let root = checkout_root(messages, aliases).ok_or(Skip::NoCheckout)?;
     let session = match s("run_id") {
         Some(run) => format!("{instance}:{run}"),
         None => instance.to_owned(),
@@ -154,7 +155,7 @@ pub fn mine(
     let local = repos.join(repo.replacen('/', "__", 1));
     let mut m = Miner {
         session: session.clone(),
-        place: Placer::new(root),
+        place: Placer::new(root, aliases),
         cwd: PathBuf::new(),
         out: vec![
             Event::Session {
@@ -242,8 +243,9 @@ pub fn mine(
 }
 
 /// The checkout the agent was given: the first prompt's `<uploaded_files>` directory, else
-/// `/testbed` or `/repo` when a call names a path under it.
-fn checkout_root(messages: &[Value]) -> Option<PathBuf> {
+/// the first of `aliases` (`--checkout-alias`, such as SWE-bench's `/testbed`) a call names a
+/// path under.
+fn checkout_root(messages: &[Value], aliases: &[PathBuf]) -> Option<PathBuf> {
     let prompt = messages
         .iter()
         .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))
@@ -261,27 +263,23 @@ fn checkout_root(messages: &[Value]) -> Option<PathBuf> {
         }
     }
     let text = serde_json::to_string(messages).unwrap_or_default();
-    ["/testbed", "/repo"]
-        .into_iter()
-        .find(|r| text.contains(&format!("{r}/")))
-        .map(PathBuf::from)
+    aliases
+        .iter()
+        .find(|r| text.contains(&format!("{}/", r.display())))
+        .cloned()
 }
 
 /// Makes the agent's paths relative to its checkout.
 struct Placer {
     root: PathBuf,
-    /// Other names for it: SWE-bench images keep the checkout at `/testbed`, and
-    /// `/workspace/<name>` is the same tree (grep run there prints `/testbed/…` paths).
+    /// Other names for it (`--checkout-alias`): SWE-bench images keep the checkout at
+    /// `/testbed` too, and grep run in `/workspace/<name>` prints `/testbed/…` paths.
     aliases: Vec<PathBuf>,
 }
 
 impl Placer {
-    fn new(root: PathBuf) -> Self {
-        let aliases = ["/testbed", "/repo"]
-            .into_iter()
-            .map(PathBuf::from)
-            .filter(|a| *a != root)
-            .collect();
+    fn new(root: PathBuf, aliases: &[PathBuf]) -> Self {
+        let aliases = aliases.iter().filter(|a| **a != root).cloned().collect();
         Placer { root, aliases }
     }
 
@@ -557,6 +555,11 @@ fn observation(output: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SWE-bench's checkout paths, as `--checkout-alias` gives them.
+    fn swe_bench() -> Vec<PathBuf> {
+        vec![PathBuf::from("/testbed"), PathBuf::from("/repo")]
+    }
     use serde_json::json;
 
     fn call(id: &str, name: &str, args: Value) -> Value {
@@ -611,7 +614,13 @@ mod tests {
                 base_commit: "abc1234def".into(),
             },
         );
-        let m = mine(&trajectory(), Path::new("/clones"), &instances).unwrap();
+        let m = mine(
+            &trajectory(),
+            Path::new("/clones"),
+            &instances,
+            &swe_bench(),
+        )
+        .unwrap();
         assert!(m.resolved);
         assert_eq!(m.instance, "getmoto__moto-5321");
         match &m.events[0] {
@@ -633,7 +642,12 @@ mod tests {
             Event::Task { task: 0, commit: Some(c), .. } if c == "abc1234def"));
         // Without a base commit there is nothing to measure against.
         assert_eq!(
-            mine(&trajectory(), Path::new("/clones"), &HashMap::new()),
+            mine(
+                &trajectory(),
+                Path::new("/clones"),
+                &HashMap::new(),
+                &swe_bench()
+            ),
             Err(Skip::NoInstance)
         );
     }
@@ -646,7 +660,13 @@ mod tests {
 
     #[test]
     fn editor_calls_are_reads_listings_and_edits() {
-        let m = mine(&with_commit(), Path::new("/clones"), &HashMap::new()).unwrap();
+        let m = mine(
+            &with_commit(),
+            Path::new("/clones"),
+            &HashMap::new(),
+            &swe_bench(),
+        )
+        .unwrap();
         let reads: Vec<_> = m
             .events
             .iter()
@@ -713,7 +733,13 @@ mod tests {
 
     #[test]
     fn nothing_but_paths_ranges_sizes_and_patterns_is_kept() {
-        let m = mine(&with_commit(), Path::new("/clones"), &HashMap::new()).unwrap();
+        let m = mine(
+            &with_commit(),
+            Path::new("/clones"),
+            &HashMap::new(),
+            &swe_bench(),
+        )
+        .unwrap();
         let mut out = Vec::new();
         crate::events::write(&m.events, &mut out).unwrap();
         let text = String::from_utf8(out).unwrap();
@@ -740,7 +766,7 @@ mod tests {
                 result("a", "File created successfully at: /testbed/django/x.py"),
             ]
         });
-        let m = mine(&t, Path::new("/c"), &HashMap::new()).unwrap();
+        let m = mine(&t, Path::new("/c"), &HashMap::new(), &swe_bench()).unwrap();
         assert!(matches!(&m.events[0],
             Event::Session { repo: Some(r), .. } if r == "/c/django__django"));
         assert!(m.events.iter().any(|e| matches!(e,
@@ -749,20 +775,21 @@ mod tests {
         let mut bad = t.clone();
         bad["instance_id"] = json!("..__x-1");
         assert_eq!(
-            mine(&bad, Path::new("/c"), &HashMap::new()),
+            mine(&bad, Path::new("/c"), &HashMap::new(), &swe_bench()),
             Err(Skip::NoInstance)
         );
         let mut bad = t.clone();
         bad["base_commit"] = json!("HEAD; rm -rf /");
         assert_eq!(
-            mine(&bad, Path::new("/c"), &HashMap::new()),
+            mine(&bad, Path::new("/c"), &HashMap::new(), &swe_bench()),
             Err(Skip::NoInstance)
         );
         assert_eq!(
             mine(
                 &json!({"instance_id": "a__b-1", "truncated": true}),
                 Path::new("/c"),
-                &HashMap::new()
+                &HashMap::new(),
+                &swe_bench()
             ),
             Err(Skip::NotATrajectory)
         );
@@ -796,6 +823,12 @@ mod tests {
     }
 
     fn mined_with_commit() -> Mined {
-        mine(&with_commit(), Path::new("/clones"), &HashMap::new()).unwrap()
+        mine(
+            &with_commit(),
+            Path::new("/clones"),
+            &HashMap::new(),
+            &swe_bench(),
+        )
+        .unwrap()
     }
 }

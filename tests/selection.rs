@@ -290,3 +290,39 @@ fn unused_dependencies_are_named() {
     assert!(s.unneeded_packages.contains(&"c".to_owned()), "{s:?}");
     assert_eq!(s.unused_by, ["c"]);
 }
+
+/// The determinator's rules are found by what they hold, wherever they are; `footprint.toml`
+/// names the tool and the rules, and marks more files as tests.
+#[test]
+fn rules_found_by_content_and_config_overrides() {
+    let rules = "[[path-rule]]\nglobs = [\"web/**\"]\nmark-changed = [\"d\"]\n";
+    let load = |root: &Path| {
+        let options = Options {
+            history: false,
+            agents_db: None,
+            ..Options::default()
+        };
+        Project::load(std::slice::from_ref(&root.to_path_buf()), &options).unwrap()
+    };
+    // Rules in an unusual place: found by their [[path-rule]] tables.
+    let root = workspace("found", &[("build/select/rules.toml", rules)]);
+    let p = load(&root);
+    let sel = p.selection.as_ref().unwrap();
+    assert_eq!(sel.tool, "determinator");
+    assert_eq!(sel.evidence.as_deref(), Some("build/select/rules.toml"));
+    // footprint.toml chooses the tool, and adds test files by glob.
+    let root = workspace(
+        "configured",
+        &[
+            ("build/select/rules.toml", rules),
+            (
+                "footprint.toml",
+                "[selection]\ntool = \"cargo-test\"\n\n[tests]\nfiles = [\"crates/a/src/lib.rs\"]\n",
+            ),
+        ],
+    );
+    let p = load(&root);
+    assert_eq!(p.selection.as_ref().unwrap().tool, "cargo-test");
+    assert!(p.files[p.find(&root.join("crates/a/src/lib.rs")).unwrap()].is_test);
+    assert!(!p.files[p.find(&root.join("crates/b/src/lib.rs")).unwrap()].is_test);
+}

@@ -168,6 +168,7 @@ pub fn analyse(
                 agents_db: None,
                 vendored: false,
                 history_days: None,
+                config: None,
             },
         );
         let _ = std::fs::remove_dir_all(&tree);

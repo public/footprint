@@ -3,7 +3,8 @@
 //! The rules follow the tools themselves (docs/research/03-test-selection-tools.md), detected
 //! from the repository:
 //!
-//! - **guppy's determinator** (a `determinator/rules.toml`, as wicket's CI has): a changed file
+//! - **guppy's determinator** (a rules file of `[[path-rule]]` tables, found by its contents or
+//!   named in `footprint.toml`): a changed file
 //!   marks the workspace package it is in, after the rules file's path rules; a package whose
 //!   test build includes a marked one is affected (normal and build dependencies at any
 //!   distance, then at most one dev-dependency), and nextest runs the tests of those packages
@@ -80,9 +81,10 @@ pub fn select(
     root: &Path,
     files: &[FileMetrics],
     graph: &crate::graph::Graph,
+    config: &crate::config::Selection,
 ) -> Option<Selection> {
     let ws = Workspace::find(root)?;
-    let (tool, evidence) = detect(&ws.root);
+    let (tool, evidence) = detect(&ws.root, config);
     let rules = match tool {
         "determinator" => evidence
             .as_deref()
@@ -217,40 +219,89 @@ pub fn select(
     })
 }
 
-/// Which selection the repository uses, and the file that shows it.
-fn detect(root: &Path) -> (&'static str, Option<String>) {
-    for rules in [
-        "ci/determinator/rules.toml",
-        "determinator/rules.toml",
-        ".config/determinator.toml",
-    ] {
-        if root.join(rules).is_file() {
-            return ("determinator", Some(rules.to_owned()));
-        }
+/// Which selection the repository uses, and the file that shows it: as configured
+/// (`[selection]` in `footprint.toml`), else found. A determinator rules file is found by what
+/// it holds (`[[path-rule]]` tables), wherever it is; `nextest` with `rdeps(` in CI's files.
+fn detect(root: &Path, config: &crate::config::Selection) -> (&'static str, Option<String>) {
+    let rules = config.rules.clone().or_else(|| find_rules(root));
+    let ci = || {
+        ci_files(root, &config.ci).into_iter().find_map(|script| {
+            let text = std::fs::read_to_string(&script).ok()?;
+            (text.contains("nextest") && text.contains("rdeps(")).then(|| {
+                let rel = script.strip_prefix(root).unwrap_or(&script);
+                rel.to_string_lossy().into_owned()
+            })
+        })
+    };
+    match config.tool.as_deref() {
+        Some("determinator") => ("determinator", rules),
+        Some("nextest-rdeps") => ("nextest-rdeps", ci()),
+        Some("cargo-test") => ("cargo-test", None),
+        _ => match rules {
+            Some(r) => ("determinator", Some(r)),
+            None => match ci() {
+                Some(c) => ("nextest-rdeps", Some(c)),
+                None => ("cargo-test", None),
+            },
+        },
     }
-    for script in ci_files(root) {
-        let Ok(text) = std::fs::read_to_string(&script) else {
-            continue;
-        };
-        if text.contains("nextest") && text.contains("rdeps(") {
-            let rel = script.strip_prefix(root).unwrap_or(&script);
-            return ("nextest-rdeps", Some(rel.to_string_lossy().into_owned()));
-        }
-    }
-    ("cargo-test", None)
 }
 
-/// The files where CI's commands are: workflows and scripts.
-fn ci_files(root: &Path) -> Vec<PathBuf> {
+/// A TOML file of determinator path rules (`[[path-rule]]`) in the repository, relative to
+/// it: the shallowest, outside build output and dependencies.
+fn find_rules(root: &Path) -> Option<String> {
+    let mut found: Vec<(usize, PathBuf)> = Vec::new();
+    let walker = ignore::WalkBuilder::new(root).max_depth(Some(4)).build();
+    for entry in walker.flatten() {
+        let p = entry.path();
+        if p.extension().is_some_and(|e| e == "toml")
+            && p.file_name().is_some_and(|n| n != "Cargo.toml")
+            && std::fs::read_to_string(p).is_ok_and(|t| t.contains("[[path-rule]]"))
+        {
+            found.push((p.components().count(), p.to_path_buf()));
+        }
+    }
+    found.sort();
+    let (_, p) = found.into_iter().next()?;
+    Some(
+        p.strip_prefix(root)
+            .unwrap_or(&p)
+            .to_string_lossy()
+            .into_owned(),
+    )
+}
+
+/// The files where CI's commands are: every forge's workflow directory (`.github/workflows`,
+/// `.forgejo/workflows`, any `.<forge>/workflows`), `ci/` and `scripts/`, the common CI files
+/// at the root, and what `[selection] ci` adds.
+fn ci_files(root: &Path, extra: &[String]) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = vec![root.join(".gitlab"), root.join("ci"), root.join("scripts")];
+    if let Ok(entries) = std::fs::read_dir(root) {
+        let mut forges: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path().join("workflows"))
+            .filter(|w| {
+                w.parent()
+                    .and_then(|p| p.file_name())
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with('.'))
+                    && w.is_dir()
+            })
+            .collect();
+        forges.sort();
+        dirs.extend(forges);
+    }
     let mut out = Vec::new();
-    for dir in [
-        ".github/workflows",
-        ".mf/workflows",
-        ".gitlab",
-        "ci",
-        "scripts",
-    ] {
-        if let Ok(entries) = std::fs::read_dir(root.join(dir)) {
+    for e in extra {
+        let p = root.join(e);
+        if p.is_dir() {
+            dirs.push(p);
+        } else if p.is_file() {
+            out.push(p);
+        }
+    }
+    for dir in dirs {
+        if let Ok(entries) = std::fs::read_dir(&dir) {
             let mut found: Vec<PathBuf> = entries
                 .flatten()
                 .map(|e| e.path())

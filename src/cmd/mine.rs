@@ -60,9 +60,10 @@ pub struct ShellEvalArgs {
     /// Directory of repository clones, `<owner>__<name>`; missing ones are cloned (no blobs).
     #[arg(long)]
     repos: PathBuf,
-    /// Where the agent's checkout was.
-    #[arg(long, default_value = "/testbed")]
-    root: String,
+    /// A path the agent's checkout had (repeatable), such as SWE-bench's `/testbed`. When none
+    /// is given and the trajectory doesn't say, each run's commonest absolute `cd` target.
+    #[arg(long, value_name = "PATH")]
+    checkout_alias: Vec<String>,
     /// Print as JSON.
     #[arg(long)]
     json: bool,
@@ -107,6 +108,11 @@ pub struct TrajectoriesArgs {
     /// Keep every run of an instance, not only one (a resolved one when there is one).
     #[arg(long)]
     all_runs: bool,
+    /// Another path the agent's checkout had (repeatable): a benchmark image's, such as
+    /// SWE-bench's `/testbed` and `/repo`, used when the trajectory doesn't name its checkout
+    /// and to place paths under it.
+    #[arg(long, value_name = "PATH")]
+    checkout_alias: Vec<PathBuf>,
     /// Store the records in the database under this source (replacing earlier mining of the
     /// same sessions) instead of printing them.
     #[arg(long, value_name = "SOURCE")]
@@ -448,7 +454,7 @@ fn trajectories(args: TrajectoriesArgs, out: &mut impl Write) -> Result<()> {
                     continue;
                 }
             };
-            match openhands::mine(&row, &repos, &instances) {
+            match openhands::mine(&row, &repos, &instances, &args.checkout_alias) {
                 Ok(m) => {
                     dropped += m.dropped;
                     let runs = kept.entry(m.instance.clone()).or_default();
@@ -649,7 +655,7 @@ fn shell_eval(args: ShellEvalArgs, out: &mut impl Write) -> Result<()> {
             runs.push(r);
         }
     }
-    let tallies = shell_eval::evaluate(&runs, &tasks, &args.repos, &args.root)?;
+    let tallies = shell_eval::evaluate(&runs, &tasks, &args.repos, &args.checkout_alias)?;
     if args.json {
         writeln!(out, "{}", serde_json::to_string_pretty(&tallies)?)?;
     } else {

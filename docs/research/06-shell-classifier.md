@@ -73,6 +73,7 @@ Reproduce:
 
 ```sh
 scripts/shell-eval/fetch --entries <six entries> --per-entry 40 --out DIR
-fp mine shell-eval --tasks DIR/tasks.jsonl --repos DIR/repos DIR/trajs/*
-fp mine shell-eval --format openhands --tasks instances.jsonl --repos REPOS trajectories.jsonl
+fp mine shell-eval --tasks DIR/tasks.jsonl --repos DIR/repos --checkout-alias /testbed DIR/trajs/*
+fp mine shell-eval --format openhands --tasks instances.jsonl --repos REPOS \
+    --checkout-alias /testbed --checkout-alias /repo trajectories.jsonl
 ```

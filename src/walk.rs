@@ -117,10 +117,11 @@ pub fn tidy(path: &Path) -> PathBuf {
 pub fn measure_all(
     roots: &[PathBuf],
     exclude: &[String],
+    tests: &crate::testcode::TestRules,
 ) -> anyhow::Result<(Vec<FileMetrics>, Vec<Skipped>)> {
     let results: Vec<Result<FileMetrics, Skipped>> = source_files(roots, exclude)?
         .into_par_iter()
-        .map(|f| measure_path(&f.path, &f.role, f.language, f.grammar))
+        .map(|f| measure_path(&f.path, &f.role, f.language, f.grammar, tests))
         .collect();
     let mut files = Vec::with_capacity(results.len());
     let mut skipped = Vec::new();
@@ -138,11 +139,12 @@ fn measure_path(
     role: &Path,
     language: Language,
     grammar: big_code_analysis::LANG,
+    tests: &crate::testcode::TestRules,
 ) -> Result<FileMetrics, Skipped> {
     let skip = |reason: String| Skipped {
         path: path.to_string_lossy().into_owned(),
         reason,
     };
     let code = std::fs::read(path).map_err(|e| skip(e.to_string()))?;
-    measure_file(path, role, language, grammar, &code).map_err(|e| skip(format!("{e:#}")))
+    measure_file(path, role, language, grammar, &code, tests).map_err(|e| skip(format!("{e:#}")))
 }

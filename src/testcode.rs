@@ -11,15 +11,51 @@ use big_code_analysis::tree_sitter::{Node, Tree};
 use crate::lang::Language;
 
 /// Whether a path is a test file by its language's conventions: `*_test.go`; `test_*.py`,
-/// `*_test.py`, `conftest.py`; `*.test.ts(x)`, `*.spec.ts(x)`, `*_test.ts(x)`, `*_spec.ts(x)`; Rust's `tests.rs`, `test.rs`
+/// `*_test.py`, `conftest.py`; `*.test.ts(x)`, `*.spec.ts(x)`, `*_test.ts(x)`, `*_spec.ts(x)`;
+/// (with the default rules: see [`TestRules`] for the configured ones) Rust's `tests.rs`, `test.rs`
 /// and `*_tests.rs`; and any file under a
 /// `tests`, `test`, `__tests__` or `testdata` directory.
 pub fn is_test_file(language: Language, path: &Path) -> bool {
+    TestRules::default().is_test_file(language, path)
+}
+
+/// Which files are tests: the language's naming conventions, and the configured test
+/// directories and globs (`[tests]` in `footprint.toml`).
+#[derive(Clone, Debug)]
+pub struct TestRules {
+    dirs: Vec<String>,
+    files: globset::GlobSet,
+}
+
+impl Default for TestRules {
+    fn default() -> Self {
+        TestRules::new(&crate::config::Tests::default()).expect("the default rules compile")
+    }
+}
+
+impl TestRules {
+    pub fn new(config: &crate::config::Tests) -> anyhow::Result<Self> {
+        let mut files = globset::GlobSetBuilder::new();
+        for g in &config.files {
+            files.add(globset::Glob::new(g.trim_start_matches('/'))?);
+        }
+        Ok(TestRules {
+            dirs: config.dirs.clone(),
+            files: files.build()?,
+        })
+    }
+
+    /// Whether `path` (within the measured project) is a test file.
+    pub fn is_test_file(&self, language: Language, path: &Path) -> bool {
+        self.files.is_match(path) || by_convention(language, path, &self.dirs)
+    }
+}
+
+fn by_convention(language: Language, path: &Path, dirs: &[String]) -> bool {
     let in_test_dir = path.components().any(|c| {
-        matches!(
-            c.as_os_str().to_str(),
-            Some("tests" | "test" | "__tests__" | "testdata")
-        )
+        c.as_os_str()
+            .to_str()
+            .is_some_and(|c| dirs.iter().any(|d| d == c))
     });
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
     let by_name = match language {

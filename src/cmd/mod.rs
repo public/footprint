@@ -33,6 +33,9 @@ pub struct Load {
     /// Read only the last N days of git history (default: all of it).
     #[arg(long, value_name = "N")]
     history_days: Option<u32>,
+    /// The configuration file (default: `footprint.toml` at the repository's root, if any).
+    #[arg(long, value_name = "FILE")]
+    config: Option<std::path::PathBuf>,
 }
 
 impl Load {
@@ -44,6 +47,7 @@ impl Load {
             hops: self.hops,
             vendored: self.include_vendored,
             history_days: self.history_days,
+            config: self.config.clone(),
             history: sources && !self.no_history,
             agents_db: if sources && !self.no_agents {
                 footprint::db::default_path()

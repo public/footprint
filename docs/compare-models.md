@@ -51,7 +51,7 @@ commit; its session stream goes to `OUT/transcripts/LABEL/`, its records into `O
 A run that stops resumes where it left off. `--dry-run` prints the tasks without running.
 
 Models that only speak the OpenAI API need a proxy that offers the Anthropic one (LiteLLM
-does), or OpenHands: `fp mine trajectories --format openhands --repos DIR FILES…` reads
+does), or OpenHands: `fp mine trajectories --format openhands --repos DIR --checkout-alias /testbed FILES…` reads
 its trajectories.
 
 ## 3. Measure

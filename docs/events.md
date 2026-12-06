@@ -42,7 +42,9 @@ optionally `run_id`, `resolved`, `repo`, `base_commit`, `git_patch`). Each run i
 with harness `openhands` and one task, whose `repo` is a local clone `<--repos>/<owner>__<repo>`
 and whose `commit` is the instance's base commit (from the row, or `--instances`, the
 benchmark's instance table). Paths are made relative to the checkout the prompt names
-(`/workspace/<name>`, else `/testbed` or `/repo`); anything outside it is dropped.
+(`/workspace/<name>`), else the first `--checkout-alias` a call names a path under, and
+paths under any alias are placed in the checkout too: pass SWE-bench's
+`--checkout-alias /testbed --checkout-alias /repo` for its runs. Anything outside is dropped.
 `str_replace_editor view` is a `read` (with `view_range`) or, on a directory, a `search`;
 `create`, `str_replace`, `insert` and `undo_edit` are edits; an editor call whose result is an
 error is a `run`. `execute_bash` goes through the same shell reading as a Claude Code `Bash`

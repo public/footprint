@@ -31,6 +31,8 @@ pub struct Options {
     /// Read only this many days of history (`None`: all of it). Recent history says how a
     /// file behaves now, so a refactor shows in it.
     pub history_days: Option<u32>,
+    /// The configuration file; `None`: `footprint.toml` at the first path's root, if any.
+    pub config: Option<PathBuf>,
 }
 
 impl Default for Options {
@@ -42,6 +44,7 @@ impl Default for Options {
             agents_db: crate::db::default_path(),
             vendored: false,
             history_days: None,
+            config: None,
         }
     }
 }
@@ -83,9 +86,14 @@ impl Project {
         if !options.vendored {
             exclude.extend(crate::walk::vendored(&roots[0]));
         }
-        let (files, skipped) = measure_all(&roots, &exclude)?;
-        let graph = graph::build(&files, options.hops);
         let repo = history::repo_of(&roots[0]);
+        let config = crate::config::Config::load(
+            repo.as_deref().unwrap_or(&roots[0]),
+            options.config.as_deref(),
+        )?;
+        let rules = crate::testcode::TestRules::new(&config.tests)?;
+        let (files, skipped) = measure_all(&roots, &exclude, &rules)?;
+        let graph = graph::build(&files, options.hops, &config.tests);
         let base = match &repo {
             Some(r) => crate::resolve::normalise(&std::path::absolute(r)?),
             None => crate::resolve::normalise(&std::path::absolute(&roots[0])?),
@@ -121,7 +129,7 @@ impl Project {
             (Some(repo), Some(db)) => agent_activity(db, repo),
             _ => None,
         };
-        let selection = crate::selection::select(&roots[0], &files, &graph);
+        let selection = crate::selection::select(&roots[0], &files, &graph, &config.selection);
         Ok(Project {
             module_pairs,
             selection,

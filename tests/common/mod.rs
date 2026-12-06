@@ -19,9 +19,14 @@ impl Fixture {
     /// Measure `tests/fixtures/<name>` and build its graph, following two hops.
     pub fn load(name: &str) -> Self {
         let root = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
-        let (files, skipped) = measure_all(&[PathBuf::from(&root)], &[]).unwrap();
+        let (files, skipped) = measure_all(
+            &[PathBuf::from(&root)],
+            &[],
+            &footprint::testcode::TestRules::default(),
+        )
+        .unwrap();
         assert!(skipped.is_empty(), "{skipped:?}");
-        let graph = graph::build(&files, 2);
+        let graph = graph::build(&files, 2, &footprint::config::Config::default().tests);
         Fixture { root, files, graph }
     }
 

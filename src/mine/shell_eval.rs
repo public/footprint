@@ -429,12 +429,12 @@ fn strip_number(t: &str) -> &str {
 
 /// The repository path a command's path names, if it is one: relative to the checkout root
 /// the agent worked in (`/testbed`), or absolute under it.
-fn in_repo(path: &str, root: &str, files: &BTreeSet<String>) -> Option<String> {
-    // SWE-bench images also keep the checkout at `/testbed`, which agents use too.
-    let rel = match path.strip_prefix(root).or_else(|| {
-        path.strip_prefix("/testbed")
-            .filter(|r| r.is_empty() || r.starts_with('/'))
-    }) {
+fn in_repo(path: &str, roots: &[String], files: &BTreeSet<String>) -> Option<String> {
+    let under = roots.iter().find_map(|r| {
+        path.strip_prefix(r.trim_end_matches('/'))
+            .filter(|rest| rest.is_empty() || rest.starts_with('/'))
+    });
+    let rel = match under {
         Some(r) => r.trim_start_matches('/'),
         None if path.starts_with('/') || path.starts_with('~') => return None,
         None => path,
@@ -447,7 +447,7 @@ fn in_repo(path: &str, root: &str, files: &BTreeSet<String>) -> Option<String> {
 
 /// The repository files a command names: paths, file names (`separable.py`), and dotted
 /// modules (`astropy.modeling.separable`).
-fn named(command: &str, root: &str, files: &BTreeSet<String>) -> BTreeSet<String> {
+fn named(command: &str, root: &[String], files: &BTreeSet<String>) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     let by_name: HashMap<&str, Vec<&String>> = {
         let mut m: HashMap<&str, Vec<&String>> = HashMap::new();
@@ -567,7 +567,7 @@ pub fn evaluate(
     runs: &[Run],
     tasks: &HashMap<String, (String, String)>,
     repos: &Path,
-    root: &str,
+    aliases: &[String],
 ) -> Result<BTreeMap<String, Tally>> {
     let mut out: BTreeMap<String, Tally> = BTreeMap::new();
     for run in runs {
@@ -587,16 +587,20 @@ pub fn evaluate(
         } else {
             format!("{} ({})", run.label, run.model)
         };
-        score_run(out.entry(key).or_default(), run, &mut tree, root);
+        score_run(out.entry(key).or_default(), run, &mut tree, aliases);
     }
     Ok(out)
 }
 
 /// Add one run's reads, misses and edits to `t`.
-fn score_run(t: &mut Tally, run: &Run, tree: &mut Tree<'_>, root: &str) {
+fn score_run(t: &mut Tally, run: &Run, tree: &mut Tree<'_>, aliases: &[String]) {
     t.runs += 1;
-    // The trajectory's checkout, else the default.
-    let root = run.root.as_deref().unwrap_or(root);
+    // The trajectory's checkout and the given aliases, else where its commands went most.
+    let mut roots: Vec<String> = run.root.iter().chain(aliases).cloned().collect();
+    if roots.is_empty() {
+        roots.extend(commonest_cd(run));
+    }
+    let root = roots.as_slice();
     let mut edited: BTreeSet<String> = run
         .tool_edits
         .iter()
@@ -629,6 +633,25 @@ fn score_run(t: &mut Tally, run: &Run, tree: &mut Tree<'_>, root: &str) {
         missed_reads(t, tree, step, root, &read_here);
     }
     score_edits(t, tree, run, root, &edited);
+}
+
+/// The absolute directory a run's commands `cd` to most: where its checkout was, when nothing
+/// else says.
+fn commonest_cd(run: &Run) -> Option<String> {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for step in &run.steps {
+        for d in shell::directories(&step.command) {
+            if d.starts_with('/') {
+                *counts
+                    .entry(d.trim_end_matches('/').to_owned())
+                    .or_default() += 1;
+            }
+        }
+    }
+    counts
+        .into_iter()
+        .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0)))
+        .map(|(d, _)| d)
 }
 
 /// What fp records for a command: its classified acts, and the files and lines its search
@@ -704,7 +727,7 @@ fn missed_reads(
     t: &mut Tally,
     tree: &mut Tree<'_>,
     step: &Step,
-    root: &str,
+    root: &[String],
     read: &BTreeSet<String>,
 ) {
     for p in named(&step.command, root, &tree.files) {
@@ -722,7 +745,13 @@ fn missed_reads(
 
 /// The final patch's files against those edits were recorded for; for each missed one, the
 /// shapes of the commands that name it (and aren't plain reads).
-fn score_edits(t: &mut Tally, tree: &Tree<'_>, run: &Run, root: &str, edited: &BTreeSet<String>) {
+fn score_edits(
+    t: &mut Tally,
+    tree: &Tree<'_>,
+    run: &Run,
+    root: &[String],
+    edited: &BTreeSet<String>,
+) {
     for p in &run.patched {
         if !tree.files.contains(p) {
             continue; // a new file: no base text to name it by
@@ -913,15 +942,23 @@ mod tests {
             .into();
         let got = named(
             "python -c 'import astropy.modeling.separable' && grep x separable.py",
-            "/testbed",
+            &["/testbed".to_owned()],
             &files,
         );
         assert_eq!(got.len(), 1);
         assert_eq!(
-            in_repo("/testbed/astropy/__init__.py", "/testbed", &files).as_deref(),
+            in_repo(
+                "/testbed/astropy/__init__.py",
+                &["/testbed".to_owned()],
+                &files
+            )
+            .as_deref(),
             Some("astropy/__init__.py")
         );
-        assert_eq!(in_repo("/etc/passwd", "/testbed", &files), None);
+        assert_eq!(
+            in_repo("/etc/passwd", &["/testbed".to_owned()], &files),
+            None
+        );
         assert_eq!(longest_run(&[1, 2, 3, 7, 8, 20].into(), 4), 5);
         assert_eq!(longest_run(&[1, 2, 3, 7, 8, 20].into(), 3), 3);
         assert_eq!(

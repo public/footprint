@@ -61,8 +61,13 @@ fn co_change_ripple_and_renames() {
     git(&dir, &["commit", "-q", "-m", "5"]);
     commit(&dir, &[("a.py", "X = 5\n"), ("d.py", "Y = 3\n")], "6");
 
-    let (files, _) = measure_all(std::slice::from_ref(&dir), &[]).unwrap();
-    let graph = graph::build(&files, 2);
+    let (files, _) = measure_all(
+        std::slice::from_ref(&dir),
+        &[],
+        &footprint::testcode::TestRules::default(),
+    )
+    .unwrap();
+    let graph = graph::build(&files, 2, &footprint::config::Config::default().tests);
     let options = Options {
         max_files: 50,
         exclude: Vec::new(),

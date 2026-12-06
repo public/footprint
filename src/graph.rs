@@ -103,7 +103,7 @@ struct Resolved {
     unresolved: usize,
 }
 
-pub fn build(files: &[FileMetrics], hops: usize) -> Graph {
+pub fn build(files: &[FileMetrics], hops: usize, tests: &crate::config::Tests) -> Graph {
     let resolvers = resolve::scoped(files);
 
     let mut uses: Vec<BTreeSet<FileId>> = vec![BTreeSet::new(); files.len()];
@@ -287,7 +287,7 @@ pub fn build(files: &[FileMetrics], hops: usize) -> Graph {
             graph.add_edge(nodes[from], nodes[to], ());
         }
     }
-    for (test, subject) in conventional_tests(files) {
+    for (test, subject) in conventional_tests(files, tests) {
         out[subject].tested_by.push(test);
         // A test that runs a Rust binary runs every module the binary declares.
         if files[test].language == crate::lang::Language::Rust {
@@ -301,15 +301,15 @@ pub fn build(files: &[FileMetrics], hops: usize) -> Graph {
             }
         }
     }
-    // A test of a thin wrapper tests what the wrapper passes on: a small file (at most 150
-    // tokens of code, one function) that imports a name and exports it again or extends it
+    // A test of a thin wrapper tests what the wrapper passes on: a small file (by default at
+    // most 150 tokens of code and one function: `[tests]` in `footprint.toml`) that imports a name and exports it again or extends it
     // (`define('x-card', Card); export { Card }`, `export class MdIconButton extends
     // IconButton`). One hop.
     let wrapped: Vec<(FileId, Vec<FileId>)> = (0..files.len())
         .filter(|&w| {
             !files[w].is_test
-                && files[w].functions.len() <= 1
-                && files[w].code_tokens <= 150
+                && files[w].functions.len() <= tests.wrapper_max_functions
+                && files[w].code_tokens <= tests.wrapper_max_tokens
                 && !out[w].tested_by.is_empty()
                 && !passes_on[w].is_empty()
         })
@@ -516,9 +516,9 @@ impl Graph {
 
 /// Directory steps between two directories (`a/b` and `a/c/d`: 3), or fewer when the test's
 /// tree mirrors the code's: each path without its first directory, and the test's without
-/// leading `unit`, `integration`, `functional` or `e2e` directories (`tests/core/` and
-/// `src/core/`, `tests/unit/core/` and `pkg/core/`: 0).
-fn steps(test: &str, code: &str) -> usize {
+/// leading `mirror_dirs` (by default `unit`, `integration`, `functional`, `e2e`: `tests/core/`
+/// and `src/core/`, `tests/unit/core/` and `pkg/core/` are 0 apart).
+fn steps(test: &str, code: &str, mirror_dirs: &[String]) -> usize {
     let parts = |p: &str| -> Vec<String> {
         p.split('/')
             .filter(|s| !s.is_empty())
@@ -534,10 +534,9 @@ fn steps(test: &str, code: &str) -> usize {
     let (Some((_, ra)), Some((_, rb))) = (a.split_first(), b.split_first()) else {
         return direct;
     };
-    let kinds = ["unit", "integration", "functional", "e2e"];
     let skip = ra
         .iter()
-        .take_while(|p| kinds.contains(&p.as_str()))
+        .take_while(|p| mirror_dirs.iter().any(|m| m == *p))
         .count();
     direct.min(raw(&ra[skip..], rb))
 }
@@ -548,7 +547,10 @@ fn steps(test: &str, code: &str) -> usize {
 /// (or `x_test.ts`, `x_spec.ts`) tests `x.ts`; a Rust test file named for a module tests it:
 /// each the nearest code file of that name (see `namesake`); a Rust test that runs one
 /// of its crate's binaries tests that binary's root file.
-fn conventional_tests(files: &[FileMetrics]) -> Vec<(FileId, FileId)> {
+fn conventional_tests(
+    files: &[FileMetrics],
+    config: &crate::config::Tests,
+) -> Vec<(FileId, FileId)> {
     use std::collections::HashMap;
     use std::path::Path;
 
@@ -584,19 +586,19 @@ fn conventional_tests(files: &[FileMetrics]) -> Vec<(FileId, FileId)> {
     // only one in the repository. Rust's and Python's generic file names never match.
     let namesake = |dir: &str, subject: &str, language: Language| -> Option<FileId> {
         // Rust's module and crate files, and Python's package files, are named for nothing.
-        const GENERIC: &[&str] = &[
-            "mod", "lib", "main", "common", "tests", "test", "__init__", "conftest",
-        ];
-        if subject.is_empty() || (language != Language::TypeScript && GENERIC.contains(&subject)) {
+        let generic = config.generic_names.iter().any(|g| g == subject);
+        if subject.is_empty() || (language != Language::TypeScript && generic) {
             return None;
         }
         let cands = named.get(&(subject.to_owned(), language))?;
-        let mut by_distance: Vec<(usize, FileId)> =
-            cands.iter().map(|(id, d)| (steps(dir, d), *id)).collect();
+        let mut by_distance: Vec<(usize, FileId)> = cands
+            .iter()
+            .map(|(id, d)| (steps(dir, d, &config.mirror_dirs), *id))
+            .collect();
         by_distance.sort_unstable();
         match by_distance.as_slice() {
-            [(d, id)] if *d <= 3 || language != Language::Rust => Some(*id),
-            [(d, id), (next, _), ..] if *d <= 3 && d < next => Some(*id),
+            [(d, id)] if *d <= config.max_steps || language != Language::Rust => Some(*id),
+            [(d, id), (next, _), ..] if *d <= config.max_steps && d < next => Some(*id),
             _ => None,
         }
     };
@@ -755,7 +757,8 @@ mod tests {
 mod steps_tests {
     #[test]
     fn steps_count_directory_moves_and_see_mirrored_trees() {
-        use super::steps;
+        let m = crate::config::Tests::default().mirror_dirs;
+        let steps = |a: &str, b: &str| super::steps(a, b, &m);
         assert_eq!(steps("a/b", "a/c/d"), 3);
         assert_eq!(steps("src/x", "src/x"), 0);
         assert_eq!(

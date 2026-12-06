@@ -56,6 +56,34 @@ exits 1 (0 when all are within, 2 on an error). Limits: `--max-file-tokens`,
 `fp` does. At least one limit or `--findings` is required. `--json` prints
 `{"violations": [...], "findings": [...]}`.
 
+### Configuration
+
+fp's code holds only language and tool conventions, and those as defaults. A repository's
+own rules go in `footprint.toml` at its root (or a file `--config` names); every key is
+optional, and these are the defaults or examples:
+
+```toml
+[tests]
+dirs = ["tests", "test", "__tests__", "testdata"]   # files under these are tests
+files = ["**/*.stories.ts"]                         # and files matching these (globs)
+mirror_dirs = ["unit", "integration", "functional", "e2e"]
+generic_names = ["mod", "lib", "main", "common", "tests", "test", "__init__", "conftest"]
+max_steps = 3              # how far a test named for a file may sit from it
+wrapper_max_tokens = 150   # a thin wrapper's size, in tokens of code
+wrapper_max_functions = 1
+
+[selection]
+tool = "determinator"                  # determinator | nextest-rdeps | cargo-test
+rules = "ci/determinator/rules.toml"   # the determinator's rules file
+ci = [".mf/workflows", "ci"]           # more files or directories CI's commands are in
+```
+
+Without `[selection]`, fp finds a determinator rules file by what it holds (`[[path-rule]]`
+tables) and CI's commands in every forge's workflow directory (`.<forge>/workflows`), `ci/`,
+`scripts/` and the usual root files. Paths a benchmark's images give the agent's checkout
+(SWE-bench's `/testbed`) are passed to the commands that read those runs:
+`--checkout-alias`.
+
 ### For agents
 
 Before changing a file, `fp show <file>` says what else is worth reading: the
@@ -130,9 +158,11 @@ fp mine report a.jsonl b.jsonl c.jsonl  # which metrics predict spread beyond si
 fp mine sessions TRANSCRIPTS > events.jsonl   # what agents read and edited
 fp mine sessions --into-db TRANSCRIPTS        # the same, into the database
 fp mine trajectories --format openhands --repos CLONES --instances INSTANCES.jsonl \
-    --into-db swe-gym TRAJECTORIES.jsonl      # published benchmark runs, into the database
+    --checkout-alias /testbed --checkout-alias /repo \
+    --into-db swe-gym TRAJECTORIES.jsonl      # published benchmark runs (SWE-bench's paths)
 fp mine reads CLONES/owner__repo              # does fp's reading list hold what tasks read
-fp mine shell-eval --tasks TASKS.jsonl --repos CLONES TRAJS/*   # is fp reading shell commands right
+fp mine shell-eval --tasks TASKS.jsonl --repos CLONES --checkout-alias /testbed TRAJS/*
+                                              # is fp reading shell commands right
 ```
 
 `fp mine shell-eval` scores how fp reads agents' shell commands against bash-only agents'

@@ -75,7 +75,14 @@ pub fn measure_source(
     grammar: LANG,
     code: &[u8],
 ) -> Result<FileMetrics> {
-    measure_file(path, path, language, grammar, code)
+    measure_file(
+        path,
+        path,
+        language,
+        grammar,
+        code,
+        &testcode::TestRules::default(),
+    )
 }
 
 /// Measure one file. `role_path` is its path within the project being measured, which
@@ -87,6 +94,7 @@ pub fn measure_file(
     language: Language,
     grammar: LANG,
     code: &[u8],
+    tests: &testcode::TestRules,
 ) -> Result<FileMetrics> {
     let display = path.to_string_lossy().into_owned();
     let ast = Ast::parse(Source::new(grammar, code).with_name(Some(display.clone())))
@@ -108,7 +116,7 @@ pub fn measure_file(
         f.definition_span = l.definition_span;
     }
     let m = &unit.metrics;
-    let is_test = testcode::is_test_file(language, role_path);
+    let is_test = tests.is_test_file(language, role_path);
     let inline = if is_test {
         testcode::InlineTests::default()
     } else {
