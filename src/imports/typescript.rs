@@ -24,7 +24,15 @@ pub fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
             "import_statement" => imports(node, code, &mut facts.imports),
             "export_statement" => {
                 if let Some(source) = node.child_by_field_name("source") {
+                    let before = facts.imports.len();
                     exports_from(node, &unquote(source, code), code, &mut facts.imports);
+                    let passed: Vec<String> = facts.imports[before..]
+                        .iter()
+                        .map(|i| i.binds.clone().unwrap_or_else(|| i.name.clone()))
+                        .collect();
+                    facts.reexports.extend(passed);
+                } else {
+                    passed_on(node, code, &mut facts.reexports);
                 }
             }
             "call_expression" => {
@@ -46,6 +54,36 @@ pub fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
         .imports
         .retain(|i| seen.insert((i.module.clone(), i.name.clone())));
     facts
+}
+
+/// The names an `export` without a source passes on: `export { a, b as c }` (a, b), and the
+/// base class of `export class Y extends X` (X).
+fn passed_on(node: Node<'_>, code: &[u8], out: &mut Vec<String>) {
+    let mut stack = vec![node];
+    while let Some(n) = stack.pop() {
+        match n.kind() {
+            "export_specifier" => {
+                if let Some(name) = n.child_by_field_name("name") {
+                    out.push(text(name, code).to_owned());
+                }
+                continue;
+            }
+            "extends_clause" => {
+                let base = n.child_by_field_name("value").or_else(|| n.named_child(0));
+                if let Some(base) = base.filter(|b| b.kind() == "identifier") {
+                    out.push(text(base, code).to_owned());
+                }
+                continue;
+            }
+            "statement_block" | "class_body" => continue,
+            _ => {}
+        }
+        for i in 0..n.named_child_count() as u32 {
+            if let Some(c) = n.named_child(i) {
+                stack.push(c);
+            }
+        }
+    }
 }
 
 fn import(module: String, name: String) -> Import {
@@ -256,6 +294,21 @@ mod tests {
                 pair("fs", ""),
             ]
         );
+    }
+
+    #[test]
+    fn names_passed_on() {
+        let f = facts_of(
+            "import { Card } from './card.js';\nimport { Base } from './base.js';\nimport { x } from './x.js';\ncustomElements.define('c', Card);\nexport { Card };\nexport class MdThing extends Base {\n  static styles = [x];\n}\nexport { y } from './y.js';\n",
+        );
+        for n in ["Card", "Base", "y"] {
+            assert!(
+                f.reexports.iter().any(|r| r == n),
+                "{n} in {:?}",
+                f.reexports
+            );
+        }
+        assert!(!f.reexports.iter().any(|r| r == "x"));
     }
 
     #[test]

@@ -472,8 +472,13 @@ fn untested(
         Source::Code,
         serde_json::json!({"code_tokens": f.code_tokens, "changes": changes}),
         match changes {
-            Some(c) => format!("No tests reach it, and it changed in {c} commits"),
-            None => format!("No tests reach its {} tokens of code", f.code_tokens),
+            Some(c) => {
+                format!("No test imports it or is named for it, and it changed in {c} commits")
+            }
+            None => format!(
+                "No test imports it or is named for it ({} tokens of code)",
+                f.code_tokens
+            ),
         },
         "add tests before the next change",
     );

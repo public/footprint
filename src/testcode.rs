@@ -11,7 +11,7 @@ use big_code_analysis::tree_sitter::{Node, Tree};
 use crate::lang::Language;
 
 /// Whether a path is a test file by its language's conventions: `*_test.go`; `test_*.py`,
-/// `*_test.py`, `conftest.py`; `*.test.ts(x)`, `*.spec.ts(x)`; Rust's `tests.rs`, `test.rs`
+/// `*_test.py`, `conftest.py`; `*.test.ts(x)`, `*.spec.ts(x)`, `*_test.ts(x)`, `*_spec.ts(x)`; Rust's `tests.rs`, `test.rs`
 /// and `*_tests.rs`; and any file under a
 /// `tests`, `test`, `__tests__` or `testdata` directory.
 pub fn is_test_file(language: Language, path: &Path) -> bool {
@@ -28,7 +28,13 @@ pub fn is_test_file(language: Language, path: &Path) -> bool {
             (name.starts_with("test_") || name.ends_with("_test.py") || name == "conftest.py")
                 && name.ends_with(".py")
         }
-        Language::TypeScript => [".test.", ".spec."].iter().any(|m| name.contains(m)),
+        Language::TypeScript => {
+            [".test.", ".spec."].iter().any(|m| name.contains(m))
+                || Path::new(name)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|s| s.ends_with("_test") || s.ends_with("_spec"))
+        }
         // A test module in its own file (`#[cfg(test)] mod tests;`).
         Language::Rust => name == "tests.rs" || name == "test.rs" || name.ends_with("_tests.rs"),
     };

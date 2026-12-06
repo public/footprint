@@ -95,6 +95,8 @@ pub struct Graph {
 struct Resolved {
     /// Files it reads from.
     targets: BTreeSet<FileId>,
+    /// Files whose names it imports and passes on (see `FileFacts::reexports`).
+    passes_on: BTreeSet<FileId>,
     /// Files it declares (Rust `mod`), each with the `cfg` that keeps it out of test builds.
     declares: Vec<(FileId, Option<String>, bool)>,
     libraries: BTreeSet<String>,
@@ -111,6 +113,7 @@ pub fn build(files: &[FileMetrics], hops: usize) -> Graph {
     let mut out: Vec<FileGraph> = vec![FileGraph::default(); files.len()];
     // Per file, each `mod` declaring it: the `cfg` keeping it out of test builds, if any.
     let mut gates: Vec<Vec<Option<String>>> = vec![Vec::new(); files.len()];
+    let mut passes_on: Vec<BTreeSet<FileId>> = vec![BTreeSet::new(); files.len()];
     let mut test_gates: Vec<Vec<bool>> = vec![Vec::new(); files.len()];
 
     let per_file: Vec<Resolved> = files
@@ -118,6 +121,7 @@ pub fn build(files: &[FileMetrics], hops: usize) -> Graph {
         .enumerate()
         .map(|(id, file)| {
             let mut targets = BTreeSet::new();
+            let mut passes_on = BTreeSet::new();
             let mut declares = Vec::new();
             let mut libraries = BTreeSet::new();
             let mut unresolved = 0;
@@ -125,6 +129,14 @@ pub fn build(files: &[FileMetrics], hops: usize) -> Graph {
                 for import in &file.facts.imports {
                     match (resolver.resolve(id, import), import.kind) {
                         (Target::Files(f), ImportKind::Use) => {
+                            let passed = import
+                                .binds
+                                .as_ref()
+                                .or(Some(&import.name))
+                                .is_some_and(|b| file.facts.reexports.contains(b));
+                            if passed {
+                                passes_on.extend(f.iter().copied().filter(|&t| t != id));
+                            }
                             targets.extend(f.into_iter().filter(|&t| t != id))
                         }
                         (Target::Files(f), ImportKind::Declare) => declares.extend(
@@ -142,6 +154,7 @@ pub fn build(files: &[FileMetrics], hops: usize) -> Graph {
             }
             Resolved {
                 targets,
+                passes_on,
                 declares,
                 libraries,
                 unresolved,
@@ -153,6 +166,7 @@ pub fn build(files: &[FileMetrics], hops: usize) -> Graph {
         id,
         Resolved {
             targets,
+            passes_on: passed,
             declares,
             libraries,
             unresolved,
@@ -160,6 +174,7 @@ pub fn build(files: &[FileMetrics], hops: usize) -> Graph {
     ) in per_file.into_iter().enumerate()
     {
         uses[id] = targets;
+        passes_on[id] = passed;
         for (d, gate, for_tests) in declares {
             if d != id {
                 declared[d] = true;
@@ -283,6 +298,27 @@ pub fn build(files: &[FileMetrics], hops: usize) -> Graph {
                     out[m].tested_by.push(test);
                     stack.extend(&module_files[m]);
                 }
+            }
+        }
+    }
+    // A test of a thin wrapper tests what the wrapper passes on: a small file (at most 150
+    // tokens of code, one function) that imports a name and exports it again or extends it
+    // (`define('x-card', Card); export { Card }`, `export class MdIconButton extends
+    // IconButton`). One hop.
+    let wrapped: Vec<(FileId, Vec<FileId>)> = (0..files.len())
+        .filter(|&w| {
+            !files[w].is_test
+                && files[w].functions.len() <= 1
+                && files[w].code_tokens <= 150
+                && !out[w].tested_by.is_empty()
+                && !passes_on[w].is_empty()
+        })
+        .map(|w| (w, out[w].tested_by.clone()))
+        .collect();
+    for (w, tests) in wrapped {
+        for &code in &passes_on[w] {
+            if !files[code].is_test {
+                out[code].tested_by.extend(tests.iter().copied());
             }
         }
     }
@@ -478,10 +514,39 @@ impl Graph {
     }
 }
 
+/// Directory steps between two directories (`a/b` and `a/c/d`: 3), or fewer when the test's
+/// tree mirrors the code's: each path without its first directory, and the test's without
+/// leading `unit`, `integration`, `functional` or `e2e` directories (`tests/core/` and
+/// `src/core/`, `tests/unit/core/` and `pkg/core/`: 0).
+fn steps(test: &str, code: &str) -> usize {
+    let parts = |p: &str| -> Vec<String> {
+        p.split('/')
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let raw = |a: &[String], b: &[String]| {
+        let common = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+        a.len() + b.len() - 2 * common
+    };
+    let (a, b) = (parts(test), parts(code));
+    let direct = raw(&a, &b);
+    let (Some((_, ra)), Some((_, rb))) = (a.split_first(), b.split_first()) else {
+        return direct;
+    };
+    let kinds = ["unit", "integration", "functional", "e2e"];
+    let skip = ra
+        .iter()
+        .take_while(|p| kinds.contains(&p.as_str()))
+        .count();
+    direct.min(raw(&ra[skip..], rb))
+}
+
 /// Tests linked to code by convention rather than by import, as (test, code) pairs: a Go
 /// package's `_test.go` files test its other files (they share the package, so there is no
-/// import); `test_x.py` or `x_test.py` tests `x.py` beside it; `x.test.ts` or `x.spec.ts`
-/// tests `x.ts` beside it or one directory up (from `__tests__/`); a Rust test that runs one
+/// import); `test_x.py` or `x_test.py` tests `x.py`; `x.test.ts` or `x.spec.ts`
+/// (or `x_test.ts`, `x_spec.ts`) tests `x.ts`; a Rust test file named for a module tests it:
+/// each the nearest code file of that name (see `namesake`); a Rust test that runs one
 /// of its crate's binaries tests that binary's root file.
 fn conventional_tests(files: &[FileMetrics]) -> Vec<(FileId, FileId)> {
     use std::collections::HashMap;
@@ -495,22 +560,46 @@ fn conventional_tests(files: &[FileMetrics]) -> Vec<(FileId, FileId)> {
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default()
     };
-    // Code files by directory, and by directory and file stem.
+    // Code files by directory.
     let mut by_dir: HashMap<(String, Language), Vec<FileId>> = HashMap::new();
-    let mut by_stem: HashMap<(String, String, Language), FileId> = HashMap::new();
     for (id, f) in files.iter().enumerate() {
-        if f.is_test {
-            continue;
-        }
-        let dir = dir_of(f);
-        by_dir
-            .entry((dir.clone(), f.language))
-            .or_default()
-            .push(id);
-        if let Some(stem) = Path::new(&f.path).file_stem().and_then(|s| s.to_str()) {
-            by_stem.insert((dir, stem.to_owned(), f.language), id);
+        if !f.is_test {
+            by_dir.entry((dir_of(f), f.language)).or_default().push(id);
         }
     }
+    // Code files by name (stem) and language, with their directories.
+    let mut named: HashMap<(String, Language), Vec<(FileId, String)>> = HashMap::new();
+    for (id, f) in files.iter().enumerate() {
+        if !f.is_test
+            && let Some(stem) = Path::new(&f.path).file_stem().and_then(|s| s.to_str())
+        {
+            named
+                .entry((stem.to_owned(), f.language))
+                .or_default()
+                .push((id, dir_of(f)));
+        }
+    }
+    // The code file a test in `dir` named for `subject` tests: the nearest of that name (fewest
+    // directory steps apart, see `steps`; at most 3, no tie), or for Python and TypeScript the
+    // only one in the repository. Rust's and Python's generic file names never match.
+    let namesake = |dir: &str, subject: &str, language: Language| -> Option<FileId> {
+        // Rust's module and crate files, and Python's package files, are named for nothing.
+        const GENERIC: &[&str] = &[
+            "mod", "lib", "main", "common", "tests", "test", "__init__", "conftest",
+        ];
+        if subject.is_empty() || (language != Language::TypeScript && GENERIC.contains(&subject)) {
+            return None;
+        }
+        let cands = named.get(&(subject.to_owned(), language))?;
+        let mut by_distance: Vec<(usize, FileId)> =
+            cands.iter().map(|(id, d)| (steps(dir, d), *id)).collect();
+        by_distance.sort_unstable();
+        match by_distance.as_slice() {
+            [(d, id)] if *d <= 3 || language != Language::Rust => Some(*id),
+            [(d, id), (next, _), ..] if *d <= 3 && d < next => Some(*id),
+            _ => None,
+        }
+    };
     let by_path: HashMap<&Path, FileId> = files
         .iter()
         .enumerate()
@@ -537,31 +626,37 @@ fn conventional_tests(files: &[FileMetrics]) -> Vec<(FileId, FileId)> {
                 let subject = stem
                     .strip_prefix("test_")
                     .or_else(|| stem.strip_suffix("_test"));
-                if let Some(subject) = subject
-                    && let Some(&code) = by_stem.get(&(dir, subject.to_owned(), Language::Python))
-                {
-                    out.push((id, code));
-                }
+                out.extend(
+                    subject
+                        .and_then(|s| namesake(&dir, s, Language::Python))
+                        .map(|c| (id, c)),
+                );
             }
             Language::TypeScript => {
+                let stem = Path::new(name)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("");
                 let subject = [".test.", ".spec."]
                     .iter()
-                    .find_map(|m| name.split_once(m).map(|(s, _)| s.to_owned()));
-                if let Some(subject) = subject {
-                    let parent = Path::new(&dir)
-                        .parent()
-                        .map(|p| p.to_string_lossy().into_owned());
-                    for d in std::iter::once(dir.clone()).chain(parent) {
-                        if let Some(&code) =
-                            by_stem.get(&(d, subject.clone(), Language::TypeScript))
-                        {
-                            out.push((id, code));
-                            break;
-                        }
-                    }
-                }
+                    .find_map(|m| name.split_once(m).map(|(s, _)| s))
+                    .or_else(|| stem.strip_suffix("_test"))
+                    .or_else(|| stem.strip_suffix("_spec"));
+                out.extend(
+                    subject
+                        .and_then(|s| namesake(&dir, s, Language::TypeScript))
+                        .map(|c| (id, c)),
+                );
             }
             Language::Rust => {
+                // A test file named for a module (`src/tests/nodes.rs`, `tests/integration/udp.rs`)
+                // tests the nearest module of that name, within its crate.
+                let stem = Path::new(name)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("");
+                let stem = stem.strip_suffix("_tests").unwrap_or(stem);
+                out.extend(namesake(&dir, stem, Language::Rust).map(|c| (id, c)));
                 for name in &f.facts.runs {
                     if let Some(code) = binary_root(&by_path, &f.path, name) {
                         out.push((id, code));
@@ -653,5 +748,22 @@ mod tests {
     fn reach_survives_cycles() {
         let e = edges(&[&[1], &[0]]);
         assert_eq!(reachable(&e, 0, 10), [1]);
+    }
+}
+
+#[cfg(test)]
+mod steps_tests {
+    #[test]
+    fn steps_count_directory_moves_and_see_mirrored_trees() {
+        use super::steps;
+        assert_eq!(steps("a/b", "a/c/d"), 3);
+        assert_eq!(steps("src/x", "src/x"), 0);
+        assert_eq!(
+            steps("tests/telemetry/watchdog", "src/telemetry/watchdog"),
+            0
+        );
+        assert_eq!(steps("tests/unit/core", "bandit/core"), 0);
+        assert_eq!(steps("iconbutton", "iconbutton/internal"), 1);
+        assert_eq!(steps("crates/a/tests/integration", "crates/b/src"), 5);
     }
 }

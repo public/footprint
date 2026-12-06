@@ -73,7 +73,7 @@ pub fn text(o: &Overview, files: usize) -> String {
     );
     let _ = writeln!(
         out,
-        "  {} of {} code files have no tests reaching them",
+        "  {} of {} code files have no test importing them or named for them",
         a.untested_code_files, a.code_files
     );
     if a.cycles > 0 {

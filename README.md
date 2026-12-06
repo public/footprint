@@ -192,9 +192,15 @@ conventions (judged within the project measured), and Rust's inline tests
 code plus tests; rankings and `fp check` look at code unless given
 `--include-tests`. Tests are linked to the code they test: inline tests to
 their file, a test file to what it imports, a Go package's `_test.go` files to
-the package, `test_x.py` and `x.test.ts` to the file they are named after. Each
-file then says which tests reach it, how many code and test files depend on it,
-and its reach counted in code alone.
+the package, and a test named for a file (`test_x.py`, `x.test.ts`, `x_test.ts`,
+a Rust `tests/x.rs` or `src/tests/x.rs`) to the nearest code file of that name:
+fewest directory steps apart (counting a `tests/` tree that mirrors the code's
+as beside it), at most 3, with no tie; Python and TypeScript also take the only
+file of that name in the repository. A test of a thin TypeScript wrapper, a
+small file that imports a name and exports or extends it again
+(`define('x-card', Card); export { Card }`), tests what it wraps too. Each file
+then says which tests test it, which a change can affect at any distance, how
+many code and test files depend on it, and its reach counted in code alone.
 
 Per function, named with the classes, impls or modules around it: its line
 span, source lines, lexical tokens, parameters, cyclomatic and cognitive complexity.

@@ -146,6 +146,9 @@ pub struct FileFacts {
     /// It has `impl` blocks at its top level: their methods and trait impls are reachable
     /// through the types they're for, without naming this file (Rust only).
     pub has_impls: bool,
+    /// Names it imports and passes on (TypeScript's `export { X }`, `export … from`, and the
+    /// base of an exported `class Y extends X`): a wrapper's test exercises what they name.
+    pub reexports: Vec<String>,
 }
 
 /// Read a file's imports and declarations from its parsed tree.

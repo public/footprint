@@ -92,3 +92,35 @@ fn affected_tests_follow_dependents_at_any_distance() {
     assert_eq!(g.affected_tests, 2);
     assert!(g.affected_test_tokens > 0);
 }
+
+#[test]
+fn tests_named_for_code_test_the_nearest_file_of_that_name() {
+    let fx = Fixture::load("testlinks");
+    // Google's `x_test.ts`, with the code one directory down (`internal/`).
+    assert!(fx.files[fx.id("ts/src/widgets/button_test.ts")].is_test);
+    assert_eq!(
+        tested_by(&fx, "ts/src/widgets/internal/button.ts"),
+        ["ts/src/widgets/button_test.ts"]
+    );
+    // A mirrored top-level tests/ tree: the only widget.py in the repository.
+    assert_eq!(
+        tested_by(&fx, "py/pkg/sub/widget.py"),
+        ["py/tests/test_widget.py"]
+    );
+    // A Rust integration test named for a module of its crate.
+    assert_eq!(tested_by(&fx, "rs/src/parse.rs"), ["rs/tests/parse.rs"]);
+}
+
+#[test]
+fn a_test_of_a_thin_wrapper_tests_what_it_wraps() {
+    let fx = Fixture::load("testlinks");
+    // test/card.test.ts imports the element wrapper only; two card.ts files tie by name.
+    assert_eq!(
+        tested_by(&fx, "ts/src/elements/card.ts"),
+        ["ts/test/card.test.ts"]
+    );
+    assert_eq!(
+        tested_by(&fx, "ts/src/components/card.ts"),
+        ["ts/test/card.test.ts"]
+    );
+}
