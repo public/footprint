@@ -21,6 +21,9 @@ pub enum MineCommand {
     /// Which metrics say anything beyond size, from `fp mine join` output (one file per
     /// repository).
     Report(ReportArgs),
+    /// Where agents' turns go within a task (orientation, editing, fix loops after a failed
+    /// check), and which files send them round fix loops, from the activity records.
+    Loops(LoopsArgs),
     /// The changes that later needed fixing (SZZ): for each fix commit, the commits its
     /// removed or changed lines blame, as JSON lines.
     Szz(SzzArgs),
@@ -97,6 +100,17 @@ pub struct JoinArgs {
 }
 
 #[derive(Args)]
+pub struct LoopsArgs {
+    /// Repositories to analyse, each on its own. Defaults to the current directory.
+    repos: Vec<PathBuf>,
+    /// Print as JSON.
+    #[arg(long)]
+    json: bool,
+    #[command(flatten)]
+    db: DbPath,
+}
+
+#[derive(Args)]
 pub struct SzzArgs {
     /// The repository. Defaults to the current directory.
     #[arg(default_value = ".")]
@@ -163,6 +177,33 @@ pub fn run(command: MineCommand, out: &mut impl Write) -> Result<()> {
                 );
             }
             lines(out, rows)
+        }
+        MineCommand::Loops(args) => {
+            let conn = args.db.open()?;
+            let repos = if args.repos.is_empty() {
+                vec![PathBuf::from(".")]
+            } else {
+                args.repos.clone()
+            };
+            let mut reports = Vec::new();
+            for repo in &repos {
+                let project = footprint::project::Project::load(
+                    std::slice::from_ref(repo),
+                    &footprint::project::Options {
+                        agents_db: None,
+                        history: false,
+                        ..footprint::project::Options::default()
+                    },
+                )?;
+                reports.push(footprint::mine::loops::analyse(&conn, &project)?);
+            }
+            if args.json {
+                serde_json::to_writer(&mut *out, &reports)?;
+                writeln!(out)?;
+            } else {
+                write!(out, "{}", footprint::mine::loops::text(&reports))?;
+            }
+            Ok(())
         }
         MineCommand::Szz(args) => {
             let commits = git::mine(

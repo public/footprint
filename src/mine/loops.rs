@@ -1,0 +1,344 @@
+//! Where agents' turns go within a task, and which files send them round fix loops:
+//! `fp mine loops`.
+//!
+//! From each task's records in order: orientation (everything before the first edit), then
+//! editing, and fix loops: after an edit, a check (a test run, a build, a linter) fails, and
+//! the files edited from then until a check passes are fixed again. A failed check before
+//! any edit reproduces the problem and isn't a loop. A task is confirmed when it ran checks
+//! and its last one passed.
+//!
+//! Per file: the tasks that edited it and the tasks that edited it again in a fix loop; then
+//! each metric against the share of a file's editing tasks that looped, beyond the file's
+//! size (files edited in at least two tasks). Metrics are the files as they are now.
+//!
+//! Checks and turns carry no repository of their own: they count for the repository the
+//! session ran in, so a session started in one repository working in another credits its
+//! checks to the first.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt::Write as _;
+
+use anyhow::Result;
+use rusqlite::Connection;
+use serde::Serialize;
+
+use crate::project::Project;
+use crate::stats::{partial_spearman, spearman};
+
+#[derive(Clone, Debug)]
+enum Step {
+    Read,
+    Search,
+    Edit(String),
+    Check(bool),
+    Turn,
+}
+
+/// One task's phases.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct TaskLoops {
+    pub session: String,
+    pub task: i64,
+    pub turns: usize,
+    /// Turns before the first edit, and turns inside fix loops.
+    pub orientation_turns: usize,
+    pub fix_turns: usize,
+    pub checks: usize,
+    /// Failed checks that followed an edit: fix loops begun.
+    pub loops: usize,
+    pub confirmed: bool,
+    pub edited: Vec<String>,
+    /// Files edited again inside a fix loop.
+    pub fixed: Vec<String>,
+}
+
+/// The tasks in `repo` that edited something, their records in order.
+fn tasks(conn: &Connection, repo: &str) -> Result<Vec<(String, i64, Vec<Step>)>> {
+    let mut stmt = conn.prepare(
+        "WITH s AS (SELECT DISTINCT session, source, repo FROM events WHERE kind = 'session')
+        SELECT e.session, COALESCE(e.task, 0), e.kind, e.path, e.passed
+        FROM events e JOIN s USING (session, source)
+        WHERE (COALESCE(e.repo, s.repo) = ?1 OR e.kind IN ('check', 'tokens') AND s.repo = ?1)
+          AND e.kind IN ('read', 'search', 'edit', 'check', 'tokens')
+        ORDER BY e.session, e.task, e.id",
+    )?;
+    let rows = stmt.query_map([repo], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, Option<String>>(3)?,
+            r.get::<_, Option<i64>>(4)?,
+        ))
+    })?;
+    let mut out: Vec<(String, i64, Vec<Step>)> = Vec::new();
+    for row in rows {
+        let (session, task, kind, path, passed) = row?;
+        if out
+            .last()
+            .is_none_or(|(s, t, _)| *s != session || *t != task)
+        {
+            out.push((session.clone(), task, Vec::new()));
+        }
+        let step = match kind.as_str() {
+            "read" => Step::Read,
+            "search" => Step::Search,
+            "edit" => match path {
+                Some(p) => Step::Edit(p),
+                None => continue,
+            },
+            "check" => Step::Check(passed == Some(1)),
+            _ => Step::Turn,
+        };
+        out.last_mut().expect("pushed").2.push(step);
+    }
+    out.retain(|(_, _, steps)| steps.iter().any(|s| matches!(s, Step::Edit(_))));
+    Ok(out)
+}
+
+/// One task's phases from its records in order.
+fn phases(session: &str, task: i64, steps: &[Step]) -> TaskLoops {
+    let mut t = TaskLoops {
+        session: session.to_owned(),
+        task,
+        ..TaskLoops::default()
+    };
+    let mut edited: BTreeSet<String> = BTreeSet::new();
+    let mut fixed: BTreeSet<String> = BTreeSet::new();
+    let mut seen_edit = false;
+    let mut in_fix = false;
+    let mut last_check: Option<bool> = None;
+    for s in steps {
+        match s {
+            Step::Turn => {
+                t.turns += 1;
+                if !seen_edit {
+                    t.orientation_turns += 1;
+                } else if in_fix {
+                    t.fix_turns += 1;
+                }
+            }
+            Step::Edit(p) => {
+                seen_edit = true;
+                edited.insert(p.clone());
+                if in_fix {
+                    fixed.insert(p.clone());
+                }
+            }
+            Step::Check(passed) => {
+                t.checks += 1;
+                last_check = Some(*passed);
+                if *passed {
+                    in_fix = false;
+                } else if seen_edit {
+                    if !in_fix {
+                        t.loops += 1;
+                    }
+                    in_fix = true;
+                }
+            }
+            Step::Read | Step::Search => {}
+        }
+    }
+    t.confirmed = last_check == Some(true);
+    t.edited = edited.into_iter().collect();
+    t.fixed = fixed.into_iter().collect();
+    t
+}
+
+type Extract = fn(&crate::measure::FileMetrics, &crate::graph::FileGraph) -> f64;
+
+const METRICS: &[(&str, Extract)] = &[
+    ("code_tokens", |m, _| m.code_tokens as f64),
+    ("inline_test_tokens", |m, _| m.test_tokens as f64),
+    ("functions", |m, _| m.functions.len() as f64),
+    ("max_cognitive", |m, _| m.max_cognitive as f64),
+    ("afferent", |_, g| g.afferent as f64),
+    ("efferent", |_, g| g.efferent as f64),
+    ("reach_code_tokens", |_, g| g.reach_code_tokens as f64),
+    ("cycle_size", |_, g| g.cycle_size as f64),
+    ("affected_tests", |_, g| g.affected_tests as f64),
+];
+
+#[derive(Clone, Debug, Serialize)]
+pub struct MetricResult {
+    pub metric: &'static str,
+    pub with_loop_rate: Option<f64>,
+    pub beyond_size: Option<f64>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct LoopsReport {
+    pub repo: String,
+    pub tasks: Vec<TaskLoops>,
+    /// Files edited in at least two tasks, with their editing tasks and looping tasks.
+    pub files: Vec<(String, usize, usize)>,
+    pub metrics: Vec<MetricResult>,
+}
+
+pub fn analyse(conn: &Connection, project: &Project) -> Result<LoopsReport> {
+    let root = project.repo.clone().unwrap_or_else(|| project.base.clone());
+    let root = crate::mine::checkouts::repository(&crate::resolve::normalise(
+        &std::path::absolute(&root)?,
+    ));
+    let all: Vec<TaskLoops> = tasks(conn, &root.to_string_lossy())?
+        .iter()
+        .map(|(s, t, steps)| phases(s, *t, steps))
+        .collect();
+    let mut per_file: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    for t in &all {
+        for p in &t.edited {
+            let e = per_file.entry(p.clone()).or_default();
+            e.0 += 1;
+            if t.fixed.contains(p) {
+                e.1 += 1;
+            }
+        }
+    }
+    let relative = crate::overview::relative_to(&project.base);
+    let index: HashMap<String, usize> = project
+        .files
+        .iter()
+        .enumerate()
+        .filter_map(|(i, f)| Some((relative(&f.path)?, i)))
+        .collect();
+    let rows: Vec<(usize, f64)> = per_file
+        .iter()
+        .filter(|(_, (edited, _))| *edited >= 2)
+        .filter_map(|(p, (edited, looped))| {
+            let &i = index.get(p)?;
+            (!project.files[i].is_test).then_some((i, *looped as f64 / *edited as f64))
+        })
+        .collect();
+    let rate: Vec<f64> = rows.iter().map(|r| r.1).collect();
+    let size: Vec<f64> = rows
+        .iter()
+        .map(|r| project.files[r.0].code_tokens as f64)
+        .collect();
+    let metrics = METRICS
+        .iter()
+        .map(|&(name, get)| {
+            let x: Vec<f64> = rows
+                .iter()
+                .map(|r| get(&project.files[r.0], &project.graph.files[r.0]))
+                .collect();
+            MetricResult {
+                metric: name,
+                with_loop_rate: spearman(&x, &rate),
+                beyond_size: (name != "code_tokens")
+                    .then(|| partial_spearman(&x, &rate, &[&size]))
+                    .flatten(),
+            }
+        })
+        .collect();
+    Ok(LoopsReport {
+        repo: project.name.clone(),
+        files: per_file
+            .into_iter()
+            .filter(|(_, (e, _))| *e >= 2)
+            .map(|(p, (e, l))| (p, e, l))
+            .collect(),
+        tasks: all,
+        metrics,
+    })
+}
+
+fn median(mut v: Vec<f64>) -> f64 {
+    if v.is_empty() {
+        return 0.0;
+    }
+    v.sort_by(f64::total_cmp);
+    let n = v.len();
+    if n % 2 == 1 {
+        v[n / 2]
+    } else {
+        (v[n / 2 - 1] + v[n / 2]) / 2.0
+    }
+}
+
+pub fn text(reports: &[LoopsReport]) -> String {
+    let mut out = String::new();
+    let f = |v: Option<f64>| v.map_or_else(|| "-".to_owned(), |v| format!("{v:+.2}"));
+    for r in reports {
+        let t = &r.tasks;
+        let checked: Vec<&TaskLoops> = t.iter().filter(|x| x.checks > 0).collect();
+        let looped = checked.iter().filter(|x| x.loops > 0).count();
+        let confirmed = checked.iter().filter(|x| x.confirmed).count();
+        let turns: usize = t.iter().map(|x| x.turns).sum();
+        let orient: usize = t.iter().map(|x| x.orientation_turns).sum();
+        let fix: usize = t.iter().map(|x| x.fix_turns).sum();
+        let share = |a: usize| 100.0 * a as f64 / turns.max(1) as f64;
+        let _ = writeln!(
+            out,
+            "{}: {} tasks that edited code; {} ran checks, {} of those looped, {} confirmed (last check passed)",
+            r.repo,
+            t.len(),
+            checked.len(),
+            looped,
+            confirmed
+        );
+        let _ = writeln!(
+            out,
+            "  turns: {:.0}% orientation (before the first edit), {:.0}% in fix loops, {:.0}% editing; median {} turns, {} checks, {} loops per task that ran checks",
+            share(orient),
+            share(fix),
+            100.0 - share(orient) - share(fix),
+            median(checked.iter().map(|x| x.turns as f64).collect()),
+            median(checked.iter().map(|x| x.checks as f64).collect()),
+            median(checked.iter().map(|x| x.loops as f64).collect())
+        );
+        let n = r.files.len();
+        let _ = writeln!(
+            out,
+            "  files edited in 2+ tasks: {n}; share of a file's editing tasks that looped on it, against (|ρ| under {:.2} is noise):",
+            2.0 / (n.max(1) as f64).sqrt()
+        );
+        for m in &r.metrics {
+            let _ = writeln!(
+                out,
+                "    {:<20} ~loops {:>6}   beyond size {:>6}",
+                m.metric,
+                f(m.with_loop_rate),
+                f(m.beyond_size)
+            );
+        }
+        let _ = writeln!(out);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn phases_and_fix_loops() {
+        use Step::*;
+        let steps = vec![
+            Turn,
+            Read,
+            Check(false), // reproduces the bug: no loop
+            Turn,
+            Edit("a.rs".into()),
+            Turn,
+            Check(false), // a loop begins
+            Turn,
+            Edit("a.rs".into()),
+            Edit("b.rs".into()),
+            Check(false), // still in the same loop
+            Turn,
+            Edit("b.rs".into()),
+            Check(true),
+            Turn,
+            Edit("c.rs".into()),
+        ];
+        let t = phases("s", 0, &steps);
+        assert_eq!((t.turns, t.orientation_turns, t.fix_turns), (6, 2, 2));
+        assert_eq!((t.checks, t.loops, t.confirmed), (4, 1, true));
+        assert_eq!(t.edited, ["a.rs", "b.rs", "c.rs"]);
+        assert_eq!(t.fixed, ["a.rs", "b.rs"]);
+        // A task whose last check failed isn't confirmed.
+        let t = phases("s", 1, &[Edit("a.rs".into()), Check(false)]);
+        assert_eq!((t.loops, t.confirmed), (1, false));
+    }
+}
