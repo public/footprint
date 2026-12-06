@@ -160,6 +160,20 @@ pub fn add_module_pairs(o: &mut Overview, pairs: &[crate::history::ModulePair]) 
     rank(&mut o.findings);
 }
 
+/// Add split points (see `crate::splits`) as findings, and order the findings again.
+pub fn add_splits(
+    o: &mut Overview,
+    files: &[FileMetrics],
+    splits: &[Option<crate::splits::Split>],
+) {
+    for (i, s) in splits.iter().enumerate() {
+        if let Some(s) = s {
+            findings::split_point(&files[i], s, &mut o.findings);
+        }
+    }
+    rank(&mut o.findings);
+}
+
 /// Order findings by file, files by their evidence (count of agent, then history, then code
 /// findings), and within a file best-supported first.
 fn rank(findings: &mut [Finding]) {

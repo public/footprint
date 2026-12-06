@@ -282,6 +282,33 @@ pub(super) fn over_selection(
     );
 }
 
+/// A file whose functions change in separate groups: where it can be split without a change
+/// needing both sides.
+pub(super) fn split_point(f: &FileMetrics, s: &crate::splits::Split, out: &mut Vec<Finding>) {
+    let show = |g: &crate::splits::Group| {
+        let mut names: Vec<&str> = g.functions.iter().take(4).map(String::as_str).collect();
+        if g.functions.len() > 4 {
+            names.push("…");
+        }
+        format!("{{{}}} ({} commits)", names.join(", "), g.commits)
+    };
+    let groups: Vec<String> = s.groups.iter().take(3).map(show).collect();
+    add(
+        out,
+        &f.path,
+        "split_point",
+        Source::History,
+        serde_json::json!({"commits": s.commits, "groups": s.groups}),
+        format!(
+            "Its functions change in {} separate groups that never changed in the same commit (of {} read): {}",
+            s.groups.len(),
+            s.commits,
+            groups.join(" and ")
+        ),
+        "split it between these groups: a change to one group then needs none of the others",
+    );
+}
+
 /// What a code file's history shows.
 pub(super) fn history(
     f: &FileMetrics,

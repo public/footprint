@@ -17,6 +17,7 @@ pub mod report;
 pub mod resolve;
 pub mod selection;
 pub mod show;
+pub mod splits;
 pub mod stats;
 pub mod testcode;
 pub mod walk;

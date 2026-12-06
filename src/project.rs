@@ -70,6 +70,9 @@ pub struct Project {
     pub agents: Option<RepoActivity>,
     /// Modules that change together (see `history::module_pairs`); `None` without history.
     pub module_pairs: Option<Vec<history::ModulePair>>,
+    /// Per file, same order: where its functions change in separate groups (large, often
+    /// changed files only); `None` when history wasn't read.
+    pub splits: Option<Vec<Option<crate::splits::Split>>>,
     /// The tests a change to each file makes the repository's test selection run.
     pub selection: Option<crate::selection::Selection>,
 }
@@ -104,6 +107,10 @@ impl Project {
             .map_or_else(|| ".".to_owned(), |n| n.to_string_lossy().into_owned());
 
         let mut module_pairs = None;
+        let log_args: Vec<String> = options
+            .history_days
+            .map(|d| vec![format!("--since={d}.days")])
+            .unwrap_or_default();
         let (history, commits) = match &repo {
             Some(repo) if options.history => {
                 let commits = git::mine(
@@ -111,10 +118,7 @@ impl Project {
                     &git::Options {
                         max_files: MAX_FILES_PER_CHANGE,
                         exclude: Vec::new(),
-                        log_args: options
-                            .history_days
-                            .map(|d| vec![format!("--since={d}.days")])
-                            .unwrap_or_default(),
+                        log_args: log_args.clone(),
                     },
                 )?;
                 let n = commits.len();
@@ -126,6 +130,17 @@ impl Project {
             }
             _ => (None, None),
         };
+        let splits = match (&repo, &history) {
+            (Some(repo), Some(h)) => {
+                let root = crate::resolve::normalise(&std::path::absolute(repo)?);
+                let rel = crate::overview::relative_to(&root);
+                let changes: Vec<u32> = h.iter().map(|x| x.changes).collect();
+                Some(crate::splits::splits(
+                    repo, &files, &changes, &rel, &log_args, 3000, 5, 10,
+                ))
+            }
+            _ => None,
+        };
         let agents = match (&repo, &options.agents_db) {
             (Some(repo), Some(db)) => agent_activity(db, repo),
             _ => None,
@@ -133,6 +148,7 @@ impl Project {
         let selection = crate::selection::select(&roots[0], &files, &graph, &config.selection);
         Ok(Project {
             module_pairs,
+            splits,
             selection,
             name,
             repo,
@@ -162,6 +178,9 @@ impl Project {
         }
         if let Some(pairs) = &self.module_pairs {
             overview::add_module_pairs(&mut o, pairs);
+        }
+        if let Some(splits) = &self.splits {
+            overview::add_splits(&mut o, &self.files, splits);
         }
         o
     }
