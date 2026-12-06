@@ -99,8 +99,9 @@ on agent sessions and git histories (`fp mine reads`, `fp mine agents`,
 | Finding | Purpose | Support | Why |
 |---|---|---|---|
 | `read_heavy` | reading | observed | What agents read in this repository. |
+| `unfocused_reads` | reading | observed | When agents change the file, the share of what they read in it that lies outside the code they change (from 3 tasks with recorded lines; the hook records changed lines). |
 | `wide_reach` | reading | strong | Agents read a change's dependencies: 79% of code reads in 10 public repositories (SWE-Gym OpenHands runs) and most in wicket; reach also predicts how far changes spread (wicket history). |
-| `large` | reading | weak | Size predicted what a change cost agents in some public repositories, not in wicket. |
+| `large` | reading | moderate | In larger files agents read more lines outside the code a change touches, beyond that code's size: positive in 9 of 10 public repositories (SWE-Gym), clearly in 3 (`fp mine context --ranged-only`). Larger files also went round more fix loops (wicket, `fp mine loops`). |
 | `inline_tests` | reading | not shown | Inline test size didn't predict agents' cost; test code went with less rework. |
 | `imports_function` | reading | not shown | Imported names didn't predict agents' cost. |
 | `co_change`, `ripple` | spread | observed | This repository's history. |

@@ -92,10 +92,15 @@ pub fn basis(kind: &str) -> (Purpose, Support, &'static str) {
             Support::Strong,
             "agents read a change's dependencies (79% of code reads over 10 public repositories and wicket); reach also predicts how far changes spread",
         ),
+        "unfocused_reads" => (
+            Purpose::Reading,
+            Support::Observed,
+            "what agents read in this file when changing it, against the lines they changed",
+        ),
         "large" => (
             Purpose::Reading,
-            Support::Weak,
-            "size predicted what a change cost agents in some public repositories, not in wicket",
+            Support::Moderate,
+            "in larger files agents read more lines outside the code a change touches, beyond that code's size (positive in 9 of 10 public repositories, clearly in 3); larger files also went round more fix loops (wicket)",
         ),
         "inline_tests" => (
             Purpose::Reading,
@@ -144,6 +149,7 @@ pub fn basis(kind: &str) -> (Purpose, Support, &'static str) {
 /// Every kind of finding, for `fp check --findings`.
 pub const KINDS: &[&str] = &[
     "read_heavy",
+    "unfocused_reads",
     "wide_reach",
     "co_change",
     "churn",

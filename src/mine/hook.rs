@@ -147,6 +147,7 @@ pub fn handle(input: &str, dir: &Path) -> Result<()> {
                     .and_then(Value::as_str),
                 &mut out,
             );
+            super::claude::add_edit_span(&mut out, name, hook.get("tool_response"));
         }
         "Stop" => {
             out.push(Event::TaskEnd {

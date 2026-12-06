@@ -268,6 +268,17 @@ pub struct RepoActivity {
     pub tasks: u64,
     #[serde(skip)]
     pub files: std::collections::HashMap<String, FileActivity>,
+    /// Per file, each task that changed it with known lines: the lines it changed there and
+    /// the lines it read there (ranged reads, not search hits).
+    #[serde(skip)]
+    pub focus: std::collections::HashMap<String, Vec<TaskFocus>>,
+}
+
+/// One task's changed and read lines in one file: `(first, last)` spans.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TaskFocus {
+    pub changed: Vec<(usize, usize)>,
+    pub read: Vec<(usize, usize)>,
 }
 
 /// What agents did in the repository whose root is `repo`, from every source. A record
@@ -322,6 +333,93 @@ pub fn repo_activity(conn: &Connection, repo: &str) -> Result<RepoActivity> {
     for row in rows {
         let (path, activity) = row?;
         out.files.insert(path, activity);
+    }
+    out.focus = focus(conn, repo, IN_REPO)?;
+    Ok(out)
+}
+
+/// Per file, the tasks with known changed lines there: changed spans from edit records with
+/// lines and from task ends' `lines` (old side), read spans from ranged reads.
+fn focus(
+    conn: &Connection,
+    repo: &str,
+    in_repo: &str,
+) -> Result<std::collections::HashMap<String, Vec<TaskFocus>>> {
+    type Key = (String, String, i64, String);
+    let mut by: std::collections::BTreeMap<Key, TaskFocus> = Default::default();
+    let mut stmt = conn.prepare(&format!(
+        "{in_repo} SELECT session, source, COALESCE(task, 0), kind, path, start_line, end_line, via, lines
+        FROM e WHERE in_repo = ?1 AND (
+            (kind = 'edit' AND start_line IS NOT NULL)
+            OR (kind = 'task_end' AND lines IS NOT NULL)
+            OR (kind = 'read' AND start_line IS NOT NULL AND end_line IS NOT NULL))"
+    ))?;
+    let rows = stmt.query_map([repo], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, i64>(2)?,
+            r.get::<_, String>(3)?,
+            r.get::<_, Option<String>>(4)?,
+            r.get::<_, Option<i64>>(5)?,
+            r.get::<_, Option<i64>>(6)?,
+            r.get::<_, Option<String>>(7)?,
+            r.get::<_, Option<String>>(8)?,
+        ))
+    })?;
+    let span = |a: Option<i64>, b: Option<i64>| -> Option<(usize, usize)> {
+        let (a, b) = (usize::try_from(a?).ok()?, usize::try_from(b?).ok()?);
+        (a > 0 && b >= a).then_some((a, b))
+    };
+    let mut reads: Vec<(Key, (usize, usize))> = Vec::new();
+    for row in rows {
+        let (session, source, task, kind, path, start, end, via, lines) = row?;
+        match kind.as_str() {
+            "edit" => {
+                if let (Some(p), Some(s)) = (path, span(start, end)) {
+                    by.entry((session, source, task, p))
+                        .or_default()
+                        .changed
+                        .push(s);
+                }
+            }
+            "task_end" => {
+                let files: Vec<crate::events::ChangedLines> = lines
+                    .as_deref()
+                    .and_then(|l| serde_json::from_str(l).ok())
+                    .unwrap_or_default();
+                for f in files {
+                    let entry = by
+                        .entry((session.clone(), source.clone(), task, f.path))
+                        .or_default();
+                    for (start, count) in f.old {
+                        entry
+                            .changed
+                            .push((start.max(1), start.max(1) + count.max(1) - 1));
+                    }
+                }
+            }
+            _ => {
+                let grep = matches!(
+                    via.as_deref(),
+                    Some("grep" | "egrep" | "fgrep" | "rg" | "ag" | "ack" | "git grep")
+                );
+                if let (Some(p), Some(s), false) = (path, span(start, end), grep) {
+                    reads.push(((session, source, task, p), s));
+                }
+            }
+        }
+    }
+    for (key, s) in reads {
+        if let Some(f) = by.get_mut(&key) {
+            f.read.push(s);
+        }
+    }
+    let mut out: std::collections::HashMap<String, Vec<TaskFocus>> = Default::default();
+    for ((_, _, _, path), f) in by {
+        if !f.changed.is_empty() {
+            out.entry(path).or_default().push(f);
+        }
     }
     Ok(out)
 }
@@ -463,11 +561,15 @@ impl From<&Event> for Row {
                 repo,
                 path,
                 via,
+                start_line,
+                end_line,
                 ..
             } => {
                 r.kind = "edit".into();
                 r.repo = repo.clone();
                 r.task = n(*task);
+                r.start_line = start_line.and_then(n);
+                r.end_line = end_line.and_then(n);
                 r.path = Some(path.clone());
                 r.via = Some(via.clone());
             }
@@ -589,6 +691,8 @@ impl Row {
                 repo: self.repo.clone(),
                 path: self.path.clone()?,
                 via: self.via.clone().unwrap_or_default(),
+                start_line: us(self.start_line),
+                end_line: us(self.end_line),
             },
             "run" => Event::Run {
                 session,
@@ -768,6 +872,34 @@ mod tests {
             })
             .unwrap();
         assert_eq!(failed, 1);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn focus_pairs_changed_and_read_lines_per_task() {
+        let path = temp_db("focus");
+        let mut conn = open(&path, Duration::from_millis(200)).unwrap();
+        let events = crate::events::parse(
+            r#"{"kind":"session","version":1,"session":"s","harness":"x","repo":"/r"}
+{"kind":"read","session":"s","task":0,"path":"a.rs","start_line":10,"end_line":20,"via":"sed"}
+{"kind":"read","session":"s","task":0,"path":"a.rs","start_line":1,"end_line":90,"via":"rg"}
+{"kind":"read","session":"s","task":1,"path":"b.rs","start_line":1,"end_line":5,"via":"sed"}
+{"kind":"task_end","session":"s","task":0,"changed":["a.rs"],"lines":[{"path":"a.rs","old":[[12,2],[40,0]],"new":[[12,1],[39,3]]}]}
+"#,
+        )
+        .unwrap();
+        append(&mut conn, "hook", &events).unwrap();
+        let a = repo_activity(&conn, "/r").unwrap();
+        // a.rs: changed lines 12-13 and 40; the ranged read only (search hits aren't reads
+        // of a range). b.rs was read but not changed: no focus.
+        assert_eq!(
+            a.focus["a.rs"],
+            [TaskFocus {
+                changed: vec![(12, 13), (40, 40)],
+                read: vec![(10, 20)],
+            }]
+        );
+        assert!(!a.focus.contains_key("b.rs"));
         let _ = std::fs::remove_file(&path);
     }
 

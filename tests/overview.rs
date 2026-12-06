@@ -82,3 +82,54 @@ fn without_history_or_agents_it_says_so() {
     assert!(t.contains("git history (not a git repository)"));
     assert!(t.contains("agent activity (no sessions recorded"));
 }
+
+#[test]
+fn reads_outside_the_changed_code_are_a_finding() {
+    use footprint::db::TaskFocus;
+    let fx = Fixture::load("rust");
+    let store = fx.id("core/src/store.rs");
+    let mut agents = RepoActivity::default();
+    let task = |read: (usize, usize)| TaskFocus {
+        changed: vec![(2, 2)],
+        read: vec![read],
+    };
+    // Three tasks changed line 2 and read 150 lines: most of it far from the change.
+    agents.focus.insert(
+        "core/src/store.rs".into(),
+        vec![task((1, 150)), task((1, 150)), task((1, 150))],
+    );
+    let root =
+        std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/rust"));
+    let relative = footprint::overview::relative_to(&root);
+    let o = build(
+        "fixture",
+        &fx.files,
+        &fx.graph,
+        None,
+        None,
+        Some(&agents),
+        &relative,
+    );
+    let f = o
+        .findings
+        .iter()
+        .find(|f| f.kind == "unfocused_reads")
+        .expect("flagged");
+    assert_eq!(&f.path, &fx.files[store].path);
+    assert!(f.message.contains("(3 tasks)"));
+    // Two tasks aren't enough.
+    agents.focus.insert(
+        "core/src/store.rs".into(),
+        vec![task((1, 150)), task((1, 150))],
+    );
+    let o = build(
+        "fixture",
+        &fx.files,
+        &fx.graph,
+        None,
+        None,
+        Some(&agents),
+        &relative,
+    );
+    assert!(o.findings.iter().all(|f| f.kind != "unfocused_reads"));
+}

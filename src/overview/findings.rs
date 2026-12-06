@@ -101,6 +101,58 @@ pub(super) fn agents(f: &FileMetrics, a: &FileActivity, t: &Thresholds, out: &mu
     );
 }
 
+/// When agents change the file, how much of what they read in it lies outside the functions
+/// they change (the changed lines and 10 around them, for changes outside every function).
+/// Flagged from 3 tasks with reads there, 100 lines read, and 60% of them outside.
+pub(super) fn unfocused(f: &FileMetrics, focus: &[crate::db::TaskFocus], out: &mut Vec<Finding>) {
+    if f.is_test {
+        return;
+    }
+    let (mut tasks, mut read, mut outside) = (0usize, 0usize, 0usize);
+    for t in focus.iter().filter(|t| !t.read.is_empty()) {
+        let mut inside: Vec<(usize, usize)> = f
+            .functions
+            .iter()
+            .filter(|g| {
+                t.changed
+                    .iter()
+                    .any(|&(a, b)| a <= g.end_line && b >= g.start_line)
+            })
+            .map(|g| (g.start_line, g.end_line))
+            .collect();
+        for &(a, b) in &t.changed {
+            if !inside.iter().any(|&(s, e)| a >= s && b <= e) {
+                inside.push((a.saturating_sub(10).max(1), b + 10));
+            }
+        }
+        let mut lines = std::collections::BTreeSet::new();
+        for &(a, b) in &t.read {
+            lines.extend(a..=b);
+        }
+        tasks += 1;
+        read += lines.len();
+        outside += lines
+            .iter()
+            .filter(|&&l| !inside.iter().any(|&(s, e)| l >= s && l <= e))
+            .count();
+    }
+    if tasks < 3 || read < 100 || outside * 10 < read * 6 {
+        return;
+    }
+    let share = outside * 100 / read;
+    add(
+        out,
+        &f.path,
+        "unfocused_reads",
+        Source::Agents,
+        serde_json::json!({"tasks": tasks, "lines_read": read, "outside": outside}),
+        format!(
+            "When agents change it, {share}% of the lines they read in it are outside the code they change ({tasks} tasks)"
+        ),
+        "split it along the parts that change separately, so a change needs less of the file",
+    );
+}
+
 /// What a code file's history shows.
 pub(super) fn history(
     f: &FileMetrics,

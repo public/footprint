@@ -54,6 +54,9 @@ pub fn build(
         if let Some(a) = activity[i] {
             findings::agents(f, a, &t, &mut found);
         }
+        if let Some(focus) = relative(&f.path).and_then(|r| agents?.focus.get(&r)) {
+            findings::unfocused(f, focus, &mut found);
+        }
         if let Some(h) = h {
             findings::history(f, g, h, &t, &mut found);
         }

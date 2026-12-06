@@ -390,10 +390,50 @@ impl<'a> Walker<'a> {
                         text.as_deref(),
                         out,
                     );
+                    add_edit_span(out, &name, e.get("toolUseResult"));
                 }
             }
             _ => {}
         }
+    }
+}
+
+/// The lines an edit tool changed, from its result's patch (`structuredPatch`: blocks with
+/// `oldStart` and `oldLines`): the first and last, as the file was before. Only numbers.
+pub fn edit_span(result: &Value) -> Option<(usize, usize)> {
+    let blocks = result.get("structuredPatch")?.as_array()?;
+    let mut span: Option<(usize, usize)> = None;
+    for b in blocks {
+        let start = b.get("oldStart")?.as_u64()? as usize;
+        let lines = b.get("oldLines").and_then(Value::as_u64).unwrap_or(0) as usize;
+        let end = start + lines.saturating_sub(1);
+        span = Some(match span {
+            Some((a, z)) => (a.min(start), z.max(end)),
+            None => (start, end),
+        });
+    }
+    span
+}
+
+/// Give the last edit record in `out` the lines `result` says the edit changed.
+pub fn add_edit_span(out: &mut [Event], name: &str, result: Option<&Value>) {
+    if !matches!(name, "Edit" | "MultiEdit") {
+        return;
+    }
+    let Some((a, z)) = result.and_then(edit_span) else {
+        return;
+    };
+    if let Some(Event::Edit {
+        start_line,
+        end_line,
+        ..
+    }) = out
+        .iter_mut()
+        .rev()
+        .find(|e| matches!(e, Event::Edit { .. }))
+    {
+        *start_line = Some(a);
+        *end_line = Some(z);
     }
 }
 
@@ -475,6 +515,8 @@ pub fn tool_events(
                     repo: in_repo,
                     path,
                     via: name.to_owned(),
+                    start_line: None,
+                    end_line: None,
                 });
             }
         }
@@ -580,6 +622,8 @@ pub fn tool_events(
                                 repo: in_repo,
                                 path,
                                 via,
+                                start_line: None,
+                                end_line: None,
                             });
                         }
                     }
@@ -702,6 +746,33 @@ fn result_bytes(content: Option<&Value>) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edit_spans_from_the_patch() {
+        let result = serde_json::json!({"structuredPatch":[
+            {"oldStart":12,"oldLines":3,"newStart":12,"newLines":4,"lines":[]},
+            {"oldStart":40,"oldLines":0,"newStart":41,"newLines":2,"lines":[]}]});
+        assert_eq!(edit_span(&result), Some((12, 40)));
+        assert_eq!(edit_span(&serde_json::json!({})), None);
+        let mut out = vec![Event::Edit {
+            session: "s".into(),
+            task: 0,
+            repo: None,
+            path: "a.rs".into(),
+            via: "Edit".into(),
+            start_line: None,
+            end_line: None,
+        }];
+        add_edit_span(&mut out, "Edit", Some(&result));
+        assert!(matches!(
+            out[0],
+            Event::Edit {
+                start_line: Some(12),
+                end_line: Some(40),
+                ..
+            }
+        ));
+    }
 
     #[test]
     fn checks_and_their_outcomes() {

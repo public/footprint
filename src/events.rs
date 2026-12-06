@@ -108,6 +108,12 @@ pub enum Event {
         path: String,
         /// The tool or program (`Edit`, `Write`, `sed -i`).
         via: String,
+        /// The lines it changed, as the file was before (first and last), when the tool says
+        /// (Claude Code's edit results do).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start_line: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        end_line: Option<usize>,
     },
     /// The agent ran a command that wasn't a read, search or edit.
     Run {
