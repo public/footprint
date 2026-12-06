@@ -121,6 +121,23 @@ fn the_determinator_stops_at_a_dev_dependency_and_follows_its_rules() {
     let s = p.selection.as_ref().unwrap().files[id].clone().unwrap();
     assert_eq!(s.unneeded_packages, ["b"]);
     assert_eq!((s.unneeded_tests, s.package.as_deref()), (2, Some("a")));
+    // With timings, the unneeded package's seconds.
+    let junit = root.join("junit.xml");
+    std::fs::write(
+        &junit,
+        r#"<testsuites><testsuite name="a"><testcase name="t" classname="a" time="1.5"/></testsuite><testsuite name="b::it"><testcase name="t" classname="b::it" time="4"/></testsuite></testsuites>"#,
+    )
+    .unwrap();
+    let timed = Project::load(
+        std::slice::from_ref(&root),
+        &Options {
+            test_timings: Some(junit),
+            ..options_.clone()
+        },
+    )
+    .unwrap();
+    let s = timed.selection.as_ref().unwrap().files[id].clone().unwrap();
+    assert_eq!((s.seconds, s.unneeded_seconds), (Some(5.5), Some(4.0)));
     // A path the rules mark everything for.
     let options = Options {
         history: false,

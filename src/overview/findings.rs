@@ -250,6 +250,13 @@ pub(super) fn over_selection(
         s.unneeded_tests,
         names.join(", ")
     );
+    if let (Some(u), Some(t)) = (s.unneeded_seconds, s.seconds)
+        && t > 0.0
+    {
+        message.push_str(&format!(
+            " ({u:.0} of the {t:.0} seconds its tests take, by the timings given)"
+        ));
+    }
     let action = if !s.unused_by.is_empty() {
         let list = s.unused_by.join(", ");
         message.push_str(&format!(

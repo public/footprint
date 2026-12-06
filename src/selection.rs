@@ -39,7 +39,7 @@ pub struct Selection {
     pub files: Vec<Option<Selected>>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Selected {
     /// Files with tests the selection runs.
     pub tests: usize,
@@ -74,6 +74,12 @@ pub struct Selected {
     /// Unneeded packages that list its package as a dependency yet import none of its code.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub unused_by: Vec<String>,
+    /// With test timings: the seconds the selected packages' tests take, and the unneeded
+    /// packages' share of them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seconds: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unneeded_seconds: Option<f64>,
 }
 
 /// The selection for `files`, measured under `root`, when they are in a Cargo workspace.
@@ -82,6 +88,7 @@ pub fn select(
     files: &[FileMetrics],
     graph: &crate::graph::Graph,
     config: &crate::config::Selection,
+    timings: Option<&HashMap<String, f64>>,
 ) -> Option<Selection> {
     let ws = Workspace::find(root)?;
     let (tool, evidence) = detect(&ws.root, config);
@@ -181,6 +188,18 @@ pub fn select(
                 own_target,
                 binary: target == Some("binary"),
                 unused_by,
+                seconds: timings.map(|t| {
+                    packages
+                        .iter()
+                        .map(|&p| t.get(&ws.packages[p].name).copied().unwrap_or(0.0))
+                        .sum()
+                }),
+                unneeded_seconds: timings.map(|t| {
+                    unneeded
+                        .iter()
+                        .map(|u| t.get(&ws.packages[u.0].name).copied().unwrap_or(0.0))
+                        .sum()
+                }),
             }
         };
     let all: BTreeSet<usize> = (0..ws.packages.len()).collect();
@@ -676,5 +695,65 @@ impl Rules {
             }
             None => Marked::All,
         }
+    }
+}
+
+/// Seconds per package from a JUnit report (nextest's `junit.xml`): each `<testcase>`'s
+/// `time`, by the package its `classname` names (a nextest binary id, `package` or
+/// `package::binary`).
+pub fn junit_seconds(text: &str) -> HashMap<String, f64> {
+    let attr = |tag: &str, name: &str| -> Option<String> {
+        let key = format!(" {name}=\"");
+        let i = tag.find(&key)? + key.len();
+        let j = tag[i..].find('"')? + i;
+        Some(
+            tag[i..j]
+                .replace("&amp;", "&")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">"),
+        )
+    };
+    let mut out: HashMap<String, f64> = HashMap::new();
+    let mut rest = text;
+    while let Some(i) = rest.find("<testcase") {
+        rest = &rest[i..];
+        let end = rest.find('>').unwrap_or(rest.len());
+        let tag = &rest[..end];
+        if let (Some(class), Some(time)) = (attr(tag, "classname"), attr(tag, "time"))
+            && let Ok(t) = time.parse::<f64>()
+        {
+            let package = class.split("::").next().unwrap_or(&class).to_owned();
+            *out.entry(package).or_default() += t;
+        }
+        rest = &rest[end.min(rest.len())..];
+        if rest.is_empty() {
+            break;
+        }
+        rest = &rest[1..];
+    }
+    out
+}
+
+#[cfg(test)]
+mod timing_tests {
+    use super::*;
+
+    #[test]
+    fn seconds_per_package_from_junit() {
+        let junit = r#"<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="3">
+  <testsuite name="wicket-core" tests="2">
+    <testcase name="store::opens" classname="wicket-core" time="0.250">
+    </testcase>
+    <testcase name="store::closes" classname="wicket-core" time="0.750"/>
+  </testsuite>
+  <testsuite name="wicket-cli::cli" tests="1">
+    <testcase name="runs" classname="wicket-cli::cli" time="2.000"/>
+  </testsuite>
+</testsuites>"#;
+        let s = junit_seconds(junit);
+        assert_eq!(s.len(), 2);
+        assert!((s["wicket-core"] - 1.0).abs() < 1e-9);
+        assert!((s["wicket-cli"] - 2.0).abs() < 1e-9);
     }
 }

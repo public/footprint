@@ -36,6 +36,10 @@ pub struct Load {
     /// The configuration file (default: `footprint.toml` at the repository's root, if any).
     #[arg(long, value_name = "FILE")]
     config: Option<std::path::PathBuf>,
+    /// A JUnit report with test durations (nextest's junit.xml): over_selection then says
+    /// how much CI time a change spends on tests it can't affect.
+    #[arg(long, value_name = "FILE")]
+    test_timings: Option<std::path::PathBuf>,
 }
 
 impl Load {
@@ -48,6 +52,7 @@ impl Load {
             vendored: self.include_vendored,
             history_days: self.history_days,
             config: self.config.clone(),
+            test_timings: self.test_timings.clone(),
             history: sources && !self.no_history,
             agents_db: if sources && !self.no_agents {
                 footprint::db::default_path()

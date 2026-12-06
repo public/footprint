@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 use crate::db::RepoActivity;
 use crate::graph::{self, Graph};
@@ -33,6 +33,9 @@ pub struct Options {
     pub history_days: Option<u32>,
     /// The configuration file; `None`: `footprint.toml` at the first path's root, if any.
     pub config: Option<PathBuf>,
+    /// A JUnit report with test durations (nextest's junit.xml), to state test selection in
+    /// time as well as test files.
+    pub test_timings: Option<PathBuf>,
 }
 
 impl Default for Options {
@@ -45,6 +48,7 @@ impl Default for Options {
             vendored: false,
             history_days: None,
             config: None,
+            test_timings: None,
         }
     }
 }
@@ -145,7 +149,20 @@ impl Project {
             (Some(repo), Some(db)) => agent_activity(db, repo),
             _ => None,
         };
-        let selection = crate::selection::select(&roots[0], &files, &graph, &config.selection);
+        let timings = match &options.test_timings {
+            Some(path) => Some(crate::selection::junit_seconds(
+                &std::fs::read_to_string(path)
+                    .with_context(|| format!("reading test timings {}", path.display()))?,
+            )),
+            None => None,
+        };
+        let selection = crate::selection::select(
+            &roots[0],
+            &files,
+            &graph,
+            &config.selection,
+            timings.as_ref(),
+        );
         Ok(Project {
             module_pairs,
             splits,
