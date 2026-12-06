@@ -281,6 +281,154 @@ pub struct TaskFocus {
     pub read: Vec<(usize, usize)>,
 }
 
+/// One task that changed a file: what the whole task read in the file's repository, and
+/// how many files it changed there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EditingTask {
+    /// The file changed, relative to the repository root.
+    pub path: String,
+    /// Bytes the task read in the repository.
+    pub read_bytes: u64,
+    /// Distinct files it read there.
+    pub files_read: u64,
+    /// Distinct files it changed there.
+    pub files_edited: u64,
+}
+
+/// Every (file, task) pair where a task changed a file in `repo`, with what the task read:
+/// the cost of the change, as the agent paid it.
+pub fn editing_tasks(conn: &Connection, repo: &str) -> Result<Vec<EditingTask>> {
+    let mut stmt = conn.prepare(
+        "WITH s AS (SELECT DISTINCT session, source, repo FROM events WHERE kind = 'session'),
+        e AS (
+            SELECT events.*, COALESCE(events.repo, s.repo) AS in_repo
+            FROM events JOIN s USING (session, source)
+        ),
+        edited AS (
+            SELECT DISTINCT path, session, task FROM e
+            WHERE in_repo = ?1 AND kind = 'edit' AND path IS NOT NULL
+            UNION
+            SELECT j.value, e.session, e.task FROM e, json_each(e.changed) AS j
+            WHERE e.in_repo = ?1 AND e.kind = 'task_end' AND e.changed IS NOT NULL
+        ),
+        task_reads AS (
+            SELECT session, task, SUM(COALESCE(bytes, 0)) AS b, COUNT(DISTINCT path) AS f
+            FROM e WHERE in_repo = ?1 AND kind = 'read' GROUP BY session, task
+        ),
+        task_edits AS (SELECT session, task, COUNT(DISTINCT path) AS n FROM edited GROUP BY session, task)
+        SELECT ed.path, COALESCE(tr.b, 0), COALESCE(tr.f, 0), te.n
+        FROM edited ed
+        JOIN task_edits te USING (session, task)
+        LEFT JOIN task_reads tr USING (session, task)",
+    )?;
+    let rows = stmt.query_map([repo], |r| {
+        Ok(EditingTask {
+            path: r.get(0)?,
+            read_bytes: r.get::<_, i64>(1)?.max(0) as u64,
+            files_read: r.get::<_, i64>(2)?.max(0) as u64,
+            files_edited: r.get::<_, i64>(3)?.max(0) as u64,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// One task's work in a repository: when it started, the files it changed, and the files it
+/// read with the bytes each brought in.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TaskActivity {
+    pub session: String,
+    pub task: i64,
+    /// When the task started (RFC 3339), if recorded.
+    pub at: Option<String>,
+    /// The commit checked out when the task started, if recorded.
+    pub commit: Option<String>,
+    /// Files changed, relative to the repository root.
+    pub edited: Vec<String>,
+    /// Files read, with their bytes summed over the task's reads.
+    pub read: Vec<(String, u64)>,
+    /// The agent's turns in the task: its replies, one per token-usage record.
+    pub turns: u64,
+}
+
+/// Every task that changed a file in `repo`, with what it read there.
+pub fn task_activity(conn: &Connection, repo: &str) -> Result<Vec<TaskActivity>> {
+    let mut stmt = conn.prepare(
+        "WITH s AS (SELECT DISTINCT session, source, repo FROM events WHERE kind = 'session'),
+        e AS (
+            SELECT events.*, COALESCE(events.repo, s.repo) AS in_repo
+            FROM events JOIN s USING (session, source)
+        ),
+        edited AS (
+            SELECT DISTINCT session, task, path FROM e
+            WHERE in_repo = ?1 AND kind = 'edit' AND path IS NOT NULL
+            UNION
+            SELECT e.session, e.task, j.value FROM e, json_each(e.changed) AS j
+            WHERE e.in_repo = ?1 AND e.kind = 'task_end' AND e.changed IS NOT NULL
+        ),
+        starts AS (
+            SELECT session, task, MIN(at) AS at, MIN(commit_sha) AS commit_sha
+            FROM events WHERE kind = 'task' GROUP BY session, task
+        )
+        SELECT 'e', ed.session, ed.task, st.at, ed.path, 0, st.commit_sha FROM edited ed
+            LEFT JOIN starts st USING (session, task)
+        UNION ALL
+        SELECT 'r', r.session, r.task, NULL, r.path, SUM(COALESCE(r.bytes, 0)), NULL FROM e r
+            WHERE r.in_repo = ?1 AND r.kind = 'read' AND r.path IS NOT NULL
+              AND EXISTS (SELECT 1 FROM edited x WHERE x.session = r.session AND x.task = r.task)
+            GROUP BY r.session, r.task, r.path",
+    )?;
+    let mut tasks: std::collections::BTreeMap<(String, i64), TaskActivity> = Default::default();
+    let rows = stmt.query_map([repo], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, Option<i64>>(2)?.unwrap_or(0),
+            r.get::<_, Option<String>>(3)?,
+            r.get::<_, String>(4)?,
+            r.get::<_, i64>(5)?.max(0) as u64,
+            r.get::<_, Option<String>>(6)?,
+        ))
+    })?;
+    for row in rows {
+        let (what, session, task, at, path, bytes, commit) = row?;
+        let t = tasks
+            .entry((session.clone(), task))
+            .or_insert_with(|| TaskActivity {
+                session,
+                task,
+                ..TaskActivity::default()
+            });
+        if what == "e" {
+            if t.at.is_none() {
+                t.at = at;
+            }
+            if t.commit.is_none() {
+                t.commit = commit;
+            }
+            t.edited.push(path);
+        } else {
+            t.read.push((path, bytes));
+        }
+    }
+    let mut turns = conn.prepare(
+        "SELECT session, task, COUNT(*) FROM events WHERE kind = 'tokens' GROUP BY session, task",
+    )?;
+    let counts = turns.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, Option<i64>>(1)?.unwrap_or(0),
+            r.get::<_, i64>(2)?.max(0) as u64,
+        ))
+    })?;
+    for c in counts {
+        let (session, task, n) = c?;
+        if let Some(t) = tasks.get_mut(&(session, task)) {
+            t.turns = n;
+        }
+    }
+    Ok(tasks.into_values().collect())
+}
+
 /// What agents did in the repository whose root is `repo`, from every source. A record
 /// without its own `repo` belongs to its session's.
 pub fn repo_activity(conn: &Connection, repo: &str) -> Result<RepoActivity> {

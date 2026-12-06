@@ -1,0 +1,309 @@
+//! Which metrics predict what changing a file costs an agent: `fp mine agents`.
+//!
+//! For each code file some task changed, the cost of changing it is what those tasks read in
+//! the repository: bytes, and distinct files (the median over the tasks). Each metric is
+//! correlated with that cost (Spearman): raw, with the file's size in code tokens controlled,
+//! and with size and the number of files the task changed controlled. The controlled columns
+//! are the ones that matter: a metric that predicts cost only through size adds nothing to
+//! size.
+//!
+//! The metrics are the files as they are now, not as each task found them, and a task that
+//! changed several files counts for each: read the correlations as indications, and
+//! anything inside ±2/√n as noise.
+
+use std::collections::HashMap;
+use std::fmt::Write as _;
+
+use serde::Serialize;
+
+use crate::db::EditingTask;
+use crate::graph::FileGraph;
+use crate::history::FileHistory;
+use crate::measure::FileMetrics;
+use crate::project::Project;
+use crate::selection::Selected;
+use crate::stats::{partial_spearman, spearman};
+
+/// What one file brings to the analysis.
+pub(crate) struct File<'a> {
+    pub(crate) m: &'a FileMetrics,
+    pub(crate) g: &'a FileGraph,
+    pub(crate) h: Option<&'a FileHistory>,
+    pub(crate) s: Option<&'a Selected>,
+}
+
+type Extract = fn(&File<'_>) -> Option<f64>;
+
+fn mean(values: impl Iterator<Item = Option<f64>>) -> Option<f64> {
+    let v: Vec<f64> = values.flatten().collect();
+    (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64)
+}
+
+/// The metrics tested, by name.
+const METRICS: &[(&str, Extract)] = &[
+    ("code_tokens", |f| Some(f.m.code_tokens as f64)),
+    ("inline_test_tokens", |f| Some(f.m.test_tokens as f64)),
+    ("functions", |f| Some(f.m.functions.len() as f64)),
+    ("max_cognitive", |f| Some(f.m.max_cognitive as f64)),
+    ("max_imported_names", |f| {
+        f.m.functions
+            .iter()
+            .filter(|g| !g.is_test)
+            .map(|g| g.imported_names as f64)
+            .reduce(f64::max)
+    }),
+    ("mean_external_ratio", |f| {
+        mean(f.m.functions.iter().map(|g| g.external_ratio))
+    }),
+    ("mean_definition_span", |f| {
+        mean(f.m.functions.iter().map(|g| g.definition_span))
+    }),
+    ("afferent", |f| Some(f.g.afferent as f64)),
+    ("efferent", |f| Some(f.g.efferent as f64)),
+    ("reach_code_tokens", |f| Some(f.g.reach_code_tokens as f64)),
+    ("cycle_size", |f| Some(f.g.cycle_size as f64)),
+    ("affected_tests", |f| Some(f.g.affected_tests as f64)),
+    ("selected_tests", |f| f.s.map(|s| s.tests as f64)),
+    ("changes", |f| f.h.map(|h| f64::from(h.changes))),
+    ("co_changed", |f| f.h.map(|h| f64::from(h.co_changed))),
+    ("co_changed_across_modules", |f| {
+        f.h.map(|h| f64::from(h.co_changed_across_modules))
+    }),
+    ("ripple", |f| f.h.and_then(|h| h.ripple)),
+];
+
+/// What changing one file cost, over the tasks that changed it (medians).
+#[derive(Clone, Debug, Serialize)]
+pub struct Cost {
+    pub tasks: usize,
+    pub read_bytes: f64,
+    pub files_read: f64,
+    pub files_edited: f64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct MetricResult {
+    pub metric: &'static str,
+    /// Files where the metric is defined.
+    pub n: usize,
+    pub with_size: Option<f64>,
+    pub with_read_bytes: Option<f64>,
+    pub read_bytes_beyond_size: Option<f64>,
+    pub files_read_beyond_size: Option<f64>,
+    pub read_bytes_beyond_size_and_edits: Option<f64>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct AgentReport {
+    pub repo: String,
+    /// Code files some task changed, that fp measures.
+    pub files: usize,
+    /// (file, task) pairs behind them.
+    pub changes: usize,
+    pub metrics: Vec<MetricResult>,
+}
+
+/// Each file's cost from the tasks that changed it, by path relative to the repository root.
+pub fn costs(tasks: &[EditingTask]) -> HashMap<String, Cost> {
+    let mut by_path: HashMap<&str, Vec<&EditingTask>> = HashMap::new();
+    for t in tasks {
+        by_path.entry(t.path.as_str()).or_default().push(t);
+    }
+    by_path
+        .into_iter()
+        .map(|(path, ts)| {
+            let med = |get: fn(&EditingTask) -> u64| {
+                median(&ts.iter().map(|t| get(t) as f64).collect::<Vec<_>>())
+            };
+            (
+                path.to_owned(),
+                Cost {
+                    tasks: ts.len(),
+                    read_bytes: med(|t| t.read_bytes),
+                    files_read: med(|t| t.files_read),
+                    files_edited: med(|t| t.files_edited),
+                },
+            )
+        })
+        .collect()
+}
+
+fn median(v: &[f64]) -> f64 {
+    let mut v = v.to_vec();
+    v.sort_by(f64::total_cmp);
+    match v.len() {
+        0 => 0.0,
+        n if n % 2 == 1 => v[n / 2],
+        n => (v[n / 2 - 1] + v[n / 2]) / 2.0,
+    }
+}
+
+/// The report for `project`, from the costs of changing its files.
+pub fn analyse(project: &Project, costs: &HashMap<String, Cost>) -> AgentReport {
+    let relative = crate::overview::relative_to(&project.base);
+    let mut rows: Vec<(File<'_>, &Cost)> = Vec::new();
+    for (i, m) in project.files.iter().enumerate() {
+        if m.is_test {
+            continue;
+        }
+        let Some(cost) = relative(&m.path).and_then(|p| costs.get(&p)) else {
+            continue;
+        };
+        let file = File {
+            m,
+            g: &project.graph.files[i],
+            h: project.history.as_ref().map(|h| &h[i]),
+            s: project.selection.as_ref().and_then(|s| s.files[i].as_ref()),
+        };
+        rows.push((file, cost));
+    }
+    let changes = rows.iter().map(|(_, c)| c.tasks).sum();
+    let rows: Vec<(File<'_>, Cost)> = rows.into_iter().map(|(f, c)| (f, c.clone())).collect();
+    let metrics = metric_results(&rows);
+    AgentReport {
+        repo: project.name.clone(),
+        files: rows.len(),
+        changes,
+        metrics,
+    }
+}
+
+/// Each metric against the cost in `rows`: raw, beyond size, beyond size and task edits.
+pub(crate) fn metric_results(rows: &[(File<'_>, Cost)]) -> Vec<MetricResult> {
+    let rows: Vec<((), Cost, Vec<Option<f64>>)> = rows
+        .iter()
+        .map(|(f, c)| ((), c.clone(), values(f)))
+        .collect();
+    results_from_values(&rows)
+}
+
+/// Every metric's value for `file`, in `METRICS` order (the first is size in code tokens).
+pub(crate) fn values(file: &File<'_>) -> Vec<Option<f64>> {
+    METRICS.iter().map(|(_, get)| get(file)).collect()
+}
+
+/// `metric_results` over values taken with `values`, one row per (file, cost).
+pub(crate) fn results_from_values<K>(rows: &[(K, Cost, Vec<Option<f64>>)]) -> Vec<MetricResult> {
+    METRICS
+        .iter()
+        .enumerate()
+        .map(|(j, &(name, _))| {
+            let defined: Vec<(f64, &Cost, f64)> = rows
+                .iter()
+                .filter_map(|(_, c, v)| Some((v[j]?, c, v[0]?)))
+                .collect();
+            correlate(name, &defined)
+        })
+        .collect()
+}
+
+/// The correlations for one metric over (value, cost, size) rows.
+fn correlate(name: &'static str, defined: &[(f64, &Cost, f64)]) -> MetricResult {
+    let x: Vec<f64> = defined.iter().map(|d| d.0).collect();
+    let size: Vec<f64> = defined.iter().map(|d| d.2).collect();
+    let read: Vec<f64> = defined.iter().map(|d| d.1.read_bytes).collect();
+    let files: Vec<f64> = defined.iter().map(|d| d.1.files_read).collect();
+    let edits: Vec<f64> = defined.iter().map(|d| d.1.files_edited).collect();
+    let is_size = name == "code_tokens";
+    MetricResult {
+        metric: name,
+        n: defined.len(),
+        with_size: spearman(&x, &size),
+        with_read_bytes: spearman(&x, &read),
+        read_bytes_beyond_size: (!is_size)
+            .then(|| partial_spearman(&x, &read, &[&size]))
+            .flatten(),
+        files_read_beyond_size: (!is_size)
+            .then(|| partial_spearman(&x, &files, &[&size]))
+            .flatten(),
+        read_bytes_beyond_size_and_edits: if is_size {
+            partial_spearman(&x, &read, &[&edits])
+        } else {
+            partial_spearman(&x, &read, &[&size, &edits])
+        },
+    }
+}
+
+/// The reports as tables, strongest signal beyond size first.
+pub fn text(reports: &[AgentReport]) -> String {
+    let mut out = String::new();
+    let f = |v: Option<f64>| v.map_or_else(|| "    -".to_owned(), |v| format!("{v:+.2}"));
+    for r in reports {
+        let noise = if r.files > 0 {
+            2.0 / (r.files as f64).sqrt()
+        } else {
+            1.0
+        };
+        let _ = writeln!(
+            out,
+            "{}: {} changed code files, {} (file, task) changes; |ρ| under {:.2} is noise",
+            r.repo, r.files, r.changes, noise
+        );
+        let _ = writeln!(
+            out,
+            "  {:<26} {:>4} {:>6} {:>6} {:>8} {:>8} {:>9}",
+            "metric", "n", "~size", "~read", "read|size", "files|size", "read|size,edits"
+        );
+        let mut metrics: Vec<&MetricResult> = r.metrics.iter().collect();
+        metrics.sort_by(|a, b| {
+            let key = |m: &MetricResult| m.read_bytes_beyond_size_and_edits.map_or(0.0, f64::abs);
+            key(b).total_cmp(&key(a))
+        });
+        for m in metrics {
+            let mark = if m
+                .read_bytes_beyond_size_and_edits
+                .is_some_and(|v| v.abs() >= noise)
+            {
+                "*"
+            } else {
+                " "
+            };
+            let _ = writeln!(
+                out,
+                "{mark} {:<26} {:>4} {:>6} {:>6} {:>8} {:>8} {:>9}",
+                m.metric,
+                m.n,
+                f(m.with_size),
+                f(m.with_read_bytes),
+                f(m.read_bytes_beyond_size),
+                f(m.files_read_beyond_size),
+                f(m.read_bytes_beyond_size_and_edits)
+            );
+        }
+        let _ = writeln!(out);
+    }
+    out.push_str(
+        "~size, ~read: Spearman with code tokens and with what tasks changing the file read.\n\
+         read|size, files|size: with the file's size controlled; read|size,edits: and the\n\
+         number of files the task changed. * beyond noise.\n",
+    );
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn costs_are_medians_over_the_tasks_that_changed_a_file() {
+        let t = |path: &str, read_bytes, files_read, files_edited| EditingTask {
+            path: path.into(),
+            read_bytes,
+            files_read,
+            files_edited,
+        };
+        let c = costs(&[
+            t("a.rs", 100, 2, 1),
+            t("a.rs", 300, 6, 3),
+            t("a.rs", 200, 4, 1),
+            t("b.rs", 10, 1, 1),
+        ]);
+        let a = &c["a.rs"];
+        assert_eq!(
+            (a.tasks, a.read_bytes, a.files_read, a.files_edited),
+            (3, 200.0, 4.0, 1.0)
+        );
+        assert_eq!(c["b.rs"].tasks, 1);
+        assert_eq!(median(&[1.0, 4.0]), 2.5);
+    }
+}

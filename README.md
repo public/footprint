@@ -126,6 +126,9 @@ fp mine join REPO --sample 100 > repo.jsonl   # edited files, metrics from befor
 fp mine report a.jsonl b.jsonl c.jsonl  # which metrics predict spread beyond size
 fp mine sessions TRANSCRIPTS > events.jsonl   # what agents read and edited
 fp mine sessions --into-db TRANSCRIPTS        # the same, into the database
+fp mine trajectories --format openhands --repos CLONES --instances INSTANCES.jsonl \
+    --into-db swe-gym TRAJECTORIES.jsonl      # published benchmark runs, into the database
+fp mine reads CLONES/owner__repo              # does fp's reading list hold what tasks read
 ```
 
 `fp mine report` gives each metric's correlation with file size, the pairs of

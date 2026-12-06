@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::{Args, Subcommand};
-use footprint::mine::{claude, git, join, report};
+use footprint::mine::{agents, claude, git, join, openhands, report};
 
 use super::db::DbPath;
 
@@ -13,6 +13,9 @@ use super::db::DbPath;
 pub enum MineCommand {
     /// Session transcripts to records, as JSON lines on standard output.
     Sessions(SessionsArgs),
+    /// Published agent trajectories (benchmark runs) to records, one session per
+    /// trajectory, as JSON lines on standard output.
+    Trajectories(TrajectoriesArgs),
     /// A repository's history as the files each commit changed, as JSON lines.
     Git(GitArgs),
     /// For sampled changes, each edited file with fp's metrics from before the change, and
@@ -27,6 +30,15 @@ pub enum MineCommand {
     /// The changes that later needed fixing (SZZ): for each fix commit, the commits its
     /// removed or changed lines blame, as JSON lines.
     Szz(SzzArgs),
+    /// Which metrics predict what changing a file costs agents (what the tasks that changed
+    /// it read), beyond the file's size, from the activity records of each repository.
+    Agents(AgentsArgs),
+    /// Whether fp's reading list (a changed file's dependencies and dependents) holds what
+    /// agents read, measuring each repository as it was when each task started.
+    Reads(ReadsArgs),
+    /// What agents read around the lines a reference patch changes, before their first edit:
+    /// in the functions it touches, the rest of the file, inline tests, other files.
+    Context(ContextArgs),
 }
 
 #[derive(Args)]
@@ -46,6 +58,32 @@ pub struct SessionsArgs {
     /// `/workspace/app=/home/me/src/app`.
     #[arg(long, value_name = "FROM=TO")]
     map_path: Vec<claude::PathMap>,
+    #[command(flatten)]
+    db: DbPath,
+}
+
+#[derive(Args)]
+pub struct TrajectoriesArgs {
+    /// Files of trajectories, one JSON object per line.
+    #[arg(required = true)]
+    files: Vec<PathBuf>,
+    /// The agent and shape they were written in.
+    #[arg(long, value_parser = ["openhands"])]
+    format: String,
+    /// The directory holding a clone of each repository, as `<owner>__<repo>`.
+    #[arg(long)]
+    repos: PathBuf,
+    /// The benchmark's instances, JSON lines with `instance_id`, `repo` and `base_commit`,
+    /// for trajectories that don't carry them.
+    #[arg(long)]
+    instances: Option<PathBuf>,
+    /// Keep every run of an instance, not only one (a resolved one when there is one).
+    #[arg(long)]
+    all_runs: bool,
+    /// Store the records in the database under this source (replacing earlier mining of the
+    /// same sessions) instead of printing them.
+    #[arg(long, value_name = "SOURCE")]
+    into_db: Option<String>,
     #[command(flatten)]
     db: DbPath,
 }
@@ -124,6 +162,57 @@ pub struct SzzArgs {
 }
 
 #[derive(Args)]
+pub struct AgentsArgs {
+    /// Repositories to analyse, each on its own. Defaults to the current directory.
+    repos: Vec<PathBuf>,
+    /// Leave out paths matching this glob; repeatable.
+    #[arg(long, value_name = "GLOB")]
+    exclude: Vec<String>,
+    /// Print as JSON.
+    #[arg(long)]
+    json: bool,
+    #[command(flatten)]
+    db: DbPath,
+}
+
+#[derive(Args)]
+pub struct ContextArgs {
+    /// Repositories to analyse, each on its own.
+    #[arg(required = true)]
+    repos: Vec<PathBuf>,
+    /// Reference patches as JSON lines of {instance_id, patch}; a session named
+    /// `<instance>:<run>` takes its instance's patch.
+    #[arg(long, value_name = "FILE")]
+    gold: PathBuf,
+    /// Place only reads with a line range, leaving out whole-file reads (`cat`, a whole-file
+    /// view), whose size follows the file's, not the agent's choice.
+    #[arg(long)]
+    ranged_only: bool,
+    /// Print as JSON (every task).
+    #[arg(long)]
+    json: bool,
+    #[command(flatten)]
+    db: DbPath,
+}
+
+#[derive(Args)]
+pub struct ReadsArgs {
+    /// Repositories to analyse, each on its own. Defaults to the current directory.
+    repos: Vec<PathBuf>,
+    /// Leave out paths matching this glob; repeatable.
+    #[arg(long, value_name = "GLOB")]
+    exclude: Vec<String>,
+    /// How many dependency edges the reading list follows.
+    #[arg(long, default_value_t = 2)]
+    hops: usize,
+    /// Print as JSON (every task).
+    #[arg(long)]
+    json: bool,
+    #[command(flatten)]
+    db: DbPath,
+}
+
+#[derive(Args)]
 pub struct ReportArgs {
     /// Files written by `fp mine join`; each is one repository, named by its file name.
     #[arg(required = true)]
@@ -136,6 +225,7 @@ pub struct ReportArgs {
 pub fn run(command: MineCommand, out: &mut impl Write) -> Result<()> {
     match command {
         MineCommand::Sessions(args) => sessions(args, out),
+        MineCommand::Trajectories(args) => trajectories(args, out),
         MineCommand::Git(args) => {
             let options = git::Options {
                 max_files: args.max_files,
@@ -220,6 +310,9 @@ pub fn run(command: MineCommand, out: &mut impl Write) -> Result<()> {
             eprintln!();
             lines(out, found)
         }
+        MineCommand::Agents(args) => agents(args, out),
+        MineCommand::Reads(args) => reads(args, out),
+        MineCommand::Context(args) => context(args, out),
         MineCommand::Report(args) => {
             let mut reports = Vec::new();
             for file in &args.files {
@@ -295,6 +388,179 @@ fn sessions(args: SessionsArgs, out: &mut impl Write) -> Result<()> {
     }
     if skipped > 0 {
         eprintln!("fp: skipped {skipped} session(s) that didn't run in a git repository");
+    }
+    Ok(())
+}
+
+fn trajectories(args: TrajectoriesArgs, out: &mut impl Write) -> Result<()> {
+    use std::collections::BTreeMap;
+    use std::io::BufRead;
+    let repos = footprint::resolve::normalise(&std::path::absolute(&args.repos)?);
+    let instances = match &args.instances {
+        Some(path) => openhands::instances(&std::fs::read_to_string(path)?),
+        None => Default::default(),
+    };
+    // One run per instance unless every run is wanted: a resolved one over one that isn't,
+    // else the first.
+    let mut kept: BTreeMap<String, Vec<openhands::Mined>> = BTreeMap::new();
+    let (mut rows, mut dropped) = (0usize, 0usize);
+    let mut skipped: BTreeMap<String, usize> = BTreeMap::new();
+    for file in &args.files {
+        let reader = std::io::BufReader::new(std::fs::File::open(file)?);
+        for line in reader.lines() {
+            let line = line?;
+            if line.trim().is_empty() {
+                continue;
+            }
+            rows += 1;
+            let row: serde_json::Value = match serde_json::from_str(&line) {
+                Ok(v) => v,
+                Err(_) => {
+                    *skipped.entry("unreadable".into()).or_default() += 1;
+                    continue;
+                }
+            };
+            match openhands::mine(&row, &repos, &instances) {
+                Ok(m) => {
+                    dropped += m.dropped;
+                    let runs = kept.entry(m.instance.clone()).or_default();
+                    if args.all_runs || runs.is_empty() {
+                        runs.push(m);
+                    } else if m.resolved && !runs[0].resolved {
+                        runs[0] = m;
+                    }
+                }
+                Err(skip) => *skipped.entry(format!("{skip:?}")).or_default() += 1,
+            }
+        }
+    }
+    let mut conn = match &args.into_db {
+        Some(_) => Some(args.db.open()?),
+        None => None,
+    };
+    let mut sessions = 0;
+    for m in kept.values().flatten() {
+        sessions += 1;
+        match (conn.as_mut(), &args.into_db) {
+            (Some(conn), Some(source)) => footprint::db::replace_sessions(conn, source, &m.events)?,
+            _ => footprint::events::write(&m.events, out)?,
+        }
+    }
+    eprintln!(
+        "fp: {rows} trajectories, {sessions} session(s) from {} instance(s); {dropped} path(s) outside the checkout dropped",
+        kept.len()
+    );
+    for (why, n) in skipped {
+        eprintln!("fp: skipped {n}: {why}");
+    }
+    Ok(())
+}
+
+fn agents(args: AgentsArgs, out: &mut impl Write) -> Result<()> {
+    let conn = args.db.open()?;
+    let repos = if args.repos.is_empty() {
+        vec![PathBuf::from(".")]
+    } else {
+        args.repos.clone()
+    };
+    let mut reports = Vec::new();
+    for repo in &repos {
+        let options = footprint::project::Options {
+            exclude: args.exclude.clone(),
+            agents_db: None,
+            ..footprint::project::Options::default()
+        };
+        let project = footprint::project::Project::load(std::slice::from_ref(repo), &options)?;
+        let Some(root) = &project.repo else {
+            anyhow::bail!("{} isn't in a git repository", repo.display());
+        };
+        let tasks = footprint::db::editing_tasks(&conn, &root.to_string_lossy())?;
+        let costs = agents::costs(&tasks);
+        reports.push(agents::analyse(&project, &costs));
+    }
+    if args.json {
+        serde_json::to_writer(&mut *out, &reports)?;
+        writeln!(out)?;
+    } else {
+        write!(out, "{}", agents::text(&reports))?;
+    }
+    Ok(())
+}
+
+fn reads(args: ReadsArgs, out: &mut impl Write) -> Result<()> {
+    let conn = args.db.open()?;
+    let repos = if args.repos.is_empty() {
+        vec![PathBuf::from(".")]
+    } else {
+        args.repos.clone()
+    };
+    let mut reports = Vec::new();
+    for repo in &repos {
+        let Some(root) = footprint::history::repo_of(repo) else {
+            anyhow::bail!("{} isn't in a git repository", repo.display());
+        };
+        let root = footprint::resolve::normalise(&std::path::absolute(&root)?);
+        let tasks = footprint::db::task_activity(&conn, &root.to_string_lossy())?;
+        let name = root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let report = footprint::mine::reads::analyse(
+            &root,
+            &tasks,
+            &args.exclude,
+            args.hops,
+            |done, of| {
+                eprint!("\rfp: {name}: measured {done}/{of} snapshots");
+            },
+        )?;
+        eprintln!();
+        reports.push(report);
+    }
+    if args.json {
+        serde_json::to_writer(&mut *out, &reports)?;
+        writeln!(out)?;
+    } else {
+        write!(out, "{}", footprint::mine::reads::text(&reports))?;
+    }
+    Ok(())
+}
+
+fn context(args: ContextArgs, out: &mut impl Write) -> Result<()> {
+    let conn = args.db.open()?;
+    let mut gold = std::collections::HashMap::new();
+    for line in std::fs::read_to_string(&args.gold)?.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let v: serde_json::Value = serde_json::from_str(line)?;
+        if let (Some(id), Some(patch)) = (v["instance_id"].as_str(), v["patch"].as_str()) {
+            gold.insert(id.to_owned(), patch.to_owned());
+        }
+    }
+    let mut reports = Vec::new();
+    for repo in &args.repos {
+        let root = footprint::resolve::normalise(&std::path::absolute(repo)?);
+        let name = root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        reports.push(footprint::mine::context::analyse(
+            &conn,
+            &root,
+            &gold,
+            args.ranged_only,
+            |done, of| {
+                eprint!("\rfp: {name}: measured {done}/{of} snapshots");
+            },
+        )?);
+        eprintln!();
+    }
+    if args.json {
+        serde_json::to_writer(&mut *out, &reports)?;
+        writeln!(out)?;
+    } else {
+        write!(out, "{}", footprint::mine::context::text(&reports))?;
     }
     Ok(())
 }

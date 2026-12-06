@@ -121,7 +121,7 @@ pub fn join(
 }
 
 /// Write `revision`'s tree into `dir`.
-fn export(repo: &Path, revision: &str, dir: &Path) -> Result<()> {
+pub(crate) fn export(repo: &Path, revision: &str, dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dir)?;
     let mut archive = Command::new("git")
         .arg("-C")

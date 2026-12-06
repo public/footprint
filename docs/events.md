@@ -11,7 +11,7 @@ prompt's number in the session from 0.
 | kind | what it records |
 |---|---|
 | `session` | The session began: harness, repository root, commit and dirty state if known, model, time. Carries `version` (currently 1). |
-| `task` | The user gave a prompt; optionally the commit at that moment. |
+| `task` | The user gave a prompt; optionally the commit at that moment (a hook's checkout, a benchmark's base commit), which `fp mine reads` measures the repository at. |
 | `tokens` | One model call: uncached input, cache reads, cache writes, output. |
 | `read` | A file or part of one was read: path, line range, bytes returned, and how (`Read`, `cat`, `sed`). |
 | `search` | A search: tool or program, pattern, where, bytes returned. |
@@ -33,6 +33,22 @@ every line between), `-l` lists give a read with no range. Such a read's `bytes`
 file's output lines, and the search keeps the rest of the call's bytes, so a call's bytes are
 still counted once. Only the first 2,000 output lines are looked at, only when the command
 line holds one search, and only when it numbered lines (`-n`) or listed files (`-l`).
+
+## Published trajectories
+
+`fp mine trajectories --format openhands` reads OpenHands runs as SWE-Gym and SWE-rebench
+publish them (one JSON object per line: `instance_id`, `messages` or `trajectory`, and
+optionally `run_id`, `resolved`, `repo`, `base_commit`, `git_patch`). Each run is a session
+with harness `openhands` and one task, whose `repo` is a local clone `<--repos>/<owner>__<repo>`
+and whose `commit` is the instance's base commit (from the row, or `--instances`, the
+benchmark's instance table). Paths are made relative to the checkout the prompt names
+(`/workspace/<name>`, else `/testbed` or `/repo`); anything outside it is dropped.
+`str_replace_editor view` is a `read` (with `view_range`) or, on a directory, a `search`;
+`create`, `str_replace`, `insert` and `undo_edit` are edits; an editor call whose result is an
+error is a `run`. `execute_bash` goes through the same shell reading as a Claude Code `Bash`
+call, with `cd` carried from one call to the next. The run's patch gives the `task_end`'s
+changed files. Trajectories have no token counts or times. By default one run per instance is
+kept (a resolved one when there is one); `--all-runs` keeps them all.
 
 ## What is never stored
 
