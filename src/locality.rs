@@ -28,7 +28,9 @@ use crate::lang::Language;
 fn use_kinds(language: Language) -> &'static [&'static str] {
     match language {
         Language::Python => &["identifier"],
-        Language::TypeScript | Language::Rust => &["identifier", "type_identifier"],
+        Language::TypeScript | Language::JavaScript | Language::Rust => {
+            &["identifier", "type_identifier"]
+        }
         Language::Go => &["identifier", "type_identifier", "package_identifier"],
     }
 }
@@ -40,7 +42,7 @@ fn skipped(language: Language, node: Node<'_>) -> bool {
             node.kind(),
             "import_statement" | "import_from_statement" | "future_import_statement"
         ),
-        Language::TypeScript => {
+        Language::TypeScript | Language::JavaScript => {
             node.kind() == "import_statement"
                 || (node.kind() == "export_statement"
                     && node.child_by_field_name("source").is_some())

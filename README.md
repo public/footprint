@@ -63,6 +63,9 @@ own rules go in `footprint.toml` at its root (or a file `--config` names); every
 optional, and these are the defaults or examples:
 
 ```toml
+[paths]
+exclude = ["tests/fixtures/", "docs/assets/vendor/"]   # on top of --exclude
+
 [tests]
 dirs = ["tests", "test", "__tests__", "testdata"]   # files under these are tests
 files = ["**/*.stories.ts"]                         # and files matching these (globs)

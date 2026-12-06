@@ -64,7 +64,7 @@ fn by_convention(language: Language, path: &Path, dirs: &[String]) -> bool {
             (name.starts_with("test_") || name.ends_with("_test.py") || name == "conftest.py")
                 && name.ends_with(".py")
         }
-        Language::TypeScript => {
+        Language::TypeScript | Language::JavaScript => {
             [".test.", ".spec."].iter().any(|m| name.contains(m))
                 || Path::new(name)
                     .file_stem()

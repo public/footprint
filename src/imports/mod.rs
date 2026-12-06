@@ -156,7 +156,7 @@ pub fn facts(language: Language, tree: &Tree, code: &[u8]) -> FileFacts {
     match language {
         Language::Rust => rust::facts(tree, code),
         Language::Python => python::facts(tree, code),
-        Language::TypeScript => typescript::facts(tree, code),
+        Language::TypeScript | Language::JavaScript => typescript::facts(tree, code),
         Language::Go => go::facts(tree, code),
     }
 }

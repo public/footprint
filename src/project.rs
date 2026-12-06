@@ -92,6 +92,7 @@ impl Project {
             options.config.as_deref(),
         )?;
         let rules = crate::testcode::TestRules::new(&config.tests)?;
+        exclude.extend(config.paths.exclude.iter().cloned());
         let (files, skipped) = measure_all(&roots, &exclude, &rules)?;
         let graph = graph::build(&files, options.hops, &config.tests);
         let base = match &repo {

@@ -124,3 +124,27 @@ fn a_test_of_a_thin_wrapper_tests_what_it_wraps() {
         ["ts/test/card.test.ts"]
     );
 }
+
+#[test]
+fn javascript_is_read_with_typescript() {
+    let fx = Fixture::load("testlinks");
+    let lang = |rel: &str| fx.files[fx.id(rel)].language;
+    assert_eq!(
+        lang("js/lib/rules.js"),
+        footprint::lang::Language::JavaScript
+    );
+    assert_eq!(
+        lang("js/lib/summary.ts"),
+        footprint::lang::Language::TypeScript
+    );
+    // A CommonJS test requiring the code tests it.
+    assert_eq!(tested_by(&fx, "js/lib/rules.js"), ["js/tests/rules.js"]);
+    // TypeScript importing JavaScript resolves.
+    let deps: Vec<String> = fx
+        .file("js/lib/summary.ts")
+        .dependencies
+        .iter()
+        .map(|&d| fx.rel(d))
+        .collect();
+    assert_eq!(deps, ["js/lib/report.mjs"]);
+}

@@ -125,7 +125,7 @@ pub fn build(files: &[FileMetrics], hops: usize, tests: &crate::config::Tests) -
             let mut declares = Vec::new();
             let mut libraries = BTreeSet::new();
             let mut unresolved = 0;
-            if let Some(resolver) = resolvers.get(&file.language) {
+            if let Some(resolver) = resolvers.get(&file.language.family()) {
                 for import in &file.facts.imports {
                     match (resolver.resolve(id, import), import.kind) {
                         (Target::Files(f), ImportKind::Use) => {
@@ -233,7 +233,7 @@ pub fn build(files: &[FileMetrics], hops: usize, tests: &crate::config::Tests) -
     let roots: Vec<Vec<FileId>> = (0..files.len())
         .map(|i| {
             resolvers
-                .get(&files[i].language)
+                .get(&files[i].language.family())
                 .map(|r| r.crate_roots(i))
                 .unwrap_or_default()
         })
@@ -347,7 +347,7 @@ pub fn build(files: &[FileMetrics], hops: usize, tests: &crate::config::Tests) -
         g.cycle_size = 1;
         g.undeclared = !declared[id]
             && resolvers
-                .get(&files[id].language)
+                .get(&files[id].language.family())
                 .is_some_and(|r| r.needs_declaration(id));
     }
 
@@ -566,7 +566,10 @@ fn conventional_tests(
     let mut by_dir: HashMap<(String, Language), Vec<FileId>> = HashMap::new();
     for (id, f) in files.iter().enumerate() {
         if !f.is_test {
-            by_dir.entry((dir_of(f), f.language)).or_default().push(id);
+            by_dir
+                .entry((dir_of(f), f.language.family()))
+                .or_default()
+                .push(id);
         }
     }
     // Code files by name (stem) and language, with their directories.
@@ -576,7 +579,7 @@ fn conventional_tests(
             && let Some(stem) = Path::new(&f.path).file_stem().and_then(|s| s.to_str())
         {
             named
-                .entry((stem.to_owned(), f.language))
+                .entry((stem.to_owned(), f.language.family()))
                 .or_default()
                 .push((id, dir_of(f)));
         }
@@ -617,7 +620,7 @@ fn conventional_tests(
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("");
-        match f.language {
+        match f.language.family() {
             Language::Go => {
                 for &code in by_dir.get(&(dir, Language::Go)).into_iter().flatten() {
                     out.push((id, code));
@@ -634,7 +637,7 @@ fn conventional_tests(
                         .map(|c| (id, c)),
                 );
             }
-            Language::TypeScript => {
+            Language::TypeScript | Language::JavaScript => {
                 let stem = Path::new(name)
                     .file_stem()
                     .and_then(|s| s.to_str())

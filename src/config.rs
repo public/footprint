@@ -6,6 +6,9 @@
 //! test-selection rules live or how it lays out its tests, belongs here. Every key is optional:
 //!
 //! ```toml
+//! [paths]
+//! exclude = ["tests/fixtures/", "docs/assets/vendor/"]   # on top of --exclude
+//!
 //! [tests]
 //! dirs = ["tests", "test", "__tests__", "testdata"]   # files under these are tests
 //! files = ["**/*.stories.ts"]                         # and files matching these (globs)
@@ -32,8 +35,18 @@ pub const FILE: &str = "footprint.toml";
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    pub paths: Paths,
     pub tests: Tests,
     pub selection: Selection,
+}
+
+/// What to measure.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Paths {
+    /// Globs (gitignore syntax, from the root) to leave out, on top of `--exclude`: code the
+    /// project keeps but didn't write (a copied library, test inputs).
+    pub exclude: Vec<String>,
 }
 
 /// Which files are tests, and how tests are linked to the code they test.

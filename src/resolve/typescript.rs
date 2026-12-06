@@ -122,7 +122,7 @@ impl<'a> Scoped<'a> {
         };
         let mut dirs = Dirs::default();
         for (id, file) in files.iter().enumerate() {
-            if file.language != Language::TypeScript {
+            if file.language.family() != Language::TypeScript {
                 continue;
             }
             let Ok(abs) = std::path::absolute(&file.path) else {
