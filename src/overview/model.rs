@@ -97,6 +97,11 @@ pub fn basis(kind: &str) -> (Purpose, Support, &'static str) {
             Support::Observed,
             "what agents read in this file when changing it, against the lines they changed",
         ),
+        "two_way" => (
+            Purpose::Reading,
+            Support::Moderate,
+            "agents read two-way neighbours of a changed file two to three times as often as one-way dependencies (8 of 10 public repositories, and wicket)",
+        ),
         "large" => (
             Purpose::Reading,
             Support::Weak,
@@ -151,6 +156,7 @@ pub const KINDS: &[&str] = &[
     "read_heavy",
     "unfocused_reads",
     "wide_reach",
+    "two_way",
     "co_change",
     "churn",
     "ripple",

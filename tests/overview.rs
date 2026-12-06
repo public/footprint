@@ -18,6 +18,7 @@ fn findings_come_from_every_source_strongest_first() {
         co_changed: 12,
         co_changed_across_modules: 4,
         ripple: Some(0.9),
+        ..FileHistory::default()
     };
     let mut agents = RepoActivity {
         sessions: 3,
@@ -132,4 +133,20 @@ fn reads_outside_the_changed_code_are_a_finding() {
         &relative,
     );
     assert!(o.findings.iter().all(|f| f.kind != "unfocused_reads"));
+}
+
+#[test]
+fn two_way_dependencies_name_the_other_file() {
+    // app/src/main.rs declares cmd and uses it; cmd.rs uses main.rs's VERSION.
+    let fx = Fixture::load("rust");
+    let relative = |_: &str| None;
+    let o = build("fixture", &fx.files, &fx.graph, None, None, None, &relative);
+    let main = &fx.files[fx.id("app/src/main.rs")].path;
+    let f = o
+        .findings
+        .iter()
+        .find(|f| f.kind == "two_way" && &f.path == main)
+        .expect("flagged");
+    assert!(f.message.contains("app/src/cmd.rs"), "{}", f.message);
+    assert!(f.action.starts_with("cut one direction"));
 }

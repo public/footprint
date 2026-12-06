@@ -104,7 +104,8 @@ on agent sessions and git histories (`fp mine reads`, `fp mine agents`,
 | `large` | reading | weak | Larger files went round more fix loops (wicket, `fp mine loops`). In larger files agents read more of the file before editing but not more in total: they read correspondingly less of other files (10 SWE-Gym repositories, `fp mine context --ranged-only`), so a split moves reading rather than removing it unless the parts change separately. |
 | `inline_tests` | reading | not shown | Inline test size didn't predict agents' cost; test code went with less rework. |
 | `imports_function` | reading | not shown | Imported names didn't predict agents' cost. |
-| `co_change`, `ripple` | spread | observed | This repository's history. |
+| `co_change`, `ripple` | spread | observed | This repository's history. `co_change` names the code files it changes with most often (tests aren't partners) and whether they are in another module. |
+| `two_way` | reading | moderate | Agents read the two-way neighbours of a changed file (it depends on them and they on it) two to three times as often as one-way dependencies: 8 of 10 SWE-Gym repositories, and wicket. Names the other files; cut one direction or merge. |
 | `hub` | spread | not shown | Dependents didn't predict change spread or agents' cost. |
 | `cycle` | spread | not shown | Cycle size didn't predict agents' cost consistently. |
 | `churn` | rework | observed | This repository's history. |

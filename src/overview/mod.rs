@@ -58,7 +58,7 @@ pub fn build(
             findings::unfocused(f, focus, &mut found);
         }
         if let Some(h) = h {
-            findings::history(f, g, h, &t, &mut found);
+            findings::history(f, g, h, &t, files, &mut found);
         }
         findings::code(f, g, h, &t, &mut found);
         if let Some(cycle) = graph.cycles.iter().find(|c| c.first() == Some(&i)) {
@@ -72,6 +72,7 @@ pub fn build(
                 "break the cycle: these files can't be understood one at a time",
             );
         }
+        findings::two_way(i, files, graph, &mut found);
         findings::functions(f, &t, &mut found);
     }
     rank(&mut found);

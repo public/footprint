@@ -29,6 +29,10 @@ pub struct FileHistory {
     /// Of the commits that changed it, the share that also changed a file depending on it.
     /// `None` when nothing depends on it or it never changed.
     pub ripple: Option<f64>,
+    /// The code files (not tests) it changed with most often (at least `MIN_SUPPORT` commits),
+    /// most first, at most 5: (file index, commits together, in another module).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub partners: Vec<(usize, u32, bool)>,
 }
 
 /// History for each of `files` (same order), from `commits` (newest first, as `git log`
@@ -108,10 +112,18 @@ pub fn analyse(
             continue;
         }
         let across = module_of.get(&a) != module_of.get(&b);
-        for id in [a, b] {
+        for (id, other) in [(a, b), (b, a)] {
             out[id].co_changed += 1;
             out[id].co_changed_across_modules += u32::from(across);
+            // Partners are code: changing with its tests is how a file should change.
+            if !files[other].is_test {
+                out[id].partners.push((other, n, across));
+            }
         }
+    }
+    for h in &mut out {
+        h.partners.sort_by(|x, y| y.1.cmp(&x.1).then(x.0.cmp(&y.0)));
+        h.partners.truncate(5);
     }
     for (id, h) in out.iter_mut().enumerate() {
         let has_dependents = graph.files[id].afferent > 0;

@@ -82,6 +82,13 @@ fn co_change_ripple_and_renames() {
     // b.py (commits 1-3) and d.py, which was c.py in commits 1 and 4: renames are followed.
     assert_eq!(a.co_changed, 2);
     assert_eq!(a.co_changed_across_modules, 0);
+    // Its partners, most first: b.py (commits 1-3) and d.py (1, 4 as c.py, and 6).
+    let names: Vec<(&str, u32)> = a
+        .partners
+        .iter()
+        .map(|&(p, n, _)| (files[p].path.rsplit('/').next().unwrap(), n))
+        .collect();
+    assert_eq!(names, [("b.py", 3), ("d.py", 3)]);
     // Its dependent b.py changed with it in 3 of its 5 changes.
     assert_eq!(a.ripple, Some(0.6));
     // Nothing depends on b.py.

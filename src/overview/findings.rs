@@ -153,12 +153,43 @@ pub(super) fn unfocused(f: &FileMetrics, focus: &[crate::db::TaskFocus], out: &m
     );
 }
 
+/// Code files that depend on this one and that it depends on: two-way neighbours, which agents
+/// read two to three times as often as one-way ones when changing either.
+pub(super) fn two_way(i: usize, files: &[FileMetrics], graph: &Graph, out: &mut Vec<Finding>) {
+    if files[i].is_test {
+        return;
+    }
+    let mine = &graph.files[i].dependencies;
+    let both: Vec<usize> = mine
+        .iter()
+        .copied()
+        .filter(|&j| j != i && !files[j].is_test && graph.files[j].dependencies.contains(&i))
+        .collect();
+    if both.is_empty() {
+        return;
+    }
+    let names: Vec<&str> = both.iter().map(|&j| files[j].path.as_str()).collect();
+    add(
+        out,
+        &files[i].path,
+        "two_way",
+        Source::Code,
+        serde_json::json!({"with": names}),
+        format!("Depends on and is depended on by {}", names.join(", ")),
+        &format!(
+            "cut one direction (move what {} needs from it into a lower file, or pass it in), or merge them if they change together",
+            names[0]
+        ),
+    );
+}
+
 /// What a code file's history shows.
 pub(super) fn history(
     f: &FileMetrics,
     g: &FileGraph,
     h: &FileHistory,
     t: &Thresholds,
+    files: &[FileMetrics],
     out: &mut Vec<Finding>,
 ) {
     if f.is_test {
@@ -170,12 +201,42 @@ pub(super) fn history(
             &f.path,
             "co_change",
             Source::History,
-            serde_json::json!({"co_changed": h.co_changed, "across_modules": h.co_changed_across_modules, "changes": h.changes}),
+            serde_json::json!({
+                "co_changed": h.co_changed,
+                "across_modules": h.co_changed_across_modules,
+                "changes": h.changes,
+                "partners": h.partners.iter().map(|&(p, n, across)| serde_json::json!({
+                    "path": files[p].path, "together": n, "other_module": across
+                })).collect::<Vec<_>>(),
+            }),
             format!(
-                "Changes together with {} other files ({} in other modules)",
-                h.co_changed, h.co_changed_across_modules
+                "Changes together with {} other files ({} in other modules); most often with {}",
+                h.co_changed,
+                h.co_changed_across_modules,
+                h.partners
+                    .iter()
+                    .take(3)
+                    .map(|&(p, n, across)| format!(
+                        "{} ({n} of its {} changes{})",
+                        files[p].path,
+                        h.changes,
+                        if across { ", another module" } else { "" }
+                    ))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ),
-            "a hidden coupling: make the shared contract explicit, or move the parts that change together",
+            &match h.partners.first() {
+                Some(&(p, _, true)) => format!(
+                    "move what changes with {} next to it, or make the contract between them explicit",
+                    files[p].path
+                ),
+                Some(&(p, _, false)) => format!(
+                    "keep what changes with {} together with it, and its interface small",
+                    files[p].path
+                ),
+                None => "make the shared contract explicit, or move the parts that change together"
+                    .into(),
+            },
         );
     } else if u64::from(h.changes) >= t.churn {
         add(
