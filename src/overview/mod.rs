@@ -132,6 +132,30 @@ pub fn add_over_selection(
     rank(&mut o.findings);
 }
 
+/// Add modules that change together as findings, on the less changed module's directory.
+pub fn add_module_pairs(o: &mut Overview, pairs: &[crate::history::ModulePair]) {
+    for p in pairs {
+        let (small, small_changes, other) = if p.a_changes <= p.b_changes {
+            (&p.a, p.a_changes, &p.b)
+        } else {
+            (&p.b, p.b_changes, &p.a)
+        };
+        findings::add(
+            &mut o.findings,
+            small,
+            "module_co_change",
+            Source::History,
+            serde_json::json!({"with": other, "together": p.together, "changes": small_changes}),
+            format!(
+                "Module {small} changed together with {other} in {} of its {small_changes} commits",
+                p.together
+            ),
+            "merge them, or move what they share into a module of its own with an explicit contract, so a change stays in one",
+        );
+    }
+    rank(&mut o.findings);
+}
+
 /// Order findings by file, files by their evidence (count of agent, then history, then code
 /// findings), and within a file best-supported first.
 fn rank(findings: &mut [Finding]) {

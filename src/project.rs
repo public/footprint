@@ -65,6 +65,8 @@ pub struct Project {
     /// Commits of history read.
     pub commits: Option<usize>,
     pub agents: Option<RepoActivity>,
+    /// Modules that change together (see `history::module_pairs`); `None` without history.
+    pub module_pairs: Option<Vec<history::ModulePair>>,
     /// The tests a change to each file makes the repository's test selection run.
     pub selection: Option<crate::selection::Selection>,
 }
@@ -92,6 +94,7 @@ impl Project {
             .file_name()
             .map_or_else(|| ".".to_owned(), |n| n.to_string_lossy().into_owned());
 
+        let mut module_pairs = None;
         let (history, commits) = match &repo {
             Some(repo) if options.history => {
                 let commits = git::mine(
@@ -106,6 +109,7 @@ impl Project {
                     },
                 )?;
                 let n = commits.len();
+                module_pairs = Some(history::module_pairs(&commits, 5, 5));
                 (
                     Some(history::analyse(&files, &graph, repo, &commits)),
                     Some(n),
@@ -119,6 +123,7 @@ impl Project {
         };
         let selection = crate::selection::select(&roots[0], &files, &graph);
         Ok(Project {
+            module_pairs,
             selection,
             name,
             repo,
@@ -145,6 +150,9 @@ impl Project {
         );
         if let Some(selection) = &self.selection {
             overview::add_over_selection(&mut o, &self.files, selection, self.history.as_deref());
+        }
+        if let Some(pairs) = &self.module_pairs {
+            overview::add_module_pairs(&mut o, pairs);
         }
         o
     }

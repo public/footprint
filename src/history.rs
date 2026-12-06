@@ -140,3 +140,60 @@ pub fn repo_of(path: &Path) -> Option<std::path::PathBuf> {
         .find(|d| d.join(".git").exists())
         .map(Path::to_path_buf)
 }
+
+/// Two modules (manifest directories) that change together.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ModulePair {
+    pub a: String,
+    pub b: String,
+    /// Commits changing code in both.
+    pub together: u32,
+    /// Commits changing code in each.
+    pub a_changes: u32,
+    pub b_changes: u32,
+}
+
+/// Pairs of modules whose code changed together in at least `min_together` commits, covering
+/// at least half of the less changed one's commits; most overlapping first, at most `limit`.
+/// Merges, sweeping commits and bots' commits are left out, as for files.
+pub fn module_pairs(commits: &[CommitRecord], min_together: u32, limit: usize) -> Vec<ModulePair> {
+    let mut changes: HashMap<String, u32> = HashMap::new();
+    let mut pairs: HashMap<(String, String), u32> = HashMap::new();
+    for c in commits.iter().filter(|c| c.skipped.is_none() && !c.bot) {
+        let mut mods: Vec<&str> = c
+            .files
+            .iter()
+            .filter(|f| f.language.is_some() && f.module != ".")
+            .map(|f| f.module.as_str())
+            .collect();
+        mods.sort_unstable();
+        mods.dedup();
+        for (i, a) in mods.iter().enumerate() {
+            *changes.entry((*a).to_owned()).or_default() += 1;
+            for b in &mods[i + 1..] {
+                *pairs.entry(((*a).to_owned(), (*b).to_owned())).or_default() += 1;
+            }
+        }
+    }
+    let mut out: Vec<ModulePair> = pairs
+        .into_iter()
+        .filter(|(_, n)| *n >= min_together)
+        .map(|((a, b), together)| ModulePair {
+            a_changes: changes[&a],
+            b_changes: changes[&b],
+            a,
+            b,
+            together,
+        })
+        .filter(|p| p.together * 2 >= p.a_changes.min(p.b_changes))
+        .collect();
+    let share = |p: &ModulePair| f64::from(p.together) / f64::from(p.a_changes.min(p.b_changes));
+    out.sort_by(|x, y| {
+        share(y)
+            .total_cmp(&share(x))
+            .then(y.together.cmp(&x.together))
+            .then(x.a.cmp(&y.a))
+    });
+    out.truncate(limit);
+    out
+}

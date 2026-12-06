@@ -145,3 +145,35 @@ fn join_measures_each_change_at_its_parent() {
     assert_eq!(a.metrics.afferent, 1);
     assert_eq!(a.file_lines_changed, 3);
 }
+
+#[test]
+fn modules_that_change_together() {
+    use footprint::mine::git::{CommitRecord, FileChange, Message};
+    let file = |module: &str| FileChange {
+        path: format!("{module}/src/x.rs"),
+        renamed_from: None,
+        added: Some(1),
+        deleted: Some(1),
+        module: module.into(),
+        language: Some(footprint::lang::Language::Rust),
+    };
+    let commit = |mods: &[&str]| CommitRecord {
+        kind: "commit",
+        commit: "c".into(),
+        parent: "p".into(),
+        time: 0,
+        skipped: None,
+        bot: false,
+        message: Message::default(),
+        files: mods.iter().map(|m| file(m)).collect(),
+    };
+    // a and b change together 5 times; c changes alone 9 times and with a once.
+    let mut commits: Vec<CommitRecord> = (0..5).map(|_| commit(&["a", "b"])).collect();
+    commits.extend((0..9).map(|_| commit(&["c"])));
+    commits.push(commit(&["a", "c"]));
+    let pairs = history::module_pairs(&commits, 5, 5);
+    assert_eq!(pairs.len(), 1);
+    let p = &pairs[0];
+    assert_eq!((p.a.as_str(), p.b.as_str(), p.together), ("a", "b", 5));
+    assert_eq!((p.a_changes, p.b_changes), (6, 5));
+}
