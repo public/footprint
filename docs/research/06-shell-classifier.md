@@ -57,8 +57,10 @@ calls (93% detected, unchanged).
 - *Not shown* reads (13% overall): mostly searches run after the agent had edited the file
   (the base-commit text no longer matches, a limit of this ground truth, not necessarily a
   classifier error), and Python scripts that open a file without printing it.
-- GPT-5.2's missed edits: Python heredocs looping over a list of paths (`for f in ['a.py',
-  'b.py']: Path(f).write_text(…)`); the script reader skips loop variables (fp-w0v).
+- GPT-5.2's missed edits: one was a Python heredoc looping over a list of paths (`for f in
+  ['a.py', 'b.py']: Path(f).write_text(…)`), which the script reader now follows (fp-w0v; 59 →
+  60 of 70). The other ten are all one run's, which edited them with
+  `perl -i -pe … $(grep -R -l …)`: only the command substitution's output names the files.
 - Qwen's missed edits are files its environment changed (`setup.py`, `tox.ini` in its
   patches), not the agent.
 - `grep -A 10 x f` without `-n` shows file text with no line numbers: still unplaced.

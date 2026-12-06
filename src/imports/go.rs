@@ -46,8 +46,9 @@ pub fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
     facts
 }
 
-/// Whether a build constraint before the package clause excludes the file from every build
-/// (`//go:build ignore`, or the older `// +build ignore`), as generator scripts have.
+/// Whether a build constraint before the package clause keeps the file out of every build:
+/// it can't hold without the `ignore` tag, as generator scripts have (`//go:build ignore`,
+/// `//go:build ignore && linux`, or the older `// +build ignore`).
 fn build_ignored(code: &[u8]) -> bool {
     let text = String::from_utf8_lossy(code);
     for line in text.lines() {
@@ -56,13 +57,120 @@ fn build_ignored(code: &[u8]) -> bool {
             return false;
         }
         if let Some(expr) = line.strip_prefix("//go:build ") {
-            return expr.trim() == "ignore";
+            return Constraint::parse(expr).is_some_and(|c| !c.can_hold_without("ignore"));
         }
-        if let Some(expr) = line.strip_prefix("// +build ") {
-            return expr.split_whitespace().any(|t| t == "ignore");
+        // Space-separated options, each of comma-separated tags; lines must all hold.
+        if let Some(expr) = line.strip_prefix("// +build ")
+            && expr
+                .split_whitespace()
+                .all(|option| option.split(',').any(|t| t == "ignore"))
+        {
+            return true;
         }
     }
     false
+}
+
+/// A `//go:build` expression.
+#[derive(Debug)]
+enum Constraint {
+    Tag(String),
+    Not(Box<Constraint>),
+    And(Box<Constraint>, Box<Constraint>),
+    Or(Box<Constraint>, Box<Constraint>),
+}
+
+impl Constraint {
+    /// The expression, or `None` if it doesn't parse.
+    fn parse(expr: &str) -> Option<Constraint> {
+        let spaced = expr
+            .replace("&&", " && ")
+            .replace("||", " || ")
+            .replace('(', " ( ")
+            .replace(')', " ) ")
+            .replace('!', " ! ");
+        let tokens: Vec<String> = spaced.split_whitespace().map(str::to_owned).collect();
+        let mut at = 0;
+        let parsed = Self::or(&tokens, &mut at)?;
+        (at == tokens.len()).then_some(parsed)
+    }
+
+    fn or(tokens: &[String], at: &mut usize) -> Option<Constraint> {
+        let mut left = Self::and(tokens, at)?;
+        while tokens.get(*at).is_some_and(|t| t == "||") {
+            *at += 1;
+            left = Constraint::Or(Box::new(left), Box::new(Self::and(tokens, at)?));
+        }
+        Some(left)
+    }
+
+    fn and(tokens: &[String], at: &mut usize) -> Option<Constraint> {
+        let mut left = Self::not(tokens, at)?;
+        while tokens.get(*at).is_some_and(|t| t == "&&") {
+            *at += 1;
+            left = Constraint::And(Box::new(left), Box::new(Self::not(tokens, at)?));
+        }
+        Some(left)
+    }
+
+    fn not(tokens: &[String], at: &mut usize) -> Option<Constraint> {
+        let token = tokens.get(*at)?;
+        *at += 1;
+        match token.as_str() {
+            "!" => Some(Constraint::Not(Box::new(Self::not(tokens, at)?))),
+            "(" => {
+                let inner = Self::or(tokens, at)?;
+                (tokens.get(*at)? == ")").then(|| {
+                    *at += 1;
+                    inner
+                })
+            }
+            "&&" | "||" | ")" => None,
+            tag => Some(Constraint::Tag(tag.to_owned())),
+        }
+    }
+
+    fn holds(&self, on: &dyn Fn(&str) -> bool) -> bool {
+        match self {
+            Constraint::Tag(t) => on(t),
+            Constraint::Not(c) => !c.holds(on),
+            Constraint::And(a, b) => a.holds(on) && b.holds(on),
+            Constraint::Or(a, b) => a.holds(on) || b.holds(on),
+        }
+    }
+
+    fn tags<'a>(&'a self, out: &mut Vec<&'a str>) {
+        match self {
+            Constraint::Tag(t) => {
+                if !out.contains(&t.as_str()) {
+                    out.push(t);
+                }
+            }
+            Constraint::Not(c) => c.tags(out),
+            Constraint::And(a, b) | Constraint::Or(a, b) => {
+                a.tags(out);
+                b.tags(out);
+            }
+        }
+    }
+
+    /// Whether some setting of the other tags makes it hold with `tag` off. With too many
+    /// tags to try them all, assumed so.
+    fn can_hold_without(&self, tag: &str) -> bool {
+        let mut tags = Vec::new();
+        self.tags(&mut tags);
+        tags.retain(|t| *t != tag);
+        if tags.len() > 12 {
+            return true;
+        }
+        (0..1u32 << tags.len()).any(|bits| {
+            self.holds(&|t: &str| {
+                tags.iter()
+                    .position(|x| *x == t)
+                    .is_some_and(|i| bits & (1 << i) != 0)
+            })
+        })
+    }
 }
 
 /// The name a package is used by when imported without an alias: the last element of its
@@ -173,5 +281,20 @@ mod tests {
         assert!(build_ignored(b"// +build ignore\n\npackage main\n"));
         assert!(!build_ignored(b"//go:build linux\n\npackage x\n"));
         assert!(!build_ignored(b"package x\n\n//go:build ignore\n"));
+        // Never built without `ignore`, whatever the other tags.
+        assert!(build_ignored(b"//go:build ignore && linux\n\npackage x\n"));
+        assert!(build_ignored(
+            b"//go:build (ignore || tools) && !(linux || !ignore)\n\npackage x\n"
+        ));
+        assert!(build_ignored(b"// +build ignore,linux\n\npackage x\n"));
+        assert!(build_ignored(
+            b"// +build linux\n// +build ignore\n\npackage x\n"
+        ));
+        // Built in some configuration without it.
+        assert!(!build_ignored(b"//go:build !ignore\n\npackage x\n"));
+        assert!(!build_ignored(b"//go:build linux || ignore\n\npackage x\n"));
+        assert!(!build_ignored(b"// +build linux ignore\n\npackage x\n"));
+        // An expression that doesn't parse keeps the file.
+        assert!(!build_ignored(b"//go:build ignore &&\n\npackage x\n"));
     }
 }

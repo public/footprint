@@ -51,6 +51,13 @@ pub fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
             }
             // `from __future__ import …` names no code.
             "future_import_statement" => continue,
+            // A `from m import …` the parser couldn't read, such as one whose names are in
+            // another encoding than UTF-8 (PEP 263): it still uses `m`.
+            "ERROR" => {
+                if let Some(module) = unreadable_from(node, code) {
+                    facts.imports.push(import(module, String::new(), None));
+                }
+            }
             _ => {}
         }
         for i in (0..node.named_child_count() as u32).rev() {
@@ -65,6 +72,20 @@ pub fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
         .imports
         .retain(|i| seen.insert((i.module.clone(), i.name.clone())));
     facts
+}
+
+/// The module of an unparsed `from m import …`: an error node starting with `from`, then
+/// the module.
+fn unreadable_from(node: Node<'_>, code: &[u8]) -> Option<String> {
+    let mut cursor = node.walk();
+    let mut children = node.children(&mut cursor);
+    let first = children.next()?;
+    let module = children.next()?;
+    let names = children.next()?;
+    (first.kind() == "from"
+        && matches!(module.kind(), "dotted_name" | "relative_import")
+        && names.kind() == "import")
+        .then(|| text(module, code).replace(char::is_whitespace, ""))
 }
 
 fn import(module: String, name: String, binds: Option<String>) -> Import {
@@ -152,6 +173,22 @@ mod tests {
 
     fn pair(m: &str, n: &str) -> (String, String) {
         (m.to_owned(), n.to_owned())
+    }
+
+    #[test]
+    fn unreadable_names() {
+        let code: &[u8] = b"# -*- coding: shift_jis -*-\nfrom .imported import \x83\xce\n";
+        let mut parser = Parser::new();
+        parser
+            .set_language(&LANG::Python.tree_sitter_language().unwrap())
+            .unwrap();
+        let tree = parser.parse(code, None).unwrap();
+        let imports: Vec<(String, String)> = facts(&tree, code)
+            .imports
+            .into_iter()
+            .map(|i| (i.module, i.name))
+            .collect();
+        assert_eq!(imports, [pair(".imported", "")]);
     }
 
     #[test]

@@ -10,11 +10,14 @@
 //!
 //! `p` is a string literal, `Path(…)`, `os.path.join(…)` or `Path / …` of those, or a name
 //! the script binds exactly once, to one of them (anywhere in the script: it doesn't follow
-//! control flow). Anything else (f-strings, loop variables, function arguments, computed
-//! paths, a mode that isn't a literal) is skipped: a file named here was very likely opened,
-//! one not named may still have been. After `os.chdir`, relative paths are skipped too.
+//! control flow). A loop variable bound by nothing else takes each item in turn when it
+//! iterates a literal list or tuple of them (`for f in ['a.py', 'b.py']:`, also in a
+//! comprehension), and so do names bound from it. Anything else (f-strings, other loops,
+//! function arguments, computed paths, a mode that isn't a literal) is skipped: a file named
+//! here was very likely opened, one not named may still have been. After `os.chdir`,
+//! relative paths are skipped too.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 /// A file a script opens.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,16 +29,30 @@ pub enum Access {
 /// The files `script` reads and writes, in the order it names them, each once per kind.
 pub fn accesses(script: &str) -> Vec<Access> {
     let toks = tokens(script);
-    let env = bindings(&toks);
+    let counts = binding_counts(&toks);
     let chdir = (0..toks.len()).any(|i| {
         name_at(&toks, i, "os") && punct_at(&toks, i + 1, ".") && name_at(&toks, i + 2, "chdir")
     });
     let mut out: Vec<Access> = Vec::new();
+    let env = bindings(&toks, &counts, HashMap::new());
+    scan(&toks, &env, chdir, &mut out);
+    // Once for each item of each literal loop, with its variable bound to that item.
+    for (name, items) in literal_loops(&toks, &counts) {
+        for item in items {
+            let env = bindings(&toks, &counts, HashMap::from([(name.clone(), item)]));
+            scan(&toks, &env, chdir, &mut out);
+        }
+    }
+    out
+}
+
+/// Add the files the script opens, with names bound as `env` says, to `out`.
+fn scan(toks: &[Tok], env: &HashMap<String, Val>, chdir: bool, out: &mut Vec<Access>) {
     for i in 0..toks.len() {
-        if i > 0 && punct_at(&toks, i - 1, ".") {
+        if i > 0 && punct_at(toks, i - 1, ".") {
             continue;
         }
-        let Some(access) = open_call(&toks, i, &env).or_else(|| path_method(&toks, i, &env)) else {
+        let Some(access) = open_call(toks, i, env).or_else(|| path_method(toks, i, env)) else {
             continue;
         };
         let path = match &access {
@@ -46,7 +63,6 @@ pub fn accesses(script: &str) -> Vec<Access> {
         }
         out.push(access);
     }
-    out
 }
 
 /// A token of Python source, as far as finding paths needs.
@@ -190,61 +206,16 @@ struct Val {
     is_path: bool,
 }
 
-/// The names bound exactly once, to a path expression, with their values.
-fn bindings(toks: &[Tok]) -> HashMap<String, Val> {
-    let mut once: HashMap<String, usize> = HashMap::new();
-    // Simple assignments `name = …`: (name, index of the value's first token, its end).
-    let mut simple: Vec<(String, usize, usize)> = Vec::new();
-    let mut start = 0;
-    for (i, t) in toks.iter().enumerate() {
-        if *t == Tok::End || i + 1 == toks.len() {
-            let end = if *t == Tok::End { i } else { i + 1 };
-            assignment(toks, start, end, &mut once, &mut simple);
-            start = i + 1;
-        }
-    }
-    // Every other way to bind a name makes it ambiguous: the names from such a keyword up to
-    // where its bound names end.
-    let mut ambiguous: HashSet<String> = HashSet::new();
-    for (i, t) in toks.iter().enumerate() {
-        let Tok::Name(n) = t else {
-            continue;
-        };
-        let stop = |j: usize| match n.as_str() {
-            "for" => name_at(toks, j, "in"),
-            "as" => j > i + 1,
-            "lambda" => punct_at(toks, j, ":"),
-            // Through the parameters' closing parenthesis (annotations hold `:`).
-            "def" | "class" => {
-                punct_at(toks, j, "->")
-                    || punct_at(toks, j, ":") && j > 0 && punct_at(toks, j - 1, ")")
-            }
-            "global" | "nonlocal" | "del" => false,
-            _ => true,
-        };
-        if matches!(
-            n.as_str(),
-            "for" | "as" | "lambda" | "def" | "class" | "global" | "nonlocal" | "del"
-        ) {
-            let mut j = i + 1;
-            while j < toks.len() && toks[j] != Tok::End && !stop(j) {
-                if let Tok::Name(m) = &toks[j] {
-                    ambiguous.insert(m.clone());
-                }
-                j += 1;
-            }
-        } else if let Some(Tok::Punct(p)) = toks.get(i + 1)
-            && p.len() >= 2
-            && p.ends_with('=')
-            && !matches!(p.as_str(), "==" | "!=" | "<=" | ">=")
-        {
-            // `x += …`, `x := …`.
-            ambiguous.insert(n.clone());
-        }
-    }
-    let mut env: HashMap<String, Val> = HashMap::new();
-    for (name, from, to) in simple {
-        if once.get(&name) != Some(&1) || ambiguous.contains(&name) {
+/// The names bound exactly once, to a path expression, with their values, starting from
+/// `seed`.
+fn bindings(
+    toks: &[Tok],
+    counts: &HashMap<String, usize>,
+    seed: HashMap<String, Val>,
+) -> HashMap<String, Val> {
+    let mut env = seed;
+    for (name, from, to) in simple_assignments(toks) {
+        if counts.get(&name) != Some(&1) || env.contains_key(&name) {
             continue;
         }
         if let Some((val, next)) = expr(toks, from, &env)
@@ -257,15 +228,105 @@ fn bindings(toks: &[Tok]) -> HashMap<String, Val> {
     env
 }
 
-/// Count the names one logical line `toks[start..end]` assigns, and note it when it is
-/// `name = value`.
-fn assignment(
-    toks: &[Tok],
-    start: usize,
-    end: usize,
-    once: &mut HashMap<String, usize>,
-    simple: &mut Vec<(String, usize, usize)>,
-) {
+/// The logical lines `toks[start..end]`, each ended by `Tok::End` or the script's end.
+fn lines(toks: &[Tok]) -> impl Iterator<Item = (usize, usize)> + '_ {
+    let mut start = 0;
+    toks.iter().enumerate().filter_map(move |(i, t)| {
+        let end = if *t == Tok::End {
+            i
+        } else if i + 1 == toks.len() {
+            i + 1
+        } else {
+            return None;
+        };
+        let line = (start, end);
+        start = i + 1;
+        Some(line)
+    })
+}
+
+/// Simple assignments `name = …`: the name, the index of the value's first token, its end.
+fn simple_assignments(toks: &[Tok]) -> Vec<(String, usize, usize)> {
+    lines(toks)
+        .filter_map(|(start, end)| {
+            let eqs = assignment_eqs(toks, start, end);
+            match (eqs.as_slice(), toks.get(start)) {
+                ([eq], Some(Tok::Name(n))) if *eq == start + 1 => Some((n.clone(), eq + 1, end)),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// How many times the script binds each name, in any way. A name bound more than once has no
+/// single value.
+fn binding_counts(toks: &[Tok]) -> HashMap<String, usize> {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for (start, end) in lines(toks) {
+        let eqs = assignment_eqs(toks, start, end);
+        let Some(&last) = eqs.last() else {
+            continue;
+        };
+        // Every name in every target is bound (`a, b = …`, `x[i] = …` count `x` and `i`).
+        for i in start..last {
+            if let Tok::Name(n) = &toks[i]
+                && !(i > 0 && punct_at(toks, i - 1, "."))
+            {
+                *counts.entry(n.clone()).or_insert(0) += eqs.len();
+            }
+        }
+    }
+    for (i, t) in toks.iter().enumerate() {
+        let Tok::Name(n) = t else {
+            continue;
+        };
+        if let Some(Tok::Punct(p)) = toks.get(i + 1)
+            && p.len() >= 2
+            && p.ends_with('=')
+            && !matches!(p.as_str(), "==" | "!=" | "<=" | ">=")
+        {
+            // `x += …`, `x := …`.
+            *counts.entry(n.clone()).or_insert(0) += 2;
+        }
+        for name in keyword_bound(toks, i, n) {
+            *counts.entry(name.to_owned()).or_insert(0) += 1;
+        }
+    }
+    counts
+}
+
+/// The names a binding keyword at `i` (`for`, `as`, `def`, …) binds, up to where its bound
+/// names end.
+fn keyword_bound<'t>(toks: &'t [Tok], i: usize, keyword: &str) -> Vec<&'t str> {
+    let stop = |j: usize| match keyword {
+        "for" => name_at(toks, j, "in"),
+        "as" => j > i + 1,
+        "lambda" => punct_at(toks, j, ":"),
+        // Through the parameters' closing parenthesis (annotations hold `:`).
+        "def" | "class" => {
+            punct_at(toks, j, "->") || punct_at(toks, j, ":") && j > 0 && punct_at(toks, j - 1, ")")
+        }
+        _ => false,
+    };
+    if !matches!(
+        keyword,
+        "for" | "as" | "lambda" | "def" | "class" | "global" | "nonlocal" | "del"
+    ) {
+        return Vec::new();
+    }
+    toks[i + 1..]
+        .iter()
+        .enumerate()
+        .take_while(|&(k, t)| *t != Tok::End && !stop(i + 1 + k))
+        .filter_map(|(_, t)| match t {
+            Tok::Name(m) => Some(m.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The `=` signs of one logical line `toks[start..end]` outside brackets.
+fn assignment_eqs(toks: &[Tok], start: usize, end: usize) -> Vec<usize> {
     let mut depth = 0i32;
     let mut eqs = Vec::new();
     for (i, t) in toks.iter().enumerate().take(end).skip(start) {
@@ -278,23 +339,53 @@ fn assignment(
             }
         }
     }
-    let Some(&first) = eqs.first() else {
-        return;
+    eqs
+}
+
+/// Loops `for name in [p, q]` (or `(p, q)`, or `p, q:`) whose variable nothing else binds,
+/// over items that are all path expressions: the variable and the items.
+fn literal_loops(toks: &[Tok], counts: &HashMap<String, usize>) -> Vec<(String, Vec<Val>)> {
+    (0..toks.len())
+        .filter_map(|i| {
+            let Some(Tok::Name(name)) = toks.get(i + 1) else {
+                return None;
+            };
+            let only_binding = counts.get(name) == Some(&1);
+            (name_at(toks, i, "for") && name_at(toks, i + 2, "in") && only_binding)
+                .then(|| literal_items(toks, i + 3))
+                .flatten()
+                .map(|items| (name.clone(), items))
+        })
+        .collect()
+}
+
+/// The items of a literal list or tuple of path expressions at `i`: bracketed, or bare and
+/// ended by the loop's `:`.
+fn literal_items(toks: &[Tok], i: usize) -> Option<Vec<Val>> {
+    let (close, mut j) = if punct_at(toks, i, "[") {
+        ("]", i + 1)
+    } else if punct_at(toks, i, "(") {
+        (")", i + 1)
+    } else {
+        (":", i)
     };
-    // Every name in every target is bound (`a, b = …`, `x[i] = …` count `x` and `i`).
-    let last = *eqs.last().unwrap_or(&first);
-    for i in start..last {
-        if let Tok::Name(n) = &toks[i]
-            && !(i > 0 && punct_at(toks, i - 1, "."))
-        {
-            *once.entry(n.clone()).or_insert(0) += if eqs.len() > 1 { 2 } else { 1 };
+    let mut items = Vec::new();
+    loop {
+        let (val, next) = expr(toks, j, &HashMap::new())?;
+        if !valid(&val.path) {
+            return None;
         }
-    }
-    if eqs.len() == 1
-        && first == start + 1
-        && let Tok::Name(n) = &toks[start]
-    {
-        simple.push((n.clone(), first + 1, end));
+        items.push(val);
+        if punct_at(toks, next, close) {
+            return Some(items);
+        }
+        if !punct_at(toks, next, ",") {
+            return None;
+        }
+        j = next + 1;
+        if close != ":" && punct_at(toks, j, close) {
+            return Some(items);
+        }
     }
 }
 
@@ -588,7 +679,8 @@ mod tests {
 
     #[test]
     fn unresolved_paths_are_skipped() {
-        let script = "for f in ['a.rs', 'b.rs']:\n    open(f, 'w')\n\
+        let script = "for f in files:\n    open(f, 'w')\n\
+            for i, g in enumerate(['a.rs']):\n    open(g, 'w')\n\
             p = 'x.rs'\np = 'y.rs'\nopen(p, 'w')\n\
             def g(q: str, path: str) -> None:\n    open(path, 'w')\npath = 'z.rs'\n\
             open(f'{d}/a.rs', 'w')\nopen('a' + s, 'w')\nopen(sys.argv[1])\n\
@@ -598,6 +690,41 @@ mod tests {
             open('$HOME/a', 'w')\nopen('a\\\\b', 'w')\n";
         // Only the plain literal opens survive.
         assert_eq!(accesses(script), [r("o.rs"), w("o2")]);
+    }
+
+    #[test]
+    fn loops_over_literal_paths() {
+        let script = "import pathlib\n\
+            for file in ['m/a.py', 'm/b.py']:\n    path = pathlib.Path(file)\n\
+            \x20   text = path.read_text()\n    path.write_text(text)\n\
+            for name in ('c.rs', 'd.rs',):\n    open(os.path.join('src', name), 'w')\n\
+            for t in 'e.toml', 'f.toml':\n    open(t)\n\
+            [Path(x).write_text('') for x in ['g.md']]\n";
+        assert_eq!(
+            accesses(script),
+            [
+                r("m/a.py"),
+                w("m/a.py"),
+                r("m/b.py"),
+                w("m/b.py"),
+                w("src/c.rs"),
+                w("src/d.rs"),
+                r("e.toml"),
+                r("f.toml"),
+                w("g.md")
+            ]
+        );
+    }
+
+    #[test]
+    fn loops_that_are_not_literal_are_skipped() {
+        // A variable bound again, an item that isn't a path, two variables, a name iterated.
+        let script = "for f in ['a.rs']:\n    open(f, 'w')\nf = 'b.rs'\n\
+            for g in ['c.rs', s]:\n    open(g, 'w')\n\
+            for h, k in [('d.rs', 'e.rs')]:\n    open(h, 'w')\n\
+            for m in ['f.rs']:\n    pass\nfor m in ['g.rs']:\n    open(m, 'w')\n\
+            for n in names:\n    open(n, 'w')\n";
+        assert!(accesses(script).is_empty());
     }
 
     #[test]

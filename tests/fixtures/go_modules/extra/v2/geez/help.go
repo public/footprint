@@ -1,0 +1,3 @@
+package geez
+
+func G() {}

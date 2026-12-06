@@ -284,10 +284,11 @@ the same crate can resolve to the wrong one.
 Python modules are named from the packages (`__init__.py`) above a file and
 the project root (`pyproject.toml`, `setup.py`, `setup.cfg`; a leading `src/`
 is dropped). `from m import n` is the submodule `m.n` if there is one, else
-`m`, with re-exports in `__init__.py` followed. Imports that don't resolve are
-the standard library (CPython's own list), a library, or, under one of the
-project's own top-level packages, unresolved. Imports done through `importlib`
-aren't seen.
+`m`, with re-exports in `__init__.py` followed. Relative imports are found by
+directory, so they reach through namespace packages. Imports that don't resolve
+are the standard library (CPython's own list), a library, or, under one of the
+project's own top-level packages or a namespace package the importer is in,
+unresolved. Imports done through `importlib` aren't seen.
 
 TypeScript specifiers resolve as the compiler does for relative paths
 (`./x.js` may be `x.ts`; a directory is its `index` file), through the nearest
@@ -302,9 +303,11 @@ a `.vue` file) is neither an edge nor unresolved. `.js` files aren't read yet.
 
 A Go import names a package, which is a directory: the edge goes to each of
 its non-test files. Packages are named by the nearest `go.mod`, so the
-modules of one repository resolve to each other. A path whose first element
-has no dot is the standard library; a library is named by the module
-`go.mod` requires. Files of one package use each other without imports, so
+modules of one repository resolve to each other. Otherwise a path under the
+file's own module is unresolved, one whose first element has no dot is the
+standard library, and a library is named by the module `go.mod` requires.
+Files a build constraint keeps out of every build (`//go:build ignore`) are no
+package's. Files of one package use each other without imports, so
 there are no edges between them.
 
 "Lexical tokens" are the parser's tokens, not an LLM tokenizer's: they track

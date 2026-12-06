@@ -10,8 +10,10 @@
 //!   `require`s that prefixes the import (`golang.org/x/sync` for `golang.org/x/sync/errgroup`),
 //!   not just by its first element.
 //! - An import under the file's own module path that names no analysed package is
-//!   unresolved, not a library.
-//! - Files a `//go:build ignore` constraint keeps out of every build aren't targets.
+//!   unresolved, not a library or the standard library (a module path needn't have a dot).
+//! - Files a build constraint keeps out of every build (`//go:build ignore`, `ignore &&
+//!   linux`) aren't targets. Other constraints and GOOS/GOARCH file suffixes are not
+//!   applied: the graph is one across platforms.
 //! - The directory-suffix guess is only for code outside any module, so a third-party import
 //!   can't land on a local directory that happens to end the same way.
 //!
@@ -99,11 +101,17 @@ impl ScopedResolver for Scoped {
         if path.starts_with("./") || path.starts_with("../") {
             return Target::Unresolved;
         }
+        let module = self.modules.get(&file);
+        // Checked before the standard library's rule, for module paths without a dot.
+        if let Some(m) = module
+            && (path == m.path || path.starts_with(&format!("{}/", m.path)))
+        {
+            return Target::Unresolved;
+        }
         let first = path.split('/').next().unwrap_or("");
         if !first.is_empty() && !first.contains('.') {
             return Target::Std(first.to_owned());
         }
-        let module = self.modules.get(&file);
         if module.is_none() {
             for suffix in path_suffixes(path) {
                 let found = self.suffixes.get_unambiguous(&suffix);
@@ -111,11 +119,6 @@ impl ScopedResolver for Scoped {
                     return Target::Files(found);
                 }
             }
-        }
-        if let Some(m) = module
-            && (path == m.path || path.starts_with(&format!("{}/", m.path)))
-        {
-            return Target::Unresolved;
         }
         let required = module.and_then(|m| {
             m.requires
@@ -209,6 +212,11 @@ mod tests {
             ["github.com/a/b", "golang.org/x/sync", "github.com/c/d/v2"]
         );
         assert_eq!(parse_go_mod("go 1.22\n"), None);
+        // Variants from ast-metrics' module tests: comments and blank lines before the
+        // directive, a quoted path, a word that only starts like the directive.
+        let quoted = parse_go_mod("// header\n\n// more\nmodule \"example.com/q\"\n").unwrap();
+        assert_eq!(quoted.path, "example.com/q");
+        assert_eq!(parse_go_mod("modules example.com/x\n"), None);
     }
 
     #[test]
