@@ -126,7 +126,12 @@ pub fn basis(kind: &str) -> (Purpose, Support, &'static str) {
             Support::NotShown,
             "imported names didn't predict agents' cost",
         ),
-        "co_change" | "ripple" => (
+        "co_change" => (
+            Purpose::Spread,
+            Support::Observed,
+            "this repository's history; changes spanning more modules cost agents more turns and more reading after the first edit (wicket, beyond files and edits), more files in one module didn't",
+        ),
+        "ripple" => (
             Purpose::Spread,
             Support::Observed,
             "this repository's history",

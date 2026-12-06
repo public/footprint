@@ -354,13 +354,13 @@ fn looks_like_bot(email: &str) -> bool {
 }
 
 /// Module boundaries, found from manifests on disk and remembered per directory.
-struct Modules {
+pub(crate) struct Modules {
     repo: PathBuf,
     by_dir: HashMap<String, String>,
 }
 
 impl Modules {
-    fn new(repo: &Path) -> Self {
+    pub(crate) fn new(repo: &Path) -> Self {
         Modules {
             repo: repo.to_path_buf(),
             by_dir: HashMap::new(),
@@ -369,7 +369,7 @@ impl Modules {
 
     /// The module of a repo-relative path: the nearest directory above it holding a manifest
     /// (as the repository is now), else its top-level directory, else `.` for a root file.
-    fn of(&mut self, path: &str) -> String {
+    pub(crate) fn of(&mut self, path: &str) -> String {
         let dir = match path.rfind('/') {
             Some(i) => &path[..i],
             None => "",

@@ -27,7 +27,7 @@ use crate::stats::{partial_spearman, spearman};
 
 #[derive(Clone, Debug)]
 enum Step {
-    Read,
+    Read(Option<String>),
     Search,
     Edit(String),
     Check(bool),
@@ -50,6 +50,12 @@ pub struct TaskLoops {
     pub edited: Vec<String>,
     /// Files edited again inside a fix loop.
     pub fixed: Vec<String>,
+    /// Edit records, distinct files read, and reads and searches after the first edit.
+    pub edits: usize,
+    pub files_read: usize,
+    pub post_edit_reads: usize,
+    /// Modules (manifest directories) the edited files are in.
+    pub modules_edited: usize,
 }
 
 /// The tasks in `repo` that edited something, their records in order.
@@ -81,7 +87,7 @@ fn tasks(conn: &Connection, repo: &str) -> Result<Vec<(String, i64, Vec<Step>)>>
             out.push((session.clone(), task, Vec::new()));
         }
         let step = match kind.as_str() {
-            "read" => Step::Read,
+            "read" => Step::Read(path),
             "search" => Step::Search,
             "edit" => match path {
                 Some(p) => Step::Edit(p),
@@ -104,6 +110,7 @@ fn phases(session: &str, task: i64, steps: &[Step]) -> TaskLoops {
         ..TaskLoops::default()
     };
     let mut edited: BTreeSet<String> = BTreeSet::new();
+    let mut read: BTreeSet<String> = BTreeSet::new();
     let mut fixed: BTreeSet<String> = BTreeSet::new();
     let mut seen_edit = false;
     let mut in_fix = false;
@@ -120,6 +127,7 @@ fn phases(session: &str, task: i64, steps: &[Step]) -> TaskLoops {
             }
             Step::Edit(p) => {
                 seen_edit = true;
+                t.edits += 1;
                 edited.insert(p.clone());
                 if in_fix {
                     fixed.insert(p.clone());
@@ -137,10 +145,23 @@ fn phases(session: &str, task: i64, steps: &[Step]) -> TaskLoops {
                     in_fix = true;
                 }
             }
-            Step::Read | Step::Search => {}
+            Step::Read(p) => {
+                if seen_edit {
+                    t.post_edit_reads += 1;
+                }
+                if let Some(p) = p {
+                    read.insert(p.clone());
+                }
+            }
+            Step::Search => {
+                if seen_edit {
+                    t.post_edit_reads += 1;
+                }
+            }
         }
     }
     t.confirmed = last_check == Some(true);
+    t.files_read = read.len();
     t.edited = edited.into_iter().collect();
     t.fixed = fixed.into_iter().collect();
     t
@@ -170,6 +191,8 @@ pub struct MetricResult {
 #[derive(Clone, Debug, Serialize)]
 pub struct LoopsReport {
     pub repo: String,
+    /// Do changes spread across more modules cost more turns? Over tasks that edited code.
+    pub spread: Vec<(&'static str, Option<f64>)>,
     pub tasks: Vec<TaskLoops>,
     /// Files edited in at least two tasks, with their editing tasks and looping tasks.
     pub files: Vec<(String, usize, usize)>,
@@ -181,10 +204,17 @@ pub fn analyse(conn: &Connection, project: &Project) -> Result<LoopsReport> {
     let root = crate::mine::checkouts::repository(&crate::resolve::normalise(
         &std::path::absolute(&root)?,
     ));
+    let mut modules = crate::mine::git::Modules::new(&root);
     let all: Vec<TaskLoops> = tasks(conn, &root.to_string_lossy())?
         .iter()
-        .map(|(s, t, steps)| phases(s, *t, steps))
+        .map(|(s, t, steps)| {
+            let mut x = phases(s, *t, steps);
+            let m: BTreeSet<String> = x.edited.iter().map(|p| modules.of(p)).collect();
+            x.modules_edited = m.len();
+            x
+        })
         .collect();
+    let spread = spread_costs(&all);
     let mut per_file: BTreeMap<String, (usize, usize)> = BTreeMap::new();
     for t in &all {
         for p in &t.edited {
@@ -232,6 +262,7 @@ pub fn analyse(conn: &Connection, project: &Project) -> Result<LoopsReport> {
         })
         .collect();
     Ok(LoopsReport {
+        spread,
         repo: project.name.clone(),
         files: per_file
             .into_iter()
@@ -241,6 +272,35 @@ pub fn analyse(conn: &Connection, project: &Project) -> Result<LoopsReport> {
         tasks: all,
         metrics,
     })
+}
+
+/// The cost of spreading a change: turns and later reading against the modules and files it
+/// edited, with the amount of editing held fixed.
+fn spread_costs(tasks: &[TaskLoops]) -> Vec<(&'static str, Option<f64>)> {
+    let col = |f: fn(&TaskLoops) -> usize| tasks.iter().map(|t| f(t) as f64).collect::<Vec<f64>>();
+    let turns = col(|t| t.turns);
+    let after = col(|t| t.post_edit_reads);
+    let modules = col(|t| t.modules_edited);
+    let files = col(|t| t.edited.len());
+    let edits = col(|t| t.edits);
+    vec![
+        (
+            "turns ~ modules edited, beyond files edited and edits",
+            partial_spearman(&modules, &turns, &[&files, &edits]),
+        ),
+        (
+            "turns ~ files edited, beyond edits",
+            partial_spearman(&files, &turns, &[&edits]),
+        ),
+        (
+            "reads after the first edit ~ modules edited, beyond files and edits",
+            partial_spearman(&modules, &after, &[&files, &edits]),
+        ),
+        (
+            "reads after the first edit ~ files edited, beyond edits",
+            partial_spearman(&files, &after, &[&edits]),
+        ),
+    ]
 }
 
 fn median(mut v: Vec<f64>) -> f64 {
@@ -287,6 +347,15 @@ pub fn text(reports: &[LoopsReport]) -> String {
             median(checked.iter().map(|x| x.checks as f64).collect()),
             median(checked.iter().map(|x| x.loops as f64).collect())
         );
+        let _ = writeln!(
+            out,
+            "  spreading a change ({} tasks; |ρ| under {:.2} is noise):",
+            t.len(),
+            2.0 / (t.len().max(1) as f64).sqrt()
+        );
+        for (what, v) in &r.spread {
+            let _ = writeln!(out, "    {what:<70} {}", f(*v));
+        }
         let n = r.files.len();
         let _ = writeln!(
             out,
@@ -316,7 +385,7 @@ mod tests {
         use Step::*;
         let steps = vec![
             Turn,
-            Read,
+            Read(None),
             Check(false), // reproduces the bug: no loop
             Turn,
             Edit("a.rs".into()),
@@ -337,6 +406,8 @@ mod tests {
         assert_eq!((t.checks, t.loops, t.confirmed), (4, 1, true));
         assert_eq!(t.edited, ["a.rs", "b.rs", "c.rs"]);
         assert_eq!(t.fixed, ["a.rs", "b.rs"]);
+        // Edits, and one read before the first edit (not after it).
+        assert_eq!((t.edits, t.post_edit_reads), (5, 0));
         // A task whose last check failed isn't confirmed.
         let t = phases("s", 1, &[Edit("a.rs".into()), Check(false)]);
         assert_eq!((t.loops, t.confirmed), (1, false));
