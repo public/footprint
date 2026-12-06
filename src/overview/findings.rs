@@ -149,7 +149,7 @@ pub(super) fn unfocused(f: &FileMetrics, focus: &[crate::db::TaskFocus], out: &m
         format!(
             "When agents change it, {share}% of the lines they read in it are outside the code they change ({tasks} tasks)"
         ),
-        "split it along the parts that change separately, so a change needs less of the file",
+        "the reading here is context for the change: split only where its parts change separately, since a split moves this reading to other files rather than removing it",
     );
 }
 
@@ -244,7 +244,7 @@ pub(super) fn code(
             Source::Code,
             serde_json::json!({"code_tokens": f.code_tokens, "test_tokens": f.test_tokens}),
             format!("Large: {} tokens of code", f.code_tokens),
-            "split it by responsibility",
+            "split it only where its parts change separately: in larger files agents read more of the file, not more in total",
         );
     }
     if f.test_tokens > f.code_tokens && f.test_tokens >= 2000 {

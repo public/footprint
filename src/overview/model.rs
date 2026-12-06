@@ -99,8 +99,8 @@ pub fn basis(kind: &str) -> (Purpose, Support, &'static str) {
         ),
         "large" => (
             Purpose::Reading,
-            Support::Moderate,
-            "in larger files agents read more lines outside the code a change touches, beyond that code's size (positive in 9 of 10 public repositories, clearly in 3); larger files also went round more fix loops (wicket)",
+            Support::Weak,
+            "larger files went round more fix loops (wicket); in larger files agents read more of the file but not more in total, since they read fewer other files (10 public repositories)",
         ),
         "inline_tests" => (
             Purpose::Reading,
