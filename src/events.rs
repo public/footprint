@@ -119,6 +119,16 @@ pub enum Event {
         bytes: Option<u64>,
     },
     /// The agent finished answering a prompt.
+    /// A check the agent ran (a test run, a build, a linter) and whether it passed. Only the
+    /// kind and the program, never the output.
+    Check {
+        session: String,
+        task: usize,
+        /// `test`, `build` or `lint`.
+        check: String,
+        program: String,
+        passed: bool,
+    },
     TaskEnd {
         session: String,
         task: usize,
@@ -159,6 +169,7 @@ impl Event {
             | Event::Search { session, .. }
             | Event::Edit { session, .. }
             | Event::Run { session, .. }
+            | Event::Check { session, .. }
             | Event::TaskEnd { session, .. }
             | Event::End { session, .. } => session,
         }

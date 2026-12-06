@@ -19,7 +19,7 @@ use rusqlite::{Connection, params};
 use crate::events::Event;
 
 /// Version of the table layout, kept in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS events (
@@ -47,7 +47,8 @@ CREATE TABLE IF NOT EXISTS events (
     model TEXT,
     version INTEGER,
     changed TEXT,
-    lines TEXT
+    lines TEXT,
+    passed INTEGER
 );
 CREATE INDEX IF NOT EXISTS events_session ON events (session, source, task);
 CREATE INDEX IF NOT EXISTS events_path ON events (path) WHERE path IS NOT NULL;
@@ -59,6 +60,7 @@ DROP VIEW IF EXISTS reads;
 DROP VIEW IF EXISTS searches;
 DROP VIEW IF EXISTS edits;
 DROP VIEW IF EXISTS runs;
+DROP VIEW IF EXISTS checks;
 DROP VIEW IF EXISTS tokens;
 DROP VIEW IF EXISTS tasks;
 CREATE VIEW IF NOT EXISTS reads AS
@@ -67,6 +69,8 @@ CREATE VIEW IF NOT EXISTS searches AS
     SELECT id, source, session, task, repo, via, pattern, path, bytes FROM events WHERE kind = 'search';
 CREATE VIEW IF NOT EXISTS edits AS
     SELECT id, source, session, task, repo, path, via FROM events WHERE kind = 'edit';
+CREATE VIEW IF NOT EXISTS checks AS
+    SELECT id, source, session, task, via AS kind, program, passed FROM events WHERE kind = 'check';
 CREATE VIEW IF NOT EXISTS runs AS
     SELECT id, source, session, task, program, bytes FROM events WHERE kind = 'run';
 CREATE VIEW IF NOT EXISTS tokens AS
@@ -96,13 +100,15 @@ pub fn open(path: &Path, busy: Duration) -> Result<Connection> {
     let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
     if version < SCHEMA_VERSION {
         // 0: a new database. 1: the same table; version 2 added `repo` to the views;
-        // version 3 added `lines` (a task's changed lines) to the table.
-        let add_lines = if version > 0 && !has_column(&conn, "lines")? {
-            "ALTER TABLE events ADD COLUMN lines TEXT;"
-        } else {
-            ""
-        };
-        conn.execute_batch(&format!("BEGIN; {SCHEMA} {add_lines} {VIEWS} COMMIT;"))?;
+        // version 3 added `lines` (a task's changed lines) to the table, version 4 `passed`
+        // (a check's outcome).
+        let mut add = String::new();
+        for (column, kind) in [("lines", "TEXT"), ("passed", "INTEGER")] {
+            if version > 0 && !has_column(&conn, column)? {
+                add.push_str(&format!("ALTER TABLE events ADD COLUMN {column} {kind};"));
+            }
+        }
+        conn.execute_batch(&format!("BEGIN; {SCHEMA} {add} {VIEWS} COMMIT;"))?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     } else if version != SCHEMA_VERSION {
         anyhow::bail!(
@@ -143,9 +149,9 @@ fn insert_all(tx: &rusqlite::Transaction<'_>, source: &str, events: &[Event]) ->
     let mut insert = tx.prepare_cached(
         "INSERT INTO events (source, session, kind, task, at, path, start_line, end_line, bytes,
             via, pattern, program, input, cache_read, cache_write, output, commit_sha, dirty,
-            harness, repo, model, version, changed, lines)
+            harness, repo, model, version, changed, lines, passed)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-            ?19, ?20, ?21, ?22, ?23, ?24)",
+            ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
     )?;
     for e in events {
         let r = Row::from(e);
@@ -174,6 +180,7 @@ fn insert_all(tx: &rusqlite::Transaction<'_>, source: &str, events: &[Event]) ->
             r.version,
             r.changed,
             r.lines,
+            r.passed,
         ])?;
     }
     Ok(())
@@ -199,7 +206,7 @@ pub fn export(
     let mut stmt = conn.prepare(
         "SELECT session, kind, task, at, path, start_line, end_line, bytes, via, pattern, program,
             input, cache_read, cache_write, output, commit_sha, dirty, harness, repo, model,
-            version, changed, lines
+            version, changed, lines, passed
          FROM events
          WHERE (?1 IS NULL OR session = ?1) AND (?2 IS NULL OR source = ?2)
          ORDER BY id",
@@ -229,6 +236,7 @@ pub fn export(
             version: r.get(20)?,
             changed: r.get(21)?,
             lines: r.get(22)?,
+            passed: r.get(23)?,
         })
     })?;
     let mut out = Vec::new();
@@ -354,6 +362,7 @@ struct Row {
     version: Option<i64>,
     changed: Option<String>,
     lines: Option<String>,
+    passed: Option<i64>,
 }
 
 fn n(v: usize) -> Option<i64> {
@@ -473,6 +482,19 @@ impl From<&Event> for Row {
                 r.program = Some(program.clone());
                 r.bytes = bytes.and_then(u);
             }
+            Event::Check {
+                task,
+                check,
+                program,
+                passed,
+                ..
+            } => {
+                r.kind = "check".into();
+                r.task = n(*task);
+                r.via = Some(check.clone());
+                r.program = Some(program.clone());
+                r.passed = Some(i64::from(*passed));
+            }
             Event::TaskEnd {
                 task,
                 repo,
@@ -573,6 +595,13 @@ impl Row {
                 task: task(),
                 program: self.program.clone().unwrap_or_default(),
                 bytes: un(self.bytes),
+            },
+            "check" => Event::Check {
+                session,
+                task: task(),
+                check: self.via.clone().unwrap_or_default(),
+                program: self.program.clone().unwrap_or_default(),
+                passed: self.passed == Some(1),
             },
             "task_end" => Event::TaskEnd {
                 session,
@@ -702,8 +731,12 @@ mod tests {
         {
             let conn = Connection::open(&path).unwrap();
             // The version 2 table: no `lines`.
-            conn.execute_batch(&SCHEMA.replace(",\n    lines TEXT", ""))
-                .unwrap();
+            conn.execute_batch(
+                &SCHEMA
+                    .replace(",\n    lines TEXT", "")
+                    .replace(",\n    passed INTEGER", ""),
+            )
+            .unwrap();
             conn.execute_batch(VIEWS).unwrap();
             conn.pragma_update(None, "user_version", 2).unwrap();
         }
@@ -720,8 +753,21 @@ mod tests {
                 new: vec![(3, 1)],
             }],
         };
-        append(&mut conn, "hook", std::slice::from_ref(&end)).unwrap();
-        assert_eq!(export(&conn, None, None).unwrap(), [end]);
+        let check = Event::Check {
+            session: "s".into(),
+            task: 0,
+            check: "test".into(),
+            program: "cargo".into(),
+            passed: false,
+        };
+        append(&mut conn, "hook", &[end.clone(), check.clone()]).unwrap();
+        assert_eq!(export(&conn, None, None).unwrap(), [end, check]);
+        let failed: i64 = conn
+            .query_row("SELECT COUNT(*) FROM checks WHERE passed = 0", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(failed, 1);
         let _ = std::fs::remove_file(&path);
     }
 

@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::checkouts::Checkouts;
-use super::claude::{repo_root, tool_events, tool_paths};
+use super::claude::{check_event, repo_root, tool_events, tool_paths};
 use crate::events::{EVENTS_VERSION, Event};
 
 /// What `fp hook` remembers between calls in one session.
@@ -107,9 +107,31 @@ pub fn handle(input: &str, dir: &Path) -> Result<()> {
                 commit: state.task_commit.clone(),
             });
         }
+        "PostToolUseFailure" => {
+            // A failed tool call: only whether a check failed is kept.
+            let name = s("tool_name").unwrap_or("");
+            let input = hook.get("tool_input").cloned().unwrap_or(Value::Null);
+            out.extend(check_event(&session, task, name, &input, true, None));
+        }
         "PostToolUse" => {
             let name = s("tool_name").unwrap_or("");
             let input = hook.get("tool_input").cloned().unwrap_or(Value::Null);
+            let output = ["stdout", "stderr"]
+                .iter()
+                .filter_map(|k| {
+                    hook.pointer(&format!("/tool_response/{k}"))
+                        .and_then(Value::as_str)
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            out.extend(check_event(
+                &session,
+                task,
+                name,
+                &input,
+                false,
+                Some(&output),
+            ));
             let bytes = hook.get("tool_response").map_or(0, response_bytes);
             touch(&mut state, &repo, &cwd, name, &input);
             tool_events(

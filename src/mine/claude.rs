@@ -368,6 +368,16 @@ impl<'a> Walker<'a> {
                     let bytes = result_bytes(block.get("content"));
                     // The output as the model got it (`toolUseResult.stdout` can be longer).
                     let text = result_text(block.get("content"));
+                    if let Some(e) = check_event(
+                        self.session,
+                        self.task,
+                        &name,
+                        &input,
+                        block.get("is_error").and_then(Value::as_bool) == Some(true),
+                        text.as_deref(),
+                    ) {
+                        out.push(e);
+                    }
                     tool_events(
                         self.session,
                         self.repo,
@@ -385,6 +395,32 @@ impl<'a> Walker<'a> {
             _ => {}
         }
     }
+}
+
+/// The check a shell tool call ran, if it ran one, and whether it passed: it failed when the
+/// tool reported an error (a non-zero exit) or its output shows a failure
+/// (`shell::check_failed`). Only the label is kept. Shared by the transcript adapter and
+/// `fp hook`.
+pub fn check_event(
+    session: &str,
+    task: usize,
+    name: &str,
+    input: &Value,
+    failed: bool,
+    output: Option<&str>,
+) -> Option<Event> {
+    if name != "Bash" {
+        return None;
+    }
+    let (check, program) = super::shell::check(input.get("command")?.as_str()?)?;
+    let failed = failed || output.is_some_and(super::shell::check_failed);
+    Some(Event::Check {
+        session: session.to_owned(),
+        task,
+        check: check.to_owned(),
+        program,
+        passed: !failed,
+    })
 }
 
 /// Records for one tool call of a Claude Code session and the size of its result. Shared by
@@ -668,6 +704,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn checks_and_their_outcomes() {
+        let cmd = |c: &str| serde_json::json!({"command": c});
+        assert_eq!(
+            check_event("s", 2, "Bash", &cmd("cargo test -p x"), true, None),
+            Some(Event::Check {
+                session: "s".into(),
+                task: 2,
+                check: "test".into(),
+                program: "cargo".into(),
+                passed: false,
+            })
+        );
+        assert!(matches!(
+            check_event(
+                "s",
+                0,
+                "Bash",
+                &cmd("pytest -q"),
+                false,
+                Some("== 3 passed in 1s ==")
+            ),
+            Some(Event::Check { passed: true, .. })
+        ));
+        assert_eq!(check_event("s", 0, "Bash", &cmd("ls"), false, None), None);
+        assert_eq!(
+            check_event("s", 0, "Read", &cmd("cargo test"), false, None),
+            None
+        );
+        // A piped check exits 0; its output still says it failed.
+        assert!(matches!(
+            check_event(
+                "s",
+                0,
+                "Bash",
+                &cmd("cargo test 2>&1 | tail -3"),
+                false,
+                Some("test result: FAILED. 1 passed; 1 failed")
+            ),
+            Some(Event::Check { passed: false, .. })
+        ));
+    }
+
+    #[test]
     fn mapped_paths() {
         let m: PathMap = "/workspace/app/=/home/me/src/app".parse().unwrap();
         assert_eq!(
@@ -795,6 +874,7 @@ mod tests {
                 Event::Search { .. } => "search",
                 Event::Edit { .. } => "edit",
                 Event::Run { .. } => "run",
+                Event::Check { .. } => "check",
                 Event::TaskEnd { .. } => "task_end",
                 Event::End { .. } => "end",
             })

@@ -65,6 +65,91 @@ pub fn classify(line: &str) -> Vec<Act> {
     acts
 }
 
+/// What kind of check a command line runs, if it runs one, and its program: `test` (a test
+/// runner), `build` (a compiler or type checker) or `lint`. A line running several takes the
+/// strongest (test, then build, then lint).
+pub fn check(line: &str) -> Option<(&'static str, String)> {
+    let mut best: Option<(&'static str, String)> = None;
+    let rank = |k: &str| match k {
+        "test" => 3,
+        "build" => 2,
+        _ => 1,
+    };
+    for (cmd, _) in commands(line) {
+        let sub = cmd
+            .args
+            .iter()
+            .find(|a| !a.starts_with('-'))
+            .map(String::as_str);
+        let has = |w: &str| cmd.args.iter().any(|a| a == w);
+        let kind = match (cmd.program.as_str(), sub) {
+            ("cargo", Some("test" | "nextest" | "t")) => Some("test"),
+            ("cargo", Some("build" | "check" | "b" | "c")) => Some("build"),
+            ("cargo", Some("clippy")) => Some("lint"),
+            ("cargo", Some("fmt")) if has("--check") => Some("lint"),
+            ("go", Some("test")) => Some("test"),
+            ("go", Some("build" | "vet")) => Some("build"),
+            ("pytest" | "py.test" | "jest" | "vitest" | "mocha" | "nox" | "tox", _) => Some("test"),
+            ("python" | "python3", _) if has("pytest") || has("unittest") => Some("test"),
+            ("npm" | "yarn" | "pnpm" | "bun", Some("test" | "t")) => Some("test"),
+            ("npm" | "yarn" | "pnpm" | "bun", Some("run")) => {
+                match cmd
+                    .args
+                    .iter()
+                    .filter(|a| !a.starts_with('-'))
+                    .nth(1)
+                    .map(String::as_str)
+                {
+                    Some(s) if s.starts_with("test") => Some("test"),
+                    Some(s) if s.starts_with("build") || s == "typecheck" => Some("build"),
+                    Some(s) if s.starts_with("lint") => Some("lint"),
+                    _ => None,
+                }
+            }
+            ("npx" | "pnpx" | "bunx", Some("jest" | "vitest" | "mocha" | "playwright")) => {
+                Some("test")
+            }
+            ("npx" | "pnpx" | "bunx", Some("tsc")) => Some("build"),
+            ("npx" | "pnpx" | "bunx", Some("eslint")) => Some("lint"),
+            ("tsc" | "mypy" | "pyright", _) => Some("build"),
+            ("ruff" | "flake8" | "pylint" | "eslint" | "golangci-lint" | "staticcheck", _) => {
+                Some("lint")
+            }
+            ("make", Some("test" | "check")) => Some("test"),
+            _ => None,
+        };
+        if let Some(k) = kind
+            && best.as_ref().is_none_or(|(b, _)| rank(k) > rank(b))
+        {
+            best = Some((k, cmd.program.clone()));
+        }
+    }
+    best
+}
+
+/// Whether a check's output shows it failed: the summary lines test runners, compilers and
+/// linters print on failure. The output is the one the agent saw, so a check whose output
+/// was cut before its summary reads as passed. Agents often pipe a check (`cargo test |
+/// tail`), which hides its exit status, so this is read whatever the status says.
+pub fn check_failed(output: &str) -> bool {
+    output.lines().any(|l| {
+        let t = l.trim_start();
+        t.starts_with("test result: FAILED")
+            || t.starts_with("error: could not compile")
+            || t.starts_with("error[E")
+            || t.starts_with("error: test failed")
+            || t.starts_with("--- FAIL")
+            || t == "FAIL"
+            || t.starts_with("FAIL\t")
+            || t.starts_with("FAILED ")
+            || (t.contains(" failed") && t.contains(" in ") && t.starts_with('='))
+            || t.contains(" error TS")
+            || t.starts_with("Tests:") && t.contains(" failed")
+            || t.starts_with("Found ") && t.contains(" error")
+            || t.contains("panicked at")
+    })
+}
+
 /// The simple commands of `line`, each with the files its output is redirected to, and the
 /// directory an earlier `cd` moved to.
 fn commands(line: &str) -> Vec<(Command, Vec<String>)> {
@@ -636,6 +721,44 @@ fn sed_range(script: &str) -> (Option<usize>, Option<usize>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checks() {
+        assert_eq!(
+            check("cargo test --offline"),
+            Some(("test", "cargo".into()))
+        );
+        assert_eq!(
+            check("cd x && cargo clippy -- -D warnings"),
+            Some(("lint", "cargo".into()))
+        );
+        assert_eq!(
+            check("cargo build && cargo test"),
+            Some(("test", "cargo".into()))
+        );
+        assert_eq!(
+            check("python -m pytest tests/ -x"),
+            Some(("test", "python".into()))
+        );
+        assert_eq!(check("npm run test:unit"), Some(("test", "npm".into())));
+        assert_eq!(check("npx tsc --noEmit"), Some(("build", "npx".into())));
+        assert_eq!(check("go vet ./..."), Some(("build", "go".into())));
+        assert_eq!(check("cargo fmt"), None);
+        assert_eq!(check("grep -rn test src"), None);
+        assert_eq!(check("ls tests"), None);
+        assert!(check_failed(
+            "running 3 tests\ntest result: FAILED. 2 passed; 1 failed"
+        ));
+        assert!(check_failed("error[E0308]: mismatched types"));
+        assert!(check_failed("====== 1 failed, 3 passed in 0.5s ======"));
+        assert!(check_failed("--- FAIL: TestX (0.00s)"));
+        assert!(check_failed(
+            "src/a.ts(3,1): error TS2304: Cannot find name"
+        ));
+        assert!(!check_failed("test result: ok. 12 passed; 0 failed"));
+        assert!(!check_failed("====== 4 passed in 0.5s ======"));
+        assert!(!check_failed("Finished `dev` profile"));
+    }
 
     fn r(path: &str, s: Option<usize>, e: Option<usize>, via: &str) -> Act {
         read(path.into(), s, e, via)
