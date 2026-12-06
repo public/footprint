@@ -32,7 +32,8 @@ with evidence of what agents actually did come first, then history, then
 structure alone; within a file, the best-supported findings come first. A file is flagged against the
 rest of its own repository (its worst few percent, with a floor so a tidy
 project isn't flagged for its least-bad file). Then come the project's totals,
-and what wasn't measured. `--top N` lists more files, `--no-history` and
+the history as a whole (how concentrated change is, the most changed files, how
+often dependents and other modules change with them), and what wasn't measured. `--top N` lists more files, `--no-history` and
 `--no-agents` leave sources out. Paths are printed relative to the working directory (as git
 prints them). Every command takes `--exclude GLOB` (gitignore syntax,
 repeatable) on top of the `.gitignore` files it already honours, and leaves

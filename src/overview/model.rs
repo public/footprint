@@ -249,6 +249,9 @@ pub struct Overview {
     pub overall: Overall,
     /// Every finding, files in order of attention (strongest evidence first).
     pub findings: Vec<Finding>,
+    /// What the history says as a whole; `None` without history.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub history_summary: Option<super::history::History>,
 }
 
 #[cfg(test)]

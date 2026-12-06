@@ -10,7 +10,7 @@ prompt's number in the session from 0.
 
 | kind | what it records |
 |---|---|
-| `session` | The session began: harness, repository root, commit and dirty state if known, model, time. Carries `version` (currently 1). |
+| `session` | The session began: harness, repository root, commit and dirty state if known, model, time. Carries `version` (currently 2). |
 | `task` | The user gave a prompt; optionally the commit at that moment (a hook's checkout, a benchmark's base commit), which `fp mine reads` measures the repository at. |
 | `tokens` | One model call: uncached input, cache reads, cache writes, output. |
 | `read` | A file or part of one was read: path, line range, bytes returned, and how (`Read`, `cat`, `sed`). |
@@ -18,7 +18,7 @@ prompt's number in the session from 0.
 | `edit` | A file was changed: path, and how (`Edit`, `sed -i`, `cat >`). |
 | `run` | Any other command: the program name only, and bytes returned. |
 | `check` | A check the agent ran: `check` is `test`, `build` or `lint`, `program` the command (cargo, pytest, npm…), `passed` whether it passed: it failed when the tool reported an error (a non-zero exit) or its output shows a failure (a failed test summary, a compiler error), since agents often pipe a check and hide its exit status. Only the label is kept, never the output. The hook needs `PostToolUseFailure` as well as `PostToolUse` to see failures that exit non-zero. |
-| `task_end` | The agent finished answering a prompt: the commit then, and the files changed since the task began, if known (hooks record it). One per checkout the task touched, each with `repo` when it isn't the session's. `lines` gives each changed tracked file's changed blocks as `git diff -U0` numbers them, `{path, old: [[start, count]…], new: […]}`: line numbers only, never text. |
+| `task_end` | The agent finished answering a prompt: the commit then, and the files changed since the task began, if known (hooks record it): those that differ from the checkout as the task found it, so files already uncommitted then and left as they were aren't the task's (the hook keeps each such file's blob hash between calls, never its content). Sessions of version 1 named the whole uncommitted diff; fp counts a file they name for a task only when the task edited it, or the session's previous task end didn't name it and it isn't named by most of the task ends from the first that did. One per checkout the task touched, each with `repo` when it isn't the session's. `lines` gives each changed tracked file's changed blocks (not for a file that was already uncommitted when the task began, whose diff would hold earlier changes too) as `git diff -U0` numbers them, `{path, old: [[start, count]…], new: […]}`: line numbers only, never text. |
 | `end` | The session ended: final commit, and the files changed since it began, if known. |
 
 A shell command that runs an inline Python script (`python3 - <<'EOF'`, `python3 -c '…'`) is

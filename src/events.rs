@@ -11,7 +11,10 @@
 use serde::{Deserialize, Serialize};
 
 /// Version of the record shapes. Bump it when a field changes meaning or goes away.
-pub const EVENTS_VERSION: u32 = 1;
+///
+/// 2: a `task_end`'s `changed` and `lines` are the task's own changes, not the checkout's
+/// whole uncommitted diff.
+pub const EVENTS_VERSION: u32 = 2;
 
 /// One record. `session` ties records together; `task` numbers the user's prompts within a
 /// session from 0, and is absent on the records about the session as a whole.

@@ -5,9 +5,12 @@
 //! (`footprint.db`, see `crate::db`), as source `hook`. When the database is busy for more
 //! than a moment, or can't be written, the records go to `<dir>/spill.jsonl` instead, and the
 //! next call that reaches the database moves them in. It records what transcripts don't: the commit and dirty state when
-//! the session and each task began, and the files each task changed (`git diff` against the
-//! task's starting commit, plus untracked files), in the session's checkout and in every other
-//! checkout the task's tool calls touched. Tool calls go through the same mapping as
+//! the session and each task began, and the files each task changed, in the session's
+//! checkout and in every other checkout the task's tool calls touched. A task's changed files
+//! are those that differ from the checkout as the task found it: `git diff` against the
+//! task's starting commit plus untracked files, less the files that were already dirty then
+//! and still have the same content (each dirty file's blob hash is kept between calls, never
+//! its content), plus dirty files the task put back. Tool calls go through the same mapping as
 //! the transcript adapter, with the exact size of each result.
 //!
 //! It must never get in the agent's way: it writes nothing to standard output (some hooks'
@@ -32,18 +35,34 @@ struct State {
     /// The current task, or -1 before the first prompt.
     task: i64,
     task_commit: Option<String>,
+    /// The session checkout's dirty files when the task began: path to blob hash (`""` for
+    /// a deleted file). `None` when unknown (a state from before it was kept, or too many
+    /// files): then every file the diff names counts as changed.
+    #[serde(default)]
+    task_dirty: Option<Dirty>,
     /// Checkouts other than the session's that the current task touched, in the order it
     /// first did.
     #[serde(default)]
     touched: Vec<Touched>,
 }
 
-/// A checkout a task touched, and the commit checked out there when it first did.
+/// A checkout a task touched, and the commit and dirty files there when it first did.
 #[derive(Serialize, Deserialize)]
 struct Touched {
     root: String,
     commit: Option<String>,
+    #[serde(default)]
+    dirty: Option<Dirty>,
 }
+
+/// Dirty files and their blob hashes, `""` for a deleted file.
+type Dirty = std::collections::BTreeMap<String, String>;
+
+/// More dirty files than this aren't hashed at each prompt: the task's changes are then the
+/// whole diff, as when no state was kept.
+const MAX_DIRTY: usize = 5_000;
+/// A dirty file larger than this is known by its size and modification time, not hashed.
+const MAX_HASHED: u64 = 8 << 20;
 
 /// footprint's data directory unless told otherwise: the database's, `$XDG_DATA_HOME/footprint`
 /// or `~/.local/share/footprint`.
@@ -99,6 +118,7 @@ pub fn handle(input: &str, dir: &Path) -> Result<()> {
         "UserPromptSubmit" => {
             state.task += 1;
             state.task_commit = head(&repo);
+            state.task_dirty = dirty_files(&repo, state.task_commit.as_deref());
             state.touched.clear();
             out.push(Event::Task {
                 session: session.clone(),
@@ -150,13 +170,18 @@ pub fn handle(input: &str, dir: &Path) -> Result<()> {
             super::claude::add_edit_span(&mut out, name, hook.get("tool_response"));
         }
         "Stop" => {
+            let (changed, lines) = task_changes(
+                &repo,
+                state.task_commit.as_deref(),
+                state.task_dirty.as_ref(),
+            );
             out.push(Event::TaskEnd {
                 session: session.clone(),
                 task,
                 repo: None,
                 commit: head(&repo),
-                changed: changed_since(&repo, state.task_commit.as_deref()),
-                lines: changed_lines(&repo, state.task_commit.as_deref()),
+                changed,
+                lines,
             });
             out.extend(other_task_ends(&state, &session, task));
         }
@@ -173,19 +198,32 @@ pub fn handle(input: &str, dir: &Path) -> Result<()> {
 }
 
 /// Remember the checkouts a tool call touched, other than the session's, with the commit
-/// checked out in each the first time.
+/// checked out in each and its dirty files the first time. The hook runs after the call, so
+/// the files the call itself names aren't taken as dirty before the task: it may have
+/// changed them.
 fn touch(state: &mut State, session_root: &Path, cwd: &Path, name: &str, input: &Value) {
     let checkouts = Checkouts::default();
-    for path in tool_paths(name, input) {
-        let Some(place) = checkouts.locate(cwd, &path) else {
-            continue;
-        };
+    let places: Vec<_> = tool_paths(name, input)
+        .iter()
+        .filter_map(|path| checkouts.locate(cwd, path))
+        .collect();
+    for place in &places {
         let root = place.root.to_string_lossy().into_owned();
         if place.root == session_root || state.touched.iter().any(|t| t.root == root) {
             continue;
         }
+        let commit = head(&place.root);
+        let dirty = dirty_files(&place.root, commit.as_deref()).map(|mut d| {
+            d.retain(|path, _| {
+                !places
+                    .iter()
+                    .any(|p| p.root == place.root && p.rel == *path)
+            });
+            d
+        });
         state.touched.push(Touched {
-            commit: head(&place.root),
+            commit,
+            dirty,
             root,
         });
     }
@@ -203,14 +241,15 @@ fn other_task_ends(state: &State, session: &str, task: usize) -> Vec<Event> {
             let root = Path::new(&t.root);
             let place = Checkouts::default().locate(root, ".")?;
             (place.root == root).then_some(())?;
+            let (changed, lines) = task_changes(root, t.commit.as_deref(), t.dirty.as_ref());
             Some(Event::TaskEnd {
                 session: session.to_owned(),
                 task,
                 repo: (Some(place.repo.as_path()) != session_repo)
                     .then(|| place.repo.to_string_lossy().into_owned()),
                 commit: head(root),
-                changed: changed_since(root, t.commit.as_deref()),
-                lines: changed_lines(root, t.commit.as_deref()),
+                changed,
+                lines,
             })
         })
         .collect()
@@ -305,6 +344,101 @@ fn changed_since(repo: &Path, commit: Option<&str>) -> Vec<String> {
     files.sort();
     files.dedup();
     files
+}
+
+/// The files a task changed in the checkout at `repo`, and their changed lines: the files
+/// changed since `commit`, less those dirty at the task's start (`before`) whose content is
+/// the same, plus those dirty then whose content isn't (put back, or deleted). Lines only
+/// for files that weren't dirty at the start.
+fn task_changes(
+    repo: &Path,
+    commit: Option<&str>,
+    before: Option<&Dirty>,
+) -> (Vec<String>, Vec<crate::events::ChangedLines>) {
+    let mut changed = changed_since(repo, commit);
+    let mut lines = changed_lines(repo, commit);
+    let Some(before) = before.filter(|b| !b.is_empty()) else {
+        return (changed, lines);
+    };
+    let now = hashes(repo, before.keys().cloned().collect());
+    let same = |path: &String| before.get(path).is_some_and(|h| now.get(path) == Some(h));
+    changed.extend(before.keys().cloned());
+    changed.sort();
+    changed.dedup();
+    changed.retain(|path| !same(path));
+    // A file dirty before the task has earlier changes in its diff too: no lines for it.
+    lines.retain(|f| !before.contains_key(&f.path));
+    (changed, lines)
+}
+
+/// The checkout's dirty files (changed since `commit`, and untracked) with their blob
+/// hashes; `None` without a commit or past `MAX_DIRTY` files.
+fn dirty_files(repo: &Path, commit: Option<&str>) -> Option<Dirty> {
+    commit?;
+    let paths = changed_since(repo, commit);
+    (paths.len() <= MAX_DIRTY).then(|| hashes(repo, paths))
+}
+
+/// Each path's blob hash, as git would store the file now, from one `git hash-object` call:
+/// `""` for a missing file, and size and modification time instead for a file past
+/// `MAX_HASHED` bytes.
+fn hashes(repo: &Path, paths: Vec<String>) -> Dirty {
+    let mut out = Dirty::new();
+    let mut present = Vec::new();
+    for p in paths {
+        match repo.join(&p).symlink_metadata() {
+            Ok(m) if m.is_file() && m.len() > MAX_HASHED => {
+                let modified = m
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+                let stamp = format!("{} {}", m.len(), modified.map_or(0, |d| d.as_nanos()));
+                out.insert(p, stamp);
+            }
+            Ok(m) if m.is_file() => present.push(p),
+            _ => {
+                out.insert(p, String::new());
+            }
+        }
+    }
+    if present.is_empty() {
+        return out;
+    }
+    let hashed = (|| {
+        let mut child = Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(["hash-object", "--stdin-paths"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .ok()?;
+        let mut stdin = child.stdin.take()?;
+        let list = present.join("\n") + "\n";
+        // Write from another thread, so a full pipe either way can't stall the hook.
+        let writer = std::thread::spawn(move || stdin.write_all(list.as_bytes()));
+        let output = child.wait_with_output().ok()?;
+        writer.join().ok()?.ok()?;
+        output
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+    })();
+    let lines: Vec<String> = hashed
+        .map(|h| h.lines().map(str::to_owned).collect())
+        .unwrap_or_default();
+    // Unhashed (git failed): an empty hash, so the file counts as changed if it differs.
+    let n = lines.len();
+    for (i, p) in present.into_iter().enumerate() {
+        let h = if n > i {
+            lines[i].clone()
+        } else {
+            String::new()
+        };
+        out.insert(p, h);
+    }
+    out
 }
 
 /// The lines changed in each tracked file since `commit` (the working tree against it):
@@ -593,6 +727,97 @@ mod tests {
                 (0, None, vec!["src/d.rs".to_owned()]),
                 (0, other, vec!["src/b.rs".to_owned()]),
                 (1, None, vec![]),
+            ]
+        );
+    }
+
+    /// A checkout already dirty when the session starts (one file changed, one untracked, one
+    /// deleted): each task's `task_end` names only what changed during it, a dirty file the
+    /// task changed again, and a dirty file it put back; never the files it left as they were.
+    /// In another checkout, a file the first touching call edits counts, though it was dirty
+    /// by the time the hook saw it.
+    #[test]
+    fn a_dirty_checkout_is_not_credited_to_every_task() {
+        let root = std::env::temp_dir().join(format!("fp-hook-dirty-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let events = root.join("events");
+        let commit_files = |repo: &Path| {
+            std::fs::create_dir_all(repo.join("src")).unwrap();
+            git_in(repo, &["init", "-q"]);
+            for f in ["a", "b", "c", "gone"] {
+                std::fs::write(repo.join(format!("src/{f}.rs")), "fn x() {}\n").unwrap();
+            }
+            git_in(repo, &["add", "-A"]);
+            git_in(repo, &["commit", "-q", "-m", "1"]);
+        };
+        let (repo, other) = (root.join("repo"), root.join("other"));
+        commit_files(&repo);
+        commit_files(&other);
+        // Left dirty by someone else before the session.
+        std::fs::write(repo.join("src/a.rs"), "fn x() { 1; }\n").unwrap();
+        std::fs::write(repo.join("src/new.rs"), "fn n() {}\n").unwrap();
+        std::fs::remove_file(repo.join("src/gone.rs")).unwrap();
+        std::fs::write(other.join("src/a.rs"), "fn x() { 1; }\n").unwrap();
+
+        let cwd = repo.to_string_lossy().into_owned();
+        let call = |v: serde_json::Value| handle(&v.to_string(), &events).unwrap();
+        let prompt = || {
+            call(
+                serde_json::json!({"session_id":"s3","cwd":cwd,"hook_event_name":"UserPromptSubmit","prompt":"x"}),
+            )
+        };
+        let stop =
+            || call(serde_json::json!({"session_id":"s3","cwd":cwd,"hook_event_name":"Stop"}));
+        call(serde_json::json!({"session_id":"s3","cwd":cwd,"hook_event_name":"SessionStart"}));
+        // Task 0 changes b.rs here, and edits b.rs in the other checkout (the hook sees the
+        // edit after it is made).
+        prompt();
+        std::fs::write(repo.join("src/b.rs"), "fn x() { 2; }\n").unwrap();
+        std::fs::write(other.join("src/b.rs"), "fn x() { 2; }\n").unwrap();
+        call(
+            serde_json::json!({"session_id":"s3","cwd":cwd,"hook_event_name":"PostToolUse",
+            "tool_name":"Edit","tool_input":{"file_path":other.join("src/b.rs")},"tool_response":{"content":"x"}}),
+        );
+        stop();
+        // Task 1 changes the dirty a.rs again and puts the deleted gone.rs back.
+        prompt();
+        std::fs::write(repo.join("src/a.rs"), "fn x() { 3; }\n").unwrap();
+        std::fs::write(repo.join("src/gone.rs"), "fn x() {}\n").unwrap();
+        stop();
+        // Task 2 changes nothing.
+        prompt();
+        stop();
+
+        let conn = crate::db::open(&events.join("footprint.db"), BUSY).unwrap();
+        let records = crate::db::export(&conn, Some("s3"), Some("hook")).unwrap();
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&root);
+        let ends: Vec<(usize, bool, Vec<String>, Vec<String>)> = records
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::TaskEnd {
+                    task,
+                    repo,
+                    changed,
+                    lines,
+                    ..
+                } => Some((
+                    task,
+                    repo.is_some(),
+                    changed,
+                    lines.into_iter().map(|l| l.path).collect(),
+                )),
+                _ => None,
+            })
+            .collect();
+        let v = |s: &[&str]| s.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            ends,
+            [
+                (0, false, v(&["src/b.rs"]), v(&["src/b.rs"])),
+                (0, true, v(&["src/b.rs"]), v(&["src/b.rs"])),
+                (1, false, v(&["src/a.rs", "src/gone.rs"]), v(&[])),
+                (2, false, v(&[]), v(&[])),
             ]
         );
     }

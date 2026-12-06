@@ -12,6 +12,7 @@
 //! predictor of what changes cost.
 
 mod findings;
+mod history;
 mod model;
 mod text;
 
@@ -25,6 +26,7 @@ use crate::lang::Language;
 use crate::measure::FileMetrics;
 
 use findings::Thresholds;
+pub use history::{History, Hot};
 pub use model::{Finding, KINDS, Measured, Overall, Overview, Purpose, Source, Support};
 pub use text::{finding_text, text};
 
@@ -88,6 +90,8 @@ pub fn build(
         },
         overall: overall(files, graph, &code),
         findings: found,
+        history_summary: history
+            .map(|h| history::summary(files, h, &code, commits.unwrap_or(0), relative)),
     }
 }
 
@@ -138,6 +142,9 @@ pub fn add_over_selection(
 
 /// Add modules that change together as findings, on the less changed module's directory.
 pub fn add_module_pairs(o: &mut Overview, pairs: &[crate::history::ModulePair]) {
+    if let Some(h) = &mut o.history_summary {
+        history::set_module_pairs(h, pairs);
+    }
     for p in pairs {
         let (small, small_changes, other) = if p.a_changes <= p.b_changes {
             (&p.a, p.a_changes, &p.b)

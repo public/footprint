@@ -1,5 +1,5 @@
-//! The overview as text: the files that need attention with their findings, then the totals
-//! and what wasn't measured.
+//! The overview as text: the files that need attention with their findings, then the totals,
+//! the history as a whole and what wasn't measured.
 
 use std::fmt::Write as _;
 
@@ -93,6 +93,9 @@ pub fn text(o: &Overview, files: usize) -> String {
         missing.push("agent activity (no sessions recorded for this repository)");
     }
     missing.push("duplication");
+    if let Some(h) = &o.history_summary {
+        super::history::text(h, &mut out);
+    }
     out.push_str(&legend(&shown));
     let _ = writeln!(out, "\nNot measured: {}.", missing.join("; "));
     out

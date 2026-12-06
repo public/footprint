@@ -262,6 +262,59 @@ pub fn export_model(
     Ok(out)
 }
 
+/// The start of a query about the repository bound to `?1`: `e`, every record with
+/// `in_repo`, its repository (its own `repo`, else its session's); and `changed`, the files
+/// each task's `task_end` names as changed there that count as the task's own.
+///
+/// Sessions of records version 1 (`crate::events::EVENTS_VERSION`) named a checkout's whole
+/// uncommitted diff at every task end, so a file left dirty is named by every task that
+/// follows. There, a named file counts when the task has its own `edit` record of it, or
+/// else when the session's previous task end there didn't name it and it isn't named by
+/// most (more than half, of three or more) of the session's task ends from the first that
+/// names it. Every file named by a later version counts.
+const IN_REPO: &str = "
+    WITH s AS (SELECT DISTINCT session, source, repo, version FROM events WHERE kind = 'session'),
+    e AS (
+        SELECT events.*, COALESCE(events.repo, s.repo) AS in_repo, s.version AS records_version
+        FROM events JOIN s USING (session, source)
+    ),
+    ends AS (
+        SELECT DISTINCT e.session, e.source, e.task, j.value AS path,
+            COALESCE(e.records_version, 1) >= 2 AS exact
+        FROM e, json_each(e.changed) AS j
+        WHERE e.in_repo = ?1 AND e.kind = 'task_end' AND e.changed IS NOT NULL
+    ),
+    end_tasks AS (
+        SELECT session, source, task,
+            LAG(task) OVER (PARTITION BY session, source ORDER BY task) AS prev,
+            COUNT(*) OVER (PARTITION BY session, source) AS n
+        FROM (SELECT DISTINCT session, source, task FROM e
+              WHERE in_repo = ?1 AND kind = 'task_end')
+    ),
+    firsts AS (
+        SELECT session, source, path, COUNT(*) AS k, MIN(task) AS first
+        FROM ends GROUP BY session, source, path
+    ),
+    named AS (
+        SELECT f.*, (SELECT COUNT(*) FROM end_tasks t WHERE t.session = f.session
+            AND t.source = f.source AND t.task >= f.first) AS since
+        FROM firsts f
+    ),
+    own_edits AS (
+        SELECT DISTINCT session, source, task, path FROM e
+        WHERE in_repo = ?1 AND kind = 'edit' AND path IS NOT NULL
+    ),
+    changed AS (
+        SELECT d.session, d.source, d.task, d.path, ?1 AS in_repo FROM ends d
+        JOIN end_tasks t USING (session, source, task)
+        JOIN named m USING (session, source, path)
+        WHERE d.exact OR EXISTS (SELECT 1 FROM own_edits x WHERE x.session = d.session
+                AND x.source = d.source AND x.task = d.task AND x.path = d.path)
+            OR (NOT EXISTS (SELECT 1 FROM ends p WHERE p.session = d.session
+                    AND p.source = d.source AND p.task = t.prev AND p.path = d.path)
+                AND NOT (m.since >= 3 AND m.k * 2 > m.since))
+    )";
+
 /// What agents did to one file of a repository.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
 pub struct FileActivity {
@@ -312,18 +365,13 @@ pub struct EditingTask {
 /// Every (file, task) pair where a task changed a file in `repo`, with what the task read:
 /// the cost of the change, as the agent paid it.
 pub fn editing_tasks(conn: &Connection, repo: &str) -> Result<Vec<EditingTask>> {
-    let mut stmt = conn.prepare(
-        "WITH s AS (SELECT DISTINCT session, source, repo FROM events WHERE kind = 'session'),
-        e AS (
-            SELECT events.*, COALESCE(events.repo, s.repo) AS in_repo
-            FROM events JOIN s USING (session, source)
-        ),
+    let mut stmt = conn.prepare(&format!(
+        "{IN_REPO},
         edited AS (
             SELECT DISTINCT path, session, task FROM e
             WHERE in_repo = ?1 AND kind = 'edit' AND path IS NOT NULL
             UNION
-            SELECT j.value, e.session, e.task FROM e, json_each(e.changed) AS j
-            WHERE e.in_repo = ?1 AND e.kind = 'task_end' AND e.changed IS NOT NULL
+            SELECT path, session, task FROM changed
         ),
         task_reads AS (
             SELECT session, task, SUM(COALESCE(bytes, 0)) AS b, COUNT(DISTINCT path) AS f
@@ -333,8 +381,8 @@ pub fn editing_tasks(conn: &Connection, repo: &str) -> Result<Vec<EditingTask>> 
         SELECT ed.path, COALESCE(tr.b, 0), COALESCE(tr.f, 0), te.n
         FROM edited ed
         JOIN task_edits te USING (session, task)
-        LEFT JOIN task_reads tr USING (session, task)",
-    )?;
+        LEFT JOIN task_reads tr USING (session, task)"
+    ))?;
     let rows = stmt.query_map([repo], |r| {
         Ok(EditingTask {
             path: r.get(0)?,
@@ -366,18 +414,13 @@ pub struct TaskActivity {
 
 /// Every task that changed a file in `repo`, with what it read there.
 pub fn task_activity(conn: &Connection, repo: &str) -> Result<Vec<TaskActivity>> {
-    let mut stmt = conn.prepare(
-        "WITH s AS (SELECT DISTINCT session, source, repo FROM events WHERE kind = 'session'),
-        e AS (
-            SELECT events.*, COALESCE(events.repo, s.repo) AS in_repo
-            FROM events JOIN s USING (session, source)
-        ),
+    let mut stmt = conn.prepare(&format!(
+        "{IN_REPO},
         edited AS (
             SELECT DISTINCT session, task, path FROM e
             WHERE in_repo = ?1 AND kind = 'edit' AND path IS NOT NULL
             UNION
-            SELECT e.session, e.task, j.value FROM e, json_each(e.changed) AS j
-            WHERE e.in_repo = ?1 AND e.kind = 'task_end' AND e.changed IS NOT NULL
+            SELECT session, task, path FROM changed
         ),
         starts AS (
             SELECT session, task, MIN(at) AS at, MIN(commit_sha) AS commit_sha
@@ -389,8 +432,8 @@ pub fn task_activity(conn: &Connection, repo: &str) -> Result<Vec<TaskActivity>>
         SELECT 'r', r.session, r.task, NULL, r.path, SUM(COALESCE(r.bytes, 0)), NULL FROM e r
             WHERE r.in_repo = ?1 AND r.kind = 'read' AND r.path IS NOT NULL
               AND EXISTS (SELECT 1 FROM edited x WHERE x.session = r.session AND x.task = r.task)
-            GROUP BY r.session, r.task, r.path",
-    )?;
+            GROUP BY r.session, r.task, r.path"
+    ))?;
     let mut tasks: std::collections::BTreeMap<(String, i64), TaskActivity> = Default::default();
     let rows = stmt.query_map([repo], |r| {
         Ok((
@@ -446,12 +489,6 @@ pub fn task_activity(conn: &Connection, repo: &str) -> Result<Vec<TaskActivity>>
 /// What agents did in the repository whose root is `repo`, from every source. A record
 /// without its own `repo` belongs to its session's.
 pub fn repo_activity(conn: &Connection, repo: &str) -> Result<RepoActivity> {
-    const IN_REPO: &str = "
-        WITH s AS (SELECT DISTINCT session, source, repo FROM events WHERE kind = 'session'),
-        e AS (
-            SELECT events.*, COALESCE(events.repo, s.repo) AS in_repo
-            FROM events JOIN s USING (session, source)
-        )";
     let mut out = RepoActivity::default();
     let (sessions, tasks): (i64, i64) = conn.query_row(
         &format!(
@@ -470,9 +507,7 @@ pub fn repo_activity(conn: &Connection, repo: &str) -> Result<RepoActivity> {
             SELECT path, session, task, kind, bytes FROM e
             WHERE in_repo = ?1 AND kind IN ('read', 'edit') AND path IS NOT NULL
             UNION ALL
-            SELECT j.value, e.session, e.task, 'edit', NULL
-            FROM e, json_each(e.changed) AS j
-            WHERE e.in_repo = ?1 AND e.kind = 'task_end' AND e.changed IS NOT NULL
+            SELECT path, session, task, 'edit', NULL FROM changed
         )
         SELECT path,
             SUM(kind = 'read'),
@@ -496,25 +531,31 @@ pub fn repo_activity(conn: &Connection, repo: &str) -> Result<RepoActivity> {
         let (path, activity) = row?;
         out.files.insert(path, activity);
     }
-    out.focus = focus(conn, repo, IN_REPO)?;
+    out.focus = focus(conn, repo)?;
     Ok(out)
 }
 
 /// Per file, the tasks with known changed lines there: changed spans from edit records with
-/// lines and from task ends' `lines` (old side), read spans from ranged reads.
+/// lines and from task ends' `lines` (old side) for the files that count as the task's
+/// (`changed` in `IN_REPO`), read spans from ranged reads.
 fn focus(
     conn: &Connection,
     repo: &str,
-    in_repo: &str,
 ) -> Result<std::collections::HashMap<String, Vec<TaskFocus>>> {
     type Key = (String, String, i64, String);
     let mut by: std::collections::BTreeMap<Key, TaskFocus> = Default::default();
+    // A task end's lines come one file per row, for the files that count as the task's.
     let mut stmt = conn.prepare(&format!(
-        "{in_repo} SELECT session, source, COALESCE(task, 0), kind, path, start_line, end_line, via, lines
+        "{IN_REPO} SELECT session, source, COALESCE(task, 0), kind, path, start_line, end_line, via, NULL
         FROM e WHERE in_repo = ?1 AND (
             (kind = 'edit' AND start_line IS NOT NULL)
-            OR (kind = 'task_end' AND lines IS NOT NULL)
-            OR (kind = 'read' AND start_line IS NOT NULL AND end_line IS NOT NULL))"
+            OR (kind = 'read' AND start_line IS NOT NULL AND end_line IS NOT NULL))
+        UNION ALL
+        SELECT e.session, e.source, e.task, 'task_end', c.path, NULL, NULL, NULL, j.value
+        FROM e, json_each(e.lines) AS j
+        JOIN changed c ON c.session = e.session AND c.source = e.source AND c.task = e.task
+            AND c.path = json_extract(j.value, '$.path')
+        WHERE e.in_repo = ?1 AND e.kind = 'task_end' AND e.lines IS NOT NULL"
     ))?;
     let rows = stmt.query_map([repo], |r| {
         Ok((
@@ -546,14 +587,10 @@ fn focus(
                 }
             }
             "task_end" => {
-                let files: Vec<crate::events::ChangedLines> = lines
-                    .as_deref()
-                    .and_then(|l| serde_json::from_str(l).ok())
-                    .unwrap_or_default();
-                for f in files {
-                    let entry = by
-                        .entry((session.clone(), source.clone(), task, f.path))
-                        .or_default();
+                let file: Option<crate::events::ChangedLines> =
+                    lines.as_deref().and_then(|l| serde_json::from_str(l).ok());
+                if let Some(f) = file {
+                    let entry = by.entry((session, source, task, f.path)).or_default();
                     for (start, count) in f.old {
                         entry
                             .changed
@@ -1106,6 +1143,55 @@ mod tests {
         );
         assert_eq!(a.files["crates/cli/src/main.rs"].edited_in, 0);
         assert!(repo_activity(&conn, "/elsewhere").unwrap().files.is_empty());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Records from a hook that named the checkout's whole uncommitted diff at every task end:
+    /// d.rs, dirty all along, counts for no task; a.rs counts for the task that edited it,
+    /// not for the ones after that still name it; n.rs counts for the one task that names it.
+    #[test]
+    fn a_file_left_dirty_counts_only_for_the_task_that_changed_it() {
+        let path = temp_db("stale");
+        let mut conn = open(&path, Duration::from_millis(200)).unwrap();
+        let lines = r#"[{"path":"d.rs","old":[[1,1]],"new":[[1,1]]},{"path":"a.rs","old":[[5,1]],"new":[[5,1]]}]"#;
+        let mut jsonl = String::from(
+            r#"{"kind":"session","version":1,"session":"s","harness":"claude-code","repo":"/r"}
+{"kind":"edit","session":"s","task":1,"path":"a.rs","via":"Edit","start_line":5,"end_line":5}
+"#,
+        );
+        for (task, changed) in [
+            (0, r#"["d.rs"]"#),
+            (1, r#"["a.rs","d.rs"]"#),
+            (2, r#"["a.rs","d.rs","n.rs"]"#),
+            (3, r#"["a.rs","d.rs"]"#),
+        ] {
+            jsonl.push_str(&format!(
+                r#"{{"kind":"task_end","session":"s","task":{task},"changed":{changed},"lines":{lines}}}"#
+            ));
+            jsonl.push('\n');
+        }
+        append(&mut conn, "hook", &crate::events::parse(&jsonl).unwrap()).unwrap();
+        // The same task ends from a hook that records each task's own changes count as named.
+        let exact = jsonl
+            .replace(r#""version":1"#, r#""version":2"#)
+            .replace(r#""repo":"/r""#, r#""repo":"/x""#);
+        append(&mut conn, "hook2", &crate::events::parse(&exact).unwrap()).unwrap();
+        let x = repo_activity(&conn, "/x").unwrap();
+        assert_eq!(x.files["d.rs"].edited_in, 4);
+        let a = repo_activity(&conn, "/r").unwrap();
+        let edited = |p: &str| a.files.get(p).map_or(0, |f| f.edited_in);
+        assert_eq!((edited("d.rs"), edited("a.rs"), edited("n.rs")), (0, 1, 1));
+        // Changed lines too: only task 1's in a.rs, none in d.rs.
+        assert!(!a.focus.contains_key("d.rs"));
+        assert_eq!(a.focus["a.rs"].len(), 1);
+        let tasks = task_activity(&conn, "/r").unwrap();
+        let named: Vec<(i64, Vec<String>)> =
+            tasks.into_iter().map(|t| (t.task, t.edited)).collect();
+        assert_eq!(
+            named,
+            [(1, vec!["a.rs".to_owned()]), (2, vec!["n.rs".to_owned()])]
+        );
+        assert_eq!(editing_tasks(&conn, "/r").unwrap().len(), 2);
         let _ = std::fs::remove_file(&path);
     }
 
