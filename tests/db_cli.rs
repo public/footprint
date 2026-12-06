@@ -11,7 +11,13 @@ fn import_export_round_trip() {
     );
     let db = std::env::temp_dir().join(format!("fp-db-cli-{}.db", std::process::id()));
     let db = db.to_string_lossy().into_owned();
-    let run = |args: &[&str]| Command::new(fp).args(args).output().unwrap();
+    let run = |args: &[&str]| {
+        Command::new(fp)
+            .env("XDG_DATA_HOME", env!("CARGO_TARGET_TMPDIR"))
+            .args(args)
+            .output()
+            .unwrap()
+    };
 
     // Twice with --replace: still one copy.
     for _ in 0..2 {

@@ -123,6 +123,7 @@ fn show_and_check_use_the_findings() {
     .unwrap();
     let run = |args: &[&str]| {
         Command::new(fp)
+            .env("XDG_DATA_HOME", env!("CARGO_TARGET_TMPDIR"))
             .args(args)
             .env("XDG_DATA_HOME", &xdg)
             .current_dir(&dir)

@@ -52,20 +52,27 @@ fn the_binary_exits_1_past_limits_and_0_within() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/rust");
     let fp = env!("CARGO_BIN_EXE_fp");
     let within = Command::new(fp)
+        .env("XDG_DATA_HOME", env!("CARGO_TARGET_TMPDIR"))
         .args(["check", "--max-cycle-size", "2", root])
         .output()
         .unwrap();
     assert_eq!(within.status.code(), Some(0));
     // No limits is a mistake, not a pass.
-    let none = Command::new(fp).args(["check", root]).output().unwrap();
+    let none = Command::new(fp)
+        .env("XDG_DATA_HOME", env!("CARGO_TARGET_TMPDIR"))
+        .args(["check", root])
+        .output()
+        .unwrap();
     assert_eq!(none.status.code(), Some(2));
     // --exclude leaves the app crate out, and its cycle with it.
     let excluded = Command::new(fp)
+        .env("XDG_DATA_HOME", env!("CARGO_TARGET_TMPDIR"))
         .args(["check", "--max-cycle-size", "1", "--exclude", "app/", root])
         .output()
         .unwrap();
     assert_eq!(excluded.status.code(), Some(0));
     let past = Command::new(fp)
+        .env("XDG_DATA_HOME", env!("CARGO_TARGET_TMPDIR"))
         .args(["check", "--max-cycle-size", "1", root])
         .output()
         .unwrap();
@@ -73,6 +80,7 @@ fn the_binary_exits_1_past_limits_and_0_within() {
     assert!(String::from_utf8_lossy(&past.stdout).contains("cycle-size 2 > 1"));
 
     let shown = Command::new(fp)
+        .env("XDG_DATA_HOME", env!("CARGO_TARGET_TMPDIR"))
         .args([
             "show",
             &format!("{root}/core/src/store.rs"),
@@ -87,6 +95,7 @@ fn the_binary_exits_1_past_limits_and_0_within() {
     assert_eq!(json["graph"]["afferent"], 2);
 
     let missing = Command::new(fp)
+        .env("XDG_DATA_HOME", env!("CARGO_TARGET_TMPDIR"))
         .args(["show", "no/such/file.rs"])
         .output()
         .unwrap();
@@ -99,6 +108,7 @@ fn vendored_and_generated_code_is_left_out_unless_asked() {
     let fp = env!("CARGO_BIN_EXE_fp");
     let files = |extra: &[&str]| -> Vec<String> {
         let out = Command::new(fp)
+            .env("XDG_DATA_HOME", env!("CARGO_TARGET_TMPDIR"))
             .args(["--json", "--no-history", "--no-agents"])
             .args(extra)
             .arg(root)
