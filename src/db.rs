@@ -19,7 +19,7 @@ use rusqlite::{Connection, params};
 use crate::events::Event;
 
 /// Version of the table layout, kept in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS events (
@@ -46,7 +46,8 @@ CREATE TABLE IF NOT EXISTS events (
     repo TEXT,
     model TEXT,
     version INTEGER,
-    changed TEXT
+    changed TEXT,
+    lines TEXT
 );
 CREATE INDEX IF NOT EXISTS events_session ON events (session, source, task);
 CREATE INDEX IF NOT EXISTS events_path ON events (path) WHERE path IS NOT NULL;
@@ -94,8 +95,14 @@ pub fn open(path: &Path, busy: Duration) -> Result<Connection> {
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
     if version < SCHEMA_VERSION {
-        // 0: a new database. 1: the same table; version 2 added `repo` to the views.
-        conn.execute_batch(&format!("BEGIN; {SCHEMA} {VIEWS} COMMIT;"))?;
+        // 0: a new database. 1: the same table; version 2 added `repo` to the views;
+        // version 3 added `lines` (a task's changed lines) to the table.
+        let add_lines = if version > 0 && !has_column(&conn, "lines")? {
+            "ALTER TABLE events ADD COLUMN lines TEXT;"
+        } else {
+            ""
+        };
+        conn.execute_batch(&format!("BEGIN; {SCHEMA} {add_lines} {VIEWS} COMMIT;"))?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     } else if version != SCHEMA_VERSION {
         anyhow::bail!(
@@ -136,9 +143,9 @@ fn insert_all(tx: &rusqlite::Transaction<'_>, source: &str, events: &[Event]) ->
     let mut insert = tx.prepare_cached(
         "INSERT INTO events (source, session, kind, task, at, path, start_line, end_line, bytes,
             via, pattern, program, input, cache_read, cache_write, output, commit_sha, dirty,
-            harness, repo, model, version, changed)
+            harness, repo, model, version, changed, lines)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-            ?19, ?20, ?21, ?22, ?23)",
+            ?19, ?20, ?21, ?22, ?23, ?24)",
     )?;
     for e in events {
         let r = Row::from(e);
@@ -166,9 +173,21 @@ fn insert_all(tx: &rusqlite::Transaction<'_>, source: &str, events: &[Event]) ->
             r.model,
             r.version,
             r.changed,
+            r.lines,
         ])?;
     }
     Ok(())
+}
+
+fn has_column(conn: &Connection, column: &str) -> Result<bool> {
+    let mut stmt = conn.prepare("SELECT name FROM pragma_table_info('events')")?;
+    let names = stmt.query_map([], |r| r.get::<_, String>(0))?;
+    for n in names {
+        if n? == column {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Every record, in the order it arrived, optionally only one session's or one source's.
@@ -180,7 +199,7 @@ pub fn export(
     let mut stmt = conn.prepare(
         "SELECT session, kind, task, at, path, start_line, end_line, bytes, via, pattern, program,
             input, cache_read, cache_write, output, commit_sha, dirty, harness, repo, model,
-            version, changed
+            version, changed, lines
          FROM events
          WHERE (?1 IS NULL OR session = ?1) AND (?2 IS NULL OR source = ?2)
          ORDER BY id",
@@ -209,6 +228,7 @@ pub fn export(
             model: r.get(19)?,
             version: r.get(20)?,
             changed: r.get(21)?,
+            lines: r.get(22)?,
         })
     })?;
     let mut out = Vec::new();
@@ -333,6 +353,7 @@ struct Row {
     model: Option<String>,
     version: Option<i64>,
     changed: Option<String>,
+    lines: Option<String>,
 }
 
 fn n(v: usize) -> Option<i64> {
@@ -457,6 +478,7 @@ impl From<&Event> for Row {
                 repo,
                 commit,
                 changed,
+                lines,
                 ..
             } => {
                 r.kind = "task_end".into();
@@ -464,6 +486,9 @@ impl From<&Event> for Row {
                 r.task = n(*task);
                 r.commit = commit.clone();
                 r.changed = serde_json::to_string(changed).ok();
+                r.lines = (!lines.is_empty())
+                    .then(|| serde_json::to_string(lines).ok())
+                    .flatten();
             }
             Event::End {
                 commit, changed, ..
@@ -555,6 +580,11 @@ impl Row {
                 repo: self.repo.clone(),
                 commit: self.commit.clone(),
                 changed: changed(),
+                lines: self
+                    .lines
+                    .as_deref()
+                    .and_then(|l| serde_json::from_str(l).ok())
+                    .unwrap_or_default(),
             },
             "end" => Event::End {
                 session,
@@ -663,6 +693,35 @@ mod tests {
                 other => Err(other),
             })
             .unwrap();
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_version_2_database_gains_the_lines_column() {
+        let path = temp_db("upgrade-v2");
+        {
+            let conn = Connection::open(&path).unwrap();
+            // The version 2 table: no `lines`.
+            conn.execute_batch(&SCHEMA.replace(",\n    lines TEXT", ""))
+                .unwrap();
+            conn.execute_batch(VIEWS).unwrap();
+            conn.pragma_update(None, "user_version", 2).unwrap();
+        }
+        let mut conn = open(&path, Duration::from_millis(200)).unwrap();
+        let end = Event::TaskEnd {
+            session: "s".into(),
+            task: 0,
+            repo: None,
+            commit: None,
+            changed: vec!["a.rs".into()],
+            lines: vec![crate::events::ChangedLines {
+                path: "a.rs".into(),
+                old: vec![(3, 2)],
+                new: vec![(3, 1)],
+            }],
+        };
+        append(&mut conn, "hook", std::slice::from_ref(&end)).unwrap();
+        assert_eq!(export(&conn, None, None).unwrap(), [end]);
         let _ = std::fs::remove_file(&path);
     }
 

@@ -133,6 +133,7 @@ pub fn handle(input: &str, dir: &Path) -> Result<()> {
                 repo: None,
                 commit: head(&repo),
                 changed: changed_since(&repo, state.task_commit.as_deref()),
+                lines: changed_lines(&repo, state.task_commit.as_deref()),
             });
             out.extend(other_task_ends(&state, &session, task));
         }
@@ -186,6 +187,7 @@ fn other_task_ends(state: &State, session: &str, task: usize) -> Vec<Event> {
                     .then(|| place.repo.to_string_lossy().into_owned()),
                 commit: head(root),
                 changed: changed_since(root, t.commit.as_deref()),
+                lines: changed_lines(root, t.commit.as_deref()),
             })
         })
         .collect()
@@ -280,6 +282,54 @@ fn changed_since(repo: &Path, commit: Option<&str>) -> Vec<String> {
     files.sort();
     files.dedup();
     files
+}
+
+/// The lines changed in each tracked file since `commit` (the working tree against it):
+/// numbers only.
+fn changed_lines(repo: &Path, commit: Option<&str>) -> Vec<crate::events::ChangedLines> {
+    let Some(commit) = commit else {
+        return Vec::new();
+    };
+    git(
+        repo,
+        &["diff", "-U0", "--no-color", "--no-ext-diff", "-M", commit],
+    )
+    .map(|d| parse_changed_lines(&d))
+    .unwrap_or_default()
+}
+
+/// Blocks of changed lines per file from a `-U0` diff.
+fn parse_changed_lines(diff: &str) -> Vec<crate::events::ChangedLines> {
+    let mut out: Vec<crate::events::ChangedLines> = Vec::new();
+    // `(start, count)` from `a,b` or `a` (count 1).
+    let block = |s: &str| -> Option<(usize, usize)> {
+        let (a, b) = s.split_once(',').unwrap_or((s, "1"));
+        Some((a.parse().ok()?, b.parse().ok()?))
+    };
+    for line in diff.lines() {
+        if let Some(path) = line.strip_prefix("+++ b/") {
+            out.push(crate::events::ChangedLines {
+                path: path.to_owned(),
+                ..Default::default()
+            });
+        } else if let Some(rest) = line.strip_prefix("@@ -")
+            && let Some(file) = out.last_mut()
+        {
+            // `@@ -a,b +c,d @@`
+            let mut parts = rest.split_whitespace();
+            let old = parts.next().and_then(block);
+            let new = parts
+                .next()
+                .and_then(|p| p.strip_prefix('+'))
+                .and_then(block);
+            if let (Some(o), Some(n)) = (old, new) {
+                file.old.push(o);
+                file.new.push(n);
+            }
+        }
+    }
+    out.retain(|f| !f.old.is_empty());
+    out
 }
 
 /// The current time as RFC 3339 UTC, second precision.
@@ -390,9 +440,23 @@ mod tests {
             }
         );
         match &records[5] {
-            Event::TaskEnd { task, changed, .. } => {
+            Event::TaskEnd {
+                task,
+                changed,
+                lines,
+                ..
+            } => {
                 assert_eq!(*task, 0);
                 assert_eq!(changed, &["src/a.rs".to_owned(), "src/b.rs".to_owned()]);
+                // a.rs's one line changed; b.rs is untracked, so it has no lines.
+                assert_eq!(
+                    lines,
+                    &[crate::events::ChangedLines {
+                        path: "src/a.rs".into(),
+                        old: vec![(1, 1)],
+                        new: vec![(1, 1)],
+                    }]
+                );
             }
             other => panic!("{other:?}"),
         }
@@ -543,5 +607,16 @@ mod tests {
         let t = now();
         assert_eq!(t.len(), 20);
         assert!(t.ends_with('Z'));
+    }
+
+    #[test]
+    fn changed_lines_from_a_diff() {
+        let diff = "diff --git a/x.rs b/x.rs\nindex 1..2 100644\n--- a/x.rs\n+++ b/x.rs\n@@ -3,2 +3 @@ fn a() {\n-a\n-b\n+c\n@@ -10,0 +10,4 @@\n+d\ndiff --git a/old.rs b/new.rs\nsimilarity index 90%\nrename from old.rs\nrename to new.rs\n--- a/old.rs\n+++ b/new.rs\n@@ -1 +1 @@\n-x\n+y\n";
+        let got = parse_changed_lines(diff);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].path, "x.rs");
+        assert_eq!(got[0].old, [(3, 2), (10, 0)]);
+        assert_eq!(got[0].new, [(3, 1), (10, 4)]);
+        assert_eq!((got[1].path.as_str(), got[1].old[0]), ("new.rs", (1, 1)));
     }
 }

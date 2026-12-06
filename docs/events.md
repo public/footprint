@@ -17,7 +17,7 @@ prompt's number in the session from 0.
 | `search` | A search: tool or program, pattern, where, bytes returned. |
 | `edit` | A file was changed: path, and how (`Edit`, `sed -i`, `cat >`). |
 | `run` | Any other command: the program name only, and bytes returned. |
-| `task_end` | The agent finished answering a prompt: the commit then, and the files changed since the task began, if known (hooks record it). One per checkout the task touched, each with `repo` when it isn't the session's. |
+| `task_end` | The agent finished answering a prompt: the commit then, and the files changed since the task began, if known (hooks record it). One per checkout the task touched, each with `repo` when it isn't the session's. `lines` gives each changed tracked file's changed blocks as `git diff -U0` numbers them, `{path, old: [[start, count]…], new: […]}`: line numbers only, never text. |
 | `end` | The session ended: final commit, and the files changed since it began, if known. |
 
 A shell command that runs an inline Python script (`python3 - <<'EOF'`, `python3 -c '…'`) is

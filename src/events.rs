@@ -132,6 +132,10 @@ pub enum Event {
         /// Files changed since the task began (from `git diff` and untracked files), when known.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         changed: Vec<String>,
+        /// The lines changed in each changed tracked file, as `git diff -U0` gives them: line
+        /// numbers only, never text.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        lines: Vec<ChangedLines>,
     },
     /// The session ended.
     End {
@@ -159,6 +163,15 @@ impl Event {
             | Event::End { session, .. } => session,
         }
     }
+}
+
+/// One file's changed lines: blocks of `(start, count)` in the old version (the task's start)
+/// and the new one (its end). A count of 0 is a pure insertion or deletion at `start`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangedLines {
+    pub path: String,
+    pub old: Vec<(usize, usize)>,
+    pub new: Vec<(usize, usize)>,
 }
 
 /// Read records from JSON lines, skipping blank lines.
