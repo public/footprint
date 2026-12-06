@@ -154,7 +154,9 @@ pub(super) fn unfocused(f: &FileMetrics, focus: &[crate::db::TaskFocus], out: &m
 }
 
 /// Code files that depend on this one and that it depends on: two-way neighbours, which agents
-/// read two to three times as often as one-way ones when changing either.
+/// read two to three times as often as one-way ones when changing either. A module and the
+/// modules under it (Rust's `mod x;`, at any depth) are left out: a parent re-exporting its
+/// children's items while they use its own is how modules are built, not a cycle to cut.
 pub(super) fn two_way(i: usize, files: &[FileMetrics], graph: &Graph, out: &mut Vec<Finding>) {
     if files[i].is_test {
         return;
@@ -164,6 +166,7 @@ pub(super) fn two_way(i: usize, files: &[FileMetrics], graph: &Graph, out: &mut 
         .iter()
         .copied()
         .filter(|&j| j != i && !files[j].is_test && graph.files[j].dependencies.contains(&i))
+        .filter(|&j| !declares(graph, i, j) && !declares(graph, j, i))
         .collect();
     if both.is_empty() {
         return;
@@ -181,6 +184,24 @@ pub(super) fn two_way(i: usize, files: &[FileMetrics], graph: &Graph, out: &mut 
             names[0]
         ),
     );
+}
+
+/// Whether `parent` declares `child` as one of its modules, or as a module under one of them.
+fn declares(graph: &Graph, parent: usize, child: usize) -> bool {
+    let mut seen = vec![parent];
+    let mut stack = vec![parent];
+    while let Some(m) = stack.pop() {
+        for &c in &graph.files[m].modules {
+            if c == child {
+                return true;
+            }
+            if !seen.contains(&c) {
+                seen.push(c);
+                stack.push(c);
+            }
+        }
+    }
+    false
 }
 
 /// A file whose changes make CI run tests it can't affect, and the packages that cause it.

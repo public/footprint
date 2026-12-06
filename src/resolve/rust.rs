@@ -14,35 +14,46 @@
 //! - When several files are one module (a package's `lib.rs` and `main.rs`), an item resolves
 //!   to the ones that declare or re-export it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use super::{FileId, Index, ScopedResolver, Target, normalise};
 use crate::imports::{Import, ImportKind};
 use crate::lang::Language;
 use crate::measure::FileMetrics;
+use cargo::{Dep, Location, Packages, crate_key};
+use modtree::Placed;
+
+mod cargo;
+mod modtree;
 
 const STD: &[&str] = &["std", "core", "alloc", "proc_macro", "test"];
 
-/// Where a file sits in its crate.
+/// What a crate name means in a package.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Location {
-    /// The crate target the file belongs to: its package directory and target root.
-    krate: String,
-    /// The module path inside it, `::`-separated; empty for the crate root.
-    module: String,
-    /// The package is on the 2015 edition, where `use a::b` starts at the crate root.
-    edition_2015: bool,
+enum Named {
+    /// A crate of the analysed code, by crate key.
+    Crate(String),
+    /// A crate from elsewhere, by the name the code uses.
+    Library(String),
 }
 
 pub struct Scoped<'a> {
     files: &'a [FileMetrics],
     modules: Index,
     locations: HashMap<FileId, Location>,
-    /// Library crate name (as written in paths) to its crate key.
-    crates: HashMap<String, String>,
+    /// Library crate name (as written in paths) to the crate keys of every package with it,
+    /// for names a package uses without declaring them.
+    crates: HashMap<String, Vec<String>>,
+    /// Per package directory, the crate names it declares: its dependencies and its own
+    /// library.
+    names: PackageNames,
+    /// Crate keys that hold analysed files.
+    known: HashSet<String>,
     /// Every Rust file by its normalised path, for `#[path]` declarations.
     by_path: HashMap<PathBuf, FileId>,
+    /// Files their `mod` declarations place, rather than their paths.
+    placed: Placed,
 }
 
 impl<'a> Scoped<'a> {
@@ -50,37 +61,41 @@ impl<'a> Scoped<'a> {
         let mut packages = Packages::default();
         let mut modules = Index::default();
         let mut locations = HashMap::new();
-        let mut crates = HashMap::new();
         let mut by_path = HashMap::new();
         for (id, file) in files.iter().enumerate() {
             if file.language != Language::Rust {
                 continue;
             }
             by_path.insert(normalise(Path::new(&file.path)), id);
-            let Some((location, lib_name)) = packages.locate(Path::new(&file.path)) else {
+            let Some(location) = packages.locate(Path::new(&file.path)) else {
                 continue;
             };
             modules.add(key(&location.krate, &location.module), id);
             // A file directly in `tests/` (or `benches/`, `examples/`, `src/bin/`) is a crate
             // root, and also a module the other roots there can declare (`mod common;`).
             if location.module.is_empty()
-                && !location.krate.ends_with("#src")
+                && ["#src/bin", "#tests", "#benches", "#examples"]
+                    .iter()
+                    .any(|r| location.krate.ends_with(r))
                 && let Some(stem) = Path::new(&file.path).file_stem().and_then(|s| s.to_str())
                 && stem != "main"
             {
                 modules.add(key(&location.krate, stem), id);
             }
-            if let Some(name) = lib_name {
-                crates.insert(name, location.krate.clone());
-            }
             locations.insert(id, location);
         }
+        let placed = Placed::new(files, &by_path, &mut locations, &mut modules);
+        let known = locations.values().map(|l| l.krate.clone()).collect();
+        let (crates, names) = crate_names(&mut packages, &locations);
         Scoped {
             files,
             modules,
             locations,
             crates,
+            names,
+            known,
             by_path,
+            placed,
         }
     }
 
@@ -96,21 +111,35 @@ impl<'a> Scoped<'a> {
             return Target::Unresolved;
         };
         let current = split(&from.module);
-        let rebased = |base: &[&str], rest: &[&str]| -> Vec<String> {
-            base.iter().chain(rest).map(|s| s.to_string()).collect()
-        };
         // A module declared with `#[path]` (`#[path = "nodegw.rs"] mod gw;`), used as `gw::X`
-        // or `self::gw::X`: its file, whatever its name.
+        // or `self::gw::X`: its file, whatever its name, when it is another crate's file.
+        // A module placed in this crate's tree is found by module path like any other.
         let bound = match (first, segments.get(1)) {
             ("self", Some(&second)) => self.path_module(file, second),
             _ => self.path_module(file, first),
-        };
+        }
+        .filter(|&t| {
+            !(self.placed.rehomed(t)
+                && self
+                    .locations
+                    .get(&t)
+                    .is_some_and(|l| l.krate == from.krate))
+        });
         if let Some(target) = bound {
             return Target::Files(vec![target]);
         }
         match first {
             "crate" => self.lookup(&from.krate, &rebased(&[], &segments[1..]), 0, followed),
-            "self" => self.lookup(&from.krate, &rebased(&current, &segments[1..]), 0, followed),
+            "self" => {
+                match self.lookup(&from.krate, &rebased(&current, &segments[1..]), 0, followed) {
+                    // The module is several files (a package's lib.rs and main.rs): `self` is
+                    // this one, and a path into its inline modules stays in it.
+                    Target::Files(f) if f.len() > 1 && f.contains(&file) => {
+                        Target::Files(vec![file])
+                    }
+                    t => t,
+                }
+            }
             "super" => {
                 let mut base = current.clone();
                 let mut rest = &segments[..];
@@ -123,49 +152,82 @@ impl<'a> Scoped<'a> {
                 self.lookup(&from.krate, &rebased(&base, rest), 0, followed)
             }
             _ if STD.contains(&first) => Target::Std(first.to_owned()),
-            _ => {
-                if let Some(krate) = self.crates.get(first) {
-                    return self.lookup(krate, &rebased(&[], &segments[1..]), 0, followed);
-                }
-                // A module in scope, as the 2018 edition reads it.
-                let relative = rebased(&current, &segments);
-                if let Target::Files(f) =
-                    self.lookup(&from.krate, &relative, current.len() + 1, followed)
-                {
-                    return Target::Files(f);
-                }
-                let facts = &self.files[file].facts;
-                // An item of this file (`use Kind::*` for an enum declared here).
-                if facts.declared.iter().any(|d| d.is(first)) {
-                    return Target::Files(vec![file]);
-                }
-                // A name an earlier `use` brought in (`use crate::a::schema; use schema::X;`).
-                let alias = format!("{file}\0alias\0{first}");
-                if !followed.iter().any(|(_, k)| *k == alias) {
-                    followed.push((file, alias));
-                    let mut via = facts.imports.iter().filter(|i| {
-                        i.kind == ImportKind::Use && i.name == first && i.module != path
-                    });
-                    if let Some(import) = via.next() {
-                        let rest = segments[1..].join("::");
-                        let rewritten = if rest.is_empty() {
-                            joined(import)
-                        } else {
-                            format!("{}::{rest}", joined(import))
-                        };
-                        return self.resolve_path(file, from, &rewritten, followed);
-                    }
-                }
-                // A module at the crate root, as the 2015 edition reads it.
-                if from.edition_2015
-                    && let Target::Files(f) =
-                        self.lookup(&from.krate, &rebased(&[], &segments), 1, followed)
-                {
-                    return Target::Files(f);
-                }
-                Target::Library(first.to_owned())
+            _ => self.resolve_unanchored(file, from, path, &segments, followed),
+        }
+    }
+
+    /// A path with no `crate`, `self` or `super` in front: another crate, a module in scope,
+    /// an item of the file, or a name an earlier `use` brought in.
+    fn resolve_unanchored(
+        &self,
+        file: FileId,
+        from: &Location,
+        path: &str,
+        segments: &[&str],
+        followed: &mut Vec<(FileId, String)>,
+    ) -> Target {
+        let first = segments[0];
+        let current = split(&from.module);
+        // A module declared in scope was anchored with `self::` when the file was read.
+        match self.crate_named(from, first) {
+            Some(Named::Crate(krate)) => {
+                return self.lookup(&krate, &rebased(&[], &segments[1..]), 0, followed);
+            }
+            Some(Named::Library(name)) => return Target::Library(name),
+            None => {}
+        }
+        // A module in scope, as the 2018 edition reads it.
+        let relative = rebased(&current, segments);
+        if let Target::Files(f) = self.lookup(&from.krate, &relative, current.len() + 1, followed) {
+            return Target::Files(f);
+        }
+        let facts = &self.files[file].facts;
+        // An item of this file (`use Kind::*` for an enum declared here).
+        if facts.declared.iter().any(|d| d.is(first)) {
+            return Target::Files(vec![file]);
+        }
+        // A name an earlier `use` brought in (`use crate::a::schema; use schema::X;`).
+        let alias = format!("{file}\0alias\0{first}");
+        if !followed.iter().any(|(_, k)| *k == alias) {
+            followed.push((file, alias));
+            let mut via = facts
+                .imports
+                .iter()
+                .filter(|i| i.kind == ImportKind::Use && i.name == first && i.module != path);
+            if let Some(import) = via.next() {
+                let rest = segments[1..].join("::");
+                let rewritten = if rest.is_empty() {
+                    joined(import)
+                } else {
+                    format!("{}::{rest}", joined(import))
+                };
+                return self.resolve_path(file, from, &rewritten, followed);
             }
         }
+        // A module at the crate root, as the 2015 edition reads it.
+        if from.edition_2015
+            && let Target::Files(f) = self.lookup(&from.krate, &rebased(&[], segments), 1, followed)
+        {
+            return Target::Files(f);
+        }
+        Target::Library(first.to_owned())
+    }
+
+    /// What `name` names as a crate in the package of `from`: one of its dependencies or its
+    /// own library, else the only analysed crate of that name. A dependency whose files
+    /// aren't analysed is a library.
+    fn crate_named(&self, from: &Location, name: &str) -> Option<Named> {
+        let named = match self.names.get(&from.package).and_then(|n| n.get(name)) {
+            Some(n) => n.clone(),
+            None => match self.crates.get(name).map(|k| &k[..]) {
+                Some([only]) => Named::Crate(only.clone()),
+                _ => return None,
+            },
+        };
+        Some(match named {
+            Named::Crate(k) if !self.known.contains(&k) => Named::Library(name.to_owned()),
+            n => n,
+        })
     }
 
     /// The files of the longest prefix of `segments` that is a module, trying no prefix
@@ -216,12 +278,8 @@ impl<'a> Scoped<'a> {
         let import = self.files[file].facts.imports.iter().find(|i| {
             i.kind == ImportKind::Declare && i.binds.as_deref() == Some(name) && i.file.is_some()
         })?;
-        let dir = Path::new(&self.files[file].path)
-            .parent()
-            .unwrap_or(Path::new(""));
-        self.by_path
-            .get(&normalise(&dir.join(import.file.as_deref()?)))
-            .copied()
+        self.placed
+            .file_of(self.files, &self.by_path, &self.locations, file, import)
     }
 
     /// When `file` doesn't declare `item` but imports it, the file that does: following a
@@ -255,15 +313,15 @@ impl<'a> Scoped<'a> {
 
 impl ScopedResolver for Scoped<'_> {
     fn resolve(&self, file: FileId, import: &Import) -> Target {
-        if let Some(target) = &import.file {
-            // `#[path]` is relative to the declaring file's directory.
-            let dir = Path::new(&self.files[file].path)
-                .parent()
-                .unwrap_or(Path::new(""));
-            return match self.by_path.get(&normalise(&dir.join(target))) {
-                Some(&id) => Target::Files(vec![id]),
-                None => Target::Unresolved,
-            };
+        if import.kind == ImportKind::Declare {
+            let placed =
+                self.placed
+                    .file_of(self.files, &self.by_path, &self.locations, file, import);
+            match placed {
+                Some(id) => return Target::Files(vec![id]),
+                None if import.file.is_some() => return Target::Unresolved,
+                None => {}
+            }
         }
         let Some(from) = self.locations.get(&file) else {
             return Target::Unresolved;
@@ -283,6 +341,63 @@ impl ScopedResolver for Scoped<'_> {
             .map(|l| self.modules.get(&key(&l.krate, "")))
             .unwrap_or_default()
     }
+}
+
+/// Per package directory, the crate names it declares and what each is.
+type PackageNames = HashMap<PathBuf, HashMap<String, Named>>;
+
+/// `base` then `rest`, as owned segments.
+fn rebased(base: &[&str], rest: &[&str]) -> Vec<String> {
+    base.iter().chain(rest).map(|s| s.to_string()).collect()
+}
+
+/// The library crates of every package files were found in, by name, and per package the
+/// crate names its manifest declares: its dependencies (a path dependency also by its target's
+/// library name) and its own library.
+fn crate_names(
+    packages: &mut Packages,
+    locations: &HashMap<FileId, Location>,
+) -> (HashMap<String, Vec<String>>, PackageNames) {
+    let mut dirs: Vec<&PathBuf> = locations.values().map(|l| &l.package).collect();
+    dirs.sort();
+    dirs.dedup();
+    let mut crates: HashMap<String, Vec<String>> = HashMap::new();
+    let mut names = HashMap::new();
+    for dir in dirs {
+        let Some(package) = packages.package_at(dir) else {
+            continue;
+        };
+        let own = crate_key(dir, package.lib_dir());
+        crates
+            .entry(package.lib.clone())
+            .or_default()
+            .push(own.clone());
+        let mut declared = HashMap::new();
+        for (name, dep) in &package.deps {
+            match dep {
+                Dep::Path(d) => match packages.package_at(d) {
+                    Some(p) => {
+                        let krate = Named::Crate(crate_key(d, p.lib_dir()));
+                        declared.entry(p.lib.clone()).or_insert(krate.clone());
+                        declared.insert(name.clone(), krate);
+                    }
+                    None => {
+                        declared.insert(name.clone(), Named::Library(name.clone()));
+                    }
+                },
+                Dep::Elsewhere => {
+                    declared.insert(name.clone(), Named::Library(name.clone()));
+                }
+            }
+        }
+        declared.insert(package.lib.clone(), Named::Crate(own));
+        names.insert(dir.clone(), declared);
+    }
+    for keys in crates.values_mut() {
+        keys.sort();
+        keys.dedup();
+    }
+    (crates, names)
 }
 
 fn joined(import: &Import) -> String {
@@ -306,201 +421,69 @@ fn split(path: &str) -> Vec<&str> {
         .collect()
 }
 
-/// Cargo packages found so far, by directory.
-#[derive(Default)]
-struct Packages {
-    /// Directory to the library name of the package there, if the directory holds a package.
-    by_dir: HashMap<PathBuf, Option<Package>>,
-}
-
-impl Packages {
-    /// The file's crate target and module, and the library crate name when the file is in
-    /// the package's library.
-    fn locate(&mut self, path: &Path) -> Option<(Location, Option<String>)> {
-        // Absolute, so a package above the directory fp was started in is still found.
-        let path = std::path::absolute(path).ok()?;
-        let mut dir = path.parent();
-        while let Some(d) = dir {
-            if let Some(package) = self.package_at(d) {
-                let rel = path.strip_prefix(d).ok()?;
-                let parts: Vec<&str> = rel.iter().filter_map(|p| p.to_str()).collect();
-                let is_target_dir = |sub: &str| d.join(sub).join("main.rs").is_file();
-                return Some(place(&d.to_string_lossy(), &parts, &package, is_target_dir));
-            }
-            dir = d.parent();
-        }
-        None
-    }
-
-    /// The Cargo package in `dir`, if there is one.
-    fn package_at(&mut self, dir: &Path) -> Option<Package> {
-        if let Some(found) = self.by_dir.get(dir) {
-            return found.clone();
-        }
-        let found = std::fs::read_to_string(dir.join("Cargo.toml"))
-            .ok()
-            .and_then(|m| package(&m));
-        self.by_dir.insert(dir.to_path_buf(), found.clone());
-        found
-    }
-}
-
-/// A file's crate target and module from its path inside its package (`parts`).
-///
-/// Under `src/bin`, `tests`, `benches` and `examples`, each file directly inside is its own
-/// crate root, and so is each subdirectory with a `main.rs` (`is_target_dir` says which), as
-/// Cargo discovers targets. Other subdirectories (`tests/common/`) are modules the roots share.
-fn place(
-    dir: &str,
-    parts: &[&str],
-    package: &Package,
-    is_target_dir: impl Fn(&str) -> bool,
-) -> (Location, Option<String>) {
-    let at = |root: &str, module: String| Location {
-        krate: format!("{dir}#{root}"),
-        module,
-        edition_2015: package.edition_2015,
-    };
-    let target = |root: &str, rest: &[&str]| {
-        let module = match rest {
-            [] | [_] => String::new(),
-            [dir, inner @ ..] if is_target_dir(&format!("{root}/{dir}")) => module_of(inner),
-            _ => module_of(rest),
-        };
-        (at(root, module), None)
-    };
-    match parts {
-        ["src", "bin", rest @ ..] => target("src/bin", rest),
-        ["src", rest @ ..] => (at("src", module_of(rest)), Some(package.lib.clone())),
-        [dir @ ("tests" | "benches" | "examples"), rest @ ..] => target(dir, rest),
-        _ => (at(&parts.join("/"), String::new()), None),
-    }
-}
-
-/// The module a file under a source root is, from its path: `a/b.rs` and `a/b/mod.rs` are
-/// `a::b`; `lib.rs` and `main.rs` are the root.
-fn module_of(rest: &[&str]) -> String {
-    let mut segments: Vec<&str> = rest.to_vec();
-    if let Some(last) = segments.pop() {
-        let stem = last.strip_suffix(".rs").unwrap_or(last);
-        let is_root = stem == "mod" || (segments.is_empty() && (stem == "lib" || stem == "main"));
-        if !is_root {
-            segments.push(stem);
-        }
-    }
-    segments.join("::")
-}
-
-/// What footprint needs from a package's `Cargo.toml`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Package {
-    /// The library crate name as written in paths (`-` becomes `_`).
-    lib: String,
-    /// `edition` is 2015 or unset (Cargo's default). An inherited edition
-    /// (`edition.workspace = true`) is taken to be a later one.
-    edition_2015: bool,
-}
-
-/// The package a `Cargo.toml` declares, or `None` for a manifest without `[package]` (a
-/// virtual workspace).
-fn package(manifest: &str) -> Option<Package> {
-    let mut section = "";
-    let mut name = None;
-    let mut lib = None;
-    let mut edition_2015 = true;
-    for line in manifest.lines() {
-        let line = line.trim();
-        if line.starts_with('[') {
-            section = line;
-            continue;
-        }
-        let Some((k, v)) = line.split_once('=') else {
-            continue;
-        };
-        let v = v.trim().trim_matches(|c| c == '"' || c == '\'');
-        match (section, k.trim()) {
-            ("[package]", "name") => name = Some(v.replace('-', "_")),
-            ("[package]", "edition") => edition_2015 = v == "2015",
-            ("[package]", "edition.workspace") => edition_2015 = false,
-            ("[lib]", "name") => lib = Some(v.replace('-', "_")),
-            _ => {}
-        }
-    }
-    name.map(|n| Package {
-        lib: lib.unwrap_or(n),
-        edition_2015,
-    })
-}
-
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
+    use crate::walk::measure_all;
 
-    #[test]
-    fn modules_from_paths() {
-        assert_eq!(module_of(&["lib.rs"]), "");
-        assert_eq!(module_of(&["main.rs"]), "");
-        assert_eq!(module_of(&["a.rs"]), "a");
-        assert_eq!(module_of(&["a", "mod.rs"]), "a");
-        assert_eq!(module_of(&["a", "b.rs"]), "a::b");
-        assert_eq!(module_of(&["a", "lib.rs"]), "a::lib");
-    }
-
-    #[test]
-    fn crate_targets() {
-        let pkg = Package {
-            lib: "pkg".into(),
-            edition_2015: false,
+    /// The resolver scoped to a fixture under tests/fixtures, and a file's id by relative path.
+    fn fixture(name: &'static str) -> (Vec<FileMetrics>, impl Fn(&[FileMetrics], &str) -> FileId) {
+        let root = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
+        let (files, _) = measure_all(
+            &[PathBuf::from(&root)],
+            &[],
+            &crate::testcode::TestRules::default(),
+        )
+        .unwrap();
+        let id = move |files: &[FileMetrics], rel: &str| {
+            let rel = format!("/{name}/{rel}");
+            files.iter().position(|f| f.path.ends_with(&rel)).unwrap()
         };
-        let p = |parts: &[&str]| place("pkg", parts, &pkg, |dir| dir == "src/bin/tool");
-        assert_eq!(
-            p(&["src", "lib.rs"]).0,
-            Location {
-                krate: "pkg#src".into(),
-                module: "".into(),
-                edition_2015: false,
-            }
-        );
-        assert_eq!(p(&["src", "lib.rs"]).1.as_deref(), Some("pkg"));
-        assert_eq!(p(&["src", "bin", "tool.rs"]).0.module, "");
-        assert_eq!(p(&["src", "bin", "tool", "main.rs"]).0.module, "");
-        assert_eq!(p(&["src", "bin", "tool", "cli.rs"]).0.module, "cli");
-        assert_eq!(
-            p(&["tests", "it.rs"]).0,
-            Location {
-                krate: "pkg#tests".into(),
-                module: "".into(),
-                edition_2015: false,
-            }
-        );
-        assert_eq!(p(&["tests", "common", "mod.rs"]).0.module, "common");
-        assert_eq!(
-            p(&["build.rs"]).0,
-            Location {
-                krate: "pkg#build.rs".into(),
-                module: "".into(),
-                edition_2015: false,
-            }
-        );
+        (files, id)
     }
 
     #[test]
-    fn manifests() {
-        let lib = |m: &str| package(m).map(|p| p.lib);
+    fn declarations_and_crate_names() {
+        let (files, id) = fixture("rust_scope");
+        let scoped = Scoped::new(&files);
+        let lib = id(&files, "paths/src/lib.rs");
+        let declared = |module: &str| {
+            let import = files[lib]
+                .facts
+                .imports
+                .iter()
+                .find(|i| i.kind == ImportKind::Declare && i.module == module)
+                .unwrap();
+            scoped.resolve(lib, import)
+        };
         assert_eq!(
-            lib("[package]\nname = \"wicket-proto\"\n").as_deref(),
-            Some("wicket_proto")
+            declared("self::n::q"),
+            Target::Files(vec![id(&files, "paths/src/n/qwe.rs")])
         );
         assert_eq!(
-            lib("[package]\nname = \"a\"\n[lib]\nname = \"b\"\n").as_deref(),
-            Some("b")
+            declared("self::m::user"),
+            Target::Files(vec![id(&files, "paths/src/models/user.rs")])
         );
-        assert_eq!(package("[workspace]\nmembers = []\n"), None);
+        // The file `#[path = "module/m2.rs"] mod module;` loads is the module `module`.
+        let m2 = id(&files, "paths/src/module/m2.rs");
+        assert_eq!(scoped.locations[&m2].module, "module");
 
-        let old = |m: &str| package(m).unwrap().edition_2015;
-        assert!(old("[package]\nname = \"a\"\n"));
-        assert!(old("[package]\nname = \"a\"\nedition = \"2015\"\n"));
-        assert!(!old("[package]\nname = \"a\"\nedition = \"2021\"\n"));
-        assert!(!old("[package]\nname = \"a\"\nedition.workspace = true\n"));
+        // In app, `util` is the util crate by its manifest; `chrono` is a library.
+        let app = id(&files, "app/src/main.rs");
+        let from = &scoped.locations[&app];
+        assert_eq!(
+            scoped.crate_named(from, "util"),
+            Some(Named::Crate(crate_key(
+                &from.package.parent().unwrap().join("util"),
+                "src"
+            )))
+        );
+        assert_eq!(
+            scoped.crate_named(from, "chrono"),
+            Some(Named::Library("chrono".into()))
+        );
+        assert_eq!(scoped.crate_named(from, "serde"), None);
     }
 }

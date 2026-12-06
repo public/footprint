@@ -1,0 +1,7 @@
+[dependencies]
+name = "1"
+
+[package]
+name = "demo-core"
+version = "0.0.0"
+edition = "2021"

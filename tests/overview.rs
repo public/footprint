@@ -137,16 +137,32 @@ fn reads_outside_the_changed_code_are_a_finding() {
 
 #[test]
 fn two_way_dependencies_name_the_other_file() {
+    // ledger.rs and reader.rs, sibling modules, use each other.
+    let fx = Fixture::load("rust_two_way");
+    let relative = |_: &str| None;
+    let o = build("fixture", &fx.files, &fx.graph, None, None, None, &relative);
+    let two_way = |rel: &str| {
+        let path = &fx.files[fx.id(rel)].path;
+        o.findings
+            .iter()
+            .find(|f| f.kind == "two_way" && &f.path == path)
+    };
+    let f = two_way("src/ledger.rs").expect("flagged");
+    assert_eq!(
+        f.evidence["with"],
+        serde_json::json!([fx.files[fx.id("src/reader.rs")].path])
+    );
+    assert!(f.action.starts_with("cut one direction"));
+    // lib.rs re-exports its modules' items and they use its Result: that is a module and its
+    // children, not a cycle to cut.
+    assert!(two_way("src/lib.rs").is_none());
+}
+
+#[test]
+fn a_module_and_its_declared_children_are_not_two_way() {
     // app/src/main.rs declares cmd and uses it; cmd.rs uses main.rs's VERSION.
     let fx = Fixture::load("rust");
     let relative = |_: &str| None;
     let o = build("fixture", &fx.files, &fx.graph, None, None, None, &relative);
-    let main = &fx.files[fx.id("app/src/main.rs")].path;
-    let f = o
-        .findings
-        .iter()
-        .find(|f| f.kind == "two_way" && &f.path == main)
-        .expect("flagged");
-    assert!(f.message.contains("app/src/cmd.rs"), "{}", f.message);
-    assert!(f.action.starts_with("cut one direction"));
+    assert!(o.findings.iter().all(|f| f.kind != "two_way"));
 }

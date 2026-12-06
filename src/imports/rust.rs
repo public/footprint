@@ -3,9 +3,26 @@
 //! Ported from ast-metrics' Rust adapter (internal/engine/rust/tree_sitter_rust_adapter.go,
 //! `parseUse`, `parseMod`, `inlineModules`, `fromFileModule`; MIT).
 
+use std::collections::HashMap;
+
 use big_code_analysis::tree_sitter::{Node, Tree};
 
 use super::{Declared, FileFacts, Import};
+
+/// The first component of a `#[path]` file that is relative to the declaring module's own
+/// directory rather than its file's: the directory named after the file for a file that isn't
+/// `mod.rs` or a crate root (`a/b.rs` holds `a/b/…`), nothing for one that is.
+pub const MODULE_DIR: &str = "{module}";
+
+/// Item kinds whose names are in the type namespace, so a path can start with them.
+const PATH_ROOTS: &[&str] = &[
+    "struct_item",
+    "enum_item",
+    "union_item",
+    "trait_item",
+    "type_item",
+    "mod_item",
+];
 
 /// Top-level item kinds whose `name` a file declares.
 const DECLARING: &[&str] = &[
@@ -40,11 +57,12 @@ pub fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
         }
     }
 
+    let mut scopes = Scopes::default();
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
         match node.kind() {
             "use_declaration" => {
-                uses(node, code, &mut facts.imports);
+                uses(node, code, &mut scopes, &mut facts.imports);
                 continue;
             }
             "mod_item" if node.child_by_field_name("body").is_none() => {
@@ -57,7 +75,7 @@ pub fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
                     );
                     facts.imports.push(
                         Import::declares(module)
-                            .in_file(path_attribute(node, code))
+                            .in_file(declared_file(node, code))
                             .gated(off_in_tests(node, code))
                             .for_tests(test_only(node, code))
                             .binding(Some(text(name, code).to_owned())),
@@ -66,13 +84,13 @@ pub fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
                 continue;
             }
             "scoped_identifier" | "scoped_type_identifier" => {
-                if let Some(import) = inline_path(node, code) {
+                if let Some(import) = inline_path(node, code, &mut scopes) {
                     facts.imports.push(import);
                 }
                 continue;
             }
             "token_tree" => {
-                macro_paths(node, code, &mut facts.imports);
+                macro_paths(node, code, &mut scopes, &mut facts.imports);
                 continue;
             }
             _ => {}
@@ -308,13 +326,13 @@ const STD_OR_PRIMITIVE: &[&str] = &[
 /// `other_crate::sockpath::listen(…)`): a use of its module, resolved as a `use` of the same
 /// path would be. It binds no name. Paths starting with a type (`Vec::new`, `Kind::A`: a
 /// capitalised first segment) or in the standard library are left out.
-fn inline_path(node: Node<'_>, code: &[u8]) -> Option<Import> {
-    path_import(node, code, text(node, code))
+fn inline_path(node: Node<'_>, code: &[u8], scopes: &mut Scopes) -> Option<Import> {
+    path_import(node, code, scopes, text(node, code))
 }
 
 /// Paths written inside a macro call's arguments (`vec![generic::Generic]`), which the parser
 /// leaves as tokens: each `a::b` run read as `inline_path` reads a path in code.
-fn macro_paths(node: Node<'_>, code: &[u8], out: &mut Vec<Import>) {
+fn macro_paths(node: Node<'_>, code: &[u8], scopes: &mut Scopes, out: &mut Vec<Import>) {
     let body = text(node, code);
     let bytes = body.as_bytes();
     let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
@@ -347,7 +365,7 @@ fn macro_paths(node: Node<'_>, code: &[u8], out: &mut Vec<Import>) {
         }
         let path = &body[start..end];
         if path.contains("::")
-            && let Some(import) = path_import(node, code, path)
+            && let Some(import) = path_import(node, code, scopes, path)
         {
             out.push(import);
         }
@@ -356,7 +374,7 @@ fn macro_paths(node: Node<'_>, code: &[u8], out: &mut Vec<Import>) {
 }
 
 /// The import a path written in code stands for (see `inline_path`).
-fn path_import(node: Node<'_>, code: &[u8], path: &str) -> Option<Import> {
+fn path_import(node: Node<'_>, code: &[u8], scopes: &mut Scopes, path: &str) -> Option<Import> {
     // Generic arguments end the module part: `crate::a::B::<T>::new`.
     let path = path.split("::<").next()?.split('<').next()?;
     let path: String = path.chars().filter(|c| !c.is_whitespace()).collect();
@@ -369,10 +387,96 @@ fn path_import(node: Node<'_>, code: &[u8], path: &str) -> Option<Import> {
     if !module_like || STD_OR_PRIMITIVE.contains(&first) || !path.contains("::") {
         return None;
     }
-    let full = from_file_module(&inline_modules(node, code), &path);
+    let full = from_file_module(
+        &inline_modules(node, code),
+        &scopes.anchor(node, code, &path),
+    );
     let (module, name) = split_leaf(&full);
     // `self::item` is this module's own item.
     (module != "self").then(|| Import::uses(module, name).written_in_code())
+}
+
+/// The file a `mod x;` names, relative to the declaring file's directory, when the module
+/// index can't find it from the module path: its own `#[path]`, or a `mod` inside inline
+/// modules one of which has a `#[path]` (`#[path = "dir"] mod m { mod x; }` is `dir/x.rs`). A
+/// `#[path]` inside inline modules is relative to their directory, which starts at
+/// [`MODULE_DIR`] unless an outer inline module's own `#[path]` replaced it.
+fn declared_file(item: Node<'_>, code: &[u8]) -> Option<String> {
+    let own = path_attribute(item, code);
+    let mut chain = Vec::new();
+    let mut parent = item.parent();
+    while let Some(p) = parent {
+        if p.kind() == "mod_item"
+            && p.child_by_field_name("body").is_some()
+            && let Some(name) = p.child_by_field_name("name")
+        {
+            chain.push((text(name, code).to_owned(), path_attribute(p, code)));
+        }
+        parent = p.parent();
+    }
+    chain.reverse();
+    if chain.is_empty() || (own.is_none() && chain.iter().all(|(_, a)| a.is_none())) {
+        return own;
+    }
+    let mut dir: Vec<String> = Vec::new();
+    for (name, attr) in chain {
+        match attr {
+            Some(a) => dir.push(a),
+            None => {
+                if dir.is_empty() {
+                    dir.push(MODULE_DIR.to_owned());
+                }
+                dir.push(name);
+            }
+        }
+    }
+    let name = item.child_by_field_name("name").map(|n| text(n, code))?;
+    dir.push(own.unwrap_or_else(|| format!("{name}.rs")));
+    Some(dir.join("/"))
+}
+
+/// Per module scope (the file, or an inline module's body), the names of the modules and
+/// types declared directly in it: the names a path written there can start with.
+#[derive(Default)]
+struct Scopes {
+    names: HashMap<usize, Vec<String>>,
+}
+
+impl Scopes {
+    /// `path` anchored with `self::` when its first segment is a module or type declared in
+    /// the scope it is written in: Rust reads `inner::X` there as that item, whatever crate has
+    /// the same name.
+    fn anchor(&mut self, node: Node<'_>, code: &[u8], path: &str) -> String {
+        let first = path.split("::").next().unwrap_or("").trim();
+        if matches!(first, "" | "crate" | "self" | "super") || !self.declares(node, code, first) {
+            return path.to_owned();
+        }
+        format!("self::{path}")
+    }
+
+    fn declares(&mut self, node: Node<'_>, code: &[u8], name: &str) -> bool {
+        let mut scope = node;
+        while let Some(p) = scope.parent() {
+            scope = p;
+            if p.kind() == "declaration_list" && p.parent().is_some_and(|m| m.kind() == "mod_item")
+            {
+                break;
+            }
+        }
+        self.names
+            .entry(scope.id())
+            .or_insert_with(|| {
+                let mut cursor = scope.walk();
+                scope
+                    .named_children(&mut cursor)
+                    .filter(|item| PATH_ROOTS.contains(&item.kind()))
+                    .filter_map(|item| item.child_by_field_name("name"))
+                    .map(|n| text(n, code).to_owned())
+                    .collect()
+            })
+            .iter()
+            .any(|n| n == name)
+    }
 }
 
 /// The file a `#[path = "…"]` attribute on a `mod` item points at.
@@ -404,14 +508,14 @@ fn text<'a>(node: Node<'_>, code: &'a [u8]) -> &'a str {
 }
 
 /// Every path a `use` declaration brings in, groups expanded.
-fn uses(node: Node<'_>, code: &[u8], out: &mut Vec<Import>) {
+fn uses(node: Node<'_>, code: &[u8], scopes: &mut Scopes, out: &mut Vec<Import>) {
     let inline = inline_modules(node, code);
     let mut add = |full: &str, binds: Option<String>| {
         let full = full.trim();
         if full.is_empty() {
             return;
         }
-        let full = from_file_module(&inline, full);
+        let full = from_file_module(&inline, &scopes.anchor(node, code, full));
         let (module, name) = split_leaf(&full);
         out.push(Import::uses(module, name).binding(binds));
     };
@@ -731,6 +835,46 @@ mod tests {
         );
         let files: Vec<Option<&str>> = f.imports.iter().map(|i| i.file.as_deref()).collect();
         assert_eq!(files, [Some("proofs/canon.rs"), None]);
+    }
+
+    #[test]
+    fn paths_starting_with_a_module_in_scope_are_anchored() {
+        assert_eq!(
+            uses_of(
+                "mod util { pub fn x() {} }\nfn f() { util::x(); }\nmod a {\n    use delta::T;\n    mod c { pub struct Y; }\n    struct Z { y: c::Y }\n}\n"
+            ),
+            [
+                pair("self::util", "x"),
+                pair("delta", "T"),
+                pair("self::a::c", "Y"),
+            ]
+        );
+        // `util` is in scope only in the module that declares it.
+        assert_eq!(
+            uses_of("mod util {}\nmod b { fn g() { util::x(); } }\n"),
+            [pair("util", "x")]
+        );
+    }
+
+    #[test]
+    fn files_of_mods_inside_inline_modules() {
+        let f = facts_of(
+            "mod n {\n    #[path = \"q.rs\"]\n    mod q;\n    mod plain;\n}\n#[path = \"models\"]\nmod m {\n    mod user;\n    mod s { mod t; }\n}\n",
+        );
+        let files: Vec<(&str, Option<&str>)> = f
+            .imports
+            .iter()
+            .map(|i| (i.module.as_str(), i.file.as_deref()))
+            .collect();
+        assert_eq!(
+            files,
+            [
+                ("self::n::q", Some("{module}/n/q.rs")),
+                ("self::n::plain", None),
+                ("self::m::user", Some("models/user.rs")),
+                ("self::m::s::t", Some("models/s/t.rs")),
+            ]
+        );
     }
 
     #[test]

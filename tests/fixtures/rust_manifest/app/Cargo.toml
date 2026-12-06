@@ -1,0 +1,10 @@
+[package]
+name = "app"
+version = "0.0.0"
+edition = "2021"
+
+[dependencies]
+renamed = { package = "util", path = "../util" }
+odd = { path = "../odd" }
+dup = { path = "../copies/two/dup" }
+serde = "1"

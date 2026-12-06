@@ -78,6 +78,10 @@ pub struct FileGraph {
     /// such a module): test code, though not in a test file.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub test_only: bool,
+    /// Files it declares as its modules (Rust's `mod x;`): its children in the module tree,
+    /// not dependencies.
+    #[serde(skip)]
+    pub modules: Vec<FileId>,
 }
 
 /// The dependency graph of a set of files.
@@ -229,6 +233,7 @@ pub fn build(files: &[FileMetrics], hops: usize, tests: &crate::config::Tests) -
                 out[child].reached_by.push(parent);
             }
         }
+        out[parent].modules = children.clone();
     }
     let roots: Vec<Vec<FileId>> = (0..files.len())
         .map(|i| {

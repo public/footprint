@@ -1,0 +1,2 @@
+[workspace]
+members = ["app", "odd", "tools", "util", "other", "plain", "copies/one/dup", "copies/two/dup"]

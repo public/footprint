@@ -111,3 +111,121 @@ fn a_module_including_generated_code_declares_its_directory() {
     let fx = Fixture::load("rust_inline");
     assert!(fx.undeclared().is_empty(), "{:?}", fx.undeclared());
 }
+
+#[test]
+fn manifest_targets_renamed_dependencies_and_copies_of_one_crate() {
+    // tests/fixtures/rust_manifest: `[lib] path`, `[[bin]] path`, `renamed = { package =
+    // "util", path = … }`, and two packages named `dup` that each dependent names by path.
+    let fx = Fixture::load("rust_manifest");
+    assert_eq!(
+        fx.edges(),
+        BTreeSet::from([
+            edge("app/src/main.rs", "util/src/lib.rs"),
+            edge("app/src/main.rs", "odd/lib.rs"),
+            edge("app/src/main.rs", "copies/two/dup/src/lib.rs"),
+            edge("other/src/lib.rs", "copies/one/dup/src/lib.rs"),
+            edge("odd/lib.rs", "odd/inner.rs"),
+            edge("tools/src/gen_main.rs", "tools/src/local.rs"),
+            // A binary or test named like the package's library still reaches the library.
+            edge("util/src/bin/util.rs", "util/src/lib.rs"),
+            edge("util/tests/util.rs", "util/src/lib.rs"),
+            edge("util/tests/other.rs", "util/src/lib.rs"),
+        ])
+    );
+    assert!(fx.undeclared().is_empty(), "{:?}", fx.undeclared());
+    assert_eq!(fx.file("app/src/main.rs").libraries, ["serde"]);
+    // `stock = { package = "dup", version = "1" }` is the registry's dup, not either copy.
+    assert_eq!(fx.file("other/src/lib.rs").libraries, ["stock"]);
+    // Undeclared and ambiguous between the two copies: neither.
+    assert_eq!(fx.file("plain/src/lib.rs").libraries, ["dup"]);
+    let unresolved: usize = fx.graph.files.iter().map(|f| f.unresolved).sum();
+    assert_eq!(unresolved, 0);
+}
+
+#[test]
+fn inline_modules_are_names_in_scope() {
+    // app/src/lib.rs has an inline `mod util` while the package depends on the util crate,
+    // `c::Y` names a sibling inline module, and `use delta::ATrait` an inline child
+    // (cargo-modules issues 102 and 172, rewritten). None of them leaves the file.
+    let fx = Fixture::load("rust_scope");
+    let lib = fx.id("app/src/lib.rs");
+    assert!(fx.graph.files[lib].dependencies.is_empty());
+    assert_eq!(fx.graph.files[lib].libraries, ["chrono"]);
+    assert_eq!(fx.file("app/src/main.rs").dependencies, [lib]);
+}
+
+#[test]
+fn path_attributes_place_modules() {
+    // rust-analyzer's mod_resolution cases, rewritten: `#[path]` on a file module, inside an
+    // inline module (relative to its directory, the file's stem included for a non-mod.rs
+    // file), on an inline module (its children's directory), and the children of a file loaded
+    // through `#[path]` (in that file's directory, used through the declared name).
+    let fx = Fixture::load("rust_scope");
+    let edges: BTreeSet<_> = fx
+        .edges()
+        .into_iter()
+        .filter(|(from, _)| from.starts_with("paths/"))
+        .collect();
+    assert_eq!(
+        edges,
+        BTreeSet::from([
+            edge("paths/src/lib.rs", "paths/src/bar/baz/foo.rs"),
+            edge("paths/src/lib.rs", "paths/src/n/qwe.rs"),
+            edge("paths/src/lib.rs", "paths/src/module/submod.rs"),
+            edge("paths/src/module/submod.rs", "paths/src/n/qwe.rs"),
+            edge("paths/src/deep.rs", "paths/src/deep/inner/leaf.rs"),
+        ])
+    );
+    assert!(fx.undeclared().is_empty(), "{:?}", fx.undeclared());
+    let unresolved: usize = fx.graph.files.iter().map(|f| f.unresolved).sum();
+    assert_eq!(unresolved, 0);
+}
+
+#[test]
+fn uses_fp_agrees_on_with_other_tools() {
+    // Cases from ast-metrics' and cargo-modules' suites (docs/research/04-borrowed-test-cases.md,
+    // R7, R9-R13, R17, R20, orphans, issue 222), rewritten as one workspace.
+    let fx = Fixture::load("rust_uses");
+    assert_eq!(
+        fx.edges(),
+        BTreeSet::from([
+            // Two modules re-exporting each other: resolving terminates (R9).
+            edge("demo/src/a.rs", "demo/src/b.rs"),
+            edge("demo/src/b.rs", "demo/src/a.rs"),
+            edge("demo/src/event.rs", "demo/src/a.rs"),
+            // Re-exported twice, followed to where it is declared (R7).
+            edge("demo/src/event.rs", "demo/src/node/parse.rs"),
+            edge("demo/src/lib.rs", "demo/src/node/parse.rs"),
+            edge("demo/src/node.rs", "demo/src/node/parse.rs"),
+            // `super::super` from an inline `mod tests` (R20).
+            edge("demo/src/event.rs", "demo/src/parser.rs"),
+            // An item declared beside an aliased import of the same name (R12).
+            edge("demo/src/app.rs", "demo/src/error.rs"),
+            edge("demo/src/error.rs", "demo/src/parser.rs"),
+            // Groups, nested groups, `self` and aliases (R10, R11).
+            edge("demo/src/app.rs", "demo/src/model/mod.rs"),
+            edge("demo/src/app.rs", "demo/src/model/inner.rs"),
+            edge("demo/src/app.rs", "demo/src/util.rs"),
+            // The crate name is `[package]`'s, not a `name` key before it (R17).
+            edge("demo/src/app.rs", "core/src/lib.rs"),
+            // `pub(crate) use` and `pub(super) use` (R13).
+            edge("demo/src/m/a.rs", "demo/src/m/b.rs"),
+            edge("demo/src/m/c.rs", "demo/src/m/b.rs"),
+            // A path dependency in a directory not named for its package (issue 222).
+            edge("demo/src/lib.rs", "dependency/src/lib.rs"),
+        ])
+    );
+    assert_eq!(fx.cycles(), [["demo/src/a.rs", "demo/src/b.rs"]]);
+    // Orphans under a declared module, and a file named `_`.
+    assert_eq!(
+        fx.undeclared(),
+        [
+            "demo/src/_.rs",
+            "demo/src/orphans/bar.rs",
+            "demo/src/orphans/foo/mod.rs"
+        ]
+    );
+    assert!(fx.graph.files.iter().all(|f| f.libraries.is_empty()));
+    let unresolved: usize = fx.graph.files.iter().map(|f| f.unresolved).sum();
+    assert_eq!(unresolved, 0);
+}

@@ -14,6 +14,8 @@ mod python;
 mod rust;
 mod typescript;
 
+pub(crate) use rust::MODULE_DIR;
+
 /// How a file refers to another unit of code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
