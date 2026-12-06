@@ -17,6 +17,75 @@ pub struct FileHits {
 /// How many lines of output are read at most.
 pub const MAX_LINES: usize = 2_000;
 
+/// The lines a search of one file showed, which carry no path: `N:text` match lines and
+/// `N-text` context lines (`grep -n x a.py`, `grep -n -A 5 x a.py`). Other lines (the echoed
+/// command, `--` between groups) are skipped; with none numbered, nothing.
+pub fn parse_one(output: &str, path: &str) -> Vec<FileHits> {
+    let mut hit = FileHits {
+        path: path.to_owned(),
+        lines: Vec::new(),
+        bytes: 0,
+    };
+    for raw in output.split_inclusive('\n').take(MAX_LINES) {
+        let line = raw.trim_end_matches(['\n', '\r']);
+        let digits = line.len() - line.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        if digits > 0
+            && digits < 8
+            && matches!(line.as_bytes().get(digits), Some(b':' | b'-'))
+            && let Ok(n) = line[..digits].parse::<usize>()
+            && n > 0
+        {
+            hit.lines.push(n);
+            hit.bytes += raw.len() as u64;
+        }
+    }
+    if hit.lines.is_empty() {
+        Vec::new()
+    } else {
+        vec![hit]
+    }
+}
+
+/// The files a unified diff shows and the new-side lines of its hunks (`+++ b/p`, then
+/// `@@ -a,b +c,d @@`: lines c to c+d-1). A deleted file shows none.
+pub fn parse_diff(output: &str) -> Vec<FileHits> {
+    let mut files: Vec<FileHits> = Vec::new();
+    let mut current: Option<usize> = None;
+    for raw in output.split_inclusive('\n').take(MAX_LINES * 5) {
+        let line = raw.trim_end_matches(['\n', '\r']);
+        if let Some(p) = line.strip_prefix("+++ ") {
+            current = None;
+            if p.starts_with("/dev/null") {
+                continue;
+            }
+            let p = p.strip_prefix("b/").unwrap_or(p);
+            let p = p.split('\t').next().unwrap_or(p).trim();
+            files.push(FileHits {
+                path: p.to_owned(),
+                lines: Vec::new(),
+                bytes: 0,
+            });
+            current = Some(files.len() - 1);
+        } else if let (Some(i), Some(rest)) = (current, line.strip_prefix("@@ ")) {
+            let new = rest.split_whitespace().find(|w| w.starts_with('+'));
+            if let Some(new) = new {
+                let mut parts = new[1..].split(',');
+                let start: usize = parts.next().and_then(|n| n.parse().ok()).unwrap_or(0);
+                let len: usize = parts.next().and_then(|n| n.parse().ok()).unwrap_or(1);
+                if start > 0 && len > 0 {
+                    files[i].lines.push(start);
+                    files[i].lines.push(start + len - 1);
+                }
+            }
+            files[i].bytes += raw.len() as u64;
+        } else if let Some(i) = current {
+            files[i].bytes += raw.len() as u64;
+        }
+    }
+    files.retain(|f| !f.lines.is_empty());
+    files
+}
+
 /// The files in `output`, in the order they first appear. With `files_only` (`-l`), each line
 /// is a path (none count unless all are); otherwise match lines name files, and a context line
 /// counts only when its path is one a match line named (`a-1-b.md` is otherwise ambiguous).
@@ -151,5 +220,14 @@ mod tests {
     fn capped() {
         let out = "a.rs:1:x\n".repeat(MAX_LINES + 10);
         assert_eq!(parse(&out, false)[0].lines.len(), MAX_LINES);
+    }
+
+    #[test]
+    fn one_file_searches_number_lines_without_a_path() {
+        let out = "grep -n -A 1 x a.py\r\n12:def x():\r\n13-    pass\r\n--\r\n40:x = 1\r\n";
+        let got = parse_one(out, "a.py");
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].lines, [12, 13, 40]);
+        assert!(parse_one("no numbers here\n", "a.py").is_empty());
     }
 }

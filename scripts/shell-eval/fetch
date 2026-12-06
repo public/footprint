@@ -1,0 +1,442 @@
+#!/usr/bin/env -S python3 -I
+"""Fetch a sample of mini-swe-agent (bash-only) SWE-bench Verified trajectories.
+
+Sources:
+  * entries: github.com/SWE-bench/experiments, evaluation/verified/<entry>/metadata.yaml
+  * trajectories: the entry's assets.trajs, either s3://swe-bench-submissions/...
+    (read over public HTTPS) or a submitter's GitHub repository (read via raw URLs)
+  * task metadata: the Hugging Face datasets-server API for SWE-bench Verified
+
+Usage:
+  fetch --list
+  fetch --entries E1 E2 ... --per-entry 40 --out DIR
+
+Output:
+  DIR/tasks.jsonl                          {"instance_id", "repo", "base_commit"} per task
+  DIR/trajs/<entry>/<instance_id>.traj.json  the trajectory, byte for byte as published
+  DIR/entries.jsonl                        one line per entry: model, source, instances
+
+Instances are chosen by ranking every Verified instance_id by sha256 and taking the first
+N the entry has, so entries share instances wherever they have them. Existing files are
+skipped, so an interrupted run can be resumed. Downloaded content is only stored, never
+executed. Standard library only; no credentials are used.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+
+UA = "fp-shell-eval-fetch/1"
+EXPERIMENTS = "SWE-bench/experiments"
+RAW = "https://raw.githubusercontent.com"
+API = "https://api.github.com"
+S3 = "https://swe-bench-submissions.s3.amazonaws.com"
+HF_ROWS = "https://datasets-server.huggingface.co/rows"
+HF_DATASETS = ["princeton-nlp/SWE-bench_Verified", "SWE-bench/SWE-bench_Verified"]
+SAFE = re.compile(r"^[A-Za-z0-9_.-]+$")
+SUFFIX = ".traj.json"
+
+
+def log(*a):
+    print(*a, file=sys.stderr, flush=True)
+
+
+class NotFound(Exception):
+    pass
+
+
+def get(url, accept=None, tries=6):
+    """GET with retries and backoff; 404 raises NotFound."""
+    headers = {"User-Agent": UA}
+    if accept:
+        headers["Accept"] = accept
+    delay = 2.0
+    for attempt in range(tries):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=120) as r:
+                return r.read()
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                raise NotFound(url)
+            retry_after = e.headers.get("Retry-After") if e.headers else None
+            remaining = e.headers.get("X-RateLimit-Remaining") if e.headers else None
+            if e.code == 403 and remaining == "0":
+                reset = int(e.headers.get("X-RateLimit-Reset", "0") or 0)
+                wait = reset - time.time()
+                if wait > 900:
+                    raise RuntimeError(f"GitHub API rate limit exhausted for {wait/60:.0f} min: {url}")
+                retry_after = str(max(1, int(wait) + 1))
+            if e.code not in (403, 408, 425, 429, 500, 502, 503, 504) or attempt == tries - 1:
+                raise
+            wait = float(retry_after) if retry_after and retry_after.isdigit() else delay
+            log(f"  HTTP {e.code} for {url}; retrying in {wait:.0f}s")
+            time.sleep(wait)
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+            if attempt == tries - 1:
+                raise
+            log(f"  {e} for {url}; retrying in {delay:.0f}s")
+            time.sleep(delay)
+        delay = min(delay * 2, 120)
+    raise RuntimeError("unreachable")
+
+
+def get_json(url, **kw):
+    return json.loads(get(url, **kw))
+
+
+# --- metadata.yaml: a tiny reader for the nested mappings these files use -----------
+
+def parse_simple_yaml(text):
+    """Parse indentation-nested mappings with scalar values and '- item' lists.
+
+    Enough for SWE-bench experiments' metadata.yaml; anything fancier is ignored.
+    """
+    root = {}
+    stack = [(-1, root)]  # (indent, mapping)
+    last = None  # (mapping, key, indent) of the latest key with no inline value
+    for raw in text.splitlines():
+        if raw.lstrip().startswith("#") or not raw.strip():
+            continue
+        indent = len(raw) - len(raw.lstrip(" "))
+        body = raw.strip()
+        if body == "-" or body.startswith("- "):
+            if last is not None and indent >= last[2]:
+                parent, key, _ = last
+                if not isinstance(parent[key], list):
+                    parent[key] = []
+                parent[key].append(unquote(body[1:].strip()) or None)
+            continue
+        while indent <= stack[-1][0]:
+            stack.pop()
+        key, sep, val = body.partition(":")
+        if not sep:
+            continue
+        key, val = key.strip(), val.strip()
+        container = stack[-1][1]
+        if val:
+            container[key] = unquote(val)
+        else:
+            child = {}
+            container[key] = child
+            stack.append((indent, child))
+            last = (container, key, indent)
+    return root
+
+
+def unquote(v):
+    if len(v) >= 2 and v[0] == v[-1] and v[0] in "'\"":
+        return v[1:-1]
+    return v
+
+
+def dig(d, *path):
+    for p in path:
+        if not isinstance(d, dict):
+            return None
+        d = d.get(p)
+    return d
+
+
+# --- entries ---------------------------------------------------------------------------
+
+def entry_metadata(entry):
+    text = get(f"{RAW}/{EXPERIMENTS}/main/evaluation/verified/{entry}/metadata.yaml").decode("utf-8", "replace")
+    meta = parse_simple_yaml(text)
+    model = dig(meta, "tags", "model")
+    return {
+        "entry": entry,
+        "name": dig(meta, "info", "name"),
+        "model": model[0] if isinstance(model, list) and model else model,
+        "agent": dig(meta, "tags", "agent"),
+        "mini_version": dig(meta, "info", "mini-swe-agent_version"),
+        "trajs": dig(meta, "assets", "trajs"),
+        "repo": dig(meta, "assets", "repo"),
+        "commit": dig(meta, "info", "commit"),
+    }
+
+
+def is_bash_only(m):
+    return (m.get("agent") or "").strip().lower() == "mini-swe-agent"
+
+
+def list_entries():
+    listing = get_json(f"{API}/repos/{EXPERIMENTS}/contents/evaluation/verified?ref=main",
+                       accept="application/vnd.github+json")
+    names = sorted(x["name"] for x in listing if x.get("type") == "dir")
+    out = []
+    for name in names:
+        try:
+            m = entry_metadata(name)
+        except NotFound:
+            continue
+        except Exception as e:  # one bad entry must not stop the list
+            log(f"  {name}: {e}")
+            continue
+        if is_bash_only(m):
+            out.append(m)
+    return out
+
+
+# --- trajectory sources --------------------------------------------------------------
+
+class S3Source:
+    def __init__(self, url):
+        p = urllib.parse.urlparse(url)
+        if p.netloc != "swe-bench-submissions":
+            raise ValueError(f"unexpected bucket in {url}")
+        self.prefix = p.path.lstrip("/").rstrip("/") + "/"
+        self.desc = url
+
+    def index(self):
+        keys = self._list(self.prefix)
+        if not keys:
+            alt = self._case_fix()
+            if alt:
+                log(f"  nothing under {self.prefix}; using {alt}")
+                self.prefix = alt
+                keys = self._list(alt)
+        return keys
+
+    def _case_fix(self):
+        """Some metadata names the entry's directory with the wrong letter case."""
+        parts = self.prefix.rstrip("/").split("/")
+        for i in range(len(parts) - 1, 0, -1):
+            parent = "/".join(parts[:i]) + "/"
+            q = {"list-type": "2", "prefix": parent, "delimiter": "/", "max-keys": "1000"}
+            root = ET.fromstring(get(f"{S3}/?{urllib.parse.urlencode(q)}"))
+            for el in root.iter():
+                if el.tag.endswith("CommonPrefixes"):
+                    for c in el:
+                        cand = (c.text or "").rstrip("/").rsplit("/", 1)[-1]
+                        if cand != parts[i] and cand.lower() == parts[i].lower():
+                            return "/".join(parts[:i] + [cand] + parts[i + 1:]) + "/"
+        return None
+
+    def _list(self, prefix):
+        keys, token = {}, None
+        while True:
+            q = {"list-type": "2", "prefix": prefix, "max-keys": "1000"}
+            if token:
+                q["continuation-token"] = token
+            root = ET.fromstring(get(f"{S3}/?{urllib.parse.urlencode(q)}"))
+            ns = {"s": root.tag.split("}")[0].strip("{")} if root.tag.startswith("{") else {}
+            pre = "s:" if ns else ""
+            for c in root.findall(f"{pre}Contents", ns):
+                key = c.findtext(f"{pre}Key", default="", namespaces=ns)
+                base = key.rsplit("/", 1)[-1]
+                if base.endswith(SUFFIX):
+                    keys.setdefault(base[: -len(SUFFIX)], key)
+            if root.findtext(f"{pre}IsTruncated", default="false", namespaces=ns) != "true":
+                return keys
+            token = root.findtext(f"{pre}NextContinuationToken", namespaces=ns)
+
+    def fetch(self, key):
+        return get(f"{S3}/{urllib.parse.quote(key)}")
+
+
+class GitSource:
+    """A trajs directory in a public GitHub repository."""
+
+    def __init__(self, url, commit=None):
+        p = urllib.parse.urlparse(url)
+        if p.netloc != "github.com":
+            raise ValueError(f"unsupported host in {url}")
+        parts = [x for x in p.path.split("/") if x]
+        self.owner, self.repo = parts[0], parts[1].removesuffix(".git")
+        if len(parts) >= 4 and parts[2] in ("tree", "blob"):
+            self.ref, self.path = parts[3], "/".join(parts[4:])
+        else:
+            self.ref, self.path = "main", "trajs"
+        self.ref = commit or self.ref
+        self.desc = url
+        self.probe = False
+
+    def index(self):
+        try:
+            tree = get_json(f"{API}/repos/{self.owner}/{self.repo}/git/trees/{self.ref}?recursive=1",
+                            accept="application/vnd.github+json")
+        except Exception as e:
+            log(f"  tree listing failed ({e}); probing raw URLs instead")
+            self.probe = True
+            return None
+        if tree.get("truncated"):
+            log("  tree listing truncated; probing raw URLs instead")
+            self.probe = True
+            return None
+        keys = {}
+        prefix = self.path.rstrip("/") + "/" if self.path else ""
+        for t in tree.get("tree", []):
+            path = t.get("path", "")
+            if t.get("type") == "blob" and path.startswith(prefix) and path.endswith(SUFFIX):
+                keys.setdefault(path.rsplit("/", 1)[-1][: -len(SUFFIX)], path)
+        return keys
+
+    def key_for(self, iid):
+        return f"{self.path.rstrip('/')}/{iid}{SUFFIX}" if self.path else iid + SUFFIX
+
+    def fetch(self, path):
+        q = urllib.parse.quote(path)
+        data = get(f"{RAW}/{self.owner}/{self.repo}/{self.ref}/{q}")
+        if data.startswith(b"version https://git-lfs.github.com/spec/"):
+            data = get(f"https://media.githubusercontent.com/media/{self.owner}/{self.repo}/{self.ref}/{q}")
+        return data
+
+
+def source_for(m):
+    url = m.get("trajs") or ""
+    if url.startswith("s3://"):
+        return S3Source(url)
+    if url.startswith("https://github.com/"):
+        return GitSource(url, m.get("commit"))
+    if not url and (m.get("repo") or "").startswith("https://github.com/"):
+        return GitSource(m["repo"].rstrip("/") + "/tree/main/trajs", m.get("commit"))
+    raise ValueError(f"no fetchable trajs asset ({url or 'none'})")
+
+
+# --- tasks -------------------------------------------------------------------------------
+
+def fetch_tasks(path):
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            tasks = [json.loads(l) for l in f if l.strip()]
+        if tasks:
+            return tasks
+    last = None
+    for ds in HF_DATASETS:
+        try:
+            tasks, offset, total = [], 0, None
+            while total is None or offset < total:
+                q = urllib.parse.urlencode({"dataset": ds, "config": "default", "split": "test",
+                                            "offset": offset, "length": 100})
+                page = get_json(f"{HF_ROWS}?{q}")
+                total = page["num_rows_total"]
+                rows = page.get("rows") or []
+                if not rows:
+                    break
+                for r in rows:
+                    row = r["row"]
+                    tasks.append({"instance_id": row["instance_id"], "repo": row["repo"],
+                                  "base_commit": row["base_commit"]})
+                offset += len(rows)
+                time.sleep(0.5)
+            if len(tasks) != total:
+                raise RuntimeError(f"got {len(tasks)} of {total} rows")
+            write_atomic(path, "".join(json.dumps(t) + "\n" for t in tasks).encode())
+            log(f"tasks: {len(tasks)} from {ds}")
+            return tasks
+        except Exception as e:
+            last = e
+            log(f"  {ds}: {e}")
+    raise RuntimeError(f"could not fetch SWE-bench Verified tasks: {last}")
+
+
+def rank(iid):
+    return hashlib.sha256(iid.encode()).hexdigest()
+
+
+# --- main ---------------------------------------------------------------------------------
+
+def write_atomic(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".part"
+    with open(tmp, "wb") as f:
+        f.write(data)
+    os.replace(tmp, path)
+
+
+def fetch_entry(entry, tasks, n, out):
+    if not SAFE.match(entry):
+        raise ValueError(f"bad entry name {entry!r}")
+    m = entry_metadata(entry)
+    if not is_bash_only(m):
+        raise ValueError(f"not a mini-swe-agent entry (agent={m.get('agent')!r})")
+    src = source_for(m)
+    log(f"{entry}: {m.get('name')} [{src.desc}]")
+    index = src.index()
+    if index is not None and not index:
+        raise ValueError("no trajectories found at the entry's assets")
+    order = sorted((t["instance_id"] for t in tasks if SAFE.match(t["instance_id"])), key=rank)
+    got, missing, formats = [], 0, {}
+    for iid in order:
+        if len(got) >= n:
+            break
+        dest = os.path.join(out, "trajs", entry, iid + SUFFIX)
+        if os.path.exists(dest):
+            got.append(iid)
+            continue
+        if index is not None:
+            key = index.get(iid)
+            if key is None:
+                missing += 1
+                continue
+        else:
+            key = src.key_for(iid)
+        try:
+            data = src.fetch(key)
+        except NotFound:
+            missing += 1
+            continue
+        try:
+            fmt = json.loads(data).get("trajectory_format")
+        except Exception:
+            log(f"  {iid}: not JSON, skipped")
+            continue
+        formats[fmt] = formats.get(fmt, 0) + 1
+        write_atomic(dest, data)
+        got.append(iid)
+        time.sleep(0.2)
+    if index is not None:
+        log(f"  {len(index)} trajectories listed")
+    log(f"  {len(got)} present, {missing} ranked instances absent, new formats {formats}")
+    return {**m, "source": src.desc, "available": len(index) if index is not None else None,
+            "instances": got}
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--list", action="store_true", help="list mini-swe-agent Verified entries")
+    ap.add_argument("--entries", nargs="+", metavar="ENTRY")
+    ap.add_argument("--per-entry", type=int, default=40)
+    ap.add_argument("--out", default="fp-shell")
+    a = ap.parse_args()
+    if a.list:
+        for m in list_entries():
+            where = (m.get("trajs") or m.get("repo") or "-").split("/")[2] if (m.get("trajs") or m.get("repo")) else "-"
+            print(f"{m['entry']}\t{m.get('model') or '-'}\t{m.get('name') or '-'}\t{where}")
+        return 0
+    if not a.entries:
+        ap.error("give --list or --entries")
+    out = os.path.abspath(a.out)
+    os.makedirs(out, exist_ok=True)
+    tasks = fetch_tasks(os.path.join(out, "tasks.jsonl"))
+    results, failed = [], []
+    for entry in a.entries:
+        try:
+            results.append(fetch_entry(entry, tasks, a.per_entry, out))
+        except Exception as e:
+            log(f"{entry}: skipped: {e}")
+            failed.append(entry)
+    manifest = os.path.join(out, "entries.jsonl")
+    old = {}
+    if os.path.exists(manifest):
+        with open(manifest, encoding="utf-8") as f:
+            for l in f:
+                if l.strip():
+                    r = json.loads(l)
+                    old[r["entry"]] = r
+    for r in results:
+        old[r["entry"]] = r
+    write_atomic(manifest, "".join(json.dumps(r) + "\n" for r in old.values()).encode())
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

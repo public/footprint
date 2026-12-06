@@ -9,6 +9,8 @@
 
 mod hits;
 mod lex;
+
+use std::path::Path;
 mod python;
 
 pub use lex::{split, split_piped};
@@ -51,18 +53,89 @@ fn wrapper_args(word: &str) -> Option<usize> {
 /// before.
 pub fn classify(line: &str) -> Vec<Act> {
     let mut acts = Vec::new();
-    for (cmd, redirects) in commands(line) {
+    let cmds = commands(line);
+    for (i, (cmd, redirects)) in cmds.iter().enumerate() {
         for target in redirects {
             acts.push(Act::Edit {
-                path: cmd.at(&target),
+                path: cmd.at(target),
                 via: format!("{} >", cmd.program),
             });
+            // A Python script written from a heredoc (`cat > fix.py <<'EOF'`) is run next,
+            // often by a later command: its file accesses are counted where it is written.
+            // Only its writes: a script opening a file to read isn't the agent reading it.
+            if target.ends_with(".py")
+                && let Some(body) = &cmd.heredoc
+            {
+                acts.extend(
+                    script_accesses(cmd, body)
+                        .into_iter()
+                        .filter(|a| matches!(a, Act::Edit { .. })),
+                );
+            }
         }
-        if cmd.program != "cd" {
-            acts.extend(program_acts(&cmd));
+        if cmd.program == "cd" {
+            continue;
         }
+        // `cat F | grep …` shows F's matching lines, not F: a search of F.
+        if is_cat(cmd)
+            && let [file] = operands(&cmd.args, &[]).as_slice()
+            && cmds
+                .get(i + 1)
+                .is_some_and(|(next, _)| next.piped && is_grep(&next.program))
+        {
+            acts.push(cmd.search("grep", None, Some(file)));
+            continue;
+        }
+        acts.extend(program_acts(cmd));
     }
     acts
+}
+
+fn is_cat(cmd: &Command) -> bool {
+    cmd.program == "cat" && !cmd.piped && cmd.heredoc.is_none()
+}
+
+fn is_grep(program: &str) -> bool {
+    matches!(program, "grep" | "egrep" | "fgrep" | "rg")
+}
+
+/// The reads and writes of a Python script's text.
+fn script_accesses(cmd: &Command, script: &str) -> Vec<Act> {
+    python::accesses(script)
+        .into_iter()
+        .map(|access| match access {
+            python::Access::Read(p) => read(cmd.at(&p), None, None, "python"),
+            python::Access::Write(p) => cmd.edit(&p, "python"),
+        })
+        .collect()
+}
+
+/// The files a patch text changes: `apply_patch`'s `*** Update File: p` (and Add, Delete,
+/// Move to), and a unified diff's `+++ b/p` (or `--- a/p` for a deleted file).
+fn patch_targets(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for l in text.lines() {
+        let p = [
+            "*** Update File: ",
+            "*** Add File: ",
+            "*** Delete File: ",
+            "*** Move to: ",
+        ]
+        .iter()
+        .find_map(|m| l.strip_prefix(m))
+        .or_else(|| {
+            l.strip_prefix("+++ ")
+                .filter(|p| !p.starts_with("/dev/null"))
+                .map(|p| p.strip_prefix("b/").unwrap_or(p))
+        });
+        if let Some(p) = p {
+            let p = p.split('\t').next().unwrap_or(p).trim().to_owned();
+            if !p.is_empty() && !out.contains(&p) {
+                out.push(p);
+            }
+        }
+    }
+    out
 }
 
 /// What kind of check a command line runs, if it runs one, and its program: `test` (a test
@@ -207,16 +280,120 @@ pub struct Hit {
     pub bytes: u64,
 }
 
+/// A grep's file operands: its arguments after the pattern (or all of them when `-e` or `-f`
+/// gives it), leaving out options and their values.
+fn grep_operands(args: &[String]) -> Vec<String> {
+    const VALUED: &[u8] = b"efABCmdD";
+    let mut out = Vec::new();
+    let mut pattern_given = false;
+    let mut skip = false;
+    let mut words = Vec::new();
+    for a in args {
+        if skip {
+            skip = false;
+            continue;
+        }
+        if a == "--" {
+            continue;
+        }
+        if let Some(long) = a.strip_prefix("--") {
+            if matches!(long, "regexp" | "file") {
+                pattern_given = true;
+                skip = true;
+            } else if long.starts_with("regexp=") || long.starts_with("file=") {
+                pattern_given = true;
+            } else if matches!(
+                long,
+                "after-context" | "before-context" | "context" | "max-count"
+            ) {
+                skip = true;
+            }
+            continue;
+        }
+        if a.len() > 1 && a.starts_with('-') {
+            let flags = &a.as_bytes()[1..];
+            if let Some(i) = flags.iter().position(|b| VALUED.contains(b)) {
+                if matches!(flags[i], b'e' | b'f') {
+                    pattern_given = true;
+                }
+                skip = i + 1 == flags.len();
+            }
+            continue;
+        }
+        words.push(a.clone());
+    }
+    if pattern_given {
+        out.extend(words);
+    } else {
+        out.extend(words.into_iter().skip(1));
+    }
+    out
+}
+
 /// The programs whose output names files and lines.
 const GREPS: &[&str] = &["grep", "egrep", "fgrep", "rg", "ag", "ack", "git grep"];
+
+/// What a diff in the line (`git diff`, `git show`, `diff -u`) showed: the new side's lines of
+/// each hunk. `None` when no diff runs, or a search does (its output wins).
+fn diff_hits(cmds: &[(Command, Vec<String>)], output: &str) -> Option<(String, Vec<Hit>)> {
+    if cmds.iter().any(|(c, _)| is_grep(&c.program)) {
+        return None;
+    }
+    let (cmd, _) = cmds.iter().find(|(c, _)| {
+        let first = c.args.first().map(String::as_str);
+        (c.program == "git" && matches!(first, Some("diff" | "show")))
+            || (c.program == "diff"
+                && c.args
+                    .iter()
+                    .any(|a| a.starts_with("-u") || a == "--unified"))
+    })?;
+    let via = match cmd.program.as_str() {
+        "git" => format!("git {}", cmd.args[0]),
+        _ => "diff".to_owned(),
+    };
+    let hits = hits::parse_diff(output)
+        .into_iter()
+        .map(|f| placed(f, cmd.dir.as_deref()))
+        .collect();
+    Some((via, hits))
+}
+
+/// A search's or diff's file hits as a [`Hit`], its path joined to the directory it ran in.
+fn placed(f: hits::FileHits, dir: Option<&str>) -> Hit {
+    Hit {
+        path: match dir {
+            Some(d) if !f.path.starts_with('/') => format!("{d}/{}", f.path),
+            _ => f.path,
+        },
+        start_line: f.lines.iter().min().copied(),
+        end_line: f.lines.iter().max().copied(),
+        bytes: f.bytes,
+    }
+}
 
 /// The files and lines the one text search in `line` (grep, rg, git grep) showed, from the
 /// command line's `output`, with the search's program. `None` unless exactly one command
 /// searches, since their outputs can't be told apart. (Reads alongside print file text, whose
 /// lines rarely parse as hits.)
 pub fn search_hits(line: &str, output: &str) -> Option<(String, Vec<Hit>)> {
+    let cmds = commands(line);
+    if let Some((via, hits)) = diff_hits(&cmds, output) {
+        return (!hits.is_empty()).then_some((via, hits));
+    }
+    // The file `cat` pipes into a search (`cat F | grep -n x`).
+    let mut piped_from: Option<String> = None;
     let mut found = None;
-    for (cmd, _) in commands(line) {
+    for (cmd, _) in cmds {
+        if is_cat(&cmd) {
+            piped_from = operands(&cmd.args, &[]).first().cloned();
+        } else if !cmd.piped {
+            piped_from = None;
+        }
+        if found.is_none() && cmd.piped && piped_from.is_some() && is_grep(&cmd.program) {
+            let via = cmd.program.clone();
+            found = Some((cmd, via));
+            continue;
+        }
         if cmd.program == "cd" {
             continue;
         }
@@ -256,17 +433,31 @@ pub fn search_hits(line: &str, output: &str) -> Option<(String, Vec<Hit>)> {
     if flag('h', &["--no-filename"]) || !(files_only || numbered) {
         return Some((via, Vec::new()));
     }
-    let hits = hits::parse(output, files_only)
+    // One file searched, not recursively: grep prints no path, only `N:text` lines.
+    let operands_given = grep_operands(args);
+    let one_file = match operands_given.as_slice() {
+        [] if cmd.piped && piped_from.is_some() && !files_only => piped_from.clone(),
+        [only]
+            if via != "git grep"
+                && !files_only
+                && !flag('r', &["--recursive"])
+                && !flag('R', &["--dereference-recursive"])
+                && !flag('H', &["--with-filename"])
+                && !only.ends_with('/')
+                && !only.contains('*')
+                && Path::new(only.as_str()).extension().is_some() =>
+        {
+            Some(only.clone())
+        }
+        _ => None,
+    };
+    let parsed = match &one_file {
+        Some(file) => hits::parse_one(output, file),
+        None => hits::parse(output, files_only),
+    };
+    let hits = parsed
         .into_iter()
-        .map(|f| Hit {
-            path: match &dir {
-                Some(d) if !f.path.starts_with('/') => format!("{d}/{}", f.path),
-                _ => f.path,
-            },
-            start_line: f.lines.iter().min().copied(),
-            end_line: f.lines.iter().max().copied(),
-            bytes: f.bytes,
-        })
+        .map(|f| placed(f, dir.as_deref()))
         .collect();
     Some((via, hits))
 }
@@ -472,12 +663,71 @@ fn program_acts(cmd: &Command) -> Vec<Act> {
         }
         ("git", Some("ls-files")) => vec![cmd.search("git ls-files", None, None)],
         (p, _) if is_python(p) => python(cmd),
+        ("cp" | "mv", _) => copy(cmd),
+        ("perl", _) => perl(cmd),
+        ("apply_patch" | "patch", _) | ("git", Some("apply")) if cmd.heredoc.is_some() => {
+            patch(cmd)
+        }
         ("tee", _) => operands(args, &[])
             .iter()
             .map(|p| cmd.edit(p, "tee"))
             .collect(),
         _ => vec![cmd.run()],
     }
+}
+
+/// A copy or a move changes its destination (restoring a backup is an edit), when it names a
+/// file rather than a directory.
+fn copy(cmd: &Command) -> Vec<Act> {
+    let ops = operands(&cmd.args, &["-t", "--target-directory", "-S", "--suffix"]);
+    match ops.as_slice() {
+        [_, .., dest] if Path::new(dest.as_str()).extension().is_some() => {
+            vec![cmd.edit(dest, &cmd.program)]
+        }
+        _ => vec![cmd.run()],
+    }
+}
+
+/// `perl -i -pe '…' f`, `perl -0pi -e '…' f`: edits its files in place; otherwise a run.
+fn perl(cmd: &Command) -> Vec<Act> {
+    let in_place = cmd
+        .args
+        .iter()
+        .any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('i'));
+    if !in_place {
+        return vec![cmd.run()];
+    }
+    let (mut files, mut skip, mut script_seen) = (Vec::new(), false, false);
+    for a in &cmd.args {
+        if skip {
+            (skip, script_seen) = (false, true);
+        } else if a.starts_with('-') {
+            skip = a.ends_with('e') || a.ends_with('E');
+        } else if !script_seen {
+            script_seen = true; // the script itself, given without -e
+        } else {
+            files.push(cmd.edit(a, "perl"));
+        }
+    }
+    if files.is_empty() {
+        files.push(cmd.run());
+    }
+    files
+}
+
+/// A patch from a heredoc (`apply_patch <<'PATCH'`, `git apply <<EOF`, `patch -p1 <<EOF`):
+/// edits the files it names.
+fn patch(cmd: &Command) -> Vec<Act> {
+    let via = if cmd.program == "git" {
+        "git apply"
+    } else {
+        cmd.program.as_str()
+    };
+    let targets = patch_targets(cmd.heredoc.as_deref().unwrap_or(""));
+    if targets.is_empty() {
+        return vec![cmd.run()];
+    }
+    targets.iter().map(|p| cmd.edit(p, via)).collect()
 }
 
 /// `python`, `python3`, `python3.12`.
@@ -517,11 +767,8 @@ fn python(cmd: &Command) -> Vec<Act> {
     if i >= args.len() {
         script = cmd.heredoc.as_ref();
     }
-    for access in script.map(|s| python::accesses(s)).unwrap_or_default() {
-        acts.push(match access {
-            python::Access::Read(p) => read(cmd.at(&p), None, None, "python"),
-            python::Access::Write(p) => cmd.edit(&p, "python"),
-        });
+    if let Some(script) = script {
+        acts.extend(script_accesses(cmd, script));
     }
     acts
 }
@@ -956,6 +1203,91 @@ mod tests {
                 path: None
             }]
         );
+    }
+
+    fn ed(path: &str, via: &str) -> Act {
+        Act::Edit {
+            path: path.into(),
+            via: via.into(),
+        }
+    }
+
+    #[test]
+    fn edits_through_scripts_copies_perl_and_patches() {
+        // A script written from a heredoc is run next: its writes count where it's written.
+        let got = classify(
+            "cd /testbed && cat > fix.py << 'EOF'\nwith open('django/forms/fields.py') as f:\n    s = f.read()\nopen('django/forms/fields.py', 'w').write(s)\nEOF",
+        );
+        assert!(got.contains(&ed("/testbed/fix.py", "cat >")), "{got:?}");
+        assert!(
+            got.contains(&ed("/testbed/django/forms/fields.py", "python")),
+            "{got:?}"
+        );
+        assert_eq!(
+            classify("cp django/x.py.backup django/x.py"),
+            [ed("django/x.py", "cp")]
+        );
+        assert_eq!(
+            classify("mv a b"),
+            [Act::Run {
+                program: "mv".into()
+            }]
+        );
+        assert_eq!(
+            classify("perl -0pi -e 's/a/b/' lib/m.py lib/n.py"),
+            [ed("lib/m.py", "perl"), ed("lib/n.py", "perl")]
+        );
+        assert_eq!(
+            classify("perl -ne 'print' a.py"),
+            [Act::Run {
+                program: "perl".into()
+            }]
+        );
+        assert_eq!(
+            classify(
+                "cd /testbed && apply_patch <<'PATCH'\n*** Begin Patch\n*** Update File: django/utils/decorators.py\n@@\n-a\n+b\n*** Add File: tests/t.py\n+x\n*** End Patch\nPATCH"
+            ),
+            [
+                ed("/testbed/django/utils/decorators.py", "apply_patch"),
+                ed("/testbed/tests/t.py", "apply_patch")
+            ]
+        );
+        assert_eq!(
+            classify("git apply <<'EOF'\n--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-a\n+b\nEOF"),
+            [ed("x.py", "git apply")]
+        );
+    }
+
+    #[test]
+    fn diffs_and_piped_greps_show_lines() {
+        let out = "diff --git a/m.py b/m.py\n--- a/m.py\n+++ b/m.py\n@@ -10,4 +10,6 @@ def f():\n x\n+y\n@@ -40 +42 @@\n-a\n+b\n";
+        let (via, hits) = search_hits("cd /testbed && git diff -- m.py", out).unwrap();
+        assert_eq!(via, "git diff");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].path, "/testbed/m.py");
+        assert_eq!((hits[0].start_line, hits[0].end_line), (Some(10), Some(42)));
+        // `cat F | grep -n` is a search of F, its hits F's lines.
+        assert_eq!(
+            classify("cat a/b.py | grep -n x"),
+            [
+                Act::Search {
+                    via: "grep".into(),
+                    pattern: None,
+                    path: Some("a/b.py".into())
+                },
+                Act::Run {
+                    program: "grep".into()
+                }
+            ]
+        );
+        let (_, hits) = search_hits("cat a/b.py | grep -n x", "12:x = 1\n30:  x()\n").unwrap();
+        assert_eq!(hits[0].path, "a/b.py");
+        assert_eq!((hits[0].start_line, hits[0].end_line), (Some(12), Some(30)));
+        // One file, no path in the output.
+        let (_, hits) =
+            search_hits("grep -n -A 2 'def f' src/m.py", "5:def f():\n6-    pass\n").unwrap();
+        assert_eq!(hits[0].path, "src/m.py");
+        assert_eq!((hits[0].start_line, hits[0].end_line), (Some(5), Some(6)));
     }
 
     #[test]

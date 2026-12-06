@@ -132,7 +132,13 @@ fp mine sessions --into-db TRANSCRIPTS        # the same, into the database
 fp mine trajectories --format openhands --repos CLONES --instances INSTANCES.jsonl \
     --into-db swe-gym TRAJECTORIES.jsonl      # published benchmark runs, into the database
 fp mine reads CLONES/owner__repo              # does fp's reading list hold what tasks read
+fp mine shell-eval --tasks TASKS.jsonl --repos CLONES TRAJS/*   # is fp reading shell commands right
 ```
+
+`fp mine shell-eval` scores how fp reads agents' shell commands against bash-only agents'
+published runs: classified reads checked against what each command printed, reads missed,
+and edits against the run's final patch, with the commonest misses by command shape
+(`scripts/shell-eval/fetch` gets runs; results in `docs/research/06-shell-classifier.md`).
 
 `fp mine report` gives each metric's correlation with file size, the pairs of
 metrics that are near-duplicates, and its correlation with how many other code

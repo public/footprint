@@ -39,6 +39,33 @@ pub enum MineCommand {
     /// What agents read around the lines a reference patch changes, before their first edit:
     /// in the functions it touches, the rest of the file, inline tests, other files.
     Context(ContextArgs),
+    /// How well fp reads agents' shell commands, from bash-only agents' published runs:
+    /// classified reads checked against what each command printed, reads missed, and edits
+    /// against the run's final patch, with the commonest misses by command shape.
+    ShellEval(ShellEvalArgs),
+}
+
+#[derive(Args)]
+pub struct ShellEvalArgs {
+    /// Trajectory files, or directories of them (one level down; each directory is a label,
+    /// such as one submission).
+    #[arg(required = true)]
+    paths: Vec<PathBuf>,
+    /// The agent that wrote them.
+    #[arg(long, default_value = "mini-swe-agent", value_parser = ["mini-swe-agent", "openhands"])]
+    format: String,
+    /// Tasks as JSON lines of {instance_id, repo, base_commit}.
+    #[arg(long)]
+    tasks: PathBuf,
+    /// Directory of repository clones, `<owner>__<name>`; missing ones are cloned (no blobs).
+    #[arg(long)]
+    repos: PathBuf,
+    /// Where the agent's checkout was.
+    #[arg(long, default_value = "/testbed")]
+    root: String,
+    /// Print as JSON.
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Args)]
@@ -226,6 +253,7 @@ pub fn run(command: MineCommand, out: &mut impl Write) -> Result<()> {
     match command {
         MineCommand::Sessions(args) => sessions(args, out),
         MineCommand::Trajectories(args) => trajectories(args, out),
+        MineCommand::ShellEval(args) => shell_eval(args, out),
         MineCommand::Git(args) => {
             let options = git::Options {
                 max_files: args.max_files,
@@ -561,6 +589,71 @@ fn context(args: ContextArgs, out: &mut impl Write) -> Result<()> {
         writeln!(out)?;
     } else {
         write!(out, "{}", footprint::mine::context::text(&reports))?;
+    }
+    Ok(())
+}
+
+fn shell_eval(args: ShellEvalArgs, out: &mut impl Write) -> Result<()> {
+    use footprint::mine::shell_eval;
+    let mut tasks = std::collections::HashMap::new();
+    for line in std::fs::read_to_string(&args.tasks)?.lines() {
+        let v: serde_json::Value = match serde_json::from_str(line) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        if let (Some(i), Some(r), Some(c)) = (
+            v.get("instance_id").and_then(|x| x.as_str()),
+            v.get("repo").and_then(|x| x.as_str()),
+            v.get("base_commit").and_then(|x| x.as_str()),
+        ) {
+            tasks.insert(i.to_owned(), (r.to_owned(), c.to_owned()));
+        }
+    }
+    let mut files: Vec<(String, PathBuf)> = Vec::new();
+    for p in &args.paths {
+        if p.is_dir() {
+            let label = p
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            let mut entries: Vec<PathBuf> = std::fs::read_dir(p)?
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|f| f.is_file())
+                .collect();
+            entries.sort();
+            files.extend(entries.into_iter().map(|f| (label.clone(), f)));
+        } else {
+            let label = p
+                .parent()
+                .and_then(|d| d.file_name())
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            files.push((label, p.clone()));
+        }
+    }
+    let mut runs = Vec::new();
+    for (label, f) in files {
+        let text = std::fs::read_to_string(&f)?;
+        if args.format == "openhands" {
+            // JSON lines, one trajectory each.
+            runs.extend(
+                text.lines()
+                    .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+                    .filter_map(|v| shell_eval::openhands(&v)),
+            );
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+            eprintln!("fp: {}: not JSON", f.display());
+            continue;
+        };
+        if let Some(r) = shell_eval::mini_swe_agent(&label, &v) {
+            runs.push(r);
+        }
+    }
+    let tallies = shell_eval::evaluate(&runs, &tasks, &args.repos, &args.root)?;
+    if args.json {
+        writeln!(out, "{}", serde_json::to_string_pretty(&tallies)?)?;
+    } else {
+        write!(out, "{}", shell_eval::text(&tallies))?;
     }
     Ok(())
 }
