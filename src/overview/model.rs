@@ -23,6 +23,8 @@ pub enum Purpose {
     Spread,
     /// How likely a change to it is to need fixing later.
     Rework,
+    /// How many tests a change to it makes CI run that it can't affect.
+    Testing,
     /// Whether it is hard to work on, whatever agents do: not shown to affect agents' cost.
     Health,
 }
@@ -33,6 +35,7 @@ impl Purpose {
             Purpose::Reading => "reading",
             Purpose::Spread => "spread",
             Purpose::Rework => "rework",
+            Purpose::Testing => "testing",
             Purpose::Health => "health",
         }
     }
@@ -42,6 +45,7 @@ impl Purpose {
             Purpose::Reading => "how much code an agent reads to change it",
             Purpose::Spread => "how far a change to it spreads to other files",
             Purpose::Rework => "how likely a change to it is to need fixing later",
+            Purpose::Testing => "how many tests a change to it makes CI run that it can't affect",
             Purpose::Health => "whether it is hard to work on; not shown to affect agents' cost",
         }
     }
@@ -96,6 +100,11 @@ pub fn basis(kind: &str) -> (Purpose, Support, &'static str) {
             Purpose::Reading,
             Support::Observed,
             "what agents read in this file when changing it, against the lines they changed",
+        ),
+        "over_selection" => (
+            Purpose::Testing,
+            Support::Observed,
+            "the repository's test selection as fp models it from its CI (it agreed with wicket's own selection on 150 of 150 files), against the tests a change can affect by fp's dependency graph (which can miss uses inside macros)",
         ),
         "two_way" => (
             Purpose::Reading,
@@ -157,6 +166,7 @@ pub const KINDS: &[&str] = &[
     "unfocused_reads",
     "wide_reach",
     "two_way",
+    "over_selection",
     "co_change",
     "churn",
     "ripple",

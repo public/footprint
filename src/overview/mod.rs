@@ -91,6 +91,47 @@ pub fn build(
     }
 }
 
+/// Add over-selection findings from the repository's test selection: the files whose
+/// changes run the most tests they can't affect (by unneeded tests times changes), at most 2
+/// per package and 10 in all; then order the findings again.
+pub fn add_over_selection(
+    o: &mut Overview,
+    files: &[FileMetrics],
+    selection: &crate::selection::Selection,
+    history: Option<&[FileHistory]>,
+) {
+    let mut cands: Vec<(usize, &crate::selection::Selected, u64)> = selection
+        .files
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| Some((i, s.as_ref()?)))
+        .filter(|(i, s)| {
+            !files[*i].is_test
+                && !s.everything
+                && s.unneeded_tests >= 20
+                && s.unneeded_tests * 10 >= s.tests * 3
+        })
+        .map(|(i, s)| {
+            let changes = history.map_or(1, |h| u64::from(h[i].changes));
+            (i, s, s.unneeded_tests as u64 * changes)
+        })
+        .filter(|c| c.2 > 0)
+        .collect();
+    cands.sort_by_key(|c| std::cmp::Reverse(c.2));
+    let mut per_package: HashMap<Option<String>, usize> = HashMap::new();
+    let mut shown = 0;
+    for (i, s, _) in cands {
+        let n = per_package.entry(s.package.clone()).or_default();
+        if *n >= 2 || shown >= 10 {
+            continue;
+        }
+        *n += 1;
+        shown += 1;
+        findings::over_selection(&files[i], s, selection.tool, &mut o.findings);
+    }
+    rank(&mut o.findings);
+}
+
 /// Order findings by file, files by their evidence (count of agent, then history, then code
 /// findings), and within a file best-supported first.
 fn rank(findings: &mut [Finding]) {

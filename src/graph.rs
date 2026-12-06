@@ -301,6 +301,20 @@ impl Graph {
         affected_tests(files, &dependents(&uses, &self.files), file)
     }
 
+    /// The tests a change to each file can affect, every file at once.
+    pub fn all_affected_tests(&self, files: &[FileMetrics]) -> Vec<Vec<FileId>> {
+        let uses: Vec<BTreeSet<FileId>> = self
+            .files
+            .iter()
+            .map(|g| g.dependencies.iter().copied().collect())
+            .collect();
+        let rev = dependents(&uses, &self.files);
+        (0..files.len())
+            .into_par_iter()
+            .map(|i| affected_tests(files, &rev, i))
+            .collect()
+    }
+
     /// Files reachable from `file` within `hops` dependency edges, `file` excluded, sorted.
     pub fn reach(&self, file: FileId, hops: usize) -> Vec<FileId> {
         let edges: Vec<BTreeSet<FileId>> = self

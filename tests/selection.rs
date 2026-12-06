@@ -109,6 +109,18 @@ fn the_determinator_stops_at_a_dev_dependency_and_follows_its_rules() {
         got,
         [(2, 4, false), (2, 4, false), (1, 2, false), (3, 6, false)]
     );
+    // A change to a: b's tests run (b dev-depends on a) but nothing in b uses a, so they
+    // can't be affected: b is pulled in by the dependency alone.
+    let options_ = Options {
+        history: false,
+        agents_db: None,
+        ..Options::default()
+    };
+    let p = Project::load(std::slice::from_ref(&root), &options_).unwrap();
+    let id = p.find(&root.join("crates/a/src/lib.rs")).unwrap();
+    let s = p.selection.as_ref().unwrap().files[id].clone().unwrap();
+    assert_eq!(s.unneeded_packages, ["b"]);
+    assert_eq!((s.unneeded_tests, s.package.as_deref()), (2, Some("a")));
     // A path the rules mark everything for.
     let options = Options {
         history: false,

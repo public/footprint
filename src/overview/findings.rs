@@ -183,6 +183,44 @@ pub(super) fn two_way(i: usize, files: &[FileMetrics], graph: &Graph, out: &mut 
     );
 }
 
+/// A file whose changes make CI run tests it can't affect, and the packages that cause it.
+pub(super) fn over_selection(
+    f: &FileMetrics,
+    s: &crate::selection::Selected,
+    tool: &str,
+    out: &mut Vec<Finding>,
+) {
+    let mut names: Vec<&str> = s
+        .unneeded_packages
+        .iter()
+        .take(4)
+        .map(String::as_str)
+        .collect();
+    if s.unneeded_packages.len() > 4 {
+        names.push("…");
+    }
+    let own = s.package.as_deref().unwrap_or("its package");
+    add(
+        out,
+        &f.path,
+        "over_selection",
+        Source::Code,
+        serde_json::json!({
+            "tool": tool, "selected_tests": s.tests, "unneeded_tests": s.unneeded_tests,
+            "unneeded_packages": s.unneeded_packages, "package": s.package,
+        }),
+        format!(
+            "A change here makes CI ({tool}) run {} test files; {} of them, in {}, can't be affected by it",
+            s.tests,
+            s.unneeded_tests,
+            names.join(", ")
+        ),
+        &format!(
+            "those packages depend on {own} but don't reach this file: move what they use from {own} into a small package of its own, or move this file out of {own}"
+        ),
+    );
+}
+
 /// What a code file's history shows.
 pub(super) fn history(
     f: &FileMetrics,

@@ -48,10 +48,23 @@ pub struct Selected {
     pub packages: usize,
     /// It selects every test (a rule or an unclaimed path marks everything).
     pub everything: bool,
+    /// Selected packages (other than its own) none of whose tests a change to it can affect:
+    /// pulled in only because they depend on its package. Their names, most tests first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unneeded_packages: Vec<String>,
+    /// The test files in those packages.
+    pub unneeded_tests: usize,
+    /// Its own package's name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub package: Option<String>,
 }
 
 /// The selection for `files`, measured under `root`, when they are in a Cargo workspace.
-pub fn select(root: &Path, files: &[FileMetrics]) -> Option<Selection> {
+pub fn select(
+    root: &Path,
+    files: &[FileMetrics],
+    graph: &crate::graph::Graph,
+) -> Option<Selection> {
     let ws = Workspace::find(root)?;
     let (tool, evidence) = detect(&ws.root);
     let rules = match tool {
@@ -74,13 +87,33 @@ pub fn select(root: &Path, files: &[FileMetrics]) -> Option<Selection> {
             tests[p].push(i);
         }
     }
-    let run = |packages: &BTreeSet<usize>, everything: bool| {
+    let affected = graph.all_affected_tests(files);
+    let run = |file: usize, packages: &BTreeSet<usize>, everything: bool| {
         let ids: Vec<usize> = packages.iter().flat_map(|&p| tests[p].clone()).collect();
+        // Packages whose tests can't be affected: pulled in only by depending on its package.
+        let reached: BTreeSet<usize> = affected[file]
+            .iter()
+            .filter_map(|&t| package_of[t])
+            .collect();
+        let mut unneeded: Vec<(usize, usize)> = packages
+            .iter()
+            .filter(|&&p| {
+                Some(p) != package_of[file] && !tests[p].is_empty() && !reached.contains(&p)
+            })
+            .map(|&p| (p, tests[p].len()))
+            .collect();
+        unneeded.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         Selected {
             tests: ids.len(),
             test_tokens: ids.iter().map(|&i| files[i].test_tokens).sum(),
             packages: packages.len(),
             everything,
+            unneeded_tests: unneeded.iter().map(|u| u.1).sum(),
+            unneeded_packages: unneeded
+                .iter()
+                .map(|u| ws.packages[u.0].name.clone())
+                .collect(),
+            package: package_of[file].map(|p| ws.packages[p].name.clone()),
         }
     };
     let all: BTreeSet<usize> = (0..ws.packages.len()).collect();
@@ -93,7 +126,7 @@ pub fn select(root: &Path, files: &[FileMetrics]) -> Option<Selection> {
         .map(|(i, path)| {
             let rel = path.strip_prefix(&ws.root).ok()?;
             Some(match tool {
-                "cargo-test" => run(&defaults, false),
+                "cargo-test" => run(i, &defaults, false),
                 _ => {
                     let marked = match &rules {
                         Some(rules) => rules.mark(rel, package_of[i], &ws),
@@ -103,9 +136,9 @@ pub fn select(root: &Path, files: &[FileMetrics]) -> Option<Selection> {
                         },
                     };
                     match marked {
-                        Marked::All => run(&all, true),
+                        Marked::All => run(i, &all, true),
                         Marked::Packages(p) => {
-                            run(&closure(&rdeps, &p, tool == "determinator"), false)
+                            run(i, &closure(&rdeps, &p, tool == "determinator"), false)
                         }
                     }
                 }

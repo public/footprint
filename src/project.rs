@@ -117,7 +117,7 @@ impl Project {
             (Some(repo), Some(db)) => agent_activity(db, repo),
             _ => None,
         };
-        let selection = crate::selection::select(&roots[0], &files);
+        let selection = crate::selection::select(&roots[0], &files, &graph);
         Ok(Project {
             selection,
             name,
@@ -134,7 +134,7 @@ impl Project {
 
     /// The overview of everything loaded.
     pub fn overview(&self) -> Overview {
-        overview::build(
+        let mut o = overview::build(
             &self.name,
             &self.files,
             &self.graph,
@@ -142,7 +142,11 @@ impl Project {
             self.commits,
             self.agents.as_ref(),
             &overview::relative_to(&self.base),
-        )
+        );
+        if let Some(selection) = &self.selection {
+            overview::add_over_selection(&mut o, &self.files, selection, self.history.as_deref());
+        }
+        o
     }
 
     /// The index of `file` among the measured files.

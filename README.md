@@ -94,6 +94,7 @@ on agent sessions and git histories (`fp mine reads`, `fp mine agents`,
 | `reading` | How much code does an agent read to change it? |
 | `spread` | How far does a change to it spread to other files? |
 | `rework` | How likely is a change to it to need fixing later? |
+| `testing` | How many tests does a change to it make CI run that it can't affect? |
 | `health` | Is it hard to work on, whatever agents do? Not shown to affect agents' cost. |
 
 | Finding | Purpose | Support | Why |
@@ -105,6 +106,7 @@ on agent sessions and git histories (`fp mine reads`, `fp mine agents`,
 | `inline_tests` | reading | not shown | Inline test size didn't predict agents' cost; test code went with less rework. |
 | `imports_function` | reading | not shown | Imported names didn't predict agents' cost. |
 | `co_change`, `ripple` | spread | observed | This repository's history. `co_change` names the code files it changes with most often (tests aren't partners) and whether they are in another module. |
+| `over_selection` | testing | observed | The repository's test selection as fp models it from its CI (`fp show` says which: determinator, nextest `rdeps`, `cargo test`), against the tests a change can affect by fp's dependency graph: the selected packages none of whose tests reach the file, by name, and their test files. At most 2 files per package and 10 in all, most changed first. |
 | `two_way` | reading | moderate | Agents read the two-way neighbours of a changed file (it depends on them and they on it) two to three times as often as one-way dependencies: 8 of 10 SWE-Gym repositories, and wicket. Names the other files; cut one direction or merge. |
 | `hub` | spread | not shown | Dependents didn't predict change spread or agents' cost. |
 | `cycle` | spread | not shown | Cycle size didn't predict agents' cost consistently. |
