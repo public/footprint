@@ -59,6 +59,25 @@ pub struct FileGraph {
     pub affected_tests: usize,
     /// The test tokens in those files.
     pub affected_test_tokens: u64,
+    /// Files that embed this one (`include_str!` and the like): a change to it changes their
+    /// build, so their tests are among those it can affect. Not a reading dependency.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub included_by: Vec<FileId>,
+    /// Files whose tests a change to it can reach without their importing it: those that
+    /// embed it; the module declaring it, when it holds `impl` blocks (methods reached through
+    /// the parent's types); files of other crates using its crate, when it is a crate root
+    /// (re-exports resolve past it); the crate roots, when it is the package's `build.rs`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub reached_by: Vec<FileId>,
+    /// It is compiled only under this `cfg` (`kani`), which no plain test build sets: every
+    /// `mod` declaring it, or one of its parent modules, is behind it. No test a plain test
+    /// run builds can be affected by it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub only_under: Option<String>,
+    /// It is compiled only into its crate's own tests (`#[cfg(test)] mod x;`, or a child of
+    /// such a module): test code, though not in a test file.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub test_only: bool,
 }
 
 /// The dependency graph of a set of files.
@@ -76,8 +95,8 @@ pub struct Graph {
 struct Resolved {
     /// Files it reads from.
     targets: BTreeSet<FileId>,
-    /// Files it declares (Rust `mod`).
-    declares: Vec<FileId>,
+    /// Files it declares (Rust `mod`), each with the `cfg` that keeps it out of test builds.
+    declares: Vec<(FileId, Option<String>, bool)>,
     libraries: BTreeSet<String>,
     unresolved: usize,
 }
@@ -90,6 +109,9 @@ pub fn build(files: &[FileMetrics], hops: usize) -> Graph {
     // The files each file declares as its modules (Rust's `mod x;`).
     let mut module_files: Vec<Vec<FileId>> = vec![Vec::new(); files.len()];
     let mut out: Vec<FileGraph> = vec![FileGraph::default(); files.len()];
+    // Per file, each `mod` declaring it: the `cfg` keeping it out of test builds, if any.
+    let mut gates: Vec<Vec<Option<String>>> = vec![Vec::new(); files.len()];
+    let mut test_gates: Vec<Vec<bool>> = vec![Vec::new(); files.len()];
 
     let per_file: Vec<Resolved> = files
         .par_iter()
@@ -105,7 +127,10 @@ pub fn build(files: &[FileMetrics], hops: usize) -> Graph {
                         (Target::Files(f), ImportKind::Use) => {
                             targets.extend(f.into_iter().filter(|&t| t != id))
                         }
-                        (Target::Files(f), ImportKind::Declare) => declares.extend(f),
+                        (Target::Files(f), ImportKind::Declare) => declares.extend(
+                            f.into_iter()
+                                .map(|t| (t, import.only_under.clone(), import.test_only)),
+                        ),
                         (Target::Library(name), _) => {
                             libraries.insert(name);
                         }
@@ -135,14 +160,101 @@ pub fn build(files: &[FileMetrics], hops: usize) -> Graph {
     ) in per_file.into_iter().enumerate()
     {
         uses[id] = targets;
-        for d in declares {
+        for (d, gate, for_tests) in declares {
             if d != id {
                 declared[d] = true;
                 module_files[id].push(d);
+                gates[d].push(gate);
+                test_gates[d].push(for_tests);
             }
         }
         out[id].libraries = libraries.into_iter().collect();
         out[id].unresolved = unresolved;
+    }
+
+    // Compiled only under a cfg: every declaration of it is gated, or its declaring module is.
+    for (id, g) in gates.iter().enumerate() {
+        if !g.is_empty() && g.iter().all(Option::is_some) {
+            out[id].only_under = g[0].clone();
+        }
+    }
+    let mut stack: Vec<FileId> = (0..files.len())
+        .filter(|&i| out[i].only_under.is_some())
+        .collect();
+    while let Some(m) = stack.pop() {
+        let gate = out[m].only_under.clone();
+        for &child in &module_files[m] {
+            if out[child].only_under.is_none() {
+                out[child].only_under = gate.clone();
+                stack.push(child);
+            }
+        }
+    }
+    for (id, g) in test_gates.iter().enumerate() {
+        out[id].test_only = !g.is_empty() && g.iter().all(|&t| t);
+    }
+    let mut stack: Vec<FileId> = (0..files.len()).filter(|&i| out[i].test_only).collect();
+    while let Some(m) = stack.pop() {
+        for &child in &module_files[m] {
+            if !out[child].test_only {
+                out[child].test_only = true;
+                stack.push(child);
+            }
+        }
+    }
+    for (embedder, embedded) in includes(files) {
+        if embedder != embedded {
+            out[embedded].included_by.push(embedder);
+            out[embedded].reached_by.push(embedder);
+        }
+    }
+    for (parent, children) in module_files.iter().enumerate() {
+        for &child in children {
+            if files[child].facts.has_impls {
+                out[child].reached_by.push(parent);
+            }
+        }
+    }
+    let roots: Vec<Vec<FileId>> = (0..files.len())
+        .map(|i| {
+            resolvers
+                .get(&files[i].language)
+                .map(|r| r.crate_roots(i))
+                .unwrap_or_default()
+        })
+        .collect();
+    for (from, targets) in uses.iter().enumerate() {
+        for &to in targets {
+            if roots[to].iter().any(|r| roots[from].contains(r)) {
+                continue;
+            }
+            for &root in &roots[to] {
+                if root != to && root != from {
+                    out[root].reached_by.push(from);
+                }
+            }
+        }
+    }
+    for (id, f) in files.iter().enumerate() {
+        let path = std::path::Path::new(&f.path);
+        if f.language == crate::lang::Language::Rust
+            && path.file_name().is_some_and(|n| n == "build.rs")
+            && let Some(dir) = path.parent()
+        {
+            for root in ["src/lib.rs", "src/main.rs"] {
+                let want = resolve::normalise(&dir.join(root));
+                if let Some(r) = files
+                    .iter()
+                    .position(|g| resolve::normalise(std::path::Path::new(&g.path)) == want)
+                {
+                    out[id].reached_by.push(r);
+                }
+            }
+        }
+    }
+    for g in &mut out {
+        g.reached_by.sort_unstable();
+        g.reached_by.dedup();
     }
 
     let mut graph: DiGraph<FileId, ()> = DiGraph::with_capacity(files.len(), 0);
@@ -238,7 +350,7 @@ pub fn build(files: &[FileMetrics], hops: usize) -> Graph {
     let affected: Vec<(usize, u64)> = (0..files.len())
         .into_par_iter()
         .map(|id| {
-            let tests = affected_tests(files, &dependents, id);
+            let tests = affected_tests(files, &dependents, id, out[id].only_under.is_some());
             (
                 tests.len(),
                 tests.iter().map(|&t| files[t].test_tokens).sum(),
@@ -257,7 +369,8 @@ pub fn build(files: &[FileMetrics], hops: usize) -> Graph {
     }
 }
 
-/// For each file, the files that depend on it: by import, or as its tests by convention.
+/// For each file, the files that depend on it: by import, by embedding it, or as its tests
+/// by convention.
 fn dependents(uses: &[BTreeSet<FileId>], graph: &[FileGraph]) -> Vec<BTreeSet<FileId>> {
     let mut rev: Vec<BTreeSet<FileId>> = vec![BTreeSet::new(); uses.len()];
     for (from, targets) in uses.iter().enumerate() {
@@ -267,17 +380,44 @@ fn dependents(uses: &[BTreeSet<FileId>], graph: &[FileGraph]) -> Vec<BTreeSet<Fi
     }
     for (subject, g) in graph.iter().enumerate() {
         rev[subject].extend(g.tested_by.iter().copied());
+        rev[subject].extend(g.reached_by.iter().copied());
     }
     rev
 }
 
+/// Pairs (embedding file, embedded file) for every literal `include_str!`-like path that names
+/// a measured file.
+fn includes(files: &[FileMetrics]) -> Vec<(FileId, FileId)> {
+    use std::path::Path;
+    let index: std::collections::HashMap<std::path::PathBuf, FileId> = files
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (resolve::normalise(Path::new(&f.path)), i))
+        .collect();
+    let mut out = Vec::new();
+    for (i, f) in files.iter().enumerate() {
+        let dir = Path::new(&f.path).parent().unwrap_or(Path::new(""));
+        for rel in &f.facts.included {
+            if let Some(&t) = index.get(&resolve::normalise(&dir.join(rel))) {
+                out.push((i, t));
+            }
+        }
+    }
+    out
+}
+
 /// The tests that depend on `file` at any distance, sorted: test files, and files with inline
-/// tests, `file` itself included when it has them.
+/// tests, `file` itself included when it has them. None when the file is compiled only
+/// under a `cfg` no test build sets (`off`).
 fn affected_tests(
     files: &[FileMetrics],
     dependents: &[BTreeSet<FileId>],
     file: FileId,
+    off: bool,
 ) -> Vec<FileId> {
+    if off {
+        return Vec::new();
+    }
     let has_tests = |i: FileId| files[i].is_test || !files[i].test_regions.is_empty();
     let mut tests: Vec<FileId> = reachable(dependents, file, usize::MAX)
         .into_iter()
@@ -298,7 +438,12 @@ impl Graph {
             .iter()
             .map(|g| g.dependencies.iter().copied().collect())
             .collect();
-        affected_tests(files, &dependents(&uses, &self.files), file)
+        affected_tests(
+            files,
+            &dependents(&uses, &self.files),
+            file,
+            self.files[file].only_under.is_some(),
+        )
     }
 
     /// The tests a change to each file can affect, every file at once.
@@ -311,7 +456,7 @@ impl Graph {
         let rev = dependents(&uses, &self.files);
         (0..files.len())
             .into_par_iter()
-            .map(|i| affected_tests(files, &rev, i))
+            .map(|i| affected_tests(files, &rev, i, self.files[i].only_under.is_some()))
             .collect()
     }
 

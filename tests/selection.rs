@@ -133,3 +133,160 @@ fn the_determinator_stops_at_a_dev_dependency_and_follows_its_rules() {
     assert!(s.everything);
     assert_eq!((s.packages, s.tests), (4, 8));
 }
+
+/// A file compiled only under `cfg(kani)` affects no test, its own package's included; a file
+/// another package embeds with `include_str!` affects that package's tests.
+#[test]
+fn cfg_gated_files_affect_no_test_and_embedded_files_reach_their_embedder() {
+    let root = workspace(
+        "gates",
+        &[
+            (
+                "crates/a/src/lib.rs",
+                "pub fn f() -> u8 {\n    1\n}\n\nmod embedded;\n\n#[cfg(kani)]\nmod proofs;\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn f() {\n        assert_eq!(super::f(), 1);\n    }\n}\n",
+            ),
+            ("crates/a/src/proofs.rs", "pub fn p() {}\n"),
+            ("crates/a/src/embedded.rs", "pub fn e() {}\n"),
+            (
+                "crates/d/src/lib.rs",
+                "pub const SRC: &str = include_str!(\"../../a/src/embedded.rs\");\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn f() {\n        assert!(!super::SRC.is_empty());\n    }\n}\n",
+            ),
+        ],
+    );
+    let options = Options {
+        history: false,
+        agents_db: None,
+        ..Options::default()
+    };
+    let p = Project::load(std::slice::from_ref(&root), &options).unwrap();
+    let sel = p.selection.as_ref().unwrap();
+    let of = |rel: &str| {
+        let id = p.find(&root.join(rel)).unwrap();
+        (sel.files[id].clone().unwrap(), &p.graph.files[id])
+    };
+    // cargo test runs all 4 packages: 8 test files.
+    let (proofs, g) = of("crates/a/src/proofs.rs");
+    assert_eq!(g.only_under.as_deref(), Some("kani"));
+    assert_eq!(g.affected_tests, 0);
+    assert_eq!(proofs.only_under.as_deref(), Some("kani"));
+    assert_eq!((proofs.tests, proofs.unneeded_tests), (8, 8));
+    // b and c don't reach embedded.rs; d embeds it.
+    let (embedded, g) = of("crates/a/src/embedded.rs");
+    assert_eq!(g.only_under, None);
+    assert!(g.affected_tests >= 1);
+    assert_eq!(embedded.unneeded_packages, ["b", "c"]);
+    assert_eq!(embedded.unneeded_tests, 4);
+}
+
+/// What a change can reach without being imported: a `#[path]` module used through its
+/// binding, `impl` blocks in a child module, a crate root others use through re-exports, a
+/// build script; and `#[cfg(test)]` modules are test code.
+#[test]
+fn reach_through_path_modules_impls_roots_and_build_scripts() {
+    let root = workspace(
+        "reach",
+        &[
+            // a: lib.rs re-exports everything; impls.rs adds methods to a type of lib.rs.
+            (
+                "crates/a/src/lib.rs",
+                "pub mod inner;\npub use inner::Thing;\n\npub struct S;\nmod impls;\n\n#[path = \"renamed.rs\"]\nmod gw;\npub fn g() -> u8 {\n    gw::q()\n}\n\n#[cfg(test)]\nmod parity;\n",
+            ),
+            ("crates/a/src/inner.rs", "pub struct Thing;\n"),
+            (
+                "crates/a/src/impls.rs",
+                "impl super::S {\n    pub fn m(&self) {}\n}\n",
+            ),
+            ("crates/a/src/renamed.rs", "pub fn q() -> u8 {\n    1\n}\n"),
+            ("crates/a/src/parity.rs", "#[test]\nfn p() {}\n"),
+            ("crates/a/build.rs", "fn main() {}\n"),
+            // d uses a's re-exported Thing and S's method; b, c don't use a's code.
+            (
+                "crates/d/Cargo.toml",
+                "[package]\nname = \"d\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[dependencies]\na = { path = \"../a\" }\n",
+            ),
+            (
+                "crates/d/src/lib.rs",
+                "use a::Thing;\n\npub fn h(_: Thing) {}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn h() {\n        a::S.m();\n    }\n}\n",
+            ),
+        ],
+    );
+    let options = Options {
+        history: false,
+        agents_db: None,
+        ..Options::default()
+    };
+    let p = Project::load(std::slice::from_ref(&root), &options).unwrap();
+    let sel = p.selection.as_ref().unwrap();
+    let id = |rel: &str| p.find(&root.join(rel)).unwrap();
+    let unneeded = |rel: &str| sel.files[id(rel)].clone().unwrap().unneeded_packages;
+    // The #[path] module is a dependency of lib.rs through its binding.
+    assert!(
+        p.graph.files[id("crates/a/src/lib.rs")]
+            .dependencies
+            .contains(&id("crates/a/src/renamed.rs"))
+    );
+    // d's tests are reachable from the root (re-exports), impls.rs (methods), renamed.rs (via
+    // the root's g, which d doesn't call: only through the root) and build.rs.
+    assert_eq!(unneeded("crates/a/src/lib.rs"), ["b", "c"]);
+    assert_eq!(unneeded("crates/a/src/impls.rs"), ["b", "c"]);
+    assert_eq!(unneeded("crates/a/build.rs"), ["b", "c"]);
+    // parity.rs is test code.
+    let parity = id("crates/a/src/parity.rs");
+    assert!(p.graph.files[parity].test_only);
+    assert!(sel.files[parity].clone().unwrap().test_code);
+}
+
+/// A path the selection's own rules mark for named packages affects them, whatever fp's graph
+/// sees; an example is a target of its own.
+#[test]
+fn rule_marked_paths_and_examples() {
+    let root = workspace(
+        "rules",
+        &[
+            (
+                "determinator/rules.toml",
+                "[[path-rule]]\nglobs = [\"web/**\"]\nmark-changed = [\"d\"]\n",
+            ),
+            ("web/view.rs", "pub fn v() {}\n"),
+            ("crates/a/examples/demo.rs", "fn main() {}\n"),
+        ],
+    );
+    let options = Options {
+        history: false,
+        agents_db: None,
+        ..Options::default()
+    };
+    let p = Project::load(std::slice::from_ref(&root), &options).unwrap();
+    let sel = p.selection.as_ref().unwrap();
+    let of = |rel: &str| sel.files[p.find(&root.join(rel)).unwrap()].clone().unwrap();
+    assert_eq!(sel.tool, "determinator");
+    let web = of("web/view.rs");
+    assert!(web.unneeded_packages.is_empty(), "{web:?}");
+    let demo = of("crates/a/examples/demo.rs");
+    assert_eq!(demo.own_target, Some("example"));
+    assert_eq!(demo.unneeded_tests, demo.tests);
+}
+
+/// A package listing another as a dependency but importing none of its code is named.
+#[test]
+fn unused_dependencies_are_named() {
+    // c depends on b (workspace) but its lib uses nothing from b.
+    let root = workspace("unused", &[("crates/b/src/extra.rs", "pub fn x() {}\n")]);
+    std::fs::write(
+        root.join("crates/b/src/lib.rs"),
+        "pub mod extra;\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn f() {}\n}\n",
+    )
+    .unwrap();
+    let options = Options {
+        history: false,
+        agents_db: None,
+        ..Options::default()
+    };
+    let p = Project::load(std::slice::from_ref(&root), &options).unwrap();
+    let sel = p.selection.as_ref().unwrap();
+    let s = sel.files[p.find(&root.join("crates/b/src/extra.rs")).unwrap()]
+        .clone()
+        .unwrap();
+    assert!(s.unneeded_packages.contains(&"c".to_owned()), "{s:?}");
+    assert_eq!(s.unused_by, ["c"]);
+}

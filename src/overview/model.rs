@@ -108,8 +108,8 @@ pub fn basis(kind: &str) -> (Purpose, Support, &'static str) {
         ),
         "over_selection" => (
             Purpose::Testing,
-            Support::Observed,
-            "the repository's test selection as fp models it from its CI (it agreed with wicket's own selection on 150 of 150 files), against the tests a change can affect by fp's dependency graph (which can miss uses inside macros)",
+            Support::Moderate,
+            "the repository's test selection as fp models it from its CI (it agreed with wicket's own selection on 150 of 150 files), against the tests a change can affect by fp's static graph: imports, #[path] modules, cfg gates, include_str! and the like, impl blocks through their module, crate roots through their crate's users, build scripts; it doesn't see files read at run time or other packages' binaries a test runs, so check before restructuring",
         ),
         "two_way" => (
             Purpose::Reading,

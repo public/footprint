@@ -200,24 +200,85 @@ pub(super) fn over_selection(
         names.push("…");
     }
     let own = s.package.as_deref().unwrap_or("its package");
+    let data = serde_json::json!({
+        "tool": tool, "selected_tests": s.tests, "unneeded_tests": s.unneeded_tests,
+        "unneeded_packages": s.unneeded_packages, "package": s.package,
+        "only_under": s.only_under, "unused_by": s.unused_by, "binary": s.binary,
+    });
+    if let Some(kind) = s.own_target {
+        let article = if kind.starts_with(['a', 'e', 'i', 'o', 'u']) {
+            "an"
+        } else {
+            "a"
+        };
+        add(
+            out,
+            &f.path,
+            "over_selection",
+            Source::Code,
+            data,
+            format!(
+                "A change here makes CI ({tool}) run {} test files, but it is {article} {kind}, a target of its own that no test imports: none can be affected",
+                s.tests
+            ),
+            &format!(
+                "add a rule to the test selection so a change to this path marks no package ({tool}: a path rule with no packages to mark); a build check of the {kind} is enough"
+            ),
+        );
+        return;
+    }
+    if let Some(cfg) = &s.only_under {
+        add(
+            out,
+            &f.path,
+            "over_selection",
+            Source::Code,
+            data,
+            format!(
+                "A change here makes CI ({tool}) run {} test files, but it is compiled only under cfg({cfg}), which none of their builds sets: none can be affected",
+                s.tests
+            ),
+            &format!(
+                "add a rule to the test selection so a change to this path marks no package ({tool}: a path rule with no packages to mark), and let the job that builds cfg({cfg}) run for it"
+            ),
+        );
+        return;
+    }
+    let mut message = format!(
+        "A change here makes CI ({tool}) run {} test files; {} of them, in {}, can't be affected by it",
+        s.tests,
+        s.unneeded_tests,
+        names.join(", ")
+    );
+    let action = if !s.unused_by.is_empty() {
+        let list = s.unused_by.join(", ");
+        message.push_str(&format!(
+            "; {list} list{} {own} as a dependency but none of {} code uses it",
+            if s.unused_by.len() == 1 { "s" } else { "" },
+            if s.unused_by.len() == 1 {
+                "its"
+            } else {
+                "their"
+            }
+        ));
+        format!(
+            "remove {own} from {list}'s dependencies; then, for the rest, move what they use from {own} into a small package of its own, or move this file out of {own}"
+        )
+    } else if s.binary {
+        "a binary no other package imports: move it into a package of its own, so a change to it runs only its own tests".to_owned()
+    } else {
+        format!(
+            "those packages depend on {own} but don't reach this file: move what they use from {own} into a small package of its own, or move this file out of {own}"
+        )
+    };
     add(
         out,
         &f.path,
         "over_selection",
         Source::Code,
-        serde_json::json!({
-            "tool": tool, "selected_tests": s.tests, "unneeded_tests": s.unneeded_tests,
-            "unneeded_packages": s.unneeded_packages, "package": s.package,
-        }),
-        format!(
-            "A change here makes CI ({tool}) run {} test files; {} of them, in {}, can't be affected by it",
-            s.tests,
-            s.unneeded_tests,
-            names.join(", ")
-        ),
-        &format!(
-            "those packages depend on {own} but don't reach this file: move what they use from {own} into a small package of its own, or move this file out of {own}"
-        ),
+        data,
+        message,
+        &action,
     );
 }
 
@@ -397,7 +458,8 @@ fn untested(
     t: &Thresholds,
     out: &mut Vec<Finding>,
 ) {
-    let tested = g.inline_tests || !g.tested_by.is_empty();
+    // A file compiled only under a tool's cfg (Kani harnesses) is checked by that tool.
+    let tested = g.inline_tests || !g.tested_by.is_empty() || g.only_under.is_some() || g.test_only;
     let busy = h.is_some_and(|h| h.changes >= 3) || f.code_tokens >= t.large / 2;
     if tested || !busy || f.functions.is_empty() {
         return;

@@ -99,6 +99,15 @@ impl<'a> Scoped<'a> {
         let rebased = |base: &[&str], rest: &[&str]| -> Vec<String> {
             base.iter().chain(rest).map(|s| s.to_string()).collect()
         };
+        // A module declared with `#[path]` (`#[path = "nodegw.rs"] mod gw;`), used as `gw::X`
+        // or `self::gw::X`: its file, whatever its name.
+        let bound = match (first, segments.get(1)) {
+            ("self", Some(&second)) => self.path_module(file, second),
+            _ => self.path_module(file, first),
+        };
+        if let Some(target) = bound {
+            return Target::Files(vec![target]);
+        }
         match first {
             "crate" => self.lookup(&from.krate, &rebased(&[], &segments[1..]), 0, followed),
             "self" => self.lookup(&from.krate, &rebased(&current, &segments[1..]), 0, followed),
@@ -202,6 +211,19 @@ impl<'a> Scoped<'a> {
         Target::Unresolved
     }
 
+    /// The file of a module `file` declares as `name` with `#[path = "…"]`.
+    fn path_module(&self, file: FileId, name: &str) -> Option<FileId> {
+        let import = self.files[file].facts.imports.iter().find(|i| {
+            i.kind == ImportKind::Declare && i.binds.as_deref() == Some(name) && i.file.is_some()
+        })?;
+        let dir = Path::new(&self.files[file].path)
+            .parent()
+            .unwrap_or(Path::new(""));
+        self.by_path
+            .get(&normalise(&dir.join(import.file.as_deref()?)))
+            .copied()
+    }
+
     /// When `file` doesn't declare `item` but imports it, the file that does: following a
     /// re-export (`pub use inner::Item;`) to where the item lives.
     fn reexported(
@@ -253,6 +275,13 @@ impl ScopedResolver for Scoped<'_> {
         self.locations
             .get(&file)
             .is_some_and(|l| !l.module.is_empty())
+    }
+
+    fn crate_roots(&self, file: FileId) -> Vec<FileId> {
+        self.locations
+            .get(&file)
+            .map(|l| self.modules.get(&key(&l.krate, "")))
+            .unwrap_or_default()
     }
 }
 

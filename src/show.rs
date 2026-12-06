@@ -24,6 +24,9 @@ pub struct Shown<'a> {
     pub reach: Vec<Neighbour<'a>>,
     /// The other files of its dependency cycle, if it is in one.
     pub cycle: Vec<&'a str>,
+    /// Files that embed it (`include_str!` and the like).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub embedded_in: Vec<&'a str>,
     /// Its git history, when it is in a git repository.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub history: Option<crate::history::FileHistory>,
@@ -96,6 +99,11 @@ pub fn shown<'a>(files: &'a [FileMetrics], graph: &'a Graph, id: usize) -> Shown
             .map(neighbour)
             .collect(),
         cycle,
+        embedded_in: graph.files[id]
+            .included_by
+            .iter()
+            .map(|&i| files[i].path.as_str())
+            .collect(),
         history: None,
         findings: Vec::new(),
         selected: None,
@@ -152,6 +160,23 @@ pub fn text(s: &Shown<'_>) -> String {
             },
             g.affected_test_tokens
         );
+        if let Some(cfg) = &g.only_under {
+            let _ = writeln!(
+                out,
+                "              compiled only under cfg({cfg}), which no plain test build sets"
+            );
+        }
+        if !s.embedded_in.is_empty() {
+            let _ = writeln!(
+                out,
+                "  embedded in {}",
+                s.embedded_in
+                    .iter()
+                    .map(|p| display(p))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
     }
     let _ = writeln!(
         out,

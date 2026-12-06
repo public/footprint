@@ -107,6 +107,10 @@ pub fn add_over_selection(
         .filter_map(|(i, s)| Some((i, s.as_ref()?)))
         .filter(|(i, s)| {
             !files[*i].is_test
+                && !s.test_code
+                // The graph sees what reads Rust files; a script or a page in a crate may be
+                // read at build or run time, out of its sight.
+                && files[*i].language == crate::lang::Language::Rust
                 && !s.everything
                 && s.unneeded_tests >= 20
                 && s.unneeded_tests * 10 >= s.tests * 3

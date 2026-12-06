@@ -57,6 +57,22 @@ pub struct Selected {
     /// Its own package's name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub package: Option<String>,
+    /// It is compiled only under this `cfg`, which no selected test build sets: every selected
+    /// test, its own package's too, is unneeded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub only_under: Option<String>,
+    /// It is test code compiled only into its own crate's tests (`#[cfg(test)] mod x;`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub test_code: bool,
+    /// It is an example or a benchmark: a target of its own that no test imports.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub own_target: Option<&'static str>,
+    /// It is a binary (`src/main.rs`, `src/bin/`): other packages can't import it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub binary: bool,
+    /// Unneeded packages that list its package as a dependency yet import none of its code.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unused_by: Vec<String>,
 }
 
 /// The selection for `files`, measured under `root`, when they are in a Cargo workspace.
@@ -88,34 +104,83 @@ pub fn select(
         }
     }
     let affected = graph.all_affected_tests(files);
-    let run = |file: usize, packages: &BTreeSet<usize>, everything: bool| {
-        let ids: Vec<usize> = packages.iter().flat_map(|&p| tests[p].clone()).collect();
-        // Packages whose tests can't be affected: pulled in only by depending on its package.
-        let reached: BTreeSet<usize> = affected[file]
-            .iter()
-            .filter_map(|&t| package_of[t])
-            .collect();
-        let mut unneeded: Vec<(usize, usize)> = packages
-            .iter()
-            .filter(|&&p| {
-                Some(p) != package_of[file] && !tests[p].is_empty() && !reached.contains(&p)
-            })
-            .map(|&p| (p, tests[p].len()))
-            .collect();
-        unneeded.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-        Selected {
-            tests: ids.len(),
-            test_tokens: ids.iter().map(|&i| files[i].test_tokens).sum(),
-            packages: packages.len(),
-            everything,
-            unneeded_tests: unneeded.iter().map(|u| u.1).sum(),
-            unneeded_packages: unneeded
-                .iter()
-                .map(|u| ws.packages[u.0].name.clone())
-                .collect(),
-            package: package_of[file].map(|p| ws.packages[p].name.clone()),
+    // The workspace packages each package's code imports from.
+    let mut imports_from: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); ws.packages.len()];
+    for (i, g) in graph.files.iter().enumerate() {
+        if let Some(p) = package_of[i] {
+            imports_from[p].extend(g.dependencies.iter().filter_map(|&d| package_of[d]));
         }
-    };
+    }
+    // `declared`: packages the selection's own rules mark for this path (a rule naming the
+    // crates that read it, as for files a build script embeds): affected by the repository's
+    // own account, whatever fp's graph sees.
+    let run =
+        |file: usize, packages: &BTreeSet<usize>, everything: bool, declared: &BTreeSet<usize>| {
+            let ids: Vec<usize> = packages.iter().flat_map(|&p| tests[p].clone()).collect();
+            // Packages whose tests can't be affected: pulled in only by depending on its package;
+            // all of them, its own too, when no test build compiles it.
+            let only_under = graph.files[file].only_under.clone();
+            let mut reached: BTreeSet<usize> = affected[file]
+                .iter()
+                .filter_map(|&t| package_of[t])
+                .collect();
+            // Its own package is marked by default, not by a rule.
+            reached.extend(declared.iter().filter(|&&d| Some(d) != package_of[file]));
+            // An example or benchmark is a target of its own, which no test imports; a binary
+            // only its own package's tests can run.
+            let target = package_of[file].and_then(|p| {
+                let rel = abs[file].strip_prefix(&ws.packages[p].dir).ok()?;
+                let parts: Vec<&str> = rel.iter().filter_map(|c| c.to_str()).collect();
+                match parts.as_slice() {
+                    ["examples", ..] => Some("example"),
+                    ["benches", ..] => Some("benchmark"),
+                    ["src", "bin", ..] | ["src", "main.rs"] => Some("binary"),
+                    _ => None,
+                }
+            });
+            let own_target = target.filter(|t| *t != "binary");
+            let mut unneeded: Vec<(usize, usize)> = packages
+                .iter()
+                .filter(|&&p| {
+                    (only_under.is_some() || own_target.is_some() || Some(p) != package_of[file])
+                        && !tests[p].is_empty()
+                        && !reached.contains(&p)
+                })
+                .map(|&p| (p, tests[p].len()))
+                .collect();
+            unneeded.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+            // Unneeded packages that list its package as a dependency but import none of its code.
+            let unused_by: Vec<String> = package_of[file]
+                .map(|own| {
+                    unneeded
+                        .iter()
+                        .filter(|&&(q, _)| {
+                            let pkg = &ws.packages[q];
+                            (pkg.depends_on.contains(&own) || pkg.dev_depends_on.contains(&own))
+                                && !imports_from[q].contains(&own)
+                        })
+                        .map(|&(q, _)| ws.packages[q].name.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
+            Selected {
+                tests: ids.len(),
+                test_tokens: ids.iter().map(|&i| files[i].test_tokens).sum(),
+                packages: packages.len(),
+                everything,
+                unneeded_tests: unneeded.iter().map(|u| u.1).sum(),
+                unneeded_packages: unneeded
+                    .iter()
+                    .map(|u| ws.packages[u.0].name.clone())
+                    .collect(),
+                package: package_of[file].map(|p| ws.packages[p].name.clone()),
+                only_under,
+                test_code: graph.files[file].test_only,
+                own_target,
+                binary: target == Some("binary"),
+                unused_by,
+            }
+        };
     let all: BTreeSet<usize> = (0..ws.packages.len()).collect();
     let defaults = ws.default_members();
     let rdeps = ws.reverse_dependencies();
@@ -126,7 +191,7 @@ pub fn select(
         .map(|(i, path)| {
             let rel = path.strip_prefix(&ws.root).ok()?;
             Some(match tool {
-                "cargo-test" => run(i, &defaults, false),
+                "cargo-test" => run(i, &defaults, false, &BTreeSet::new()),
                 _ => {
                     let marked = match &rules {
                         Some(rules) => rules.mark(rel, package_of[i], &ws),
@@ -136,9 +201,9 @@ pub fn select(
                         },
                     };
                     match marked {
-                        Marked::All => run(i, &all, true),
+                        Marked::All => run(i, &all, true, &BTreeSet::new()),
                         Marked::Packages(p) => {
-                            run(i, &closure(&rdeps, &p, tool == "determinator"), false)
+                            run(i, &closure(&rdeps, &p, tool == "determinator"), false, &p)
                         }
                     }
                 }

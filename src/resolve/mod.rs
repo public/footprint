@@ -47,6 +47,12 @@ pub trait ScopedResolver: Sync {
     fn needs_declaration(&self, _file: FileId) -> bool {
         false
     }
+
+    /// The root files of the crate (or package) `file` is in, when the language has one
+    /// (Rust's `lib.rs`): every use of the crate from outside goes through them.
+    fn crate_roots(&self, _file: FileId) -> Vec<FileId> {
+        Vec::new()
+    }
 }
 
 /// A resolver for every language that has one, scoped to `files`.

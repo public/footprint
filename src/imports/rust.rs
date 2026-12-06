@@ -27,6 +27,9 @@ pub fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
 
     let mut cursor = root.walk();
     for item in root.named_children(&mut cursor) {
+        if item.kind() == "impl_item" {
+            facts.has_impls = true;
+        }
         if DECLARING.contains(&item.kind())
             && let Some(name) = item.child_by_field_name("name")
         {
@@ -55,6 +58,8 @@ pub fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
                     facts.imports.push(
                         Import::declares(module)
                             .in_file(path_attribute(node, code))
+                            .gated(off_in_tests(node, code))
+                            .for_tests(test_only(node, code))
                             .binding(Some(text(name, code).to_owned())),
                     );
                 }
@@ -64,6 +69,10 @@ pub fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
                 if let Some(import) = inline_path(node, code) {
                     facts.imports.push(import);
                 }
+                continue;
+            }
+            "token_tree" => {
+                macro_paths(node, code, &mut facts.imports);
                 continue;
             }
             _ => {}
@@ -78,7 +87,184 @@ pub fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
     dedup(&mut facts.imports);
     facts.runs = binaries_run(code);
     facts.includes_generated = includes_generated(code);
+    facts.included = included(code);
     facts
+}
+
+/// The literal paths `code` embeds with `include_str!`, `include_bytes!` or `include!`.
+fn included(code: &[u8]) -> Vec<String> {
+    let text = String::from_utf8_lossy(code);
+    let mut out: Vec<String> = Vec::new();
+    for mac in ["include_str!", "include_bytes!", "include!"] {
+        let mut rest = text.as_ref();
+        while let Some(i) = rest.find(mac) {
+            // `include!` is also the end of `include_str!`'s name: only whole names count.
+            let whole = i == 0 || {
+                let b = rest.as_bytes()[i - 1];
+                !(b.is_ascii_alphanumeric() || b == b'_')
+            };
+            rest = &rest[i + mac.len()..];
+            let arg = rest.trim_start();
+            let Some(arg) = arg.strip_prefix('(').map(str::trim_start) else {
+                continue;
+            };
+            if let (true, Some(lit)) = (whole, arg.strip_prefix('"'))
+                && let Some(end) = lit.find('"')
+            {
+                let path = &lit[..end];
+                if !path.is_empty() && !out.iter().any(|p| p == path) {
+                    out.push(path.to_owned());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Whether a `cfg` predicate holds in a plain test build (`cargo test`, nextest): `test` does;
+/// a configuration only a tool or `RUSTFLAGS` sets (`kani`, `fuzzing`, `loom`, `miri`) or
+/// rustdoc's `doc` doesn't; targets and features may.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Holds {
+    Yes,
+    No,
+    Maybe,
+}
+
+/// Configurations Cargo or rustc set for some ordinary builds.
+const ORDINARY_CFG: &[&str] = &[
+    "unix",
+    "windows",
+    "target_os",
+    "target_family",
+    "target_arch",
+    "target_pointer_width",
+    "target_endian",
+    "target_env",
+    "target_vendor",
+    "target_abi",
+    "target_has_atomic",
+    "target_feature",
+    "debug_assertions",
+    "panic",
+    "proc_macro",
+    "overflow_checks",
+    "feature",
+    "relocation_model",
+    "ub_checks",
+    "fmt_debug",
+    "sanitize",
+];
+
+fn cfg_holds(pred: &str) -> Holds {
+    cfg_holds_in(pred, true)
+}
+
+/// Whether `pred` holds in a plain build, a test build when `test`.
+fn cfg_holds_in(pred: &str, test: bool) -> Holds {
+    let pred = pred.trim();
+    let (head, args) = match pred.find('(') {
+        Some(i) if pred.ends_with(')') => (pred[..i].trim(), Some(&pred[i + 1..pred.len() - 1])),
+        _ => (pred, None),
+    };
+    let parts = |a: &str| -> Vec<Holds> {
+        split_top(a)
+            .into_iter()
+            .map(|p| cfg_holds_in(p, test))
+            .collect()
+    };
+    match (head, args) {
+        ("all", Some(a)) => {
+            let v = parts(a);
+            if v.contains(&Holds::No) {
+                Holds::No
+            } else if v.iter().all(|h| *h == Holds::Yes) {
+                Holds::Yes
+            } else {
+                Holds::Maybe
+            }
+        }
+        ("any", Some(a)) => {
+            let v = parts(a);
+            if v.contains(&Holds::Yes) {
+                Holds::Yes
+            } else if v.iter().all(|h| *h == Holds::No) {
+                Holds::No
+            } else {
+                Holds::Maybe
+            }
+        }
+        ("not", Some(a)) => match cfg_holds_in(a, test) {
+            Holds::Yes => Holds::No,
+            Holds::No => Holds::Yes,
+            Holds::Maybe => Holds::Maybe,
+        },
+        _ => {
+            let name = pred.split('=').next().unwrap_or("").trim();
+            match name {
+                "test" if test => Holds::Yes,
+                "test" => Holds::No,
+                _ if ORDINARY_CFG.contains(&name) => Holds::Maybe,
+                _ => Holds::No,
+            }
+        }
+    }
+}
+
+/// The comma-separated items of a predicate list, nested parentheses and strings kept whole.
+fn split_top(s: &str) -> Vec<&str> {
+    let (mut out, mut depth, mut quoted, mut start) = (Vec::new(), 0, false, 0);
+    for (i, c) in s.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            '(' if !quoted => depth += 1,
+            ')' if !quoted => depth -= 1,
+            ',' if !quoted && depth == 0 => {
+                out.push(&s[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(&s[start..]);
+    out.into_iter().filter(|p| !p.trim().is_empty()).collect()
+}
+
+/// The `cfg` predicates on a `mod` item, as written without spaces.
+fn cfgs(item: Node<'_>, code: &[u8]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut sibling = item.prev_named_sibling();
+    while let Some(node) = sibling {
+        if node.kind() != "attribute_item" {
+            break;
+        }
+        let attr: String = text(node, code)
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        if let Some(pred) = attr
+            .strip_prefix("#[cfg(")
+            .and_then(|r| r.strip_suffix(")]"))
+        {
+            out.push(pred.to_owned());
+        }
+        sibling = node.prev_named_sibling();
+    }
+    out
+}
+
+/// Whether a `mod` item is compiled only into its crate's own tests (`#[cfg(test)]`).
+fn test_only(item: Node<'_>, code: &[u8]) -> bool {
+    cfgs(item, code)
+        .iter()
+        .any(|p| cfg_holds_in(p, false) == Holds::No && cfg_holds_in(p, true) != Holds::No)
+}
+
+/// The `cfg` on a `mod` item that a plain test build never turns on, as written.
+fn off_in_tests(item: Node<'_>, code: &[u8]) -> Option<String> {
+    cfgs(item, code)
+        .into_iter()
+        .find(|p| cfg_holds(p) == Holds::No)
 }
 
 /// Whether `code` includes a file from the build script's output directory.
@@ -123,7 +309,54 @@ const STD_OR_PRIMITIVE: &[&str] = &[
 /// path would be. It binds no name. Paths starting with a type (`Vec::new`, `Kind::A`: a
 /// capitalised first segment) or in the standard library are left out.
 fn inline_path(node: Node<'_>, code: &[u8]) -> Option<Import> {
-    let path = text(node, code);
+    path_import(node, code, text(node, code))
+}
+
+/// Paths written inside a macro call's arguments (`vec![generic::Generic]`), which the parser
+/// leaves as tokens: each `a::b` run read as `inline_path` reads a path in code.
+fn macro_paths(node: Node<'_>, code: &[u8], out: &mut Vec<Import>) {
+    let body = text(node, code);
+    let bytes = body.as_bytes();
+    let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut i = 0;
+    while i < bytes.len() {
+        // Skip string literals: their text isn't code.
+        if bytes[i] == b'"' {
+            i += 1;
+            while i < bytes.len() && bytes[i] != b'"' {
+                i += if bytes[i] == b'\\' { 2 } else { 1 };
+            }
+            i += 1;
+            continue;
+        }
+        if !ident(bytes[i]) || (i > 0 && (ident(bytes[i - 1]) || bytes[i - 1] == b':')) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let mut end = i;
+        loop {
+            while end < bytes.len() && ident(bytes[end]) {
+                end += 1;
+            }
+            if body[end..].starts_with("::") && bytes.get(end + 2).is_some_and(|&b| ident(b)) {
+                end += 2;
+            } else {
+                break;
+            }
+        }
+        let path = &body[start..end];
+        if path.contains("::")
+            && let Some(import) = path_import(node, code, path)
+        {
+            out.push(import);
+        }
+        i = end.max(i + 1);
+    }
+}
+
+/// The import a path written in code stands for (see `inline_path`).
+fn path_import(node: Node<'_>, code: &[u8], path: &str) -> Option<Import> {
     // Generic arguments end the module part: `crate::a::B::<T>::new`.
     let path = path.split("::<").next()?.split('<').next()?;
     let path: String = path.chars().filter(|c| !c.is_whitespace()).collect();
@@ -348,6 +581,50 @@ mod tests {
             .collect()
     }
 
+    #[test]
+    fn embedded_files_are_included() {
+        let f = facts_of(
+            "const A: &str = include_str!(\"../../fwd/src/lib.rs\");\nconst B: &[u8] = include_bytes!( \"x.bin\" );\ninclude!(\"gen.rs\");\ninclude!(concat!(env!(\"OUT_DIR\"), \"/g.rs\"));\n",
+        );
+        assert_eq!(f.included, ["../../fwd/src/lib.rs", "x.bin", "gen.rs"]);
+    }
+
+    #[test]
+    fn cfg_predicates_in_a_plain_test_build() {
+        for (pred, want) in [
+            ("test", Holds::Yes),
+            ("kani", Holds::No),
+            ("fuzzing", Holds::No),
+            ("doc", Holds::No),
+            ("unix", Holds::Maybe),
+            ("feature = \"x\"", Holds::Maybe),
+            ("not(kani)", Holds::Yes),
+            ("any(test, kani)", Holds::Yes),
+            ("all(test, kani)", Holds::No),
+            ("all(unix, not(miri))", Holds::Maybe),
+            ("any(kani, fuzzing)", Holds::No),
+        ] {
+            assert_eq!(cfg_holds(pred), want, "{pred}");
+        }
+    }
+
+    #[test]
+    fn a_mod_behind_a_tool_only_cfg_is_gated() {
+        let f = facts_of(
+            "#[cfg(kani)]\n#[path = \"proofs/canon.rs\"]\nmod proofs;\n#[cfg(test)]\nmod tests;\n#[cfg(unix)]\nmod sys;\n",
+        );
+        let gate = |m: &str| {
+            f.imports
+                .iter()
+                .find(|i| i.module == format!("self::{m}"))
+                .unwrap()
+                .only_under
+                .clone()
+        };
+        assert_eq!(gate("proofs").as_deref(), Some("kani"));
+        assert_eq!((gate("tests"), gate("sys")), (None, None));
+    }
+
     fn pair(m: &str, n: &str) -> (String, String) {
         (m.to_owned(), n.to_owned())
     }
@@ -400,6 +677,19 @@ mod tests {
         assert_eq!(
             uses_of("fn f() { use crate::a::B; }"),
             [pair("crate::a", "B")]
+        );
+    }
+
+    #[test]
+    fn paths_inside_macro_calls_are_uses() {
+        let got = uses_of(
+            "fn f() {\n    let v = vec![generic::Generic, \"a::b\"];\n    assert_eq!(crate::x::y(), 1);\n    println!(\"{}\", std::mem::size_of::<u8>());\n}\n",
+        );
+        assert!(got.contains(&pair("generic", "Generic")), "{got:?}");
+        assert!(got.contains(&pair("crate::x", "y")), "{got:?}");
+        assert!(
+            !got.iter().any(|(m, _)| m.contains("std") || m == "a"),
+            "{got:?}"
         );
     }
 

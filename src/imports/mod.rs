@@ -45,6 +45,11 @@ pub struct Import {
     /// Written in code (`other_crate::module::f()`) rather than in an import: when it resolves
     /// to nothing, it isn't an unresolved import (it may name an item of the file's own).
     pub in_code: bool,
+    /// A `mod` behind a `cfg` that a plain test build never turns on (`#[cfg(kani)]`): the
+    /// predicate as written. Its file is compiled only when that configuration is set.
+    pub only_under: Option<String>,
+    /// A `mod` compiled only into its crate's own tests (`#[cfg(test)] mod tests;`).
+    pub test_only: bool,
 }
 
 impl Import {
@@ -57,6 +62,8 @@ impl Import {
             file: None,
             binds: None,
             in_code: false,
+            only_under: None,
+            test_only: false,
         }
     }
 
@@ -79,6 +86,16 @@ impl Import {
             in_code: true,
             ..self
         }
+    }
+
+    /// The same import, compiled only under the configuration `cfg` (see `only_under`).
+    pub fn gated(self, only_under: Option<String>) -> Self {
+        Import { only_under, ..self }
+    }
+
+    /// The same import, a `mod` compiled only into its crate's tests when `test_only`.
+    pub fn for_tests(self, test_only: bool) -> Self {
+        Import { test_only, ..self }
     }
 
     /// The same import, naming `file` directly.
@@ -122,6 +139,13 @@ pub struct FileFacts {
     /// It includes code a build script generates (`include!(concat!(env!("OUT_DIR"), …))`),
     /// which may declare its modules: Rust only.
     pub includes_generated: bool,
+    /// Files whose contents it embeds (Rust's `include_str!`, `include_bytes!`, `include!` of a
+    /// literal path), relative to its own directory: a change to one changes this file's
+    /// build, and so what its tests see.
+    pub included: Vec<String>,
+    /// It has `impl` blocks at its top level: their methods and trait impls are reachable
+    /// through the types they're for, without naming this file (Rust only).
+    pub has_impls: bool,
 }
 
 /// Read a file's imports and declarations from its parsed tree.
