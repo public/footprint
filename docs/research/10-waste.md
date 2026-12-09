@@ -104,8 +104,10 @@ affected tests, which agrees with note 09 (agents read the reading list, two-way
 most). Tests weigh on calls too: more affected tests, more turns. Branchy code shows up as rework,
 not as the first pass's cost.
 
-**Limits.** Review findings are read from comment text; structured findings (fp-whn) would give
-exact files, severity and kind. Costs cover local sessions only, one repository; a task's calls
+**Limits.** Review findings are read from comment text. Since 2026-12-09 microforge keeps
+each review as a ref with threads on file lines (fp-d5f reads them; none of wicket's reviews
+had one yet), which gives exact files and lines and whether a point was dismissed; severity and
+kind would need more (fp-whn). Costs cover local sessions only, one repository; a task's calls
 include its waiting on CI and its merging.
 
 ## What it changes

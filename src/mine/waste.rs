@@ -1,14 +1,15 @@
 //! Effort that didn't stick, and where it lands: `fp mine waste`.
 //!
 //! A forge keeps what happened to each change after an agent made it. microforge keeps CI
-//! results and review verdicts as git notes on the commits (`refs/notes/ci`, `refs/notes/review`)
+//! results as git notes on the commits (`refs/notes/ci`), reviews as refs of their own
+//! (`refs/mf/reviews/<n>`: verdicts and threads on file lines; `refs/notes/review` on older forges)
 //! and an audit log of merges (`refs/mf/audit`); the issue tracker says which issues are bugs.
 //! From those, per change that reached main:
 //!
 //! - **CI failures**: runs of its branch that failed on the code (`fail`), with their minutes;
 //!   runs that errored (the infrastructure, not the code) are counted apart and blamed on no file;
 //! - **send-backs**: review verdicts asking for changes, and the files their comments cite
-//!   (`path:line`, a file's name);
+//!   (`path:line`, a file's name) or their threads point at (threads dismissed are counted apart);
 //! - **later fixes**: lines it introduced that a bug fix later changed (SZZ, with fixes known from
 //!   the tracker: a commit naming a bug issue), and reverts.
 //!
@@ -32,6 +33,10 @@ use crate::stats::{partial_spearman, spearman};
 #[derive(Clone, Debug)]
 pub struct Refs {
     pub ci_notes: String,
+    /// Each review as its own ref under this prefix (`<prefix>/<n>`: `review.json` and
+    /// `threads/<id>.json`).
+    pub reviews: String,
+    /// Reviews as notes, read only when there are no review refs (older forges).
     pub review_notes: String,
     pub audit: String,
     pub audit_file: String,
@@ -41,6 +46,7 @@ impl Default for Refs {
     fn default() -> Self {
         Refs {
             ci_notes: "refs/notes/ci".into(),
+            reviews: "refs/mf/reviews".into(),
             review_notes: "refs/notes/review".into(),
             audit: "refs/mf/audit".into(),
             audit_file: "audit.jsonl".into(),
@@ -64,6 +70,52 @@ fn git(repo: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// The contents of each object `specs` names (`<blob>`, `<rev>:<path>`), `None` for one that
+/// is missing, through one `git cat-file --batch`.
+fn cat_batch(repo: &Path, specs: &[String]) -> Result<Vec<Option<String>>> {
+    if specs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["cat-file", "--batch"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .context("git cat-file")?;
+    {
+        let mut stdin = child.stdin.take().context("stdin")?;
+        let input: String = specs.iter().map(|b| format!("{b}\n")).collect();
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(input.as_bytes());
+        });
+    }
+    let bytes = child.wait_with_output()?.stdout;
+    let mut out = Vec::with_capacity(specs.len());
+    let mut at = 0;
+    for _ in specs {
+        let Some(nl) = bytes[at..].iter().position(|&b| b == b'\n') else {
+            break;
+        };
+        let header = String::from_utf8_lossy(&bytes[at..at + nl]).into_owned();
+        at += nl + 1;
+        if header.ends_with(" missing") || header.ends_with(" ambiguous") {
+            out.push(None);
+            continue;
+        }
+        let size: usize = header
+            .split_whitespace()
+            .nth(2)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        let end = (at + size).min(bytes.len());
+        out.push(Some(String::from_utf8_lossy(&bytes[at..end]).into_owned()));
+        at = end + 1;
+    }
+    Ok(out)
+}
+
 /// Every note under `notes_ref`, as (annotated commit, the note's JSON values). A note may hold
 /// one JSON value, a JSON array, or JSON lines.
 fn notes(repo: &Path, notes_ref: &str) -> Result<Vec<(String, Vec<Value>)>> {
@@ -78,49 +130,95 @@ fn notes(repo: &Path, notes_ref: &str) -> Result<Vec<(String, Vec<Value>)>> {
             Some((blob.to_owned(), commit.to_owned()))
         })
         .collect();
-    let mut child = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["cat-file", "--batch"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .context("git cat-file")?;
-    {
-        let mut stdin = child.stdin.take().context("stdin")?;
-        let blobs: String = pairs.iter().map(|(b, _)| format!("{b}\n")).collect();
-        std::thread::spawn(move || {
-            let _ = stdin.write_all(blobs.as_bytes());
-        });
-    }
-    let out = child.wait_with_output()?;
-    let bytes = out.stdout;
-    let mut values = Vec::new();
-    let mut at = 0;
-    for (_, commit) in &pairs {
-        let Some(nl) = bytes[at..].iter().position(|&b| b == b'\n') else {
-            break;
-        };
-        let header = String::from_utf8_lossy(&bytes[at..at + nl]).into_owned();
-        at += nl + 1;
-        let size: usize = header
-            .split_whitespace()
-            .nth(2)
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(0);
-        let body = String::from_utf8_lossy(&bytes[at..(at + size).min(bytes.len())]).into_owned();
-        at += size + 1;
-        let parsed: Vec<Value> = match serde_json::from_str::<Value>(body.trim()) {
-            Ok(Value::Array(a)) => a,
-            Ok(v) => vec![v],
-            Err(_) => body
+    let blobs: Vec<String> = pairs.iter().map(|(b, _)| b.clone()).collect();
+    let bodies = cat_batch(repo, &blobs)?;
+    Ok(pairs
+        .into_iter()
+        .zip(bodies)
+        .map(|((_, commit), body)| {
+            let body = body.unwrap_or_default();
+            let parsed: Vec<Value> = match serde_json::from_str::<Value>(body.trim()) {
+                Ok(Value::Array(a)) => a,
+                Ok(v) => vec![v],
+                Err(_) => body
+                    .lines()
+                    .filter_map(|l| serde_json::from_str(l).ok())
+                    .collect(),
+            };
+            (commit, parsed)
+        })
+        .collect())
+}
+
+/// One review as the forge keeps it: the branch it's on (or, for old ones, the commit), its
+/// verdicts (the fields notes had: `verdict`, `actor`, `comments`...) and its threads (`state`,
+/// `anchor {path, lines}`, `messages`).
+#[derive(Clone, Debug, Default)]
+pub struct Review {
+    pub branch: Option<String>,
+    pub commit: Option<String>,
+    pub verdicts: Vec<Value>,
+    pub threads: Vec<Value>,
+}
+
+/// Every review under `prefix` (microforge's `refs/mf/reviews`); none when the repository has no
+/// such refs (fetch them: `git fetch origin 'refs/mf/reviews/*:refs/mf/reviews/*'`).
+fn reviews(repo: &Path, prefix: &str) -> Result<Vec<Review>> {
+    let refs: Vec<String> = git(repo, &["for-each-ref", "--format=%(refname)", prefix])
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let docs = cat_batch(
+        repo,
+        &refs
+            .iter()
+            .map(|r| format!("{r}:review.json"))
+            .collect::<Vec<_>>(),
+    )?;
+    let mut thread_specs: Vec<(usize, String)> = Vec::new();
+    for (i, r) in refs.iter().enumerate() {
+        let names =
+            git(repo, &["ls-tree", "--name-only", &format!("{r}:threads")]).unwrap_or_default();
+        thread_specs.extend(
+            names
                 .lines()
-                .filter_map(|l| serde_json::from_str(l).ok())
-                .collect(),
-        };
-        values.push((commit.clone(), parsed));
+                .filter(|n| n.ends_with(".json"))
+                .map(|n| (i, format!("{r}:threads/{n}"))),
+        );
     }
-    Ok(values)
+    let bodies = cat_batch(
+        repo,
+        &thread_specs
+            .iter()
+            .map(|(_, s)| s.clone())
+            .collect::<Vec<_>>(),
+    )?;
+    let mut out: Vec<Review> = docs
+        .into_iter()
+        .map(|d| {
+            let v: Value = d
+                .and_then(|d| serde_json::from_str(&d).ok())
+                .unwrap_or(Value::Null);
+            let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
+            Review {
+                branch: s("branch").map(|b| b.trim_start_matches("refs/heads/").to_owned()),
+                commit: s("commit"),
+                verdicts: v
+                    .get("verdicts")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default(),
+                threads: Vec::new(),
+            }
+        })
+        .collect();
+    for ((i, _), body) in thread_specs.into_iter().zip(bodies) {
+        if let Some(t) = body.and_then(|b| serde_json::from_str(&b).ok()) {
+            out[i].threads.push(t);
+        }
+    }
+    Ok(out)
 }
 
 /// A change that reached main: its branch and the commits it brought.
@@ -137,7 +235,11 @@ pub struct Change {
     pub ci_error_runs: usize,
     pub ci_error_minutes: f64,
     pub sent_back: usize,
-    /// Files the review comments asking for changes cite.
+    /// Review threads opened on it and not dismissed (points a reviewer raised), and those
+    /// dismissed.
+    pub threads: usize,
+    pub threads_dismissed: usize,
+    /// Files the review comments asking for changes cite, and files its threads point at.
     pub cited: Vec<String>,
     /// Files where lines it introduced were later changed by a bug fix.
     pub fixed_later: Vec<String>,
@@ -287,7 +389,26 @@ pub fn changes(repo: &Path, refs: &Refs, bugs: &BTreeSet<String>) -> Result<Vec<
         }
     }
     let mut reviews_by_branch: HashMap<String, Vec<Value>> = HashMap::new();
-    for (commit, vs) in notes(repo, &refs.review_notes)? {
+    let mut threads_by_branch: HashMap<String, Vec<Value>> = HashMap::new();
+    let stored = reviews(repo, &refs.reviews)?;
+    let review_notes = if stored.is_empty() {
+        notes(repo, &refs.review_notes)?
+    } else {
+        Vec::new()
+    };
+    for r in stored {
+        let branch = r
+            .branch
+            .or_else(|| r.commit.as_ref().and_then(|c| branch_of.get(c).cloned()));
+        if let Some(b) = branch {
+            reviews_by_branch
+                .entry(b.clone())
+                .or_default()
+                .extend(r.verdicts);
+            threads_by_branch.entry(b).or_default().extend(r.threads);
+        }
+    }
+    for (commit, vs) in review_notes {
         for v in vs {
             let branch = branch_of.get(&commit).cloned().or_else(|| {
                 // "Changes requested on agent/x at …"
@@ -333,6 +454,18 @@ pub fn changes(repo: &Path, refs: &Refs, bugs: &BTreeSet<String>) -> Result<Vec<
                         cited.insert((*only).clone());
                     }
                 }
+            }
+        }
+        for t in threads_by_branch.get(&c.branch).into_iter().flatten() {
+            if t.get("state").and_then(Value::as_str) == Some("dismissed") {
+                c.threads_dismissed += 1;
+                continue;
+            }
+            c.threads += 1;
+            if let Some(path) = t.pointer("/anchor/path").and_then(Value::as_str)
+                && c.files.iter().any(|f| f == path)
+            {
+                cited.insert(path.to_owned());
             }
         }
         c.cited = cited.into_iter().collect();
@@ -477,6 +610,9 @@ pub struct WasteReport {
     pub ci_error_runs: usize,
     pub ci_error_minutes: f64,
     pub sent_back: usize,
+    /// Review threads on the changes, not dismissed and dismissed.
+    pub threads: usize,
+    pub threads_dismissed: usize,
     pub fixed_later: usize,
     pub reverted: usize,
     pub files: Vec<FileWaste>,
@@ -722,6 +858,8 @@ pub fn analyse(project: &Project, changes: &[Change], min_changes: usize) -> Was
         ci_error_runs: sum(&|c| c.ci_error_runs as f64) as usize,
         ci_error_minutes: sum(&|c| c.ci_error_minutes),
         sent_back: changes.iter().filter(|c| c.sent_back > 0).count(),
+        threads: changes.iter().map(|c| c.threads).sum(),
+        threads_dismissed: changes.iter().map(|c| c.threads_dismissed).sum(),
         fixed_later: changes.iter().filter(|c| !c.fixed_later.is_empty()).count(),
         reverted: changes.iter().filter(|c| c.reverted).count(),
         files: per.into_values().collect(),
@@ -752,6 +890,13 @@ pub fn text(r: &WasteReport, min_changes: usize) -> String {
         r.ci_error_runs,
         r.ci_error_minutes
     );
+    if r.threads + r.threads_dismissed > 0 {
+        let _ = writeln!(
+            out,
+            "  review threads: {} points raised on lines of the changes' files, {} more dismissed",
+            r.threads, r.threads_dismissed
+        );
+    }
     let mut files: Vec<&FileWaste> = r
         .files
         .iter()
@@ -947,6 +1092,73 @@ mod tests {
         assert_eq!(costs["a"].calls, 3.0);
         assert_eq!(costs["b"].tokens, 100.0);
         assert_eq!((costs["a"].tasks, costs["b"].tasks), (1.0, 1.0));
+    }
+
+    #[test]
+    fn reviews_and_their_threads_are_read_from_review_refs() {
+        let repo = std::env::temp_dir().join(format!("fp-waste-reviews-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        std::fs::create_dir_all(&repo).unwrap();
+        let run = |args: &[&str], input: Option<&str>| -> String {
+            let mut c = Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@t")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@t")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            c.stdin
+                .take()
+                .unwrap()
+                .write_all(input.unwrap_or("").as_bytes())
+                .unwrap();
+            String::from_utf8(c.wait_with_output().unwrap().stdout)
+                .unwrap()
+                .trim()
+                .to_owned()
+        };
+        run(&["init", "-q"], None);
+        let blob = |text: &str| run(&["hash-object", "-w", "--stdin"], Some(text));
+        let review = blob(
+            r#"{"branch":"refs/heads/agent/x-1-y","verdicts":[{"verdict":"changes","comments":"see a.rs"}]}"#,
+        );
+        let open = blob(r#"{"id":"r1","state":"open","anchor":{"path":"src/a.rs","lines":[3,4]}}"#);
+        let gone = blob(r#"{"id":"r2","state":"dismissed"}"#);
+        let threads = run(
+            &["mktree"],
+            Some(&format!(
+                "100644 blob {open}\tr1.json\n100644 blob {gone}\tr2.json\n"
+            )),
+        );
+        let tree = run(
+            &["mktree"],
+            Some(&format!(
+                "100644 blob {review}\treview.json\n040000 tree {threads}\tthreads\n"
+            )),
+        );
+        let commit = run(&["commit-tree", &tree, "-m", "review"], None);
+        run(&["update-ref", "refs/mf/reviews/1", &commit], None);
+
+        let got = reviews(&repo, "refs/mf/reviews").unwrap();
+        let _ = std::fs::remove_dir_all(&repo);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].branch.as_deref(), Some("agent/x-1-y"));
+        assert_eq!(got[0].verdicts[0]["verdict"], "changes");
+        let states: Vec<&str> = got[0]
+            .threads
+            .iter()
+            .filter_map(|t| t["state"].as_str())
+            .collect();
+        assert_eq!(states, ["open", "dismissed"]);
+        assert_eq!(
+            got[0].threads[0].pointer("/anchor/path").unwrap(),
+            "src/a.rs"
+        );
     }
 
     #[test]

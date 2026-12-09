@@ -57,7 +57,8 @@ pub enum MineCommand {
 #[derive(Args)]
 pub struct WasteArgs {
     /// The repository, a clone with the forge's notes and audit ref fetched
-    /// (`git fetch origin 'refs/notes/*:refs/notes/*' refs/mf/audit:refs/mf/audit`).
+    /// (`git fetch origin 'refs/notes/*:refs/notes/*' 'refs/mf/reviews/*:refs/mf/reviews/*'
+    /// refs/mf/audit:refs/mf/audit`).
     #[arg(default_value = ".")]
     repo: PathBuf,
     /// The bug issues: the tracker's export as JSON (an array of objects with `id`, like
@@ -70,6 +71,10 @@ pub struct WasteArgs {
     /// The forge's notes and audit refs.
     #[arg(long, default_value = "refs/notes/ci")]
     ci_notes: String,
+    /// The forge's reviews, one ref each (threads included); the review notes are read only
+    /// when there are none.
+    #[arg(long, default_value = "refs/mf/reviews")]
+    reviews: String,
     #[arg(long, default_value = "refs/notes/review")]
     review_notes: String,
     #[arg(long, default_value = "refs/mf/audit")]
@@ -776,6 +781,7 @@ fn waste(args: WasteArgs, out: &mut impl Write) -> Result<()> {
     }
     let refs = waste::Refs {
         ci_notes: args.ci_notes,
+        reviews: args.reviews,
         review_notes: args.review_notes,
         audit: args.audit,
         ..waste::Refs::default()
