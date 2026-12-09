@@ -19,7 +19,7 @@ use rusqlite::{Connection, params};
 use crate::events::Event;
 
 /// Version of the table layout, kept in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS events (
@@ -48,7 +48,8 @@ CREATE TABLE IF NOT EXISTS events (
     version INTEGER,
     changed TEXT,
     lines TEXT,
-    passed INTEGER
+    passed INTEGER,
+    branch TEXT
 );
 CREATE INDEX IF NOT EXISTS events_session ON events (session, source, task);
 CREATE INDEX IF NOT EXISTS events_path ON events (path) WHERE path IS NOT NULL;
@@ -63,6 +64,7 @@ DROP VIEW IF EXISTS runs;
 DROP VIEW IF EXISTS checks;
 DROP VIEW IF EXISTS tokens;
 DROP VIEW IF EXISTS tasks;
+DROP VIEW IF EXISTS checkouts;
 CREATE VIEW IF NOT EXISTS reads AS
     SELECT id, source, session, task, repo, path, start_line, end_line, bytes, via FROM events WHERE kind = 'read';
 CREATE VIEW IF NOT EXISTS searches AS
@@ -75,6 +77,8 @@ CREATE VIEW IF NOT EXISTS runs AS
     SELECT id, source, session, task, program, bytes FROM events WHERE kind = 'run';
 CREATE VIEW IF NOT EXISTS tokens AS
     SELECT id, source, session, task, input, cache_read, cache_write, output FROM events WHERE kind = 'tokens';
+CREATE VIEW IF NOT EXISTS checkouts AS
+    SELECT id, source, session, task, repo, path AS root, branch, commit_sha FROM events WHERE kind = 'checkout';
 CREATE VIEW IF NOT EXISTS tasks AS
     SELECT id, source, session, task, at, commit_sha FROM events WHERE kind = 'task';
 ";
@@ -101,9 +105,9 @@ pub fn open(path: &Path, busy: Duration) -> Result<Connection> {
     if version < SCHEMA_VERSION {
         // 0: a new database. 1: the same table; version 2 added `repo` to the views;
         // version 3 added `lines` (a task's changed lines) to the table, version 4 `passed`
-        // (a check's outcome).
+        // (a check's outcome), version 5 `branch` (a checkout record's branch).
         let mut add = String::new();
-        for (column, kind) in [("lines", "TEXT"), ("passed", "INTEGER")] {
+        for (column, kind) in [("lines", "TEXT"), ("passed", "INTEGER"), ("branch", "TEXT")] {
             if version > 0 && !has_column(&conn, column)? {
                 add.push_str(&format!("ALTER TABLE events ADD COLUMN {column} {kind};"));
             }
@@ -149,9 +153,9 @@ fn insert_all(tx: &rusqlite::Transaction<'_>, source: &str, events: &[Event]) ->
     let mut insert = tx.prepare_cached(
         "INSERT INTO events (source, session, kind, task, at, path, start_line, end_line, bytes,
             via, pattern, program, input, cache_read, cache_write, output, commit_sha, dirty,
-            harness, repo, model, version, changed, lines, passed)
+            harness, repo, model, version, changed, lines, passed, branch)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-            ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
+            ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
     )?;
     for e in events {
         let r = Row::from(e);
@@ -181,6 +185,7 @@ fn insert_all(tx: &rusqlite::Transaction<'_>, source: &str, events: &[Event]) ->
             r.changed,
             r.lines,
             r.passed,
+            r.branch,
         ])?;
     }
     Ok(())
@@ -217,7 +222,7 @@ pub fn export_model(
     let mut stmt = conn.prepare(
         "SELECT session, kind, task, at, path, start_line, end_line, bytes, via, pattern, program,
             input, cache_read, cache_write, output, commit_sha, dirty, harness, repo, model,
-            version, changed, lines, passed
+            version, changed, lines, passed, branch
          FROM events
          WHERE (?1 IS NULL OR session = ?1) AND (?2 IS NULL OR source = ?2)
            AND (?3 IS NULL OR (session, source) IN (
@@ -251,6 +256,7 @@ pub fn export_model(
             changed: r.get(21)?,
             lines: r.get(22)?,
             passed: r.get(23)?,
+            branch: r.get(24)?,
         })
     })?;
     let mut out = Vec::new();
@@ -660,6 +666,7 @@ struct Row {
     changed: Option<String>,
     lines: Option<String>,
     passed: Option<i64>,
+    branch: Option<String>,
 }
 
 fn n(v: usize) -> Option<i64> {
@@ -796,6 +803,21 @@ impl From<&Event> for Row {
                 r.program = Some(program.clone());
                 r.passed = Some(i64::from(*passed));
             }
+            Event::Checkout {
+                task,
+                repo,
+                root,
+                branch,
+                commit,
+                ..
+            } => {
+                r.kind = "checkout".into();
+                r.task = n(*task);
+                r.repo = repo.clone();
+                r.path = Some(root.clone());
+                r.branch = branch.clone();
+                r.commit = commit.clone();
+            }
             Event::TaskEnd {
                 task,
                 repo,
@@ -917,6 +939,14 @@ impl Row {
                     .as_deref()
                     .and_then(|l| serde_json::from_str(l).ok())
                     .unwrap_or_default(),
+            },
+            "checkout" => Event::Checkout {
+                session,
+                task: task(),
+                repo: self.repo.clone(),
+                root: self.path.clone().unwrap_or_default(),
+                branch: self.branch.clone(),
+                commit: self.commit.clone(),
             },
             "end" => Event::End {
                 session,
@@ -1063,8 +1093,25 @@ mod tests {
             program: "cargo".into(),
             passed: false,
         };
-        append(&mut conn, "hook", &[end.clone(), check.clone()]).unwrap();
-        assert_eq!(export(&conn, None, None).unwrap(), [end, check]);
+        let checkout = Event::Checkout {
+            session: "s".into(),
+            task: 0,
+            repo: Some("/r/other".into()),
+            root: "/w/topic".into(),
+            branch: Some("agent/x-topic".into()),
+            commit: Some("abc".into()),
+        };
+        append(
+            &mut conn,
+            "hook",
+            &[end.clone(), check.clone(), checkout.clone()],
+        )
+        .unwrap();
+        assert_eq!(export(&conn, None, None).unwrap(), [end, check, checkout]);
+        let branch: String = conn
+            .query_row("SELECT branch FROM checkouts", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(branch, "agent/x-topic");
         let failed: i64 = conn
             .query_row("SELECT COUNT(*) FROM checks WHERE passed = 0", [], |r| {
                 r.get(0)

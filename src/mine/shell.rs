@@ -470,6 +470,75 @@ pub struct WorktreeAdd {
     pub dir: Option<String>,
     /// The new worktree's path, as written (relative to `dir`).
     pub path: String,
+    /// The branch it checks out: `-b`/`-B`'s new branch, else a branch named after the path.
+    pub branch: Option<String>,
+}
+
+/// A branch a command line switched a checkout to (`git checkout -b x`, `git switch -c x`,
+/// `git checkout x`, `git switch x`), with the directory git ran in, as written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BranchSwitch {
+    pub dir: Option<String>,
+    pub branch: String,
+}
+
+/// Whether `name` can be a local branch's name as an operand: not a commit id, a remote or
+/// full ref, `HEAD`, or a file name (`x.rs`).
+fn branch_like(name: &str) -> bool {
+    let hex = name.len() >= 7 && name.chars().all(|c| c.is_ascii_hexdigit());
+    let file = name.rsplit_once('.').is_some_and(|(_, ext)| {
+        (1..=5).contains(&ext.len()) && ext.chars().all(|c| c.is_ascii_alphanumeric())
+    });
+    !(hex
+        || file
+        || name == "HEAD"
+        || name.contains(['$', '`', '*', '~', '^', ':'])
+        || name.starts_with("origin/")
+        || name.starts_with("refs/")
+        || name.starts_with('-'))
+}
+
+/// The branch switches in `line`.
+pub fn branch_switches(line: &str) -> Vec<BranchSwitch> {
+    let mut out = Vec::new();
+    for (cmd, _) in commands(line) {
+        if cmd.program != "git" {
+            continue;
+        }
+        let (dir, rest) = git_parts(&cmd);
+        let sub = rest.first().map(String::as_str);
+        if !matches!(sub, Some("checkout" | "switch")) {
+            continue;
+        }
+        let args = &rest[1..];
+        let new = args
+            .iter()
+            .position(|a| {
+                matches!(
+                    a.as_str(),
+                    "-b" | "-B" | "-c" | "-C" | "--create" | "--force-create"
+                )
+            })
+            .and_then(|i| args.get(i + 1));
+        let named = new.or_else(|| {
+            // `git checkout x` / `git switch x`: one operand, no `--` (that names files), not a
+            // detach, and shaped like a branch.
+            let ops: Vec<&String> = args.iter().filter(|a| !a.starts_with('-')).collect();
+            (!args
+                .iter()
+                .any(|a| a == "--" || a == "--detach" || a == "-d")
+                && ops.len() == 1
+                && branch_like(ops[0]))
+            .then(|| ops[0])
+        });
+        if let Some(b) = named.filter(|b| !b.contains(['$', '`', '*'])) {
+            out.push(BranchSwitch {
+                dir: dir.or_else(|| cmd.dir.clone()),
+                branch: b.clone(),
+            });
+        }
+    }
+    out
 }
 
 /// Each `git worktree add` in `line`.
@@ -486,10 +555,21 @@ pub fn worktree_adds(line: &str) -> Vec<WorktreeAdd> {
             continue;
         }
         let valued = ["-b", "-B", "--reason", "--orphan"];
-        if let Some(path) = operands(&rest[2..], &valued).into_iter().next() {
+        let args = &rest[2..];
+        let ops = operands(args, &valued);
+        if let Some(path) = ops.first().cloned() {
+            let branch = args
+                .iter()
+                .position(|a| a == "-b" || a == "-B")
+                .and_then(|i| args.get(i + 1).cloned())
+                // `git worktree add <path> <branch>` checks out an existing branch (a commit
+                // or a remote branch is detached).
+                .or_else(|| ops.get(1).filter(|b| branch_like(b)).cloned())
+                .filter(|_| !args.iter().any(|a| a == "--detach" || a == "-d"));
             out.push(WorktreeAdd {
                 dir: dir.or_else(|| cmd.dir.clone()),
                 path,
+                branch,
             });
         }
     }
@@ -1291,6 +1371,28 @@ mod tests {
     }
 
     #[test]
+    fn worktrees_and_branch_switches_name_their_branch() {
+        let w = worktree_adds("git -C ~/src/x worktree add -b agent/x-1-fix ~/work/x1 origin/main");
+        assert_eq!(w[0].branch.as_deref(), Some("agent/x-1-fix"));
+        let w = worktree_adds("git worktree add --detach ~/work/x2 origin/main");
+        assert_eq!(w[0].branch, None);
+        let w = worktree_adds("git worktree add ~/work/x3 feature/y");
+        assert_eq!(w[0].branch.as_deref(), Some("feature/y"));
+        let s = branch_switches("cd ~/work/x && git checkout -b agent/z && git switch main");
+        let got: Vec<(Option<&str>, &str)> = s
+            .iter()
+            .map(|b| (b.dir.as_deref(), b.branch.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [(Some("~/work/x"), "agent/z"), (Some("~/work/x"), "main")]
+        );
+        assert!(branch_switches("git checkout src/a.rs").is_empty());
+        assert!(branch_switches("git checkout 3fa9c1d2").is_empty());
+        assert!(branch_switches("git checkout -- a").is_empty());
+    }
+
+    #[test]
     fn heredoc_bodies_go_with_their_command() {
         let cmds = lex::split_simple("python3 - <<'EOF' | tail -3\nprint(1)\nEOF\nls");
         let bodies: Vec<_> = cmds.iter().map(|c| c.heredoc.as_deref()).collect();
@@ -1382,25 +1484,26 @@ mod tests {
 
     #[test]
     fn worktrees_added_and_directories() {
-        let add = |dir: Option<&str>, path: &str| WorktreeAdd {
+        let add = |dir: Option<&str>, path: &str, branch: Option<&str>| WorktreeAdd {
             dir: dir.map(str::to_owned),
             path: path.to_owned(),
+            branch: branch.map(str::to_owned),
         };
         assert_eq!(
             worktree_adds("git worktree add -b topic ../w/topic main"),
-            [add(None, "../w/topic")]
+            [add(None, "../w/topic", Some("topic"))]
         );
         assert_eq!(
             worktree_adds("cd /r/repo && git fetch -q && git worktree add /w/x -B b origin/main"),
-            [add(Some("/r/repo"), "/w/x")]
+            [add(Some("/r/repo"), "/w/x", Some("b"))]
         );
         assert_eq!(
             worktree_adds("git -C /r/repo -c a=b worktree add --detach w"),
-            [add(Some("/r/repo"), "w")]
+            [add(Some("/r/repo"), "w", None)]
         );
         assert_eq!(
             worktree_adds("cd /r && git -C repo worktree add /w/y"),
-            [add(Some("/r/repo"), "/w/y")]
+            [add(Some("/r/repo"), "/w/y", None)]
         );
         assert!(worktree_adds("git worktree list && git worktree remove /w/x").is_empty());
         assert_eq!(

@@ -71,13 +71,48 @@ were sent back, were fixed later), `wicket-control/src/nodecall.rs` (half later 
 failed CI, 24% later fixed; mf-3s4 proposes cutting its dependency on `ci.rs`),
 `src/merge_queue.rs` (31% failed CI).
 
+**What the changes cost agents** (`fp mine waste --costs`). Claude Code transcripts on home1
+record where each edit landed; a worktree's branch comes from the `git worktree add -b` or
+`git switch -c` that made it, else its `HEAD`. Each model call is charged to the branch the task
+was last editing (calls before its first edit, to the branch it then edits), so a coordinator
+that moves between branches splits its cost by where each call happened. That ties 90 of
+wicket's 203 changes to local sessions (changes made by cloud sessions have no transcript here,
+so almost no sent-back change is among them).
+
+| Changes that... | n | Median tokens | Median model calls |
+|---|---|---|---|
+| a bug fix later changed | 22 | 22.2M (others 11.6M) | 113 (others 82) |
+| failed CI on the code | 9 | 11.6M (others 13.6M) | 83 (others 89) |
+
+Tokens are mostly cache reads: a call's whole context, so they grow with both calls and context.
+Changes later fixed cost about twice as much, though they are larger: per change, beyond its code
+files and lines (n = 80, noise < 0.22):
+
+| The code it touched | Tokens | Model calls |
+|---|---|---|
+| Dependencies | **+0.29** | +0.19 |
+| Two-way neighbours | **+0.28** | +0.21 |
+| Affected tests | **+0.27** | **+0.28** |
+| Dependents | **+0.26** | **+0.22** |
+| Files' size, reach | +0.20 | ≈ 0 to +0.11 |
+| Most branches in a function | +0.16 | +0.04 |
+| Largest cycle | +0.13 | +0.06 |
+
+Where waste didn't follow graph structure, cost does: a change of the same size costs more
+tokens when the code it touches has more dependencies, dependents, two-way neighbours and
+affected tests, which agrees with note 09 (agents read the reading list, two-way neighbours
+most). Tests weigh on calls too: more affected tests, more turns. Branchy code shows up as rework,
+not as the first pass's cost.
+
 **Limits.** Review findings are read from comment text; structured findings (fp-whn) would give
-exact files, severity and kind. Changes aren't yet tied to the agent sessions that made them, so
-waste is counted in changes and CI minutes, not tokens.
+exact files, severity and kind. Costs cover local sessions only, one repository; a task's calls
+include its waiting on CI and its merging.
 
 ## What it changes
 
 - `complex_function` (weak): its basis adds the rework evidence (wicket only).
 - Graph-structure findings: no waste evidence; their support stays with reading (note 09).
-- Next: tie each change to its sessions (the branch a transcript records) to count waste in
-  tokens and turns; structured review findings (fp-whn).
+- `two_way`, `wide_reach`, `hub`: their basis adds the cost per change (+0.26 to +0.29 tokens
+  beyond the change's size, wicket only); support unchanged until another repository shows it.
+- Next: cloud sessions' transcripts, to tie the rest of the changes (and the sent-back ones);
+  structured review findings (fp-whn).

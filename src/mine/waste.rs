@@ -16,7 +16,7 @@
 //! that went each way, against fp's metrics (beyond size). The refs and the bug list are inputs,
 //! so any forge that keeps the same records works.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Write as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -142,6 +142,89 @@ pub struct Change {
     /// Files where lines it introduced were later changed by a bug fix.
     pub fixed_later: Vec<String>,
     pub reverted: bool,
+    /// What the agent tasks that worked on its branch cost (from their `checkout` records and
+    /// token records), when any is recorded: tokens (input, cache and output), model calls,
+    /// tasks. A task that worked on several branches is split between them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost: Option<Cost>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+pub struct Cost {
+    pub tokens: f64,
+    pub calls: f64,
+    pub tasks: f64,
+}
+
+/// Each branch's agent cost, from a database of activity records: each model call is charged to
+/// the branch the task was last editing (its latest checkout record), and calls before a task's
+/// first edit to the branch it then edits. A task that moves between branches (a coordinator
+/// merging and steering others) splits its cost by where each call happened, not evenly.
+pub fn branch_costs(conn: &rusqlite::Connection) -> Result<HashMap<String, Cost>> {
+    let mut stmt = conn.prepare(
+        "SELECT session, source, COALESCE(task, 0), kind, branch,
+                COALESCE(input, 0) + COALESCE(cache_read, 0) + COALESCE(cache_write, 0)
+                    + COALESCE(output, 0)
+         FROM events
+         WHERE kind = 'tokens' OR (kind = 'checkout' AND branch IS NOT NULL)
+         ORDER BY session, source, task, id",
+    )?;
+    let mut rows = stmt.query([])?;
+    let mut out: HashMap<String, Cost> = HashMap::new();
+    let mut task: Option<(String, String, i64)> = None;
+    let mut branch: Option<String> = None;
+    let mut waiting = Cost::default(); // calls before the task's first checkout
+    let mut touched: HashSet<String> = HashSet::new();
+    let flush = |out: &mut HashMap<String, Cost>, touched: &mut HashSet<String>| {
+        for b in touched.drain() {
+            out.entry(b).or_default().tasks += 1.0;
+        }
+    };
+    while let Some(r) = rows.next()? {
+        let key = (
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, i64>(2)?,
+        );
+        if task.as_ref() != Some(&key) {
+            flush(&mut out, &mut touched);
+            task = Some(key);
+            branch = None;
+            waiting = Cost::default();
+        }
+        if r.get::<_, String>(3)? == "checkout" {
+            let b: String = r.get(4)?;
+            if branch.is_none() {
+                let c = out.entry(b.clone()).or_default();
+                c.tokens += waiting.tokens;
+                c.calls += waiting.calls;
+            }
+            touched.insert(b.clone());
+            branch = Some(b);
+            continue;
+        }
+        let tokens = r.get::<_, i64>(5)? as f64;
+        match &branch {
+            Some(b) => {
+                let c = out.entry(b.clone()).or_default();
+                c.tokens += tokens;
+                c.calls += 1.0;
+            }
+            None => {
+                waiting.tokens += tokens;
+                waiting.calls += 1.0;
+            }
+        }
+    }
+    flush(&mut out, &mut touched);
+    Ok(out)
+}
+
+/// Attach each change's agent cost.
+pub fn attach_costs(changes: &mut [Change], costs: &HashMap<String, Cost>) {
+    for c in changes {
+        c.cost = costs.get(&c.branch).copied();
+    }
 }
 
 /// The parts of a send-back's comments that ask for something: without sections headed as
@@ -450,6 +533,23 @@ pub struct WasteReport {
     /// lines).
     pub change_correlations: Vec<Correlation>,
     pub changes_measured: usize,
+    /// Changes with an agent cost recorded, and the median tokens and model calls of those that
+    /// went each way against the rest.
+    pub with_cost: usize,
+    pub cost_by_outcome: Vec<CostByOutcome>,
+    /// Per change with a cost, tokens and calls against the code it touched, beyond its size.
+    pub cost_correlations: Vec<Correlation>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct CostByOutcome {
+    pub outcome: &'static str,
+    pub changes: usize,
+    pub median_tokens: f64,
+    pub median_calls: f64,
+    pub others_median_tokens: f64,
+    pub others_median_calls: f64,
+    pub tokens: f64,
 }
 
 /// Per change: the structure of the code files it touched.
@@ -600,6 +700,65 @@ pub fn analyse(project: &Project, changes: &[Change], min_changes: usize) -> Was
             });
         }
     }
+    // Agent cost.
+    let costed: Vec<&Change> = changes.iter().filter(|c| c.cost.is_some()).collect();
+    let median = |mut v: Vec<f64>| -> f64 {
+        v.sort_by(f64::total_cmp);
+        if v.is_empty() { 0.0 } else { v[v.len() / 2] }
+    };
+    let went = |c: &Change, o: &str| match o {
+        "ci_failed" => c.ci_failed_runs > 0,
+        "sent_back" => c.sent_back > 0,
+        "cited" => !c.cited.is_empty(),
+        _ => !c.fixed_later.is_empty(),
+    };
+    let cost_by_outcome = OUTCOMES
+        .iter()
+        .map(|&o| {
+            let (yes, no): (Vec<&&Change>, Vec<&&Change>) = costed.iter().partition(|c| went(c, o));
+            let tok = |v: &[&&Change]| median(v.iter().map(|c| c.cost.unwrap().tokens).collect());
+            let calls = |v: &[&&Change]| median(v.iter().map(|c| c.cost.unwrap().calls).collect());
+            CostByOutcome {
+                outcome: o,
+                changes: yes.len(),
+                median_tokens: tok(&yes),
+                median_calls: calls(&yes),
+                others_median_tokens: tok(&no),
+                others_median_calls: calls(&no),
+                tokens: yes.iter().map(|c| c.cost.unwrap().tokens).sum(),
+            }
+        })
+        .collect();
+    let mut cost_correlations = Vec::new();
+    {
+        let rows: Vec<(&Change, Vec<f64>, f64)> = measured
+            .iter()
+            .zip(&values)
+            .filter(|((c, _), _)| c.cost.is_some())
+            .map(|((c, fs), v)| (*c, v.clone(), fs.len() as f64))
+            .collect();
+        let files_n: Vec<f64> = rows.iter().map(|r| r.2).collect();
+        let lines_n: Vec<f64> = rows.iter().map(|r| r.0.lines as f64).collect();
+        for (outcome, get) in [
+            (
+                "tokens",
+                (|c: &Change| c.cost.unwrap().tokens) as fn(&Change) -> f64,
+            ),
+            ("calls", |c: &Change| c.cost.unwrap().calls),
+        ] {
+            let y: Vec<f64> = rows.iter().map(|r| get(r.0)).collect();
+            for (k, &metric) in CHANGE_METRICS.iter().enumerate() {
+                let x: Vec<f64> = rows.iter().map(|r| r.1[k]).collect();
+                cost_correlations.push(Correlation {
+                    outcome,
+                    metric,
+                    n: rows.len(),
+                    raw: spearman(&x, &y),
+                    beyond_size: partial_spearman(&x, &y, &[&files_n, &lines_n]),
+                });
+            }
+        }
+    }
     let sum = |f: &dyn Fn(&Change) -> f64| changes.iter().map(f).sum::<f64>();
     WasteReport {
         repo: project.name.clone(),
@@ -616,6 +775,9 @@ pub fn analyse(project: &Project, changes: &[Change], min_changes: usize) -> Was
         correlations,
         change_correlations,
         changes_measured: measured.len(),
+        with_cost: costed.len(),
+        cost_by_outcome,
+        cost_correlations,
     }
 }
 
@@ -699,6 +861,48 @@ pub fn text(r: &WasteReport, min_changes: usize) -> String {
         2.0 / (m.max(1) as f64).sqrt()
     );
     table(&mut out, &r.change_correlations, CHANGE_METRICS);
+    if r.with_cost > 0 {
+        let _ = writeln!(
+            out,
+            "\n  agent cost: {} changes tie to the agent tasks that worked on their branch; median tokens and model calls, those that went each way against the rest:",
+            r.with_cost
+        );
+        for c in &r.cost_by_outcome {
+            let _ = writeln!(
+                out,
+                "    {:<12} {:>3} changes: {:>6.1}M tokens, {:>4.0} calls   (others {:>6.1}M, {:>4.0}); {:.0}M tokens in all",
+                c.outcome,
+                c.changes,
+                c.median_tokens / 1e6,
+                c.median_calls,
+                c.others_median_tokens / 1e6,
+                c.others_median_calls,
+                c.tokens / 1e6
+            );
+        }
+        let m = r.cost_correlations.first().map_or(0, |c| c.n);
+        let _ = writeln!(
+            out,
+            "  per change with a cost (n={m}; |ρ| under {:.2} is noise), tokens and calls against the code it touched, beyond its code files and lines:",
+            2.0 / (m.max(1) as f64).sqrt()
+        );
+        let f = |v: Option<f64>| v.map_or_else(|| "    -".to_owned(), |v| format!("{v:+.2}"));
+        for &metric in CHANGE_METRICS {
+            let get = |o: &str| {
+                r.cost_correlations
+                    .iter()
+                    .find(|c| c.metric == metric && c.outcome == o)
+            };
+            let _ = writeln!(
+                out,
+                "    {metric:<20} tokens {:>6} {:>6}   calls {:>6} {:>6}",
+                f(get("tokens").and_then(|c| c.raw)),
+                f(get("tokens").and_then(|c| c.beyond_size)),
+                f(get("calls").and_then(|c| c.raw)),
+                f(get("calls").and_then(|c| c.beyond_size))
+            );
+        }
+    }
     let n = r.correlations.first().map_or(0, |c| c.n);
     let _ = writeln!(
         out,
@@ -738,6 +942,50 @@ pub fn text(r: &WasteReport, min_changes: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::events::Event;
+
+    #[test]
+    fn calls_are_charged_to_the_branch_being_edited() {
+        let path = std::env::temp_dir().join(format!("fp-waste-costs-{}.db", std::process::id()));
+        for ext in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{ext}", path.display()));
+        }
+        let mut conn = crate::db::open(&path, std::time::Duration::from_millis(200)).unwrap();
+        let s = || "s".to_string();
+        let call = |n| Event::Tokens {
+            session: s(),
+            task: 1,
+            input: n,
+            cache_read: 0,
+            cache_write: 0,
+            output: 0,
+        };
+        let checkout = |b: &str| Event::Checkout {
+            session: s(),
+            task: 1,
+            repo: None,
+            root: format!("/w/{b}"),
+            branch: Some(b.to_string()),
+            commit: None,
+        };
+        // Reading before the first edit goes to the first branch edited; then each call goes to
+        // the branch last edited, back and forth.
+        let events = [
+            call(1),
+            checkout("a"),
+            call(10),
+            checkout("b"),
+            call(100),
+            checkout("a"),
+            call(1000),
+        ];
+        crate::db::append(&mut conn, "test", &events).unwrap();
+        let costs = branch_costs(&conn).unwrap();
+        assert_eq!(costs["a"].tokens, 1011.0);
+        assert_eq!(costs["a"].calls, 3.0);
+        assert_eq!(costs["b"].tokens, 100.0);
+        assert_eq!((costs["a"].tasks, costs["b"].tasks), (1.0, 1.0));
+    }
 
     #[test]
     fn resolved_sections_are_left_out() {

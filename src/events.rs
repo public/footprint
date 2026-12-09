@@ -156,6 +156,24 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         lines: Vec<ChangedLines>,
     },
+    /// The task changed files in a checkout: which checkout, on which branch. One per task and
+    /// checkout, so a task's work ties to the branch (and the change) it went into.
+    Checkout {
+        session: String,
+        task: usize,
+        /// The repository the checkout belongs to, when it isn't the session's (absent: the
+        /// session's).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repo: Option<String>,
+        /// The checkout's root directory, absolute (a worktree's, or the repository's own).
+        root: String,
+        /// The branch checked out there, when known (absent: detached, or not known).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+        /// The commit checked out there, when known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        commit: Option<String>,
+    },
     /// The session ended.
     End {
         session: String,
@@ -180,6 +198,7 @@ impl Event {
             | Event::Run { session, .. }
             | Event::Check { session, .. }
             | Event::TaskEnd { session, .. }
+            | Event::Checkout { session, .. }
             | Event::End { session, .. } => session,
         }
     }

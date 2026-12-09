@@ -30,6 +30,9 @@ pub struct Place {
 #[derive(Clone, Debug, Default)]
 pub struct Checkouts {
     known: HashMap<PathBuf, Option<PathBuf>>,
+    /// Each checkout root's branch, as the transcript last set it (a worktree's `-b`, a
+    /// `git checkout -b` run in it).
+    branches: HashMap<PathBuf, String>,
 }
 
 impl Checkouts {
@@ -54,12 +57,29 @@ impl Checkouts {
             if root == place.root {
                 continue;
             }
+            if let Some(b) = &add.branch {
+                self.branches.insert(root.clone(), b.clone());
+            }
             let repo = Some(place.repo);
             let entry = self.known.entry(root).or_insert_with(|| repo.clone());
             if *entry != repo {
                 *entry = None;
             }
         }
+        for switch in shell::branch_switches(command) {
+            let dir = switch.dir.as_deref().unwrap_or(".");
+            if unresolved(dir) {
+                continue;
+            }
+            if let Some(place) = absolute(cwd, dir).and_then(|d| self.locate(&d, ".")) {
+                self.branches.insert(place.root, switch.branch);
+            }
+        }
+    }
+
+    /// The branch the transcript put checkout `root` on, if it did.
+    pub fn branch(&self, root: &Path) -> Option<&str> {
+        self.branches.get(root).map(String::as_str)
     }
 
     /// Where `path` (relative to `cwd`) is: in the deeper of the nearest checkout on disk

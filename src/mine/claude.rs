@@ -210,6 +210,15 @@ pub fn mine_mapped(transcript: &Path, maps: &[PathMap]) -> Result<Option<Vec<Eve
         }
     }
 
+    // A checkout record each time a task's edits move to another checkout, so the records
+    // between say which branch the task was working on.
+    let mut last: HashMap<usize, String> = HashMap::new();
+    out.retain(|e| match e {
+        Event::Checkout { task, root, .. } => {
+            last.insert(*task, root.clone()).as_ref() != Some(root)
+        }
+        _ => true,
+    });
     out.push(Event::End {
         session,
         commit: None,
@@ -509,6 +518,7 @@ pub fn tool_events(
         "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => {
             let file = s("file_path").or_else(|| s("notebook_path"));
             if let Some((in_repo, path)) = file.and_then(|p| file_place(repo, checkouts, cwd, p)) {
+                out.extend(file.and_then(|f| checkout_of(&session, task, repo, checkouts, cwd, f)));
                 out.push(Event::Edit {
                     session,
                     task,
@@ -615,6 +625,7 @@ pub fn tool_events(
                         })
                     }
                     Act::Edit { path, via } => {
+                        out.extend(checkout_of(&session, task, repo, checkouts, cwd, &path));
                         if let Some((in_repo, path)) = file_place(repo, checkouts, cwd, &path) {
                             out.push(Event::Edit {
                                 session: session.clone(),
@@ -644,6 +655,50 @@ pub fn tool_events(
             bytes: Some(bytes),
         }),
     }
+}
+
+/// The checkout an edit to `path` lands in, as a record: its root, repository and branch (as
+/// the transcript set it, else a worktree's branch on disk if it's still there).
+fn checkout_of(
+    session: &str,
+    task: usize,
+    session_repo: &Path,
+    checkouts: &Checkouts,
+    cwd: &Path,
+    path: &str,
+) -> Option<Event> {
+    let p = checkouts.locate(cwd, path)?;
+    let branch = checkouts.branch(&p.root).map(str::to_owned).or_else(|| {
+        // A worktree keeps one branch; a repository's own checkout moves between them, so
+        // its branch now says nothing about then.
+        (p.root != p.repo)
+            .then(|| current_branch(&p.root))
+            .flatten()
+    });
+    Some(Event::Checkout {
+        session: session.to_owned(),
+        task,
+        repo: (p.repo != session_repo).then(|| p.repo.to_string_lossy().into_owned()),
+        root: p.root.to_string_lossy().into_owned(),
+        branch,
+        commit: None,
+    })
+}
+
+/// The branch checked out in checkout `root`, read from its `HEAD`; `None` when detached or
+/// gone.
+pub(crate) fn current_branch(root: &Path) -> Option<String> {
+    let dot_git = root.join(".git");
+    let git_dir = if dot_git.is_dir() {
+        dot_git
+    } else {
+        let text = std::fs::read_to_string(&dot_git).ok()?;
+        PathBuf::from(text.trim().strip_prefix("gitdir:")?.trim())
+    };
+    let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
+    head.trim()
+        .strip_prefix("ref: refs/heads/")
+        .map(str::to_owned)
 }
 
 /// Where a path is, as a record gives it: the repository when it isn't the session's own
@@ -946,6 +1001,7 @@ mod tests {
                 Event::Edit { .. } => "edit",
                 Event::Run { .. } => "run",
                 Event::Check { .. } => "check",
+                Event::Checkout { .. } => "checkout",
                 Event::TaskEnd { .. } => "task_end",
                 Event::End { .. } => "end",
             })
@@ -953,7 +1009,9 @@ mod tests {
         // One tokens record (m1 counted once; m2 has no usage); /etc/hosts is outside.
         assert_eq!(
             kinds,
-            ["session", "task", "tokens", "read", "read", "edit", "end"]
+            [
+                "session", "task", "tokens", "read", "read", "checkout", "edit", "end"
+            ]
         );
         assert_eq!(
             events[3],
@@ -1007,6 +1065,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let summary: Vec<(&str, &str, Option<u64>)> = out
             .iter()
+            .filter(|e| !matches!(e, Event::Checkout { .. }))
             .map(|e| match e {
                 Event::Run { program, bytes, .. } => ("run", program.as_str(), *bytes),
                 Event::Read { via, bytes, .. } => ("read", via.as_str(), *bytes),
@@ -1133,5 +1192,14 @@ mod tests {
             touched,
             [("read", &None, "src/a.rs"), ("edit", &None, "src/b.rs")]
         );
+        // The edit's checkout: the worktree, on the branch it was added with.
+        let checkouts: Vec<(&str, Option<&str>)> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Checkout { root, branch, .. } => Some((root.as_str(), branch.as_deref())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(checkouts, [(wt.as_str(), Some("topic"))]);
     }
 }

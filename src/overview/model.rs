@@ -96,7 +96,7 @@ pub fn basis(kind: &str) -> (Purpose, Support, &'static str) {
         "wide_reach" => (
             Purpose::Reading,
             Support::Strong,
-            "agents read within a change's dependencies and dependents, fp's reading list (44-92% of code reads per SWE-Gym repository, 95% on wicket); reach also predicts how far changes spread",
+            "agents read within a change's dependencies and dependents, fp's reading list (44-92% of code reads per SWE-Gym repository, 95% on wicket); reach also predicts how far changes spread; on wicket a change cost more tokens the more dependencies and dependents its files had (+0.29, +0.26, beyond its size)",
         ),
         "unfocused_reads" => (
             Purpose::Reading,
@@ -121,7 +121,7 @@ pub fn basis(kind: &str) -> (Purpose, Support, &'static str) {
         "two_way" => (
             Purpose::Reading,
             Support::Moderate,
-            "agents read two-way neighbours of a changed file more often than its direct dependencies (9 of 11 SWE-Gym repositories, typically 2-4 times; wicket 3.7 times)",
+            "agents read two-way neighbours of a changed file more often than its direct dependencies (9 of 11 SWE-Gym repositories, typically 2-4 times; wicket 3.7 times); on wicket a change cost more tokens the more two-way neighbours its files had (+0.28, beyond its size)",
         ),
         "large" => (
             Purpose::Reading,
@@ -151,7 +151,7 @@ pub fn basis(kind: &str) -> (Purpose, Support, &'static str) {
         "hub" => (
             Purpose::Spread,
             Support::NotShown,
-            "dependents didn't predict change spread or agents' cost",
+            "dependents didn't predict change spread or SWE-Gym agents' cost; on wicket alone a change cost more tokens the more dependents its files had (+0.26, beyond its size)",
         ),
         "cycle" => (
             Purpose::Spread,

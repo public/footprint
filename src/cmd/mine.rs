@@ -74,6 +74,12 @@ pub struct WasteArgs {
     review_notes: String,
     #[arg(long, default_value = "refs/mf/audit")]
     audit: String,
+    /// Tie changes to the agent tasks that worked on their branch (`checkout` records) and
+    /// count their tokens, from this database.
+    #[arg(long)]
+    costs: bool,
+    #[command(flatten)]
+    db: DbPath,
     /// Print as JSON.
     #[arg(long)]
     json: bool,
@@ -774,7 +780,11 @@ fn waste(args: WasteArgs, out: &mut impl Write) -> Result<()> {
         audit: args.audit,
         ..waste::Refs::default()
     };
-    let changes = waste::changes(&args.repo, &refs, &bugs)?;
+    let mut changes = waste::changes(&args.repo, &refs, &bugs)?;
+    if args.costs {
+        let conn = args.db.open()?;
+        waste::attach_costs(&mut changes, &waste::branch_costs(&conn)?);
+    }
     let project = footprint::project::Project::load(
         std::slice::from_ref(&args.repo),
         &footprint::project::Options {

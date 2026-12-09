@@ -183,6 +183,14 @@ pub fn handle(input: &str, dir: &Path) -> Result<()> {
                 changed,
                 lines,
             });
+            out.push(Event::Checkout {
+                session: session.clone(),
+                task,
+                repo: None,
+                root: repo.to_string_lossy().into_owned(),
+                branch: super::claude::current_branch(&repo),
+                commit: head(&repo),
+            });
             out.extend(other_task_ends(&state, &session, task));
         }
         "SessionEnd" => out.push(Event::End {
@@ -229,8 +237,8 @@ fn touch(state: &mut State, session_root: &Path, cwd: &Path, name: &str, input: 
     }
 }
 
-/// A `task_end` for each other checkout the task touched that is still there: its commit,
-/// and the files changed since the task first touched it.
+/// A `task_end` and a `checkout` for each other checkout the task touched that is still there:
+/// its commit and branch, and the files changed since the task first touched it.
 fn other_task_ends(state: &State, session: &str, task: usize) -> Vec<Event> {
     // As for reads and edits: absent when it is the session's own.
     let session_repo = state.repo.as_deref().map(Path::new);
@@ -242,16 +250,29 @@ fn other_task_ends(state: &State, session: &str, task: usize) -> Vec<Event> {
             let place = Checkouts::default().locate(root, ".")?;
             (place.root == root).then_some(())?;
             let (changed, lines) = task_changes(root, t.commit.as_deref(), t.dirty.as_ref());
-            Some(Event::TaskEnd {
-                session: session.to_owned(),
-                task,
-                repo: (Some(place.repo.as_path()) != session_repo)
-                    .then(|| place.repo.to_string_lossy().into_owned()),
-                commit: head(root),
-                changed,
-                lines,
-            })
+            let repo = (Some(place.repo.as_path()) != session_repo)
+                .then(|| place.repo.to_string_lossy().into_owned());
+            let commit = head(root);
+            Some([
+                Event::TaskEnd {
+                    session: session.to_owned(),
+                    task,
+                    repo: repo.clone(),
+                    commit: commit.clone(),
+                    changed,
+                    lines,
+                },
+                Event::Checkout {
+                    session: session.to_owned(),
+                    task,
+                    repo,
+                    root: t.root.clone(),
+                    branch: super::claude::current_branch(root),
+                    commit,
+                },
+            ])
         })
+        .flatten()
         .collect()
 }
 
