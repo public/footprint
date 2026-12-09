@@ -670,8 +670,8 @@ fn checkout_of(
     let p = checkouts.locate(cwd, path)?;
     let branch = checkouts.branch(&p.root).map(str::to_owned).or_else(|| {
         // A worktree keeps one branch; a repository's own checkout moves between them, so
-        // its branch now says nothing about then.
-        (p.root != p.repo)
+        // its branch now says nothing about then, unless now is then (the hook).
+        (checkouts.is_live() || p.root != p.repo)
             .then(|| current_branch(&p.root))
             .flatten()
     });

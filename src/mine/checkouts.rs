@@ -33,9 +33,24 @@ pub struct Checkouts {
     /// Each checkout root's branch, as the transcript last set it (a worktree's `-b`, a
     /// `git checkout -b` run in it).
     branches: HashMap<PathBuf, String>,
+    /// Read each checkout's branch from disk as it is now: true for the hook, which runs as
+    /// the agent works, never for a transcript read back later.
+    live: bool,
 }
 
 impl Checkouts {
+    /// For records made as the agent works: every checkout's branch is the one on disk now.
+    pub fn live() -> Self {
+        Self {
+            live: true,
+            ..Self::default()
+        }
+    }
+
+    pub fn is_live(&self) -> bool {
+        self.live
+    }
+
     /// Remember the worktrees a shell command line run in `cwd` added. The repository is the
     /// one the `git worktree add` ran in (its `-C` directory, an earlier `cd` target or
     /// `cwd`), as placed now; nothing is learned when that is in no known checkout, or when a

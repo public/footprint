@@ -22,6 +22,9 @@
 //! tool = "determinator"                  # determinator | nextest-rdeps | cargo-test
 //! rules = "ci/determinator/rules.toml"   # the determinator's rules file
 //! ci = [".mf/workflows", "ci"]           # more files or directories CI's commands are in
+//!
+//! [beads]
+//! branch = "agent/{id}-"   # where a branch names its issue; {id} is a Beads id (wk-6ynry.12)
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -38,6 +41,7 @@ pub struct Config {
     pub paths: Paths,
     pub tests: Tests,
     pub selection: Selection,
+    pub beads: Beads,
 }
 
 /// What to measure.
@@ -100,6 +104,64 @@ pub struct Selection {
     pub ci: Vec<String>,
 }
 
+/// How branch names name the issue they're for.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Beads {
+    /// A branch's start when it is for an issue: literal text around one `{id}`, which matches
+    /// a Beads id (`prefix-hash`, then `.n` for each level of child). The branch must start
+    /// with it, or end right after the id.
+    pub branch: String,
+}
+
+impl Default for Beads {
+    fn default() -> Self {
+        Beads {
+            branch: "agent/{id}-".to_owned(),
+        }
+    }
+}
+
+impl Beads {
+    /// The issue `branch` is for, if its name says.
+    pub fn issue_of<'a>(&self, branch: &'a str) -> Option<&'a str> {
+        let (before, after) = self.branch.split_once("{id}")?;
+        let rest = branch.strip_prefix(before)?;
+        let len = beads_id_len(rest)?;
+        let tail = &rest[len..];
+        (tail.is_empty() || tail.starts_with(after)).then(|| &rest[..len])
+    }
+}
+
+/// The length of the Beads id `s` starts with: a lowercase prefix, `-`, an alphanumeric hash,
+/// then `.n` for each level of child.
+fn beads_id_len(s: &str) -> Option<usize> {
+    let b = s.as_bytes();
+    let run =
+        |from: usize, ok: fn(u8) -> bool| from + b[from..].iter().take_while(|c| ok(**c)).count();
+    let lower = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit();
+    if !b.first()?.is_ascii_lowercase() {
+        return None;
+    }
+    let mut i = run(0, lower);
+    if b.get(i) != Some(&b'-') {
+        return None;
+    }
+    let hash = run(i + 1, lower);
+    if hash == i + 1 {
+        return None;
+    }
+    i = hash;
+    while b.get(i) == Some(&b'.') {
+        let n = run(i + 1, |c| c.is_ascii_digit());
+        if n == i + 1 {
+            break;
+        }
+        i = n;
+    }
+    Some(i)
+}
+
 impl Config {
     /// The configuration for measuring `root`: the file `explicit` names, else `root`'s
     /// `footprint.toml`, else the defaults.
@@ -139,5 +201,28 @@ mod tests {
             c.selection.rules.as_deref(),
             Some("ci/determinator/rules.toml")
         );
+    }
+
+    #[test]
+    fn branches_name_their_issue() {
+        let b = Beads::default();
+        assert_eq!(b.issue_of("agent/fp-qyv-checkout-costs"), Some("fp-qyv"));
+        assert_eq!(
+            b.issue_of("agent/wk-6ynry.12-standing-link-grants"),
+            Some("wk-6ynry.12")
+        );
+        assert_eq!(
+            b.issue_of("agent/fp-6v1.5-mine-analysis-2"),
+            Some("fp-6v1.5")
+        );
+        assert_eq!(b.issue_of("agent/mf-2gc"), Some("mf-2gc"));
+        assert_eq!(b.issue_of("main"), None);
+        assert_eq!(
+            b.issue_of("agent/ma-explore-expressive"),
+            Some("ma-explore")
+        );
+        let c: Config = toml::from_str("[beads]\nbranch = \"feature/{id}/\"\n").unwrap();
+        assert_eq!(c.beads.issue_of("feature/abc-1x2/thing"), Some("abc-1x2"));
+        assert_eq!(c.beads.issue_of("feature/abc-1x2-thing"), None);
     }
 }

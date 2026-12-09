@@ -1,7 +1,7 @@
 //! `fp db`: the store of agent activity records.
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Result, bail};
@@ -15,6 +15,25 @@ pub enum DbCommand {
     Export(ExportArgs),
     /// How many records of each kind each source has.
     Stats(DbPath),
+    /// What agents spent on each branch, or each issue a branch is for: model calls, tokens and
+    /// edits, each charged to the branch its task was editing then.
+    Branches(BranchesArgs),
+}
+
+#[derive(Args)]
+pub struct BranchesArgs {
+    /// Sum each issue's branches (the issue named in each branch's name; see --config).
+    #[arg(long)]
+    by_issue: bool,
+    /// The footprint.toml whose `[beads] branch` says how branch names name their issue;
+    /// default `footprint.toml` in the current directory, else `agent/{id}-`.
+    #[arg(long)]
+    config: Option<PathBuf>,
+    /// JSON lines rather than a table.
+    #[arg(long)]
+    json: bool,
+    #[command(flatten)]
+    db: DbPath,
 }
 
 #[derive(Args)]
@@ -98,6 +117,90 @@ pub fn run(command: DbCommand, out: &mut impl Write) -> Result<()> {
                 writeln!(out, "{source:<12} {kind:<10} {n:>9} {sessions:>9}")?;
             }
         }
+        DbCommand::Branches(args) => branches(args, out)?,
+    }
+    Ok(())
+}
+
+#[derive(serde::Serialize)]
+struct Row {
+    /// The branch, or the issue with --by-issue.
+    name: String,
+    issue: Option<String>,
+    branches: u64,
+    tasks: u64,
+    sessions: u64,
+    calls: u64,
+    tokens: u64,
+    edits: u64,
+}
+
+fn branches(args: BranchesArgs, out: &mut impl Write) -> Result<()> {
+    let config = footprint::config::Config::load(Path::new("."), args.config.as_deref())?;
+    let conn = args.db.open()?;
+    let mut rows: Vec<Row> = Vec::new();
+    for a in footprint::branches::branch_activity(&conn)? {
+        let issue = config.beads.issue_of(&a.branch).map(str::to_owned);
+        let row = Row {
+            name: a.branch,
+            issue,
+            branches: 1,
+            tasks: a.tasks,
+            sessions: a.sessions,
+            calls: a.calls,
+            tokens: a.tokens,
+            edits: a.edits,
+        };
+        if !args.by_issue {
+            rows.push(row);
+            continue;
+        }
+        let Some(issue) = row.issue.clone() else {
+            continue;
+        };
+        match rows.iter_mut().find(|r| r.name == issue) {
+            // Tasks and sessions are summed over branches: one that worked two of an issue's
+            // branches counts twice.
+            Some(r) => {
+                r.branches += 1;
+                r.tasks += row.tasks;
+                r.sessions += row.sessions;
+                r.calls += row.calls;
+                r.tokens += row.tokens;
+                r.edits += row.edits;
+            }
+            None => rows.push(Row { name: issue, ..row }),
+        }
+    }
+    rows.sort_by(|a, b| b.tokens.cmp(&a.tokens).then_with(|| a.name.cmp(&b.name)));
+    if args.json {
+        for r in &rows {
+            writeln!(out, "{}", serde_json::to_string(r)?)?;
+        }
+        return Ok(());
+    }
+    let (first, last) = if args.by_issue {
+        ("issue", "branches")
+    } else {
+        ("branch", "issue")
+    };
+    writeln!(
+        out,
+        "{first:<48} {:>8} {:>6} {:>8} {:>7} {last:>8}",
+        "tokens", "calls", "edits", "tasks"
+    )?;
+    for r in &rows {
+        let tokens = format!("{:.1}M", r.tokens as f64 / 1e6);
+        let issue = if args.by_issue {
+            r.branches.to_string()
+        } else {
+            r.issue.clone().unwrap_or_else(|| "-".into())
+        };
+        writeln!(
+            out,
+            "{:<48} {tokens:>8} {:>6} {:>8} {:>7} {issue:>8}",
+            r.name, r.calls, r.edits, r.tasks
+        )?;
     }
     Ok(())
 }

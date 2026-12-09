@@ -1,5 +1,6 @@
 //! footprint: static code metrics that predict how much context an agent needs to change code.
 
+pub mod branches;
 pub mod check;
 pub mod config;
 pub mod db;

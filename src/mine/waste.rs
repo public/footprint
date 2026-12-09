@@ -16,7 +16,7 @@
 //! that went each way, against fp's metrics (beyond size). The refs and the bug list are inputs,
 //! so any forge that keeps the same records works.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Write as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -156,68 +156,21 @@ pub struct Cost {
     pub tasks: f64,
 }
 
-/// Each branch's agent cost, from a database of activity records: each model call is charged to
-/// the branch the task was last editing (its latest checkout record), and calls before a task's
-/// first edit to the branch it then edits. A task that moves between branches (a coordinator
-/// merging and steering others) splits its cost by where each call happened, not evenly.
+/// Each branch's agent cost, from a database of activity records (`crate::branches::branch_activity`:
+/// each model call charged to the branch the task was editing then).
 pub fn branch_costs(conn: &rusqlite::Connection) -> Result<HashMap<String, Cost>> {
-    let mut stmt = conn.prepare(
-        "SELECT session, source, COALESCE(task, 0), kind, branch,
-                COALESCE(input, 0) + COALESCE(cache_read, 0) + COALESCE(cache_write, 0)
-                    + COALESCE(output, 0)
-         FROM events
-         WHERE kind = 'tokens' OR (kind = 'checkout' AND branch IS NOT NULL)
-         ORDER BY session, source, task, id",
-    )?;
-    let mut rows = stmt.query([])?;
-    let mut out: HashMap<String, Cost> = HashMap::new();
-    let mut task: Option<(String, String, i64)> = None;
-    let mut branch: Option<String> = None;
-    let mut waiting = Cost::default(); // calls before the task's first checkout
-    let mut touched: HashSet<String> = HashSet::new();
-    let flush = |out: &mut HashMap<String, Cost>, touched: &mut HashSet<String>| {
-        for b in touched.drain() {
-            out.entry(b).or_default().tasks += 1.0;
-        }
-    };
-    while let Some(r) = rows.next()? {
-        let key = (
-            r.get::<_, String>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, i64>(2)?,
-        );
-        if task.as_ref() != Some(&key) {
-            flush(&mut out, &mut touched);
-            task = Some(key);
-            branch = None;
-            waiting = Cost::default();
-        }
-        if r.get::<_, String>(3)? == "checkout" {
-            let b: String = r.get(4)?;
-            if branch.is_none() {
-                let c = out.entry(b.clone()).or_default();
-                c.tokens += waiting.tokens;
-                c.calls += waiting.calls;
-            }
-            touched.insert(b.clone());
-            branch = Some(b);
-            continue;
-        }
-        let tokens = r.get::<_, i64>(5)? as f64;
-        match &branch {
-            Some(b) => {
-                let c = out.entry(b.clone()).or_default();
-                c.tokens += tokens;
-                c.calls += 1.0;
-            }
-            None => {
-                waiting.tokens += tokens;
-                waiting.calls += 1.0;
-            }
-        }
-    }
-    flush(&mut out, &mut touched);
-    Ok(out)
+    Ok(crate::branches::branch_activity(conn)?
+        .into_iter()
+        .filter(|a| a.calls > 0)
+        .map(|a| {
+            let cost = Cost {
+                tokens: a.tokens as f64,
+                calls: a.calls as f64,
+                tasks: a.tasks as f64,
+            };
+            (a.branch, cost)
+        })
+        .collect())
 }
 
 /// Attach each change's agent cost.
@@ -969,7 +922,7 @@ mod tests {
             commit: None,
         };
         // Reading before the first edit goes to the first branch edited; then each call goes to
-        // the branch last edited, back and forth.
+        // the branch last edited, back and forth; after a checkout of unknown branch, to none.
         let events = [
             call(1),
             checkout("a"),
@@ -978,6 +931,15 @@ mod tests {
             call(100),
             checkout("a"),
             call(1000),
+            Event::Checkout {
+                session: s(),
+                task: 1,
+                repo: None,
+                root: "/w/own".into(),
+                branch: None,
+                commit: None,
+            },
+            call(10000),
         ];
         crate::db::append(&mut conn, "test", &events).unwrap();
         let costs = branch_costs(&conn).unwrap();

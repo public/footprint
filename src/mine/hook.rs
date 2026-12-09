@@ -44,6 +44,10 @@ struct State {
     /// first did.
     #[serde(default)]
     touched: Vec<Touched>,
+    /// The checkout the current task last edited in: a `checkout` record is written only when
+    /// its edits move to another.
+    #[serde(default)]
+    edited_in: Option<String>,
 }
 
 /// A checkout a task touched, and the commit and dirty files there when it first did.
@@ -120,6 +124,7 @@ pub fn handle(input: &str, dir: &Path) -> Result<()> {
             state.task_commit = head(&repo);
             state.task_dirty = dirty_files(&repo, state.task_commit.as_deref());
             state.touched.clear();
+            state.edited_in = None;
             out.push(Event::Task {
                 session: session.clone(),
                 task: state.task as usize,
@@ -157,7 +162,7 @@ pub fn handle(input: &str, dir: &Path) -> Result<()> {
             tool_events(
                 &session,
                 &repo,
-                &Checkouts::default(),
+                &Checkouts::live(),
                 task,
                 name,
                 &input,
@@ -168,6 +173,14 @@ pub fn handle(input: &str, dir: &Path) -> Result<()> {
                 &mut out,
             );
             super::claude::add_edit_span(&mut out, name, hook.get("tool_response"));
+            out.retain(|e| match e {
+                Event::Checkout { root, .. } => {
+                    let moved = state.edited_in.as_ref() != Some(root);
+                    state.edited_in = Some(root.clone());
+                    moved
+                }
+                _ => true,
+            });
         }
         "Stop" => {
             let (changed, lines) = task_changes(
@@ -644,6 +657,74 @@ mod tests {
     /// and builds in the other repository:
     /// one `task_end` for each checkout, with the files changed there. A checkout changed but
     /// never touched isn't diffed, and the next task starts with none touched.
+    #[test]
+    fn edits_are_charged_to_the_branch_of_the_checkout_they_land_in() {
+        let root = std::env::temp_dir().join(format!("fp-hook-branches-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let events = root.join("events");
+        let own = root.join("own");
+        std::fs::create_dir_all(own.join("src")).unwrap();
+        git_in(&own, &["init", "-q"]);
+        std::fs::write(own.join("src/a.rs"), "fn a() {}\n").unwrap();
+        git_in(&own, &["add", "-A"]);
+        git_in(&own, &["commit", "-q", "-m", "1"]);
+        git_in(&own, &["checkout", "-q", "-b", "trunk"]);
+        let tree = root.join("work/topic");
+        git_in(
+            &own,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "topic",
+                &tree.to_string_lossy(),
+            ],
+        );
+
+        let cwd = own.to_string_lossy().into_owned();
+        let call = |v: serde_json::Value| handle(&v.to_string(), &events).unwrap();
+        let edit = |path: PathBuf| {
+            call(
+                serde_json::json!({"session_id":"s3","cwd":cwd,"hook_event_name":"PostToolUse",
+                "tool_name":"Edit","tool_input":{"file_path":path},"tool_response":{"content":"x"}}),
+            )
+        };
+        call(serde_json::json!({"session_id":"s3","cwd":cwd,"hook_event_name":"SessionStart"}));
+        call(
+            serde_json::json!({"session_id":"s3","cwd":cwd,"hook_event_name":"UserPromptSubmit","prompt":"x"}),
+        );
+        // Back and forth between the session's checkout and a worktree, two edits in each.
+        edit(own.join("src/a.rs"));
+        edit(tree.join("src/a.rs"));
+        edit(tree.join("src/a.rs"));
+        edit(own.join("src/a.rs"));
+
+        let conn = crate::db::open(&events.join("footprint.db"), BUSY).unwrap();
+        let records = crate::db::export(&conn, Some("s3"), Some("hook")).unwrap();
+        let activity = crate::branches::branch_activity(&conn).unwrap();
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&root);
+        let checkouts: Vec<Option<String>> = records
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::Checkout { branch, .. } => Some(branch),
+                _ => None,
+            })
+            .collect();
+        // One record each time the edits move, with the session checkout's branch read live.
+        let b = |s: &str| Some(s.to_string());
+        assert_eq!(checkouts, vec![b("trunk"), b("topic"), b("trunk")]);
+        let edits: Vec<(&str, u64)> = activity
+            .iter()
+            .map(|a| (a.branch.as_str(), a.edits))
+            .collect();
+        assert!(
+            edits.contains(&("trunk", 2)) && edits.contains(&("topic", 2)),
+            "{edits:?}"
+        );
+    }
+
     #[test]
     fn a_task_end_for_each_checkout_touched() {
         let root = std::env::temp_dir().join(format!("fp-hook-trees-{}", std::process::id()));

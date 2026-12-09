@@ -80,6 +80,9 @@ wrapper_max_functions = 1
 tool = "determinator"                  # determinator | nextest-rdeps | cargo-test
 rules = "ci/determinator/rules.toml"   # the determinator's rules file
 ci = [".mf/workflows", "ci"]           # more files or directories CI's commands are in
+
+[beads]
+branch = "agent/{id}-"   # where a branch names its issue; {id} is a Beads id (wk-6ynry.12)
 ```
 
 Without `[selection]`, fp finds a determinator rules file by what it holds (`[[path-rule]]`
@@ -189,7 +192,9 @@ controlled. That last column is the signal beyond size.
 transcripts lack: the commit and dirty state when each task began, and the
 files each task changed. It prints nothing, always exits 0, and takes about
 20 ms. Records go to a SQLite database, `~/.local/share/footprint/footprint.db`
-(see docs/events.md; `fp db stats`, `fp db export`, or plain SQL). To turn it on
+(see docs/events.md; `fp db stats`, `fp db export`, or plain SQL). `fp db branches
+[--by-issue]` says what agents spent on each branch, or each issue (`[beads] branch` above):
+model calls, tokens and edits, each charged to the branch its task was editing then. To turn it on
 for every session, add to `~/.claude/settings.json`:
 
 ```json
