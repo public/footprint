@@ -65,6 +65,9 @@ pub struct CommitRecord {
     pub parent: String,
     /// Author time, Unix seconds.
     pub time: i64,
+    /// The author's email, to count distinct authors; never written out.
+    #[serde(skip)]
+    pub author: String,
     /// Why the commit doesn't stand for one change, if it doesn't.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skipped: Option<&'static str>,
@@ -281,6 +284,7 @@ pub fn mine(repo: &Path, options: &Options) -> Result<Vec<CommitRecord>> {
             commit,
             parent: parents.first().copied().unwrap_or("").to_owned(),
             time,
+            author: email.to_owned(),
             skipped,
             bot: looks_like_bot(email),
             message: message(subject, body),

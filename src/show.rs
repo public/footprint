@@ -210,6 +210,18 @@ pub fn text(s: &Shown<'_>) -> String {
             "  history     {} changes; changes with {} files ({} in other modules); dependents changed too in {}",
             h.changes, h.co_changed, h.co_changed_across_modules, ripple
         );
+        let days = |d: Option<f64>| d.map_or_else(|| "-".to_owned(), |d| format!("{d:.0}"));
+        let entropy = h
+            .co_change_entropy
+            .map_or_else(|| "-".to_owned(), |e| format!("{e:.1}"));
+        let _ = writeln!(
+            out,
+            "  social      {} authors; first changed {} days ago, last {}; co-change spread {} bits",
+            h.authors,
+            days(h.age_days),
+            days(h.idle_days),
+            entropy
+        );
     }
     if !g.libraries.is_empty() {
         let _ = writeln!(out, "  libraries   {}", g.libraries.join(", "));

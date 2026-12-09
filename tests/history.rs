@@ -100,6 +100,12 @@ fn co_change_ripple_and_renames() {
     assert_eq!(of("b.py").ripple, None);
     // As c.py in commits 1 and 4, the rename itself (5), and 6.
     assert_eq!(of("d.py").changes, 4);
+    // Its co-changes split evenly over two partners: one bit; b.py's all go to a.py: none.
+    assert_eq!(a.co_change_entropy, Some(1.0));
+    assert_eq!(of("b.py").co_change_entropy, Some(0.0));
+    // One author; every commit made within seconds of the newest.
+    assert_eq!(a.authors, 1);
+    assert!(a.age_days.is_some_and(|d| d < 1.0) && a.idle_days == Some(0.0));
 }
 
 #[test]
@@ -167,6 +173,7 @@ fn modules_that_change_together() {
         commit: "c".into(),
         parent: "p".into(),
         time: 0,
+        author: String::new(),
         skipped: None,
         bot: false,
         message: Message::default(),

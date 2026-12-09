@@ -33,6 +33,17 @@ pub struct FileHistory {
     /// most first, at most 5: (file index, commits together, in another module).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub partners: Vec<(usize, u32, bool)>,
+    /// Distinct authors of the commits that changed it (by email; bots left out). Where agents
+    /// commit under one person's name, as on wicket, this is about 1 and says nothing.
+    pub authors: u32,
+    /// Days from its first change, and from its last, to the newest commit in the history.
+    /// `None` when it never changed.
+    pub age_days: Option<f64>,
+    pub idle_days: Option<f64>,
+    /// How scattered the files it changes with are: the entropy, in bits, of how its
+    /// co-changes (at least `MIN_SUPPORT` commits each) spread over its partners. 0 for one
+    /// partner, higher the more partners share them evenly; `None` without partners.
+    pub co_change_entropy: Option<f64>,
 }
 
 /// History for each of `files` (same order), from `commits` (newest first, as `git log`
@@ -65,6 +76,11 @@ pub fn analyse(
     let mut pairs: HashMap<(usize, usize), u32> = HashMap::new();
     let mut module_of: HashMap<usize, String> = HashMap::new();
     let mut rippled = vec![0u32; files.len()];
+    let mut authors: Vec<std::collections::HashSet<&str>> =
+        vec![std::collections::HashSet::new(); files.len()];
+    let mut first: Vec<Option<i64>> = vec![None; files.len()];
+    let mut last: Vec<Option<i64>> = vec![None; files.len()];
+    let newest = commits.iter().map(|c| c.time).max().unwrap_or(0);
     // An old path's current name, learned from renames as history is read backwards.
     let mut renamed: HashMap<String, String> = HashMap::new();
     let current = |renamed: &HashMap<String, String>, path: &str| -> String {
@@ -91,11 +107,18 @@ pub fn analyse(
                 renamed.insert(old.clone(), now);
             }
         }
+        ids.sort_unstable();
+        ids.dedup();
+        for &id in &ids {
+            first[id] = Some(first[id].map_or(commit.time, |t| t.min(commit.time)));
+            last[id] = Some(last[id].map_or(commit.time, |t| t.max(commit.time)));
+        }
         if !counts {
             continue;
         }
-        ids.sort_unstable();
-        ids.dedup();
+        for &id in &ids {
+            authors[id].insert(commit.author.as_str());
+        }
         for (i, &a) in ids.iter().enumerate() {
             out[a].changes += 1;
             for &b in &ids[i + 1..] {
@@ -107,10 +130,13 @@ pub fn analyse(
         }
     }
 
+    let mut spread: Vec<Vec<u32>> = vec![Vec::new(); files.len()];
     for (&(a, b), &n) in &pairs {
         if n < MIN_SUPPORT {
             continue;
         }
+        spread[a].push(n);
+        spread[b].push(n);
         let across = module_of.get(&a) != module_of.get(&b);
         for (id, other) in [(a, b), (b, a)] {
             out[id].co_changed += 1;
@@ -125,12 +151,33 @@ pub fn analyse(
         h.partners.sort_by(|x, y| y.1.cmp(&x.1).then(x.0.cmp(&y.0)));
         h.partners.truncate(5);
     }
+    let day = 86_400.0;
     for (id, h) in out.iter_mut().enumerate() {
+        h.authors = authors[id].len() as u32;
+        h.age_days = first[id].map(|t| (newest - t) as f64 / day);
+        h.idle_days = last[id].map(|t| (newest - t) as f64 / day);
+        h.co_change_entropy = entropy(&spread[id]);
         let has_dependents = graph.files[id].afferent > 0;
         h.ripple = (has_dependents && h.changes > 0)
             .then(|| f64::from(rippled[id]) / f64::from(h.changes));
     }
     out
+}
+
+/// The Shannon entropy, in bits, of counts as a distribution; `None` for no counts.
+fn entropy(counts: &[u32]) -> Option<f64> {
+    let total: u32 = counts.iter().sum();
+    (total > 0).then(|| {
+        counts
+            .iter()
+            .filter(|&&n| n > 0)
+            .map(|&n| {
+                let p = f64::from(n) / f64::from(total);
+                -p * p.log2()
+            })
+            .sum::<f64>()
+            + 0.0
+    })
 }
 
 /// The repository a path is in: the nearest directory at or above it with a `.git`.

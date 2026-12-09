@@ -232,6 +232,7 @@ mod tests {
             commit: id.into(),
             parent: "p".into(),
             time,
+            author: String::new(),
             skipped: None,
             bot: false,
             message: Message::default(),

@@ -74,6 +74,12 @@ const METRICS: &[(&str, Extract)] = &[
         f.h.map(|h| f64::from(h.co_changed_across_modules))
     }),
     ("ripple", |f| f.h.and_then(|h| h.ripple)),
+    ("authors", |f| f.h.map(|h| f64::from(h.authors))),
+    ("age_days", |f| f.h.and_then(|h| h.age_days)),
+    ("idle_days", |f| f.h.and_then(|h| h.idle_days)),
+    ("co_change_entropy", |f| {
+        f.h.and_then(|h| h.co_change_entropy)
+    }),
 ];
 
 /// What changing one file cost, over the tasks that changed it (medians).
