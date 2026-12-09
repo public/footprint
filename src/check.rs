@@ -11,6 +11,8 @@ pub struct Limits {
     pub file_tokens: Option<u64>,
     pub function_tokens: Option<u64>,
     pub cognitive: Option<u64>,
+    /// Most branches (cyclomatic complexity) in one function.
+    pub branches: Option<u64>,
     pub reach_tokens: Option<u64>,
     pub cycle_size: Option<usize>,
     pub imported_names: Option<usize>,
@@ -24,6 +26,7 @@ impl Limits {
         self.file_tokens.is_some()
             || self.function_tokens.is_some()
             || self.cognitive.is_some()
+            || self.branches.is_some()
             || self.reach_tokens.is_some()
             || self.cycle_size.is_some()
             || self.imported_names.is_some()
@@ -104,6 +107,7 @@ pub fn check(files: &[FileMetrics], graph: &Graph, limits: &Limits) -> Vec<Viola
                 limits.function_tokens,
             );
             function_limit("cognitive", func.cognitive, limits.cognitive);
+            function_limit("branches", func.cyclomatic, limits.branches);
             function_limit(
                 "imported-names",
                 func.imported_names as u64,

@@ -36,6 +36,8 @@ pub struct FileMetrics {
     pub max_cognitive: u64,
     /// The same over its test functions.
     pub max_test_cognitive: u64,
+    /// The most branches (cyclomatic complexity) in any of its code functions.
+    pub max_branches: u64,
     pub functions: Vec<FunctionMetrics>,
     /// Imports and declarations, for the dependency graph. Not part of the output.
     #[serde(skip)]
@@ -151,6 +153,12 @@ pub fn measure_file(
         test_regions: inline.regions,
         max_cognitive: worst(false),
         max_test_cognitive: worst(true),
+        max_branches: functions
+            .iter()
+            .filter(|f| !f.is_test)
+            .map(|f| f.cyclomatic)
+            .max()
+            .unwrap_or(0),
         functions,
         facts,
     })
@@ -260,6 +268,7 @@ mod tests {
             "def a():\n    pass\n\ndef b(x):\n    if x:\n        pass\n",
         );
         assert_eq!(f.max_cognitive, 1);
+        assert_eq!(f.max_branches, 2);
         assert_eq!(f.code_tokens, f.lexical_tokens);
         assert_eq!(f.sloc, 6);
         assert_eq!(f.bytes, 52);

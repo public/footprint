@@ -230,6 +230,7 @@ mod tests {
             test_regions: Vec::new(),
             max_cognitive: 0,
             max_test_cognitive: 0,
+            max_branches: 0,
             functions: Vec::new(),
             facts: Default::default(),
         }

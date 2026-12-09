@@ -137,8 +137,8 @@ pub fn text(s: &Shown<'_>) -> String {
     );
     let _ = writeln!(
         out,
-        "  complexity  highest cognitive complexity of a function {}",
-        f.max_cognitive
+        "  complexity  highest cognitive complexity of a function {}, most branches {}",
+        f.max_cognitive, f.max_branches
     );
     let _ = writeln!(
         out,

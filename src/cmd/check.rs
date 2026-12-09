@@ -26,6 +26,9 @@ pub struct CheckArgs {
     /// Highest cognitive complexity of one function.
     #[arg(long)]
     max_cognitive: Option<u64>,
+    /// Most branches (cyclomatic complexity) in one function.
+    #[arg(long)]
+    max_branches: Option<u64>,
     /// Most lexical tokens within --hops of one file.
     #[arg(long)]
     max_reach_tokens: Option<u64>,
@@ -60,6 +63,7 @@ pub fn run(args: CheckArgs, out: &mut impl Write) -> Result<ExitCode> {
         file_tokens: args.max_file_tokens,
         function_tokens: args.max_function_tokens,
         cognitive: args.max_cognitive,
+        branches: args.max_branches,
         reach_tokens: args.max_reach_tokens,
         cycle_size: args.max_cycle_size,
         imported_names: args.max_imported_names,

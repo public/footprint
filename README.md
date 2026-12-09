@@ -50,7 +50,7 @@ cyclomatic complexity, tokens, imported/local names and definition span.
 
 **`fp check`** takes limits and prints each file or function past one, then
 exits 1 (0 when all are within, 2 on an error). Limits: `--max-file-tokens`,
-`--max-function-tokens`, `--max-cognitive`, `--max-reach-tokens`,
+`--max-function-tokens`, `--max-cognitive`, `--max-branches`, `--max-reach-tokens`,
 `--max-cycle-size` (1 forbids cycles), `--max-imported-names`.
 `--findings KIND,...` also fails on the overview's findings of those kinds
 (`cycle,undeclared`, or `all`); it reads git history and agent activity like

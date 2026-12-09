@@ -45,6 +45,7 @@ const METRICS: &[(&str, Extract)] = &[
     ("inline_test_tokens", |f| Some(f.m.test_tokens as f64)),
     ("functions", |f| Some(f.m.functions.len() as f64)),
     ("max_cognitive", |f| Some(f.m.max_cognitive as f64)),
+    ("max_branches", |f| Some(f.m.max_branches as f64)),
     ("max_imported_names", |f| {
         f.m.functions
             .iter()
