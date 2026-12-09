@@ -16,6 +16,13 @@ pub fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
     for item in root.named_children(&mut cursor) {
         declared(item, code, &mut facts.declared);
     }
+    // A leading `_` marks a name private by convention.
+    facts.exported = facts
+        .declared
+        .iter()
+        .filter(|d| !d.name.starts_with('_'))
+        .map(|d| d.name.clone())
+        .collect();
 
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
@@ -153,6 +160,12 @@ mod tests {
     use super::*;
     use big_code_analysis::LANG;
     use big_code_analysis::tree_sitter::Parser;
+
+    #[test]
+    fn exported_names_are_those_without_an_underscore() {
+        let f = facts_of("def a(): pass\ndef _b(): pass\nclass C: pass\n_d = 1\nE = 2\n");
+        assert_eq!(f.exported, ["a", "C", "E"]);
+    }
 
     fn facts_of(code: &str) -> FileFacts {
         let mut parser = Parser::new();

@@ -145,6 +145,11 @@ pub fn text(s: &Shown<'_>) -> String {
         "  coupling    depends on {}, used by {} code files and {} test files",
         g.efferent, g.afferent, g.test_dependents
     );
+    let _ = writeln!(
+        out,
+        "  interface   exports {} items, {} of them imported by name elsewhere",
+        g.exported_items, g.used_items
+    );
     if !f.is_test {
         let tests = match (g.inline_tests, g.tested_by.len()) {
             (false, 0) => "none found".to_owned(),

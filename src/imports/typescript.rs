@@ -16,7 +16,34 @@ pub fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
     let mut cursor = root.walk();
     for item in root.named_children(&mut cursor) {
         declared(item, code, &mut facts.declared);
+        if item.kind() == "export_statement" {
+            exported(item, code, &mut facts.exported);
+        }
     }
+    // `export { a, b as c }` without `from`: the file's own names, under their local names.
+    let own: std::collections::HashSet<&str> =
+        facts.declared.iter().map(|d| d.name.as_str()).collect();
+    let mut more = Vec::new();
+    let mut cursor = root.walk();
+    for item in root.named_children(&mut cursor) {
+        if item.kind() == "export_statement" && item.child_by_field_name("source").is_none() {
+            let mut parts = item.walk();
+            for part in item.named_children(&mut parts) {
+                if part.kind() == "export_clause" {
+                    let mut specs = part.walk();
+                    for spec in part.named_children(&mut specs) {
+                        if let Some(name) = spec.child_by_field_name("name") {
+                            let local = text(name, code);
+                            if own.contains(local) {
+                                more.push(local.to_owned());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    facts.exported.extend(more);
 
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
@@ -230,6 +257,21 @@ fn called_module(call: Node<'_>, code: &[u8]) -> Option<String> {
     (first.kind() == "string").then(|| unquote(first, code))
 }
 
+/// The names an `export` statement's own declaration declares (`export function f`,
+/// `export default class C`), and `default` for a default export.
+fn exported(item: Node<'_>, code: &[u8], out: &mut Vec<String>) {
+    let mut names = Vec::new();
+    let mut cursor = item.walk();
+    let is_default = item.children(&mut cursor).any(|c| c.kind() == "default");
+    if is_default || item.child_by_field_name("value").is_some() {
+        out.push("default".to_owned());
+    }
+    if let Some(decl) = item.child_by_field_name("declaration") {
+        declared(decl, code, &mut names);
+    }
+    out.extend(names.into_iter().map(|d| d.name));
+}
+
 /// Names a top-level statement declares.
 fn declared(item: Node<'_>, code: &[u8], out: &mut Vec<Declared>) {
     let line = item.start_position().row + 1;
@@ -285,6 +327,14 @@ mod tests {
     use super::*;
     use big_code_analysis::LANG;
     use big_code_analysis::tree_sitter::Parser;
+
+    #[test]
+    fn exported_names() {
+        let f = facts_of(
+            "export function a() {}\nfunction b() {}\nconst c = 1;\nexport { c };\nexport default class D {}\nexport { x } from './x';\n",
+        );
+        assert_eq!(f.exported, ["a", "default", "D", "c"]);
+    }
 
     fn facts_of(code: &str) -> FileFacts {
         let mut parser = Parser::new();

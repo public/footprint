@@ -47,6 +47,8 @@ const METRICS: &[(&str, Extract)] = &[
     ("max_cognitive", |f| Some(f.m.max_cognitive as f64)),
     ("max_branches", |f| Some(f.m.max_branches as f64)),
     ("max_nesting", |f| Some(f64::from(f.m.max_nesting))),
+    ("exported_items", |f| Some(f.g.exported_items as f64)),
+    ("used_items", |f| Some(f.g.used_items as f64)),
     ("max_imported_names", |f| {
         f.m.functions
             .iter()

@@ -17,6 +17,13 @@ pub fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
     for item in root.named_children(&mut cursor) {
         declared(item, code, &mut facts.declared);
     }
+    // An identifier starting with a capital letter is exported from its package.
+    facts.exported = facts
+        .declared
+        .iter()
+        .filter(|d| d.name.chars().next().is_some_and(char::is_uppercase))
+        .map(|d| d.name.clone())
+        .collect();
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
         if node.kind() == "import_spec" {
@@ -234,6 +241,17 @@ mod tests {
     use super::*;
     use big_code_analysis::LANG;
     use big_code_analysis::tree_sitter::Parser;
+
+    #[test]
+    fn exported_names_are_capitalised() {
+        let code = "package m\n\nfunc Add() {}\nfunc sub() {}\ntype T struct{}\nconst (\n\tA = 1\n\tb = 2\n)\n";
+        let mut parser = Parser::new();
+        parser
+            .set_language(&LANG::Go.tree_sitter_language().unwrap())
+            .unwrap();
+        let tree = parser.parse(code, None).unwrap();
+        assert_eq!(facts(&tree, code.as_bytes()).exported, ["Add", "T", "A"]);
+    }
 
     #[test]
     fn single_grouped_aliased_and_raw_imports() {

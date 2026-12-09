@@ -59,6 +59,11 @@ pub struct FileGraph {
     pub affected_tests: usize,
     /// The test tokens in those files.
     pub affected_test_tokens: u64,
+    /// Its interface: the names it declares that other files may use (`FileFacts::exported`),
+    /// and how many of those other files import by name. A whole-module import (`import m`,
+    /// `use crate::m;` then `m::f`) names nothing, so `used_items` is a lower bound.
+    pub exported_items: usize,
+    pub used_items: usize,
     /// Files that embed this one (`include_str!` and the like): a change to it changes their
     /// build, so their tests are among those it can affect. Not a reading dependency.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -105,6 +110,8 @@ struct Resolved {
     declares: Vec<(FileId, Option<String>, bool)>,
     libraries: BTreeSet<String>,
     unresolved: usize,
+    /// Names it imports from other files, with each file they resolve to.
+    names: Vec<(FileId, String)>,
 }
 
 pub fn build(files: &[FileMetrics], hops: usize, tests: &crate::config::Tests) -> Graph {
@@ -119,6 +126,8 @@ pub fn build(files: &[FileMetrics], hops: usize, tests: &crate::config::Tests) -
     let mut gates: Vec<Vec<Option<String>>> = vec![Vec::new(); files.len()];
     let mut passes_on: Vec<BTreeSet<FileId>> = vec![BTreeSet::new(); files.len()];
     let mut test_gates: Vec<Vec<bool>> = vec![Vec::new(); files.len()];
+    // Per file, the names other files import from it.
+    let mut imported_names: Vec<BTreeSet<String>> = vec![BTreeSet::new(); files.len()];
 
     let per_file: Vec<Resolved> = files
         .par_iter()
@@ -129,6 +138,7 @@ pub fn build(files: &[FileMetrics], hops: usize, tests: &crate::config::Tests) -
             let mut declares = Vec::new();
             let mut libraries = BTreeSet::new();
             let mut unresolved = 0;
+            let mut names = Vec::new();
             if let Some(resolver) = resolvers.get(&file.language.family()) {
                 for import in &file.facts.imports {
                     match (resolver.resolve(id, import), import.kind) {
@@ -140,6 +150,13 @@ pub fn build(files: &[FileMetrics], hops: usize, tests: &crate::config::Tests) -
                                 .is_some_and(|b| file.facts.reexports.contains(b));
                             if passed {
                                 passes_on.extend(f.iter().copied().filter(|&t| t != id));
+                            }
+                            if !import.name.is_empty() && import.name != "*" {
+                                names.extend(
+                                    f.iter()
+                                        .filter(|&&t| t != id)
+                                        .map(|&t| (t, import.name.clone())),
+                                );
                             }
                             targets.extend(f.into_iter().filter(|&t| t != id))
                         }
@@ -162,6 +179,7 @@ pub fn build(files: &[FileMetrics], hops: usize, tests: &crate::config::Tests) -
                 declares,
                 libraries,
                 unresolved,
+                names,
             }
         })
         .collect();
@@ -174,9 +192,13 @@ pub fn build(files: &[FileMetrics], hops: usize, tests: &crate::config::Tests) -
             declares,
             libraries,
             unresolved,
+            names,
         },
     ) in per_file.into_iter().enumerate()
     {
+        for (t, name) in names {
+            imported_names[t].insert(name);
+        }
         uses[id] = targets;
         passes_on[id] = passed;
         for (d, gate, for_tests) in declares {
@@ -189,6 +211,14 @@ pub fn build(files: &[FileMetrics], hops: usize, tests: &crate::config::Tests) -
         }
         out[id].libraries = libraries.into_iter().collect();
         out[id].unresolved = unresolved;
+    }
+    for (id, file) in files.iter().enumerate() {
+        let exported: BTreeSet<&str> = file.facts.exported.iter().map(String::as_str).collect();
+        out[id].exported_items = exported.len();
+        out[id].used_items = exported
+            .iter()
+            .filter(|n| imported_names[id].contains(**n))
+            .count();
     }
 
     // Compiled only under a cfg: every declaration of it is gated, or its declaring module is.

@@ -154,6 +154,10 @@ pub struct FileFacts {
     /// Names it exports from somewhere else (TypeScript's `export { a as b }` and
     /// `export … from`), so a resolver can follow an import of the name to its definition.
     pub exports: Vec<Exported>,
+    /// The names it declares that other files may use (its interface): Rust's `pub` items,
+    /// TypeScript's and JavaScript's exported declarations, Python's top-level names without a
+    /// leading `_`, Go's capitalised names.
+    pub exported: Vec<String>,
 }
 
 /// A name a file exports that is defined elsewhere: `export { local as name }` (an imported

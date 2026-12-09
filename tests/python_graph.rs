@@ -184,3 +184,11 @@ fn import_forms() {
     // A cycle closed by an import inside a function.
     assert_eq!(fx.cycles(), [["pkg/cyc/five.py", "pkg/cyc/four.py"]]);
 }
+
+#[test]
+fn a_files_interface_and_what_others_use_of_it() {
+    let fx = Fixture::load("python");
+    // models.py exports User, and __init__.py imports it by name.
+    let models = fx.file("src/app/models.py");
+    assert_eq!((models.exported_items, models.used_items), (1, 1));
+}

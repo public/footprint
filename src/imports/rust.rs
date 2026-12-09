@@ -54,6 +54,15 @@ pub fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
                 text(name, code),
                 item.start_position().row + 1,
             ));
+            // A `pub mod` is the module tree, not an item: uses of it resolve to its file.
+            let mut c = item.walk();
+            if item.kind() != "mod_item"
+                && item
+                    .children(&mut c)
+                    .any(|k| k.kind() == "visibility_modifier")
+            {
+                facts.exported.push(text(name, code).to_owned());
+            }
         }
     }
 
@@ -666,6 +675,12 @@ mod tests {
     use crate::imports::ImportKind;
     use big_code_analysis::LANG;
     use big_code_analysis::tree_sitter::Parser;
+
+    #[test]
+    fn exported_items_are_the_pub_ones_not_modules() {
+        let f = facts_of("pub struct A;\nstruct B;\npub(crate) fn c() {}\nfn d() {}\npub mod m;\n");
+        assert_eq!(f.exported, ["A", "c"]);
+    }
 
     fn facts_of(code: &str) -> FileFacts {
         let mut parser = Parser::new();
