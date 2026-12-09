@@ -96,7 +96,7 @@ pub fn basis(kind: &str) -> (Purpose, Support, &'static str) {
         "wide_reach" => (
             Purpose::Reading,
             Support::Strong,
-            "agents read a change's dependencies (79% of code reads over 10 public repositories and wicket); reach also predicts how far changes spread",
+            "agents read within a change's dependencies and dependents, fp's reading list (44-92% of code reads per SWE-Gym repository, 95% on wicket); reach also predicts how far changes spread",
         ),
         "unfocused_reads" => (
             Purpose::Reading,
@@ -121,12 +121,12 @@ pub fn basis(kind: &str) -> (Purpose, Support, &'static str) {
         "two_way" => (
             Purpose::Reading,
             Support::Moderate,
-            "agents read two-way neighbours of a changed file two to three times as often as one-way dependencies (8 of 10 public repositories, and wicket)",
+            "agents read two-way neighbours of a changed file more often than its direct dependencies (9 of 11 SWE-Gym repositories, typically 2-4 times; wicket 3.7 times)",
         ),
         "large" => (
             Purpose::Reading,
             Support::Weak,
-            "larger files went round more fix loops (wicket), and tasks changing them took more turns and tokens beyond the task's and repository's size (SWE-rebench Python tasks, not shown in other languages); agents read more of the file but not more in total (10 public repositories)",
+            "tasks changing larger files took more turns and tokens beyond the task's and repository's size (SWE-rebench Python tasks, not shown in other languages); agents read more of the file but not more in total (10 public repositories)",
         ),
         "inline_tests" => (
             Purpose::Reading,
@@ -141,7 +141,7 @@ pub fn basis(kind: &str) -> (Purpose, Support, &'static str) {
         "co_change" => (
             Purpose::Spread,
             Support::Observed,
-            "this repository's history; changes spanning more modules cost agents more turns and more reading after the first edit (wicket, beyond files and edits), more files in one module didn't",
+            "this repository's history; changes spanning more modules cost agents more turns (+0.26) and more reading after the first edit (+0.22) on wicket, beyond files and edits; more files in one module didn't",
         ),
         "ripple" => (
             Purpose::Spread,
