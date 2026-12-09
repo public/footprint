@@ -205,8 +205,16 @@ pub fn mine_mapped(transcript: &Path, maps: &[PathMap]) -> Result<Option<Vec<Eve
             .rev()
             .find(|(at, _)| at.as_str() <= started)
             .map_or(0, |(_, t)| *t);
+        let from = out.len();
         for e in lines {
             walker.event(e, &mut out);
+        }
+        // Each subagent transcript is one subagent's: its records name it.
+        let id = lines
+            .iter()
+            .find_map(|e| e.get("agentId").and_then(Value::as_str));
+        for e in &mut out[from..] {
+            e.set_agent(id);
         }
     }
 
@@ -334,11 +342,21 @@ impl<'a> Walker<'a> {
                     .and_then(Value::as_str)
                     .or_else(|| e.get("requestId").and_then(Value::as_str))
                     .map(str::to_owned);
+                let model = message
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                // `<synthetic>`: a message the harness made up (an error, an interruption),
+                // served by no model: no call to count.
+                let synthetic = model.as_deref().is_some_and(|m| m.starts_with('<'));
                 if let (Some(usage), Some(request)) = (message.get("usage"), request)
+                    && !synthetic
                     && self.counted.insert(request)
                 {
                     let n = |k: &str| usage.get(k).and_then(Value::as_u64).unwrap_or(0);
                     out.push(Event::Tokens {
+                        agent: None,
+                        model,
                         session: self.session.to_owned(),
                         task: self.task,
                         input: n("input_tokens"),
@@ -504,6 +522,7 @@ pub fn tool_events(
                     _ => None,
                 };
                 out.push(Event::Read {
+                    agent: None,
                     session,
                     task,
                     repo: in_repo,
@@ -520,6 +539,7 @@ pub fn tool_events(
             if let Some((in_repo, path)) = file.and_then(|p| file_place(repo, checkouts, cwd, p)) {
                 out.extend(file.and_then(|f| checkout_of(&session, task, repo, checkouts, cwd, f)));
                 out.push(Event::Edit {
+                    agent: None,
                     session,
                     task,
                     repo: in_repo,
@@ -536,6 +556,7 @@ pub fn tool_events(
                 return;
             };
             out.push(Event::Search {
+                agent: None,
                 session,
                 task,
                 repo: in_repo,
@@ -555,6 +576,7 @@ pub fn tool_events(
                 for hit in found {
                     if let Some((in_repo, path)) = file_place(repo, checkouts, cwd, &hit.path) {
                         hits.push(Event::Read {
+                            agent: None,
                             session: session.clone(),
                             task,
                             repo: in_repo,
@@ -597,6 +619,7 @@ pub fn tool_events(
                     } => {
                         if let Some((in_repo, path)) = file_place(repo, checkouts, cwd, &path) {
                             out.push(Event::Read {
+                                agent: None,
                                 session: session.clone(),
                                 task,
                                 repo: in_repo,
@@ -615,6 +638,7 @@ pub fn tool_events(
                             continue;
                         };
                         out.push(Event::Search {
+                            agent: None,
                             session: session.clone(),
                             task,
                             repo: in_repo,
@@ -628,6 +652,7 @@ pub fn tool_events(
                         out.extend(checkout_of(&session, task, repo, checkouts, cwd, &path));
                         if let Some((in_repo, path)) = file_place(repo, checkouts, cwd, &path) {
                             out.push(Event::Edit {
+                                agent: None,
                                 session: session.clone(),
                                 task,
                                 repo: in_repo,
@@ -810,6 +835,7 @@ mod tests {
         assert_eq!(edit_span(&result), Some((12, 40)));
         assert_eq!(edit_span(&serde_json::json!({})), None);
         let mut out = vec![Event::Edit {
+            agent: None,
             session: "s".into(),
             task: 0,
             repo: None,
@@ -966,6 +992,74 @@ mod tests {
         );
     }
 
+    /// An Opus session that hands an edit to a Sonnet subagent: each call names its model,
+    /// and the subagent's records name the subagent; `fp db models` tells the two apart.
+    #[test]
+    fn a_subagent_on_another_model() {
+        let dir = std::env::temp_dir().join(format!("fp-claude-sub-{}", std::process::id()));
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let cwd = repo.to_string_lossy();
+        let main = [
+            serde_json::json!({"type":"user","cwd":cwd,"timestamp":"2026-12-05T10:00:00Z","origin":{"kind":"human"},"message":{"content":"fix it"}}),
+            serde_json::json!({"type":"assistant","cwd":cwd,"timestamp":"2026-12-05T10:00:01Z","message":{"id":"m1","model":"claude-opus-5-5","usage":{"input_tokens":10,"output_tokens":5},"content":[{"type":"tool_use","id":"t1","name":"Agent","input":{"prompt":"edit a.rs"}}]}}),
+            // A message the harness made up: no model served it.
+            serde_json::json!({"type":"assistant","cwd":cwd,"message":{"id":"m9","model":"<synthetic>","usage":{"input_tokens":0,"output_tokens":0},"content":[]}}),
+        ];
+        let sub = [
+            serde_json::json!({"type":"user","agentId":"a1","cwd":cwd,"timestamp":"2026-12-05T10:00:02Z","message":{"content":"edit a.rs"}}),
+            serde_json::json!({"type":"assistant","agentId":"a1","cwd":cwd,"message":{"id":"m2","model":"claude-sonnet-5-5","usage":{"input_tokens":20,"output_tokens":8},"content":[{"type":"tool_use","id":"t2","name":"Edit","input":{"file_path":format!("{cwd}/src/a.rs")}}]}}),
+            serde_json::json!({"type":"user","agentId":"a1","cwd":cwd,"message":{"content":[{"type":"tool_result","tool_use_id":"t2","content":"ok"}]}}),
+        ];
+        let write = |path: &Path, lines: &[Value]| {
+            let text: Vec<String> = lines.iter().map(Value::to_string).collect();
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text.join("\n")).unwrap();
+        };
+        let transcript = dir.join("s1.jsonl");
+        write(&transcript, &main);
+        write(&dir.join("s1/subagents/agent-a1.jsonl"), &sub);
+        let events = mine(&transcript).unwrap().unwrap();
+
+        let calls: Vec<(Option<&str>, Option<&str>)> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Tokens { model, agent, .. } => Some((model.as_deref(), agent.as_deref())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            calls,
+            [
+                (Some("claude-opus-5-5"), None),
+                (Some("claude-sonnet-5-5"), Some("a1"))
+            ]
+        );
+        let edit = events
+            .iter()
+            .find(|e| matches!(e, Event::Edit { .. }))
+            .unwrap();
+        assert_eq!(edit.agent(), Some("a1"));
+
+        let db = dir.join("fp.db");
+        let mut conn = crate::db::open(&db, std::time::Duration::from_millis(200)).unwrap();
+        crate::db::append(&mut conn, "transcript", &events).unwrap();
+        let models = crate::models::model_activity(&conn).unwrap();
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+        let row = |m: &str| models.iter().find(|r| r.model == m).unwrap();
+        assert_eq!(
+            (row("claude-opus-5-5").tokens, row("claude-opus-5-5").edits),
+            (15, 0)
+        );
+        let sonnet = row("claude-sonnet-5-5");
+        assert_eq!(
+            (sonnet.subagent, sonnet.tokens, sonnet.edits),
+            (true, 28, 1)
+        );
+        assert_eq!(models.len(), 2);
+    }
+
     /// A transcript in a temporary repository: a prompt, a Read, a Bash read and an edit.
     #[test]
     fn a_small_session() {
@@ -1016,6 +1110,7 @@ mod tests {
         assert_eq!(
             events[3],
             Event::Read {
+                agent: None,
                 session: "s1".into(),
                 task: 0,
                 repo: None,
@@ -1029,6 +1124,7 @@ mod tests {
         assert_eq!(
             events[4],
             Event::Read {
+                agent: None,
                 session: "s1".into(),
                 task: 0,
                 repo: None,
@@ -1116,6 +1212,7 @@ mod tests {
         assert_eq!(
             out[1],
             Event::Read {
+                agent: None,
                 session: "s".into(),
                 task: 0,
                 repo: None,

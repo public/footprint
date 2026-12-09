@@ -19,7 +19,7 @@ use rusqlite::{Connection, params};
 use crate::events::Event;
 
 /// Version of the table layout, kept in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS events (
@@ -49,7 +49,8 @@ CREATE TABLE IF NOT EXISTS events (
     changed TEXT,
     lines TEXT,
     passed INTEGER,
-    branch TEXT
+    branch TEXT,
+    agent TEXT
 );
 CREATE INDEX IF NOT EXISTS events_session ON events (session, source, task);
 CREATE INDEX IF NOT EXISTS events_path ON events (path) WHERE path IS NOT NULL;
@@ -107,7 +108,12 @@ pub fn open(path: &Path, busy: Duration) -> Result<Connection> {
         // version 3 added `lines` (a task's changed lines) to the table, version 4 `passed`
         // (a check's outcome), version 5 `branch` (a checkout record's branch).
         let mut add = String::new();
-        for (column, kind) in [("lines", "TEXT"), ("passed", "INTEGER"), ("branch", "TEXT")] {
+        for (column, kind) in [
+            ("lines", "TEXT"),
+            ("passed", "INTEGER"),
+            ("branch", "TEXT"),
+            ("agent", "TEXT"),
+        ] {
             if version > 0 && !has_column(&conn, column)? {
                 add.push_str(&format!("ALTER TABLE events ADD COLUMN {column} {kind};"));
             }
@@ -153,9 +159,9 @@ fn insert_all(tx: &rusqlite::Transaction<'_>, source: &str, events: &[Event]) ->
     let mut insert = tx.prepare_cached(
         "INSERT INTO events (source, session, kind, task, at, path, start_line, end_line, bytes,
             via, pattern, program, input, cache_read, cache_write, output, commit_sha, dirty,
-            harness, repo, model, version, changed, lines, passed, branch)
+            harness, repo, model, version, changed, lines, passed, branch, agent)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-            ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
+            ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)",
     )?;
     for e in events {
         let r = Row::from(e);
@@ -186,6 +192,7 @@ fn insert_all(tx: &rusqlite::Transaction<'_>, source: &str, events: &[Event]) ->
             r.lines,
             r.passed,
             r.branch,
+            r.agent,
         ])?;
     }
     Ok(())
@@ -222,7 +229,7 @@ pub fn export_model(
     let mut stmt = conn.prepare(
         "SELECT session, kind, task, at, path, start_line, end_line, bytes, via, pattern, program,
             input, cache_read, cache_write, output, commit_sha, dirty, harness, repo, model,
-            version, changed, lines, passed, branch
+            version, changed, lines, passed, branch, agent
          FROM events
          WHERE (?1 IS NULL OR session = ?1) AND (?2 IS NULL OR source = ?2)
            AND (?3 IS NULL OR (session, source) IN (
@@ -257,6 +264,7 @@ pub fn export_model(
             lines: r.get(22)?,
             passed: r.get(23)?,
             branch: r.get(24)?,
+            agent: r.get(25)?,
         })
     })?;
     let mut out = Vec::new();
@@ -667,6 +675,7 @@ struct Row {
     lines: Option<String>,
     passed: Option<i64>,
     branch: Option<String>,
+    agent: Option<String>,
 }
 
 fn n(v: usize) -> Option<i64> {
@@ -681,6 +690,7 @@ impl From<&Event> for Row {
     fn from(e: &Event) -> Self {
         let mut r = Row {
             session: e.session().to_owned(),
+            agent: e.agent().map(str::to_owned),
             ..Row::default()
         };
         match e {
@@ -717,9 +727,11 @@ impl From<&Event> for Row {
                 cache_read,
                 cache_write,
                 output,
+                model,
                 ..
             } => {
                 r.kind = "tokens".into();
+                r.model = model.clone();
                 r.task = n(*task);
                 r.input = u(*input);
                 r.cache_read = u(*cache_read);
@@ -880,6 +892,8 @@ impl Row {
                 commit: self.commit.clone(),
             },
             "tokens" => Event::Tokens {
+                agent: self.agent.clone(),
+                model: self.model.clone(),
                 session,
                 task: task(),
                 input: un(self.input).unwrap_or(0),
@@ -888,6 +902,7 @@ impl Row {
                 output: un(self.output).unwrap_or(0),
             },
             "read" => Event::Read {
+                agent: self.agent.clone(),
                 session,
                 task: task(),
                 repo: self.repo.clone(),
@@ -898,6 +913,7 @@ impl Row {
                 via: self.via.clone().unwrap_or_default(),
             },
             "search" => Event::Search {
+                agent: self.agent.clone(),
                 session,
                 task: task(),
                 repo: self.repo.clone(),
@@ -907,6 +923,7 @@ impl Row {
                 bytes: un(self.bytes),
             },
             "edit" => Event::Edit {
+                agent: self.agent.clone(),
                 session,
                 task: task(),
                 repo: self.repo.clone(),
@@ -1017,6 +1034,7 @@ mod tests {
         let path = temp_db("repo");
         let mut conn = open(&path, Duration::from_millis(200)).unwrap();
         let e = Event::Read {
+            agent: None,
             session: "s".into(),
             task: 0,
             repo: Some("/src/other".into()),

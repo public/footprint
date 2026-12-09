@@ -12,6 +12,7 @@ pub mod lang;
 pub mod locality;
 pub mod measure;
 pub mod mine;
+pub mod models;
 pub mod overview;
 pub mod project;
 pub mod report;

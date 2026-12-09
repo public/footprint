@@ -18,6 +18,18 @@ pub enum DbCommand {
     /// What agents spent on each branch, or each issue a branch is for: model calls, tokens and
     /// edits, each charged to the branch its task was editing then.
     Branches(BranchesArgs),
+    /// What each model did, as main agents and as subagents: model calls and tokens it served,
+    /// and the reads and edits its agents made.
+    Models(ModelsArgs),
+}
+
+#[derive(Args)]
+pub struct ModelsArgs {
+    /// JSON lines rather than a table.
+    #[arg(long)]
+    json: bool,
+    #[command(flatten)]
+    db: DbPath,
 }
 
 #[derive(Args)]
@@ -118,6 +130,33 @@ pub fn run(command: DbCommand, out: &mut impl Write) -> Result<()> {
             }
         }
         DbCommand::Branches(args) => branches(args, out)?,
+        DbCommand::Models(args) => {
+            let rows = footprint::models::model_activity(&args.db.open()?)?;
+            if args.json {
+                for r in &rows {
+                    writeln!(out, "{}", serde_json::to_string(r)?)?;
+                }
+            } else {
+                writeln!(
+                    out,
+                    "{:<28} {:<9} {:>9} {:>7} {:>7} {:>7} {:>8}",
+                    "model", "as", "tokens", "calls", "reads", "edits", "sessions"
+                )?;
+                for r in &rows {
+                    writeln!(
+                        out,
+                        "{:<28} {:<9} {:>9} {:>7} {:>7} {:>7} {:>8}",
+                        r.model,
+                        if r.subagent { "subagent" } else { "main" },
+                        format!("{:.1}M", r.tokens as f64 / 1e6),
+                        r.calls,
+                        r.reads,
+                        r.edits,
+                        r.sessions
+                    )?;
+                }
+            }
+        }
     }
     Ok(())
 }

@@ -194,7 +194,8 @@ files each task changed. It prints nothing, always exits 0, and takes about
 20 ms. Records go to a SQLite database, `~/.local/share/footprint/footprint.db`
 (see docs/events.md; `fp db stats`, `fp db export`, or plain SQL). `fp db branches
 [--by-issue]` says what agents spent on each branch, or each issue (`[beads] branch` above):
-model calls, tokens and edits, each charged to the branch its task was editing then. To turn it on
+model calls, tokens and edits, each charged to the branch its task was editing then. `fp db
+models` says the same per model, as main agent and as subagents. To turn it on
 for every session, add to `~/.claude/settings.json`:
 
 ```json

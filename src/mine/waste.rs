@@ -1057,6 +1057,8 @@ mod tests {
             cache_read: 0,
             cache_write: 0,
             output: 0,
+            model: None,
+            agent: None,
         };
         let checkout = |b: &str| Event::Checkout {
             session: s(),

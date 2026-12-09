@@ -214,6 +214,13 @@ pub fn handle(input: &str, dir: &Path) -> Result<()> {
         _ => {}
     }
 
+    // A tool call a subagent made: its records name it (the hook's `agent_id`, which its
+    // transcript calls `agentId`).
+    if let Some(id) = s("agent_id") {
+        for e in &mut out {
+            e.set_agent(Some(id));
+        }
+    }
     std::fs::write(&state_path, serde_json::to_string(&state)?)?;
     store(dir, &out)
 }
@@ -620,6 +627,7 @@ mod tests {
         assert_eq!(
             records[4],
             Event::Read {
+                agent: None,
                 session: "s_1".into(),
                 task: 0,
                 repo: None,
@@ -699,12 +707,22 @@ mod tests {
         edit(tree.join("src/a.rs"));
         edit(tree.join("src/a.rs"));
         edit(own.join("src/a.rs"));
+        // A subagent's tool call: the hook names it.
+        call(
+            serde_json::json!({"session_id":"s3","cwd":cwd,"hook_event_name":"PostToolUse","agent_id":"a7",
+            "tool_name":"Read","tool_input":{"file_path":own.join("src/a.rs")},"tool_response":{"content":"x"}}),
+        );
 
         let conn = crate::db::open(&events.join("footprint.db"), BUSY).unwrap();
         let records = crate::db::export(&conn, Some("s3"), Some("hook")).unwrap();
         let activity = crate::branches::branch_activity(&conn).unwrap();
         drop(conn);
         let _ = std::fs::remove_dir_all(&root);
+        let read = records
+            .iter()
+            .find(|e| matches!(e, Event::Read { .. }))
+            .unwrap();
+        assert_eq!(read.agent(), Some("a7"));
         let checkouts: Vec<Option<String>> = records
             .into_iter()
             .filter_map(|e| match e {

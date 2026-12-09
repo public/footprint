@@ -10,9 +10,9 @@ prompt's number in the session from 0.
 
 | kind | what it records |
 |---|---|
-| `session` | The session began: harness, repository root, commit and dirty state if known, model, time. Carries `version` (currently 2). |
+| `session` | The session began: harness, repository root, commit and dirty state if known, model, time. Carries `version` (currently 3). |
 | `task` | The user gave a prompt; optionally the commit at that moment (a hook's checkout, a benchmark's base commit), which `fp mine reads` measures the repository at. |
-| `tokens` | One model call: uncached input, cache reads, cache writes, output. |
+| `tokens` | One model call: uncached input, cache reads, cache writes, output; the `model` that served it (it can differ from the session's: a subagent on another model, a switch mid-session), and the `agent` that made it. Messages the harness made up (`<synthetic>`) aren't calls and aren't recorded. |
 | `read` | A file or part of one was read: path, line range, bytes returned, and how (`Read`, `cat`, `sed`). |
 | `search` | A search: tool or program, pattern, where, bytes returned. |
 | `edit` | A file was changed: path, and how (`Edit`, `sed -i`, `cat >`). |
@@ -21,6 +21,8 @@ prompt's number in the session from 0.
 | `task_end` | The agent finished answering a prompt: the commit then, and the files changed since the task began, if known (hooks record it): those that differ from the checkout as the task found it, so files already uncommitted then and left as they were aren't the task's (the hook keeps each such file's blob hash between calls, never its content). Sessions of version 1 named the whole uncommitted diff; fp counts a file they name for a task only when the task edited it, or the session's previous task end didn't name it and it isn't named by most of the task ends from the first that did. One per checkout the task touched, each with `repo` when it isn't the session's. `lines` gives each changed tracked file's changed blocks (not for a file that was already uncommitted when the task began, whose diff would hold earlier changes too) as `git diff -U0` numbers them, `{path, old: [[start, count]…], new: […]}`: line numbers only, never text. |
 | `checkout` | A task's edits moved to a checkout: its root, `repo` when it isn't the session's, and the branch (from the `git worktree add -b` or `git switch -c` that made it, else its `HEAD`) and commit if known. One each time a task's edits move to another checkout, so the records between belong to that branch (no branch when it isn't known: a repository's own checkout read back from a transcript, where its branch then is lost; the hook reads every checkout's branch as it goes). The hook also writes one per checkout at each task's end, with its commit. `fp db branches` and `fp mine waste --costs` charge model calls and edits by them. |
 | `end` | The session ended: final commit, and the files changed since it began, if known. |
+
+`tokens`, `read`, `search` and `edit` records name the subagent that made them in `agent` (its id: the hook's `agent_id`, a subagent transcript's `agentId`), absent for the session's main agent. `fp db models` says what each model did as main agent and as subagents: calls and tokens it served, and its agents' reads and edits (a hook's records take the agent's model from the session's transcript).
 
 A shell command that runs an inline Python script (`python3 - <<'EOF'`, `python3 -c '…'`) is
 a `run`, and also a `read` or `edit` with via `python` for each file the script plainly opens

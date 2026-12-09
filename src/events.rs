@@ -14,7 +14,9 @@ use serde::{Deserialize, Serialize};
 ///
 /// 2: a `task_end`'s `changed` and `lines` are the task's own changes, not the checkout's
 /// whole uncommitted diff.
-pub const EVENTS_VERSION: u32 = 2;
+/// 3: `tokens` records carry the model that served the call, and `tokens`, `read`, `search`
+/// and `edit` records the subagent that made them (absent: the session's main agent).
+pub const EVENTS_VERSION: u32 = 3;
 
 /// One record. `session` ties records together; `task` numbers the user's prompts within a
 /// session from 0, and is absent on the records about the session as a whole.
@@ -62,11 +64,21 @@ pub enum Event {
         cache_read: u64,
         cache_write: u64,
         output: u64,
+        /// The model that served the call, if recorded (it can differ from the session's: a
+        /// subagent on another model, a switch mid-session).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        /// The subagent that did it (its id), absent for the session's main agent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
     },
     /// The agent read a file, or part of one.
     Read {
         session: String,
         task: usize,
+        /// The subagent that did it (its id), absent for the session's main agent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
         /// The repository the path is in, when it isn't the session's (absent: the session's).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         repo: Option<String>,
@@ -86,6 +98,9 @@ pub enum Event {
     Search {
         session: String,
         task: usize,
+        /// The subagent that did it (its id), absent for the session's main agent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
         /// The repository the path is in, when it isn't the session's (absent: the session's).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         repo: Option<String>,
@@ -105,6 +120,9 @@ pub enum Event {
     Edit {
         session: String,
         task: usize,
+        /// The subagent that did it (its id), absent for the session's main agent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
         /// The repository the path is in, when it isn't the session's (absent: the session's).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         repo: Option<String>,
@@ -187,6 +205,29 @@ pub enum Event {
 }
 
 impl Event {
+    /// Say which subagent made a record that can carry one (`tokens`, `read`, `search`,
+    /// `edit`); others are left as they are.
+    pub fn set_agent(&mut self, id: Option<&str>) {
+        if let Event::Tokens { agent, .. }
+        | Event::Read { agent, .. }
+        | Event::Search { agent, .. }
+        | Event::Edit { agent, .. } = self
+        {
+            *agent = id.map(str::to_owned);
+        }
+    }
+
+    /// The subagent that made the record, if it says.
+    pub fn agent(&self) -> Option<&str> {
+        match self {
+            Event::Tokens { agent, .. }
+            | Event::Read { agent, .. }
+            | Event::Search { agent, .. }
+            | Event::Edit { agent, .. } => agent.as_deref(),
+            _ => None,
+        }
+    }
+
     pub fn session(&self) -> &str {
         match self {
             Event::Session { session, .. }
@@ -251,6 +292,7 @@ mod tests {
         let e = Event::Read {
             session: "s".into(),
             task: 0,
+            agent: None,
             repo: None,
             path: "src/a.rs".into(),
             start_line: None,
