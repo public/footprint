@@ -246,6 +246,11 @@ pub struct Change {
     /// Files where lines it introduced were later changed by a bug fix.
     pub fixed_later: Vec<String>,
     pub reverted: bool,
+    /// When its branch was first seen: its first CI run's start (RFC 3339), if any.
+    pub opened: Option<String>,
+    /// Other changes whose branches were open at the same time (first CI run to merge) and
+    /// changed a file it changed: work that collided, or could have.
+    pub concurrent: usize,
     /// What the agent tasks that worked on its branch cost (from their `checkout` records and
     /// token records), when any is recorded: tokens (input, cache and output), model calls,
     /// tasks. A task that worked on several branches is split between them.
@@ -427,6 +432,13 @@ pub fn changes(repo: &Path, refs: &Refs, bugs: &BTreeSet<String>) -> Result<Vec<
         }
     }
     for c in &mut merged {
+        c.opened = ci_by_branch
+            .get(&c.branch)
+            .into_iter()
+            .flatten()
+            .filter_map(|r| r.get("started").and_then(Value::as_str))
+            .min()
+            .map(str::to_owned);
         for run in ci_by_branch.get(&c.branch).into_iter().flatten() {
             let minutes = run.get("duration_s").and_then(Value::as_f64).unwrap_or(0.0) / 60.0;
             match run.get("status").and_then(Value::as_str) {
@@ -524,6 +536,7 @@ pub fn changes(repo: &Path, refs: &Refs, bugs: &BTreeSet<String>) -> Result<Vec<
             .then(|| (h.to_owned(), format!("{s}\n{b}")))
     })
     .collect();
+    concurrency(&mut merged);
     for c in &mut merged {
         c.fixed_later.sort();
         c.fixed_later.dedup();
@@ -533,6 +546,32 @@ pub fn changes(repo: &Path, refs: &Refs, bugs: &BTreeSet<String>) -> Result<Vec<
             .any(|(h, text)| *h != c.merged && (text.contains(short) || text.contains(&c.branch)));
     }
     Ok(merged)
+}
+
+/// For each change, how many others were open at the same time (their spans, first CI run
+/// to merge, overlap; RFC 3339 times compare as text) and changed a file it changed.
+fn concurrency(changes: &mut [Change]) {
+    let spans: Vec<Option<(String, String)>> = changes
+        .iter()
+        .map(|c| c.opened.clone().map(|o| (o, c.at.clone())))
+        .collect();
+    let files: Vec<BTreeSet<&str>> = changes
+        .iter()
+        .map(|c| c.files.iter().map(String::as_str).collect())
+        .collect();
+    let counts: Vec<usize> = (0..changes.len())
+        .map(|i| {
+            let Some((o, m)) = &spans[i] else { return 0 };
+            (0..changes.len())
+                .filter(|&j| j != i)
+                .filter(|&j| spans[j].as_ref().is_some_and(|(oj, mj)| oj <= m && o <= mj))
+                .filter(|&j| !files[i].is_disjoint(&files[j]))
+                .count()
+        })
+        .collect();
+    for (c, n) in changes.iter_mut().zip(counts) {
+        c.concurrent = n;
+    }
 }
 
 /// Per code file, its changes and how they went.
@@ -654,6 +693,8 @@ const CHANGE_METRICS: &[&str] = &[
     "two_way_partners",
     "cycle_max",
     "affected_tests_max",
+    // Not the code's: other branches open at the same time on its files.
+    "concurrent",
 ];
 
 fn change_metrics(project: &Project, files: &[usize]) -> Vec<f64> {
@@ -766,7 +807,11 @@ pub fn analyse(project: &Project, changes: &[Change], min_changes: usize) -> Was
     let control_refs: Vec<&[f64]> = controls.iter().map(Vec::as_slice).collect();
     let values: Vec<Vec<f64>> = measured
         .iter()
-        .map(|(_, fs)| change_metrics(project, fs))
+        .map(|(c, fs)| {
+            let mut v = change_metrics(project, fs);
+            v.push(c.concurrent as f64);
+            v
+        })
         .collect();
     let mut change_correlations = Vec::new();
     for &outcome in OUTCOMES {
@@ -1164,6 +1209,32 @@ mod tests {
             got[0].threads[0].pointer("/anchor/path").unwrap(),
             "src/a.rs"
         );
+    }
+
+    #[test]
+    fn concurrent_changes_overlap_in_time_and_share_a_file() {
+        let c = |opened: &str, at: &str, files: &[&str]| Change {
+            opened: Some(opened.into()),
+            at: at.into(),
+            files: files.iter().map(|f| (*f).into()).collect(),
+            ..Change::default()
+        };
+        let mut changes = vec![
+            c("2026-12-01T00:00:00Z", "2026-12-03T00:00:00Z", &["a.rs"]),
+            // Open while the first was, on the same file.
+            c(
+                "2026-12-02T00:00:00Z",
+                "2026-12-04T00:00:00Z",
+                &["a.rs", "b.rs"],
+            ),
+            // Open at the same time, other files.
+            c("2026-12-02T00:00:00Z", "2026-12-02T12:00:00Z", &["c.rs"]),
+            // The same file, later.
+            c("2026-12-05T00:00:00Z", "2026-12-06T00:00:00Z", &["a.rs"]),
+        ];
+        concurrency(&mut changes);
+        let n: Vec<usize> = changes.iter().map(|c| c.concurrent).collect();
+        assert_eq!(n, [1, 1, 0, 0]);
     }
 
     #[test]

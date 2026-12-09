@@ -94,6 +94,8 @@ pub struct Outcome {
     /// Files whose lines it introduced a bug fix later changed.
     pub fixed_later: usize,
     pub reverted: bool,
+    /// Other branches open at the same time that changed a file it changed.
+    pub concurrent: usize,
     /// Merged with no CI failure on the code and never sent back.
     pub first_pass: bool,
     /// What agents spent on it, when any session is tied to the branch; else why not.
@@ -177,6 +179,7 @@ pub fn outcomes(
                 threads_dismissed: c.threads_dismissed,
                 fixed_later: c.fixed_later.len(),
                 reverted: c.reverted,
+                concurrent: c.concurrent,
                 first_pass: c.ci_failed_runs == 0 && c.sent_back == 0,
                 spend: a.map(|a| Spend {
                     tokens: a.tokens,
