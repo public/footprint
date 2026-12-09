@@ -1,0 +1,176 @@
+//! How deeply a function's blocks nest: the most control blocks (conditionals, loops, match
+//! arms' matches, `try`, `with`) open around any point in it. A function or closure inside it
+//! starts again from zero, and is measured as a function of its own.
+//!
+//! Branches (cyclomatic complexity) count the ways through; depth counts how many decisions
+//! enclose one another. A flat `match` of twenty arms has many branches and depth 1; three
+//! nested `if`s have few branches and depth 3.
+
+use big_code_analysis::tree_sitter::{Node, Tree};
+
+use crate::lang::Language;
+
+/// Node kinds that open a nested control block, per language.
+fn opens_block(language: Language, kind: &str) -> bool {
+    match language {
+        Language::Rust => matches!(
+            kind,
+            "if_expression"
+                | "match_expression"
+                | "for_expression"
+                | "while_expression"
+                | "loop_expression"
+        ),
+        Language::Python => matches!(
+            kind,
+            "if_statement"
+                | "for_statement"
+                | "while_statement"
+                | "try_statement"
+                | "with_statement"
+                | "match_statement"
+        ),
+        Language::TypeScript | Language::JavaScript => matches!(
+            kind,
+            "if_statement"
+                | "for_statement"
+                | "for_in_statement"
+                | "while_statement"
+                | "do_statement"
+                | "switch_statement"
+                | "try_statement"
+        ),
+        Language::Go => matches!(
+            kind,
+            "if_statement"
+                | "for_statement"
+                | "expression_switch_statement"
+                | "type_switch_statement"
+                | "select_statement"
+        ),
+    }
+}
+
+/// Node kinds that are a function of their own (depth starts again inside).
+fn is_function(language: Language, kind: &str) -> bool {
+    match language {
+        Language::Rust => matches!(kind, "function_item" | "closure_expression"),
+        Language::Python => matches!(kind, "function_definition" | "lambda"),
+        Language::TypeScript | Language::JavaScript => matches!(
+            kind,
+            "function_declaration"
+                | "function_expression"
+                | "function"
+                | "arrow_function"
+                | "method_definition"
+                | "generator_function_declaration"
+                | "generator_function"
+        ),
+        Language::Go => matches!(
+            kind,
+            "function_declaration" | "method_declaration" | "func_literal"
+        ),
+    }
+}
+
+/// Each control block's first line (1-based) and its depth within the function around it.
+pub fn blocks(language: Language, tree: &Tree) -> Vec<(usize, u32)> {
+    let mut out = Vec::new();
+    // An `else if` is a chain, not a deeper block: Rust's and TS's `if` inside an `else`.
+    fn walk(language: Language, node: Node, depth: u32, out: &mut Vec<(usize, u32)>) {
+        let kind = node.kind();
+        let depth = if is_function(language, kind) {
+            0
+        } else if opens_block(language, kind) && !is_else_if(node) {
+            out.push((node.start_position().row + 1, depth + 1));
+            depth + 1
+        } else {
+            depth
+        };
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            walk(language, child, depth, out);
+        }
+    }
+    walk(language, tree.root_node(), 0, &mut out);
+    out
+}
+
+/// An `if` that is the `else` branch of another `if` (`else if`): the same level.
+fn is_else_if(node: Node) -> bool {
+    let Some(parent) = node.parent() else {
+        return false;
+    };
+    match parent.kind() {
+        // Rust: `else_clause` holds the `if_expression`; TS/JS: `else_clause` holds the
+        // `if_statement`; Go: the `if_statement`'s `alternative` field is the `if_statement`.
+        "else_clause" => true,
+        "if_statement" => parent
+            .child_by_field_name("alternative")
+            .is_some_and(|a| a.id() == node.id()),
+        _ => false,
+    }
+}
+
+/// The deepest block in lines `start..=end` (a function's span), from `blocks`; 0 for none.
+pub fn depth_in(blocks: &[(usize, u32)], start: usize, end: usize) -> u32 {
+    blocks
+        .iter()
+        .filter(|(line, _)| (start..=end).contains(line))
+        .map(|&(_, d)| d)
+        .max()
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use big_code_analysis::tree_sitter::Parser;
+
+    use super::*;
+
+    fn deepest(path: &str, code: &str) -> u32 {
+        let (language, grammar) = Language::of(Path::new(path)).unwrap();
+        let mut parser = Parser::new();
+        parser
+            .set_language(&grammar.tree_sitter_language().unwrap())
+            .unwrap();
+        let tree = parser.parse(code, None).unwrap();
+        depth_in(&blocks(language, &tree), 1, usize::MAX)
+    }
+
+    #[test]
+    fn rust() {
+        let nested =
+            "fn f(x: i32) {\n if x > 0 {\n  for i in 0..x {\n   if i > 1 { g(); }\n  }\n }\n}\n";
+        assert_eq!(deepest("a.rs", nested), 3);
+        let chain =
+            "fn f(x: i32) {\n if x > 0 { a() } else if x < 0 { b() } else if x == 1 { c() }\n}\n";
+        assert_eq!(deepest("a.rs", chain), 1);
+        let flat = "fn f(x: i32) {\n match x {\n  1 => a(),\n  2 => b(),\n  _ => c(),\n }\n}\n";
+        assert_eq!(deepest("a.rs", flat), 1);
+        // A closure starts again.
+        let closure = "fn f(v: Vec<i32>) {\n if true {\n  v.iter().for_each(|x| { if *x > 0 { g(); } });\n }\n}\n";
+        assert_eq!(deepest("a.rs", closure), 1);
+    }
+
+    #[test]
+    fn python() {
+        let code = "def f(x):\n    if x:\n        for i in x:\n            with open(i) as h:\n                pass\n    elif x is None:\n        pass\n";
+        assert_eq!(deepest("a.py", code), 3);
+    }
+
+    #[test]
+    fn typescript_and_javascript() {
+        let code = "function f(x) {\n  if (x) {\n    for (const i of x) {\n      try { g(i); } catch (e) {}\n    }\n  } else if (y) { h(); }\n}\n";
+        assert_eq!(deepest("a.ts", code), 3);
+        assert_eq!(deepest("a.js", code), 3);
+    }
+
+    #[test]
+    fn go() {
+        let code = "package m\n\nfunc f(x int) {\n\tif x > 0 {\n\t\tfor i := 0; i < x; i++ {\n\t\t\tswitch i {\n\t\t\tcase 1:\n\t\t\t}\n\t\t}\n\t} else if x < 0 {\n\t}\n}\n";
+        assert_eq!(deepest("a.go", code), 3);
+    }
+}

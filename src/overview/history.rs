@@ -231,6 +231,7 @@ mod tests {
             max_cognitive: 0,
             max_test_cognitive: 0,
             max_branches: 0,
+            max_nesting: 0,
             functions: Vec::new(),
             facts: Default::default(),
         }

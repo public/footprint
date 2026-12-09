@@ -137,8 +137,8 @@ pub fn text(s: &Shown<'_>) -> String {
     );
     let _ = writeln!(
         out,
-        "  complexity  highest cognitive complexity of a function {}, most branches {}",
-        f.max_cognitive, f.max_branches
+        "  complexity  highest cognitive complexity of a function {}, most branches {}, deepest nesting {}",
+        f.max_cognitive, f.max_branches, f.max_nesting
     );
     let _ = writeln!(
         out,
@@ -254,8 +254,8 @@ pub fn text(s: &Shown<'_>) -> String {
     if !f.functions.is_empty() {
         let _ = writeln!(
             out,
-            "\n{:>6} {:>6} {:>7} {:>9} {:>6}  function",
-            "cog", "cyc", "tokens", "imp/loc", "span"
+            "\n{:>6} {:>6} {:>5} {:>7} {:>9} {:>6}  function",
+            "cog", "cyc", "nest", "tokens", "imp/loc", "span"
         );
         let mut functions: Vec<_> = f.functions.iter().collect();
         functions.sort_by(|a, b| {
@@ -269,9 +269,10 @@ pub fn text(s: &Shown<'_>) -> String {
                 .map_or_else(|| "-".to_owned(), |s| format!("{s:.0}"));
             let _ = writeln!(
                 out,
-                "{:>6} {:>6} {:>7} {:>9} {:>6}  {}:{} {}",
+                "{:>6} {:>6} {:>5} {:>7} {:>9} {:>6}  {}:{} {}",
                 g.cognitive,
                 g.cyclomatic,
+                g.nesting,
                 g.lexical_tokens,
                 format!("{}/{}", g.imported_names, g.local_names),
                 span,

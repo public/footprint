@@ -50,6 +50,9 @@ pub struct Metrics {
     /// Most branches (cyclomatic complexity) in one of its code functions.
     #[serde(default)]
     pub max_branches: u64,
+    /// Deepest block nesting in one of its code functions.
+    #[serde(default)]
+    pub max_nesting: u32,
     pub functions: usize,
     pub afferent: usize,
     #[serde(default)]
@@ -212,6 +215,7 @@ fn rows_for(commit: &CommitRecord, tree: &Path, options: &Options) -> Result<Vec
                 test_tokens: f.test_tokens,
                 max_cognitive: f.max_cognitive,
                 max_branches: f.max_branches,
+                max_nesting: f.max_nesting,
                 functions: f.functions.len(),
                 afferent: g.afferent,
                 test_dependents: g.test_dependents,

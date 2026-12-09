@@ -250,7 +250,11 @@ then says which tests test it, which a change can affect at any distance, how
 many code and test files depend on it, and its reach counted in code alone.
 
 Per function, named with the classes, impls or modules around it: its line
-span, source lines, lexical tokens, parameters, cyclomatic and cognitive complexity.
+span, source lines, lexical tokens, parameters, cyclomatic and cognitive complexity, and
+nesting depth: the most control blocks (conditionals, loops, `match`, `try`, `with`) open around
+any point in it, an `else if` chain counting as one level and a closure starting again. Branches
+count the ways through, depth how far decisions enclose one another: a flat `match` of twenty
+arms has depth 1.
 
 Per file, from git history (whenever the path is in a git repository, in
 `fp --json` and `fp show`): how many commits changed it, how many files changed with it in at

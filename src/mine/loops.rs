@@ -175,6 +175,7 @@ const METRICS: &[(&str, Extract)] = &[
     ("functions", |m, _| m.functions.len() as f64),
     ("max_cognitive", |m, _| m.max_cognitive as f64),
     ("max_branches", |m, _| m.max_branches as f64),
+    ("max_nesting", |m, _| f64::from(m.max_nesting)),
     ("afferent", |_, g| g.afferent as f64),
     ("efferent", |_, g| g.efferent as f64),
     ("reach_code_tokens", |_, g| g.reach_code_tokens as f64),

@@ -29,6 +29,7 @@ pub const METRICS: &[(&str, Extract)] = &[
     ("functions", |r| Some(r.metrics.functions as f64)),
     ("max_cognitive", |r| Some(r.metrics.max_cognitive as f64)),
     ("max_branches", |r| Some(r.metrics.max_branches as f64)),
+    ("max_nesting", |r| Some(f64::from(r.metrics.max_nesting))),
     ("afferent", |r| Some(r.metrics.afferent as f64)),
     ("test_dependents", |r| {
         Some(r.metrics.test_dependents as f64)

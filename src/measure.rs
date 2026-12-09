@@ -4,6 +4,8 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use big_code_analysis::prelude::*;
+
+use crate::nesting;
 use serde::Serialize;
 
 use crate::imports::{self, FileFacts};
@@ -38,6 +40,8 @@ pub struct FileMetrics {
     pub max_test_cognitive: u64,
     /// The most branches (cyclomatic complexity) in any of its code functions.
     pub max_branches: u64,
+    /// The deepest block nesting in any of its code functions.
+    pub max_nesting: u32,
     pub functions: Vec<FunctionMetrics>,
     /// Imports and declarations, for the dependency graph. Not part of the output.
     #[serde(skip)]
@@ -60,6 +64,8 @@ pub struct FunctionMetrics {
     pub params: u64,
     pub cyclomatic: u64,
     pub cognitive: u64,
+    /// The most control blocks open around any point in it (`crate::nesting`).
+    pub nesting: u32,
     /// Distinct names it uses that an import of the file brings in.
     pub imported_names: usize,
     /// Distinct names it uses that the file declares at top level.
@@ -110,11 +116,13 @@ pub fn measure_file(
     let facts = imports::facts(language, ast.as_tree_sitter(), code);
     let uses = locality::uses(language, ast.as_tree_sitter(), code);
     let names = locality::Names::new(&uses, &facts);
+    let blocks = nesting::blocks(language, ast.as_tree_sitter());
     for f in &mut functions {
         let l = names.of(f.start_line, f.end_line);
         f.imported_names = l.imported_names;
         f.local_names = l.local_names;
         f.external_ratio = l.external_ratio;
+        f.nesting = nesting::depth_in(&blocks, f.start_line, f.end_line);
         f.definition_span = l.definition_span;
     }
     let m = &unit.metrics;
@@ -159,6 +167,12 @@ pub fn measure_file(
             .map(|f| f.cyclomatic)
             .max()
             .unwrap_or(0),
+        max_nesting: functions
+            .iter()
+            .filter(|f| !f.is_test)
+            .map(|f| f.nesting)
+            .max()
+            .unwrap_or(0),
         functions,
         facts,
     })
@@ -186,6 +200,7 @@ fn collect_functions<'a>(
             params: m.nargs.own_args(),
             cyclomatic: m.cyclomatic.cyclomatic(),
             cognitive: m.cognitive.cognitive(),
+            nesting: 0,
             imported_names: 0,
             local_names: 0,
             external_ratio: None,

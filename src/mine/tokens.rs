@@ -180,6 +180,7 @@ pub const PREDICTORS: &[&str] = &[
     "functions_changed",
     "fn_cognitive_max",
     "fn_cyclomatic_max",
+    "fn_nesting_max",
     "fn_params_max",
     "fn_lines_sum",
     "fn_imported_names_max",
@@ -260,6 +261,7 @@ fn measure(p: &Project, repo_dir: &Path, task: &Task) -> TaskCode {
     v.insert("functions_changed", fns.len() as f64);
     v.insert("fn_cognitive_max", fmax(&|f| f.cognitive as f64));
     v.insert("fn_cyclomatic_max", fmax(&|f| f.cyclomatic as f64));
+    v.insert("fn_nesting_max", fmax(&|f| f64::from(f.nesting)));
     v.insert("fn_params_max", fmax(&|f| f.params as f64));
     v.insert("fn_lines_sum", fns.iter().map(|f| f.sloc as f64).sum());
     v.insert("fn_imported_names_max", fmax(&|f| f.imported_names as f64));
