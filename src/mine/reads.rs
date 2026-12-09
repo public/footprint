@@ -196,6 +196,8 @@ pub fn analyse(
                         read_bytes: read_bytes as f64,
                         files_read: t.read.len() as f64,
                         files_edited: t.edited.len() as f64,
+                        // Published runs' reads have no per-file re-read count here.
+                        reread_bytes: 0.0,
                     };
                     for path in &t.edited {
                         if let Some(&i) = index.get(path)

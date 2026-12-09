@@ -374,6 +374,9 @@ pub struct EditingTask {
     pub files_read: u64,
     /// Distinct files it changed there.
     pub files_edited: u64,
+    /// Bytes of this file the task read again: reads overlapping lines it had already read
+    /// there (a whole-file read overlaps everything).
+    pub reread_bytes: u64,
 }
 
 /// Every (file, task) pair where a task changed a file in `repo`, with what the task read:
@@ -392,20 +395,67 @@ pub fn editing_tasks(conn: &Connection, repo: &str) -> Result<Vec<EditingTask>> 
             FROM e WHERE in_repo = ?1 AND kind = 'read' GROUP BY session, task
         ),
         task_edits AS (SELECT session, task, COUNT(DISTINCT path) AS n FROM edited GROUP BY session, task)
-        SELECT ed.path, COALESCE(tr.b, 0), COALESCE(tr.f, 0), te.n
+        SELECT ed.path, COALESCE(tr.b, 0), COALESCE(tr.f, 0), te.n, ed.session, ed.task
         FROM edited ed
         JOIN task_edits te USING (session, task)
         LEFT JOIN task_reads tr USING (session, task)"
     ))?;
+    let again = rereads(conn, repo)?;
     let rows = stmt.query_map([repo], |r| {
+        let path: String = r.get(0)?;
+        let key = (
+            r.get::<_, String>(4)?,
+            r.get::<_, Option<i64>>(5)?.unwrap_or(0),
+            path.clone(),
+        );
         Ok(EditingTask {
-            path: r.get(0)?,
+            reread_bytes: again.get(&key).copied().unwrap_or(0),
+            path,
             read_bytes: r.get::<_, i64>(1)?.max(0) as u64,
             files_read: r.get::<_, i64>(2)?.max(0) as u64,
             files_edited: r.get::<_, i64>(3)?.max(0) as u64,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Per (session, task, file) in `repo`, the bytes read again: each read that overlaps lines
+/// the task had already read in that file counts whole (a read without lines is the whole
+/// file). Edits in between aren't allowed for, so a read after a change counts too.
+pub fn rereads(
+    conn: &Connection,
+    repo: &str,
+) -> Result<std::collections::HashMap<(String, i64, String), u64>> {
+    let mut stmt = conn.prepare(&format!(
+        "{IN_REPO} SELECT session, COALESCE(task, 0), path, start_line, end_line, COALESCE(bytes, 0)
+        FROM e WHERE in_repo = ?1 AND kind = 'read' AND path IS NOT NULL
+        ORDER BY session, source, task, path, id"
+    ))?;
+    let mut rows = stmt.query([repo])?;
+    let mut out = std::collections::HashMap::new();
+    let mut key: Option<(String, i64, String)> = None;
+    let mut seen: Vec<(i64, i64)> = Vec::new();
+    while let Some(r) = rows.next()? {
+        let k = (
+            r.get::<_, String>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, String>(2)?,
+        );
+        if key.as_ref() != Some(&k) {
+            key = Some(k.clone());
+            seen.clear();
+        }
+        let span = match (r.get::<_, Option<i64>>(3)?, r.get::<_, Option<i64>>(4)?) {
+            (Some(a), Some(b)) => (a, b),
+            (Some(a), None) => (a, i64::MAX),
+            _ => (1, i64::MAX),
+        };
+        if seen.iter().any(|&(a, b)| span.0 <= b && a <= span.1) {
+            *out.entry(k).or_insert(0) += r.get::<_, i64>(5)?.max(0) as u64;
+        }
+        seen.push(span);
+    }
+    Ok(out)
 }
 
 /// One task's work in a repository: when it started, the files it changed, and the files it
@@ -1184,6 +1234,29 @@ mod tests {
         assert_eq!(sonnet.len(), 2);
         assert!(sonnet.iter().all(|e| e.session() == "s1"));
         assert_eq!(export_model(&conn, None, None, None).unwrap().len(), 4);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn reads_again_of_lines_already_read() {
+        let path = temp_db("rereads");
+        let mut conn = open(&path, Duration::from_millis(200)).unwrap();
+        let jsonl = r#"{"kind":"session","version":3,"session":"s","harness":"claude-code","repo":"/r"}
+{"kind":"read","session":"s","task":1,"path":"a.rs","start_line":1,"end_line":10,"bytes":100,"via":"Read"}
+{"kind":"read","session":"s","task":1,"path":"a.rs","start_line":30,"end_line":40,"bytes":10,"via":"Read"}
+{"kind":"read","session":"s","task":1,"path":"a.rs","start_line":5,"end_line":20,"bytes":7,"via":"Read"}
+{"kind":"read","session":"s","task":1,"path":"a.rs","bytes":1000,"via":"cat"}
+{"kind":"read","session":"s","task":2,"path":"a.rs","start_line":1,"end_line":10,"bytes":100,"via":"Read"}
+{"kind":"edit","session":"s","task":1,"path":"a.rs","via":"Edit"}
+"#;
+        append(&mut conn, "t", &crate::events::parse(jsonl).unwrap()).unwrap();
+        let again = rereads(&conn, "/r").unwrap();
+        // 5-20 overlaps 1-10, and a whole-file read overlaps everything; 30-40 is new, and
+        // task 2's first read of the file is its first.
+        assert_eq!(again.get(&("s".into(), 1, "a.rs".into())), Some(&1007));
+        assert_eq!(again.get(&("s".into(), 2, "a.rs".into())), None);
+        let tasks = editing_tasks(&conn, "/r").unwrap();
+        assert_eq!(tasks[0].reread_bytes, 1007);
         let _ = std::fs::remove_file(&path);
     }
 

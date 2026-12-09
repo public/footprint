@@ -90,6 +90,8 @@ pub struct Cost {
     pub read_bytes: f64,
     pub files_read: f64,
     pub files_edited: f64,
+    /// Bytes of the file the task read again (`db::rereads`).
+    pub reread_bytes: f64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -102,6 +104,8 @@ pub struct MetricResult {
     pub read_bytes_beyond_size: Option<f64>,
     pub files_read_beyond_size: Option<f64>,
     pub read_bytes_beyond_size_and_edits: Option<f64>,
+    /// With the bytes of the file tasks read again, its size controlled.
+    pub rereads_beyond_size: Option<f64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -133,6 +137,7 @@ pub fn costs(tasks: &[EditingTask]) -> HashMap<String, Cost> {
                     read_bytes: med(|t| t.read_bytes),
                     files_read: med(|t| t.files_read),
                     files_edited: med(|t| t.files_edited),
+                    reread_bytes: med(|t| t.reread_bytes),
                 },
             )
         })
@@ -215,6 +220,7 @@ fn correlate(name: &'static str, defined: &[(f64, &Cost, f64)]) -> MetricResult 
     let read: Vec<f64> = defined.iter().map(|d| d.1.read_bytes).collect();
     let files: Vec<f64> = defined.iter().map(|d| d.1.files_read).collect();
     let edits: Vec<f64> = defined.iter().map(|d| d.1.files_edited).collect();
+    let again: Vec<f64> = defined.iter().map(|d| d.1.reread_bytes).collect();
     let is_size = name == "code_tokens";
     MetricResult {
         metric: name,
@@ -227,6 +233,11 @@ fn correlate(name: &'static str, defined: &[(f64, &Cost, f64)]) -> MetricResult 
         files_read_beyond_size: (!is_size)
             .then(|| partial_spearman(&x, &files, &[&size]))
             .flatten(),
+        rereads_beyond_size: if is_size {
+            spearman(&x, &again)
+        } else {
+            partial_spearman(&x, &again, &[&size])
+        },
         read_bytes_beyond_size_and_edits: if is_size {
             partial_spearman(&x, &read, &[&edits])
         } else {
@@ -252,8 +263,15 @@ pub fn text(reports: &[AgentReport]) -> String {
         );
         let _ = writeln!(
             out,
-            "  {:<26} {:>4} {:>6} {:>6} {:>8} {:>8} {:>9}",
-            "metric", "n", "~size", "~read", "read|size", "files|size", "read|size,edits"
+            "  {:<26} {:>4} {:>6} {:>6} {:>8} {:>8} {:>9} {:>8}",
+            "metric",
+            "n",
+            "~size",
+            "~read",
+            "read|size",
+            "files|size",
+            "read|size,edits",
+            "again|size"
         );
         let mut metrics: Vec<&MetricResult> = r.metrics.iter().collect();
         metrics.sort_by(|a, b| {
@@ -271,14 +289,15 @@ pub fn text(reports: &[AgentReport]) -> String {
             };
             let _ = writeln!(
                 out,
-                "{mark} {:<26} {:>4} {:>6} {:>6} {:>8} {:>8} {:>9}",
+                "{mark} {:<26} {:>4} {:>6} {:>6} {:>8} {:>8} {:>9} {:>8}",
                 m.metric,
                 m.n,
                 f(m.with_size),
                 f(m.with_read_bytes),
                 f(m.read_bytes_beyond_size),
                 f(m.files_read_beyond_size),
-                f(m.read_bytes_beyond_size_and_edits)
+                f(m.read_bytes_beyond_size_and_edits),
+                f(m.rereads_beyond_size)
             );
         }
         let _ = writeln!(out);
@@ -286,7 +305,8 @@ pub fn text(reports: &[AgentReport]) -> String {
     out.push_str(
         "~size, ~read: Spearman with code tokens and with what tasks changing the file read.\n\
          read|size, files|size: with the file's size controlled; read|size,edits: and the\n\
-         number of files the task changed. * beyond noise.\n",
+         number of files the task changed; again|size: with the bytes of the file the task\n\
+         read again, size controlled. * beyond noise.\n",
     );
     out
 }
@@ -302,6 +322,7 @@ mod tests {
             read_bytes,
             files_read,
             files_edited,
+            reread_bytes: 0,
         };
         let c = costs(&[
             t("a.rs", 100, 2, 1),
