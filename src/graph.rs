@@ -12,7 +12,7 @@
 //! - Cycles are strongly connected components of files (ast-metrics finds them only between
 //!   communities of files), and reach is the forward N-hop closure from each file.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use petgraph::algo::tarjan_scc;
 use petgraph::graph::{DiGraph, NodeIndex};
@@ -64,6 +64,12 @@ pub struct FileGraph {
     /// `use crate::m;` then `m::f`) names nothing, so `used_items` is a lower bound.
     pub exported_items: usize,
     pub used_items: usize,
+    /// Key-like string literals it shares with a code file no path in the graph links it to,
+    /// either way (a config key, an event name, a header both sides spell out), and particular
+    /// numbers it shares with any other code file: ties an agent can't find by imports.
+    /// Literals in more than 5 files are common words, not ties, and aren't counted.
+    pub shared_literals: usize,
+    pub shared_numbers: usize,
     /// Files that embed this one (`include_str!` and the like): a change to it changes their
     /// build, so their tests are among those it can affect. Not a reading dependency.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -433,10 +439,64 @@ pub fn build(files: &[FileMetrics], hops: usize, tests: &crate::config::Tests) -
         g.affected_test_tokens = tokens;
     }
 
+    shared_literals(files, &mut out);
+
     Graph {
         hops,
         files: out,
         cycles,
+    }
+}
+
+/// Fill `shared_literals` and `shared_numbers` (see `FileGraph`), for code files.
+fn shared_literals(files: &[FileMetrics], out: &mut [FileGraph]) {
+    let mut by: HashMap<&str, Vec<FileId>> = HashMap::new();
+    for (id, f) in files.iter().enumerate() {
+        if f.is_test {
+            continue;
+        }
+        for l in &f.facts.literals {
+            by.entry(l.as_str()).or_default().push(id);
+        }
+    }
+    let mut reach: HashMap<FileId, HashSet<FileId>> = HashMap::new();
+    let mut reaches = |out: &[FileGraph], from: FileId, to: FileId| -> bool {
+        reach
+            .entry(from)
+            .or_insert_with(|| {
+                let mut seen = HashSet::new();
+                let mut stack = vec![from];
+                while let Some(f) = stack.pop() {
+                    for &d in &out[f].dependencies {
+                        if seen.insert(d) {
+                            stack.push(d);
+                        }
+                    }
+                }
+                seen
+            })
+            .contains(&to)
+    };
+    let mut strings = vec![0usize; files.len()];
+    let mut numbers = vec![0usize; files.len()];
+    for (lit, ids) in &by {
+        if ids.len() < 2 || ids.len() > 5 {
+            continue;
+        }
+        for &a in ids {
+            if lit.starts_with("n:") {
+                numbers[a] += 1;
+            } else if ids
+                .iter()
+                .any(|&b| b != a && !reaches(out, a, b) && !reaches(out, b, a))
+            {
+                strings[a] += 1;
+            }
+        }
+    }
+    for (g, (s, n)) in out.iter_mut().zip(strings.into_iter().zip(numbers)) {
+        g.shared_literals = s;
+        g.shared_numbers = n;
     }
 }
 

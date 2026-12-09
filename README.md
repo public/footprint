@@ -260,7 +260,10 @@ Per file, counts from its syntax tree (inline tests left out): calls that can ab
 `_ =`), concurrency (awaits, spawns, locks, channels, `go`), clock and randomness calls, loose
 types (`any`, `interface{}`, `serde_json::Value`, unannotated Python parameters), comments
 stating a rule (`must`, `never`, `before calling`), the share of its exports with a doc
-comment, and whether its name matches an item it declares. Measured only, as candidates
+comment, whether its name matches an item it declares, and names looked up at run time
+(`getattr`, `import_module`, reflection, `eval`). Per file from its literals: key-like strings
+it shares with code files no import path links it to (a config key, an event name, an API
+field both sides spell out), and particular numbers it shares with other files. Measured only, as candidates
 (research note 12).
 
 Per function, named with the classes, impls or modules around it: its line

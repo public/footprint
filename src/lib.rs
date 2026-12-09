@@ -11,6 +11,7 @@ pub mod hazards;
 pub mod history;
 pub mod imports;
 pub mod lang;
+pub mod literals;
 pub mod locality;
 pub mod measure;
 pub mod mine;

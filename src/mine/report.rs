@@ -47,6 +47,9 @@ pub const METRICS: &[(&str, Extract)] = &[
     ("rule_comments", |r| {
         Some(f64::from(r.metrics.hazards.rule_comments))
     }),
+    ("dynamic_names", |r| {
+        Some(f64::from(r.metrics.hazards.dynamic_names))
+    }),
     ("documented_exports", |r| {
         r.metrics.hazards.documented_exports
     }),

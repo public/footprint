@@ -30,6 +30,11 @@ pub struct Hazards {
     /// Loose types: TS/JS `any`, Go's `interface{}` and `any`, Rust's `serde_json::Value` and
     /// `dyn Any`, Python parameters without an annotation (besides `self` and `cls`).
     pub opaque_types: u32,
+    /// Names looked up at run time, which grep can't follow: Python's `getattr`, `setattr`,
+    /// `hasattr`, `import_module`, `__import__`, `eval`, `exec`; Go's reflection
+    /// (`ValueOf`, `TypeOf`, `MethodByName`, `FieldByName`); TS/JS `eval`, `Reflect.*` and
+    /// `new Function`. Rust has no such calls.
+    pub dynamic_names: u32,
     /// Comments stating a rule (`must`, `never`, `always`, `before calling`, `invariant`…).
     pub rule_comments: u32,
     /// Of the items it exports, the share with a doc comment (`None` without exports).
@@ -133,6 +138,32 @@ fn count(language: Language, n: Node<'_>, code: &[u8], h: &mut Hazards) {
         "Float64",
     ]) {
         h.time_random += 1;
+    }
+    let dynamic = match language {
+        Language::Python => is(&[
+            "getattr",
+            "setattr",
+            "hasattr",
+            "delattr",
+            "import_module",
+            "__import__",
+            "eval",
+            "exec",
+        ]),
+        Language::Go => is(&["ValueOf", "TypeOf", "MethodByName", "FieldByName"]),
+        Language::TypeScript | Language::JavaScript => {
+            is(&["eval"])
+                || (call
+                    && n.child_by_field_name("function")
+                        .is_some_and(|f| text(f, code).starts_with("Reflect.")))
+                || (kind == "new_expression"
+                    && n.child_by_field_name("constructor")
+                        .is_some_and(|c| text(c, code) == "Function"))
+        }
+        Language::Rust => false,
+    };
+    if dynamic {
+        h.dynamic_names += 1;
     }
     match language {
         Language::Rust => {
@@ -365,7 +396,7 @@ mod tests {
 
     #[test]
     fn python() {
-        let code = "import time\n\ndef fetch(url, retries: int):\n    \"\"\"Fetch it.\"\"\"\n    assert retries\n    try:\n        time.sleep(1)\n    except:\n        pass\n\nasync def run(self_like):\n    await fetch(1, 2)\n";
+        let code = "import time\n\ndef fetch(url, retries: int):\n    \"\"\"Fetch it.\"\"\"\n    assert retries\n    getattr(url, 'x')\n    try:\n        time.sleep(1)\n    except:\n        pass\n\nasync def run(self_like):\n    await fetch(1, 2)\n";
         let h = of("client.py", code);
         assert_eq!(
             (
@@ -378,6 +409,7 @@ mod tests {
             (1, 1, 1, 1, 2)
         );
         assert_eq!(h.documented_exports, Some(0.5));
+        assert_eq!(h.dynamic_names, 1);
         assert_eq!(h.name_matches, Some(false));
     }
 

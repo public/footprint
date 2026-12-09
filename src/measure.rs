@@ -121,7 +121,7 @@ pub fn measure_file(
 
     let mut functions = Vec::new();
     collect_functions(&unit, &mut Vec::new(), &mut functions);
-    let facts = imports::facts(language, ast.as_tree_sitter(), code);
+    let mut facts = imports::facts(language, ast.as_tree_sitter(), code);
     let uses = locality::uses(language, ast.as_tree_sitter(), code);
     let names = locality::Names::new(&uses, &facts);
     let blocks = nesting::blocks(language, ast.as_tree_sitter());
@@ -158,6 +158,8 @@ pub fn measure_file(
             .max()
             .unwrap_or(0)
     };
+    facts.literals =
+        crate::literals::literals(language, ast.as_tree_sitter(), code, &inline.regions);
     let hazards = crate::hazards::hazards(
         language,
         ast.as_tree_sitter(),

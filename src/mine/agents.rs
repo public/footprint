@@ -58,6 +58,11 @@ const METRICS: &[(&str, Extract)] = &[
     ("rule_comments", |f| {
         Some(f64::from(f.m.hazards.rule_comments))
     }),
+    ("dynamic_names", |f| {
+        Some(f64::from(f.m.hazards.dynamic_names))
+    }),
+    ("shared_literals", |f| Some(f.g.shared_literals as f64)),
+    ("shared_numbers", |f| Some(f.g.shared_numbers as f64)),
     ("documented_exports", |f| f.m.hazards.documented_exports),
     ("name_matches", |f| {
         f.m.hazards.name_matches.map(|b| f64::from(u8::from(b)))
