@@ -54,6 +54,9 @@ pub struct Metrics {
     #[serde(default)]
     pub max_nesting: u32,
     /// Its interface: items it exports, and how many other files import by name.
+    /// The most disconnected method groups in one of its types (LCOM4).
+    #[serde(default)]
+    pub max_lcom4: usize,
     #[serde(default)]
     pub exported_items: usize,
     #[serde(default)]
@@ -221,6 +224,7 @@ fn rows_for(commit: &CommitRecord, tree: &Path, options: &Options) -> Result<Vec
                 max_cognitive: f.max_cognitive,
                 max_branches: f.max_branches,
                 max_nesting: f.max_nesting,
+                max_lcom4: f.max_lcom4,
                 exported_items: g.exported_items,
                 used_items: g.used_items,
                 functions: f.functions.len(),

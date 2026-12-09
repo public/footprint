@@ -2,6 +2,7 @@
 
 pub mod branches;
 pub mod check;
+pub mod cohesion;
 pub mod config;
 pub mod db;
 pub mod events;

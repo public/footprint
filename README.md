@@ -249,6 +249,12 @@ small file that imports a name and exports or extends it again
 then says which tests test it, which a change can affect at any distance, how
 many code and test files depend on it, and its reach counted in code alone.
 
+Per type with two or more methods that take the instance (a Rust `struct` or `enum` with its
+`impl` blocks in the same file, a Python or TypeScript class, a Go type with its methods):
+cohesion, LCOM4, how many groups its methods fall into when two methods are joined by a member
+they both use (`self.x`, `this.x`) or by one calling the other. Methods that use no member are
+counted apart. A type of two groups sharing nothing is two types in one.
+
 Per function, named with the classes, impls or modules around it: its line
 span, source lines, lexical tokens, parameters, cyclomatic and cognitive complexity, and
 nesting depth: the most control blocks (conditionals, loops, `match`, `try`, `with`) open around

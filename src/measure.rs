@@ -42,6 +42,11 @@ pub struct FileMetrics {
     pub max_branches: u64,
     /// The deepest block nesting in any of its code functions.
     pub max_nesting: u32,
+    /// Its types with two or more instance methods, and LCOM4 for each (`crate::cohesion`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub types: Vec<crate::cohesion::TypeCohesion>,
+    /// The most disconnected method groups in any of its types (LCOM4); 0 without types.
+    pub max_lcom4: usize,
     pub functions: Vec<FunctionMetrics>,
     /// Imports and declarations, for the dependency graph. Not part of the output.
     #[serde(skip)]
@@ -117,6 +122,7 @@ pub fn measure_file(
     let uses = locality::uses(language, ast.as_tree_sitter(), code);
     let names = locality::Names::new(&uses, &facts);
     let blocks = nesting::blocks(language, ast.as_tree_sitter());
+    let types = crate::cohesion::types(language, ast.as_tree_sitter(), code);
     for f in &mut functions {
         let l = names.of(f.start_line, f.end_line);
         f.imported_names = l.imported_names;
@@ -167,6 +173,8 @@ pub fn measure_file(
             .map(|f| f.cyclomatic)
             .max()
             .unwrap_or(0),
+        max_lcom4: types.iter().map(|t| t.groups).max().unwrap_or(0),
+        types,
         max_nesting: functions
             .iter()
             .filter(|f| !f.is_test)

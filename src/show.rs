@@ -140,6 +140,19 @@ pub fn text(s: &Shown<'_>) -> String {
         "  complexity  highest cognitive complexity of a function {}, most branches {}, deepest nesting {}",
         f.max_cognitive, f.max_branches, f.max_nesting
     );
+    let split: Vec<String> = f
+        .types
+        .iter()
+        .filter(|t| t.groups > 1)
+        .map(|t| format!("{} ({} groups of {} methods)", t.name, t.groups, t.methods))
+        .collect();
+    if !split.is_empty() {
+        let _ = writeln!(
+            out,
+            "  cohesion    methods share nothing across groups: {}",
+            split.join(", ")
+        );
+    }
     let _ = writeln!(
         out,
         "  coupling    depends on {}, used by {} code files and {} test files",
