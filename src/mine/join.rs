@@ -57,6 +57,9 @@ pub struct Metrics {
     /// The most disconnected method groups in one of its types (LCOM4).
     #[serde(default)]
     pub max_lcom4: usize,
+    /// Counts from the syntax tree (`crate::hazards`).
+    #[serde(default)]
+    pub hazards: crate::hazards::Hazards,
     #[serde(default)]
     pub exported_items: usize,
     #[serde(default)]
@@ -225,6 +228,7 @@ fn rows_for(commit: &CommitRecord, tree: &Path, options: &Options) -> Result<Vec
                 max_branches: f.max_branches,
                 max_nesting: f.max_nesting,
                 max_lcom4: f.max_lcom4,
+                hazards: f.hazards.clone(),
                 exported_items: g.exported_items,
                 used_items: g.used_items,
                 functions: f.functions.len(),

@@ -7,6 +7,7 @@ pub mod config;
 pub mod db;
 pub mod events;
 pub mod graph;
+pub mod hazards;
 pub mod history;
 pub mod imports;
 pub mod lang;

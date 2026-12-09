@@ -255,6 +255,14 @@ cohesion, LCOM4, how many groups its methods fall into when two methods are join
 they both use (`self.x`, `this.x`) or by one calling the other. Methods that use no member are
 counted apart. A type of two groups sharing nothing is two types in one.
 
+Per file, counts from its syntax tree (inline tests left out): calls that can abort (`unwrap`,
+`panic!`, `assert`, `throw`), errors dropped (`let _ =`, a bare or empty `except`/`catch`, Go's
+`_ =`), concurrency (awaits, spawns, locks, channels, `go`), clock and randomness calls, loose
+types (`any`, `interface{}`, `serde_json::Value`, unannotated Python parameters), comments
+stating a rule (`must`, `never`, `before calling`), the share of its exports with a doc
+comment, and whether its name matches an item it declares. Measured only, as candidates
+(research note 12).
+
 Per function, named with the classes, impls or modules around it: its line
 span, source lines, lexical tokens, parameters, cyclomatic and cognitive complexity, and
 nesting depth: the most control blocks (conditionals, loops, `match`, `try`, `with`) open around

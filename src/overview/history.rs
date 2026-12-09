@@ -234,6 +234,7 @@ mod tests {
             max_nesting: 0,
             types: Vec::new(),
             max_lcom4: 0,
+            hazards: Default::default(),
             functions: Vec::new(),
             facts: Default::default(),
         }

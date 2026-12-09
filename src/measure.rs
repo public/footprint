@@ -47,6 +47,9 @@ pub struct FileMetrics {
     pub types: Vec<crate::cohesion::TypeCohesion>,
     /// The most disconnected method groups in any of its types (LCOM4); 0 without types.
     pub max_lcom4: usize,
+    /// Counts of panics, dropped errors, concurrency, clocks, loose types, rule comments,
+    /// documented exports and name agreement (`crate::hazards`).
+    pub hazards: crate::hazards::Hazards,
     pub functions: Vec<FunctionMetrics>,
     /// Imports and declarations, for the dependency graph. Not part of the output.
     #[serde(skip)]
@@ -155,7 +158,16 @@ pub fn measure_file(
             .max()
             .unwrap_or(0)
     };
+    let hazards = crate::hazards::hazards(
+        language,
+        ast.as_tree_sitter(),
+        code,
+        role_path,
+        &facts,
+        &inline.regions,
+    );
     Ok(FileMetrics {
+        hazards,
         path: display,
         language,
         bytes: code.len() as u64,

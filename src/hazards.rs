@@ -1,0 +1,416 @@
+//! Counts from a file's syntax tree of things that may make code harder for an agent to change
+//! safely (research note 12): where it can panic, where it drops errors, how much concurrency
+//! and time or randomness it touches, how loosely it is typed, the rules its comments state,
+//! how many of its exports say what they do, and whether its name says what it holds.
+//!
+//! Each is a plain count over the file's code (inline test regions left out), not a judgement:
+//! a `panic!` can be right. They are measured to see which, if any, predict agents' cost.
+
+use std::path::Path;
+
+use big_code_analysis::tree_sitter::{Node, Tree};
+use serde::{Deserialize, Serialize};
+
+use crate::imports::FileFacts;
+use crate::lang::Language;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Hazards {
+    /// Calls that can abort: Rust's `unwrap`, `expect`, `panic!`, `unreachable!`, `todo!`,
+    /// `unimplemented!`; Python's `assert`; TS/JS `throw`; Go's `panic` and `log.Fatal`.
+    pub panics: u32,
+    /// Errors dropped: Rust's `let _ =` and a statement ending in `.ok()`; Python's bare
+    /// `except:` or an `except` whose body is only `pass`; TS/JS's empty `catch`; Go's `_ =`.
+    pub swallowed: u32,
+    /// Concurrency: awaits, spawns, locks, channel sends and receives, `go` statements.
+    pub concurrency: u32,
+    /// Clock and randomness calls without injection: `now`, `sleep`, `random`, `rand`…
+    pub time_random: u32,
+    /// Loose types: TS/JS `any`, Go's `interface{}` and `any`, Rust's `serde_json::Value` and
+    /// `dyn Any`, Python parameters without an annotation (besides `self` and `cls`).
+    pub opaque_types: u32,
+    /// Comments stating a rule (`must`, `never`, `always`, `before calling`, `invariant`…).
+    pub rule_comments: u32,
+    /// Of the items it exports, the share with a doc comment (`None` without exports).
+    pub documented_exports: Option<f64>,
+    /// Its file name matches an item it declares (`store.rs` declaring `Store`); `None` for
+    /// files named by convention (`mod.rs`, `lib.rs`, `__init__.py`, `index.ts`…).
+    pub name_matches: Option<bool>,
+}
+
+/// The counts for one file's `tree`, leaving out lines in `test_regions` (1-based, inclusive).
+pub fn hazards(
+    language: Language,
+    tree: &Tree,
+    code: &[u8],
+    path: &Path,
+    facts: &FileFacts,
+    test_regions: &[(usize, usize)],
+) -> Hazards {
+    let in_tests = |n: Node<'_>| {
+        let line = n.start_position().row + 1;
+        test_regions.iter().any(|&(a, b)| (a..=b).contains(&line))
+    };
+    let mut h = Hazards::default();
+    let mut stack = vec![tree.root_node()];
+    while let Some(n) = stack.pop() {
+        if in_tests(n) {
+            continue;
+        }
+        count(language, n, code, &mut h);
+        let mut c = n.walk();
+        stack.extend(n.children(&mut c));
+    }
+    h.documented_exports = documented(code, facts);
+    h.name_matches = name_matches(path, facts);
+    h
+}
+
+fn text<'a>(n: Node<'_>, code: &'a [u8]) -> &'a str {
+    n.utf8_text(code).unwrap_or("")
+}
+
+/// The name a call calls: the last segment of its callee (`b` in `a.b()`, `a::b()`, `b!()`).
+fn callee<'a>(n: Node<'_>, code: &'a [u8]) -> Option<&'a str> {
+    let f = n
+        .child_by_field_name("function")
+        .or_else(|| n.child_by_field_name("macro"))?;
+    for field in ["field", "name", "attribute", "property"] {
+        if let Some(x) = f.child_by_field_name(field) {
+            return Some(text(x, code));
+        }
+    }
+    let t = text(f, code);
+    Some(t.rsplit(['.', ':']).next().unwrap_or(t))
+}
+
+const RULE_WORDS: &[&str] = &[
+    " must ",
+    " never ",
+    " always ",
+    "before calling",
+    "invariant",
+    "only after",
+    " assumes ",
+    "do not call",
+    "don't call",
+];
+
+fn count(language: Language, n: Node<'_>, code: &[u8], h: &mut Hazards) {
+    // Keywords are nodes too (Python's `await` expression holds an `await` token).
+    if !n.is_named() {
+        return;
+    }
+    let kind = n.kind();
+    if kind.contains("comment") {
+        let t = format!(" {} ", text(n, code).to_lowercase());
+        if RULE_WORDS.iter().any(|w| t.contains(w)) {
+            h.rule_comments += 1;
+        }
+        return;
+    }
+    let call = matches!(kind, "call_expression" | "call" | "macro_invocation");
+    let name = if call { callee(n, code) } else { None };
+    let is = |names: &[&str]| name.is_some_and(|c| names.contains(&c));
+    if is(&[
+        "now",
+        "sleep",
+        "random",
+        "rand",
+        "thread_rng",
+        "randint",
+        "randrange",
+        "choice",
+        "uniform",
+        "shuffle",
+        "monotonic",
+        "perf_counter",
+        "Now",
+        "Sleep",
+        "Intn",
+        "Int63",
+        "Float64",
+    ]) {
+        h.time_random += 1;
+    }
+    match language {
+        Language::Rust => {
+            if is(&[
+                "unwrap",
+                "expect",
+                "panic",
+                "unreachable",
+                "todo",
+                "unimplemented",
+            ]) {
+                h.panics += 1;
+            }
+            if is(&[
+                "lock",
+                "spawn",
+                "spawn_blocking",
+                "send",
+                "recv",
+                "try_recv",
+                "channel",
+            ]) || kind == "await_expression"
+            {
+                h.concurrency += 1;
+            }
+            if kind == "let_declaration"
+                && n.child_by_field_name("pattern")
+                    .is_some_and(|p| text(p, code) == "_")
+            {
+                h.swallowed += 1;
+            }
+            if kind == "expression_statement"
+                && text(n, code).trim_end_matches(';').ends_with(".ok()")
+            {
+                h.swallowed += 1;
+            }
+            if matches!(kind, "scoped_type_identifier" | "dynamic_type") {
+                let t = text(n, code);
+                if t == "serde_json::Value" || t == "dyn Any" || t.starts_with("dyn Any ") {
+                    h.opaque_types += 1;
+                }
+            }
+        }
+        Language::Python => {
+            if kind == "assert_statement" {
+                h.panics += 1;
+            }
+            if kind == "await"
+                || is(&[
+                    "Lock",
+                    "RLock",
+                    "Thread",
+                    "create_task",
+                    "gather",
+                    "run_in_executor",
+                    "Queue",
+                ])
+            {
+                h.concurrency += 1;
+            }
+            if kind == "except_clause" {
+                let mut c = n.walk();
+                let parts: Vec<Node<'_>> = n.named_children(&mut c).collect();
+                let bare = parts.iter().all(|p| p.kind() == "block");
+                let only_pass = parts
+                    .last()
+                    .is_some_and(|b| b.kind() == "block" && text(*b, code).trim() == "pass");
+                if bare || only_pass {
+                    h.swallowed += 1;
+                }
+            }
+            if kind == "parameters" {
+                let mut c = n.walk();
+                h.opaque_types += n
+                    .named_children(&mut c)
+                    .filter(|p| {
+                        p.kind() == "identifier" && !matches!(text(*p, code), "self" | "cls")
+                    })
+                    .count() as u32;
+            }
+        }
+        Language::TypeScript | Language::JavaScript => {
+            if kind == "throw_statement" {
+                h.panics += 1;
+            }
+            if kind == "await_expression" {
+                h.concurrency += 1;
+            }
+            if kind == "catch_clause"
+                && n.child_by_field_name("body")
+                    .is_some_and(|b| b.named_child_count() == 0)
+            {
+                h.swallowed += 1;
+            }
+            if kind == "predefined_type" && text(n, code) == "any" {
+                h.opaque_types += 1;
+            }
+        }
+        Language::Go => {
+            if is(&["panic", "Fatal", "Fatalf", "Fatalln"]) {
+                h.panics += 1;
+            }
+            if matches!(kind, "go_statement" | "send_statement")
+                || (kind == "unary_expression" && text(n, code).starts_with("<-"))
+                || is(&["Lock", "RLock"])
+            {
+                h.concurrency += 1;
+            }
+            if kind == "assignment_statement"
+                && n.child_by_field_name("left")
+                    .is_some_and(|l| text(l, code) == "_")
+            {
+                h.swallowed += 1;
+            }
+            if (kind == "interface_type" && n.named_child_count() == 0)
+                || (kind == "type_identifier" && text(n, code) == "any")
+            {
+                h.opaque_types += 1;
+            }
+        }
+    }
+}
+
+/// Of the exported items, the share with a doc comment on the lines just above (past
+/// attributes and decorators) or, in Python, a docstring as the first line of the body.
+fn documented(code: &[u8], facts: &FileFacts) -> Option<f64> {
+    let lines: Vec<&str> = std::str::from_utf8(code).ok()?.lines().collect();
+    let exported: std::collections::HashSet<&str> =
+        facts.exported.iter().map(String::as_str).collect();
+    let items: Vec<usize> = facts
+        .declared
+        .iter()
+        .filter(|d| exported.contains(d.name.as_str()))
+        .map(|d| d.line)
+        .collect();
+    if items.is_empty() {
+        return None;
+    }
+    let has_doc = |line: usize| {
+        // Lines above, past attributes and decorators.
+        let mut i = line.saturating_sub(1);
+        while i > 0 {
+            let t = lines.get(i - 1).map_or("", |l| l.trim());
+            if t.starts_with("#[") || t.starts_with('@') {
+                i -= 1;
+                continue;
+            }
+            return t.starts_with("///")
+                || t.starts_with("//!")
+                || t.ends_with("*/")
+                || t.starts_with("//")
+                || t.starts_with('#') && !t.starts_with("#[")
+                // A Python docstring opens the body.
+                || lines.get(line).is_some_and(|n| {
+                    let n = n.trim();
+                    n.starts_with("\"\"\"") || n.starts_with("'''")
+                });
+        }
+        false
+    };
+    let documented = items.iter().filter(|&&l| has_doc(l)).count();
+    Some(documented as f64 / items.len() as f64)
+}
+
+/// Whether the file's stem names one of its declared items, ignoring case, `_` and `-`.
+fn name_matches(path: &Path, facts: &FileFacts) -> Option<bool> {
+    let stem = path.file_stem()?.to_str()?;
+    if matches!(
+        stem,
+        "mod" | "lib" | "main" | "__init__" | "__main__" | "index" | "util" | "utils" | "types"
+    ) {
+        return None;
+    }
+    let norm = |s: &str| {
+        s.chars()
+            .filter(|c| *c != '_' && *c != '-')
+            .collect::<String>()
+            .to_lowercase()
+    };
+    let want = norm(stem.trim_end_matches(".test").trim_end_matches(".spec"));
+    if facts.declared.is_empty() {
+        return None;
+    }
+    Some(facts.declared.iter().any(|d| norm(&d.name) == want))
+}
+
+#[cfg(test)]
+mod tests {
+    use big_code_analysis::tree_sitter::Parser;
+
+    use super::*;
+
+    fn of(path: &str, code: &str) -> Hazards {
+        let (language, grammar) = Language::of(Path::new(path)).unwrap();
+        let mut parser = Parser::new();
+        parser
+            .set_language(&grammar.tree_sitter_language().unwrap())
+            .unwrap();
+        let tree = parser.parse(code, None).unwrap();
+        let facts = crate::imports::facts(language, &tree, code.as_bytes());
+        hazards(
+            language,
+            &tree,
+            code.as_bytes(),
+            Path::new(path),
+            &facts,
+            &[],
+        )
+    }
+
+    #[test]
+    fn rust() {
+        let code = "/// A store.\npub struct Store;\n// The caller must hold the lock.\npub fn get(m: &std::sync::Mutex<u8>) -> u8 {\n    let _ = std::fs::remove_file(\"x\");\n    let g = m.lock().unwrap();\n    let _t = std::time::Instant::now();\n    let v: serde_json::Value = serde_json::json!(1);\n    *g\n}\n";
+        let h = of("store.rs", code);
+        assert_eq!(
+            (
+                h.panics,
+                h.swallowed,
+                h.concurrency,
+                h.time_random,
+                h.opaque_types,
+                h.rule_comments
+            ),
+            (1, 1, 1, 1, 1, 1)
+        );
+        // Store is documented, get isn't (its comment is a rule, but a comment all the same).
+        assert_eq!(h.documented_exports, Some(1.0));
+        assert_eq!(h.name_matches, Some(true));
+    }
+
+    #[test]
+    fn python() {
+        let code = "import time\n\ndef fetch(url, retries: int):\n    \"\"\"Fetch it.\"\"\"\n    assert retries\n    try:\n        time.sleep(1)\n    except:\n        pass\n\nasync def run(self_like):\n    await fetch(1, 2)\n";
+        let h = of("client.py", code);
+        assert_eq!(
+            (
+                h.panics,
+                h.swallowed,
+                h.concurrency,
+                h.time_random,
+                h.opaque_types
+            ),
+            (1, 1, 1, 1, 2)
+        );
+        assert_eq!(h.documented_exports, Some(0.5));
+        assert_eq!(h.name_matches, Some(false));
+    }
+
+    #[test]
+    fn typescript() {
+        let code = "export async function load(x: any): Promise<void> {\n  try { await go(x); } catch (e) {}\n  if (Math.random() > 1) throw new Error('no');\n}\n";
+        let h = of("load.ts", code);
+        assert_eq!(
+            (
+                h.panics,
+                h.swallowed,
+                h.concurrency,
+                h.time_random,
+                h.opaque_types
+            ),
+            (1, 1, 1, 1, 1)
+        );
+        assert_eq!(h.name_matches, Some(true));
+    }
+
+    #[test]
+    fn go() {
+        let code = "package m\n\nfunc Run(c chan int, v interface{}) {\n\tgo work()\n\tc <- 1\n\t_ = <-c\n\ttime.Sleep(1)\n\tpanic(\"x\")\n}\n";
+        let h = of("run.go", code);
+        assert_eq!(
+            (
+                h.panics,
+                h.swallowed,
+                h.concurrency,
+                h.time_random,
+                h.opaque_types
+            ),
+            (1, 1, 3, 1, 1)
+        );
+    }
+}

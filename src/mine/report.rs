@@ -31,6 +31,25 @@ pub const METRICS: &[(&str, Extract)] = &[
     ("max_branches", |r| Some(r.metrics.max_branches as f64)),
     ("max_nesting", |r| Some(f64::from(r.metrics.max_nesting))),
     ("max_lcom4", |r| Some(r.metrics.max_lcom4 as f64)),
+    ("panics", |r| Some(f64::from(r.metrics.hazards.panics))),
+    ("swallowed", |r| {
+        Some(f64::from(r.metrics.hazards.swallowed))
+    }),
+    ("concurrency", |r| {
+        Some(f64::from(r.metrics.hazards.concurrency))
+    }),
+    ("time_random", |r| {
+        Some(f64::from(r.metrics.hazards.time_random))
+    }),
+    ("opaque_types", |r| {
+        Some(f64::from(r.metrics.hazards.opaque_types))
+    }),
+    ("rule_comments", |r| {
+        Some(f64::from(r.metrics.hazards.rule_comments))
+    }),
+    ("documented_exports", |r| {
+        r.metrics.hazards.documented_exports
+    }),
     ("exported_items", |r| Some(r.metrics.exported_items as f64)),
     ("used_items", |r| Some(r.metrics.used_items as f64)),
     ("afferent", |r| Some(r.metrics.afferent as f64)),
