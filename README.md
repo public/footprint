@@ -174,6 +174,9 @@ fp mine shell-eval --tasks TASKS.jsonl --repos CLONES --checkout-alias /testbed 
 fp mine tokens --runs RUNS.jsonl --tasks TASKS.jsonl --repos CLONES   # do metrics predict tokens per task
 fp mine waste REPO --bugs BUGS.json [--costs]   # changes redone: CI failures, send-backs, later fixes;
                                               # --costs: the agent tokens and calls each change's branch took
+fp mine outcomes REPO --issues ISSUES.json [--since DATE]
+                                              # one JSON line per branch that reached main: its issue,
+                                              # what agents spent on it by model, how it went
 ```
 
 `fp mine shell-eval` scores how fp reads agents' shell commands against bash-only agents'

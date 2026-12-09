@@ -225,6 +225,8 @@ fn reviews(repo: &Path, prefix: &str) -> Result<Vec<Review>> {
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Change {
     pub branch: String,
+    /// When it merged, as the audit log says (RFC 3339).
+    pub at: String,
     pub merged: String,
     pub previous_main: String,
     pub files: Vec<String>,
@@ -369,6 +371,7 @@ pub fn changes(repo: &Path, refs: &Refs, bugs: &BTreeSet<String>) -> Result<Vec<
         }
         merged.push(Change {
             branch: s("ref").trim_start_matches("refs/heads/").to_owned(),
+            at: s("at"),
             merged: sha,
             previous_main: prev,
             files,

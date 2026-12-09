@@ -9,6 +9,7 @@ pub mod hook;
 pub mod join;
 pub mod loops;
 pub mod openhands;
+pub mod outcomes;
 pub mod ranking;
 pub mod reads;
 pub mod report;

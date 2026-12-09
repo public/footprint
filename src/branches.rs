@@ -12,12 +12,83 @@ use serde::Serialize;
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct BranchActivity {
     pub branch: String,
-    /// Tokens of every kind (uncached input, cache reads and writes, output).
+    /// Tokens of every kind, and each kind: uncached input, cache reads, cache writes, output.
     pub tokens: u64,
+    pub input: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    pub output: u64,
     pub calls: u64,
     pub edits: u64,
     pub tasks: u64,
     pub sessions: u64,
+    /// Each model that served calls charged to the branch, as main agent or subagent, most
+    /// tokens first.
+    pub models: Vec<ModelShare>,
+}
+
+/// One model's part of a branch's calls.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct ModelShare {
+    /// `unknown` when the calls didn't record it.
+    pub model: String,
+    pub subagent: bool,
+    pub tokens: u64,
+    pub calls: u64,
+}
+
+/// One model call, as charged.
+#[derive(Clone)]
+struct Call {
+    kinds: [u64; 4],
+    model: Option<String>,
+    subagent: bool,
+}
+
+#[derive(Default)]
+struct Tally {
+    by: HashMap<String, BranchActivity>,
+    models: HashMap<(String, String, bool), (u64, u64)>,
+    sessions: HashMap<String, HashSet<String>>,
+    /// Branches charged in the current task.
+    charged: HashSet<String>,
+}
+
+impl Tally {
+    fn call(&mut self, branch: &str, c: &Call) {
+        let a = self.by.entry(branch.to_owned()).or_default();
+        let [i, r, w, o] = c.kinds;
+        a.input += i;
+        a.cache_read += r;
+        a.cache_write += w;
+        a.output += o;
+        a.tokens += i + r + w + o;
+        a.calls += 1;
+        let model = c.model.clone().unwrap_or_else(|| "unknown".into());
+        let m = self
+            .models
+            .entry((branch.to_owned(), model, c.subagent))
+            .or_default();
+        m.0 += i + r + w + o;
+        m.1 += 1;
+        self.charged.insert(branch.to_owned());
+    }
+
+    fn edit(&mut self, branch: &str) {
+        self.by.entry(branch.to_owned()).or_default().edits += 1;
+        self.charged.insert(branch.to_owned());
+    }
+
+    /// The task ended: count it, and its session, for each branch it was charged to.
+    fn end_task(&mut self, session: &str) {
+        for b in self.charged.drain() {
+            self.by.entry(b.clone()).or_default().tasks += 1;
+            self.sessions
+                .entry(b)
+                .or_default()
+                .insert(session.to_owned());
+        }
+    }
 }
 
 /// Each branch's activity, from `checkout` records: a task's model calls and edits are charged
@@ -28,90 +99,86 @@ pub struct BranchActivity {
 /// splits by where each call happened. Sorted by tokens, most first.
 pub fn branch_activity(conn: &Connection) -> Result<Vec<BranchActivity>> {
     let mut stmt = conn.prepare(
-        "SELECT session, source, COALESCE(task, 0), kind, branch,
-                COALESCE(input, 0) + COALESCE(cache_read, 0) + COALESCE(cache_write, 0)
-                    + COALESCE(output, 0)
+        "SELECT source || '/' || session, COALESCE(task, 0), kind, branch, model, agent,
+                COALESCE(input, 0), COALESCE(cache_read, 0), COALESCE(cache_write, 0),
+                COALESCE(output, 0)
          FROM events WHERE kind IN ('tokens', 'edit', 'checkout')
-         ORDER BY session, source, task, id",
+         ORDER BY source, session, task, id",
     )?;
     let mut rows = stmt.query([])?;
-    let mut by: HashMap<String, BranchActivity> = Default::default();
-    let mut sessions: HashMap<String, HashSet<String>> = Default::default();
-    let mut task: Option<(String, String, i64)> = None;
+    let mut t = Tally::default();
+    let mut task: Option<(String, i64)> = None;
     // `None` before the task's first checkout; `Some(None)` on a checkout of unknown branch.
     let mut branch: Option<Option<String>> = None;
-    let mut waiting = (0u64, 0u64); // tokens and calls before the first checkout
-    let mut charged: HashSet<String> = Default::default();
-    let charge = |by: &mut HashMap<String, BranchActivity>,
-                  charged: &mut HashSet<String>,
-                  b: &str,
-                  tokens: u64,
-                  calls: u64,
-                  edits: u64| {
-        let a = by.entry(b.to_owned()).or_default();
-        a.tokens += tokens;
-        a.calls += calls;
-        a.edits += edits;
-        charged.insert(b.to_owned());
-    };
-    let mut finish = |by: &mut HashMap<String, BranchActivity>,
-                      charged: &mut HashSet<String>,
-                      task: &Option<(String, String, i64)>| {
-        for b in charged.drain() {
-            by.entry(b.clone()).or_default().tasks += 1;
-            if let Some((s, src, _)) = task {
-                sessions.entry(b).or_default().insert(format!("{src}/{s}"));
-            }
-        }
-    };
+    let mut waiting: Vec<Call> = Vec::new(); // calls before the first checkout
     while let Some(r) = rows.next()? {
-        let key = (
-            r.get::<_, String>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, i64>(2)?,
-        );
+        let key = (r.get::<_, String>(0)?, r.get::<_, i64>(1)?);
         if task.as_ref() != Some(&key) {
-            finish(&mut by, &mut charged, &task);
+            if let Some((s, _)) = &task {
+                t.end_task(s);
+            }
             task = Some(key);
             branch = None;
-            waiting = (0, 0);
+            waiting.clear();
         }
-        let kind: String = r.get(3)?;
+        let kind: String = r.get(2)?;
         match kind.as_str() {
             "checkout" => {
-                let b: Option<String> = r.get(4)?;
+                let b: Option<String> = r.get(3)?;
                 if branch.is_none()
                     && let Some(b) = &b
-                    && waiting.1 > 0
                 {
-                    charge(&mut by, &mut charged, b, waiting.0, waiting.1, 0);
+                    for c in waiting.drain(..) {
+                        t.call(b, &c);
+                    }
                 }
                 branch = Some(b);
             }
             "tokens" => {
-                let tokens = r.get::<_, i64>(5)?.max(0) as u64;
+                let n = |i: usize| r.get::<_, i64>(i).map(|v| v.max(0) as u64);
+                let c = Call {
+                    kinds: [n(6)?, n(7)?, n(8)?, n(9)?],
+                    model: r.get(4)?,
+                    subagent: r.get::<_, Option<String>>(5)?.is_some(),
+                };
                 match &branch {
-                    None => {
-                        waiting.0 += tokens;
-                        waiting.1 += 1;
-                    }
-                    Some(Some(b)) => charge(&mut by, &mut charged, b, tokens, 1, 0),
+                    None => waiting.push(c),
+                    Some(Some(b)) => t.call(b, &c),
                     Some(None) => {}
                 }
             }
             _ => {
                 if let Some(Some(b)) = &branch {
-                    charge(&mut by, &mut charged, b, 0, 0, 1);
+                    t.edit(b);
                 }
             }
         }
     }
-    finish(&mut by, &mut charged, &task);
-    drop(finish);
+    if let Some((s, _)) = &task {
+        t.end_task(s);
+    }
+    let Tally {
+        by,
+        models,
+        sessions,
+        ..
+    } = t;
+    let mut shares: HashMap<String, Vec<ModelShare>> = HashMap::new();
+    for ((b, model, subagent), (tokens, calls)) in models {
+        shares.entry(b).or_default().push(ModelShare {
+            model,
+            subagent,
+            tokens,
+            calls,
+        });
+    }
     let mut out: Vec<BranchActivity> = by
         .into_iter()
         .map(|(b, mut a)| {
             a.sessions = sessions.get(&b).map_or(0, |s| s.len() as u64);
+            let mut m = shares.remove(&b).unwrap_or_default();
+            m.sort_by(|x, y| y.tokens.cmp(&x.tokens).then_with(|| x.model.cmp(&y.model)));
+            a.models = m;
             a.branch = b;
             a
         })

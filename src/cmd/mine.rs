@@ -52,6 +52,33 @@ pub enum MineCommand {
     /// were reverted; from the forge's notes and audit log and the tracker's bugs; against fp's
     /// metrics (docs/research/10).
     Waste(WasteArgs),
+    /// One JSON line per branch that reached main: its issue (type, priority, labels), what
+    /// agents spent on it and on which models, and how it went (CI failures, send-backs,
+    /// review threads, later bug fixes, reverts).
+    Outcomes(OutcomesArgs),
+}
+
+#[derive(Args)]
+pub struct OutcomesArgs {
+    /// The repository, a clone with the forge's records fetched (as for `fp mine waste`).
+    #[arg(default_value = ".")]
+    repo: PathBuf,
+    /// The tracker's issues as JSON (`bd list --all --json`): each row's type, priority and
+    /// labels, and the bugs whose fixes count as later fixes.
+    #[arg(long)]
+    issues: Option<PathBuf>,
+    /// Only branches merged at or after this time (RFC 3339, or a date: 2026-12-01).
+    #[arg(long)]
+    since: Option<String>,
+    /// Only branches merged before this time.
+    #[arg(long)]
+    until: Option<String>,
+    /// The footprint.toml whose `[beads] branch` says how branch names name their issue;
+    /// default the repository's own.
+    #[arg(long)]
+    config: Option<PathBuf>,
+    #[command(flatten)]
+    db: DbPath,
 }
 
 #[derive(Args)]
@@ -325,6 +352,7 @@ pub fn run(command: MineCommand, out: &mut impl Write) -> Result<()> {
         MineCommand::ShellEval(args) => shell_eval(args, out),
         MineCommand::Tokens(args) => tokens(args, out),
         MineCommand::Waste(args) => waste(args, out),
+        MineCommand::Outcomes(args) => outcomes(args, out),
         MineCommand::Git(args) => {
             let options = git::Options {
                 max_files: args.max_files,
@@ -804,6 +832,30 @@ fn waste(args: WasteArgs, out: &mut impl Write) -> Result<()> {
         writeln!(out, "{}", serde_json::to_string_pretty(&report)?)?;
     } else {
         write!(out, "{}", waste::text(&report, args.min_changes))?;
+    }
+    Ok(())
+}
+
+fn outcomes(args: OutcomesArgs, out: &mut impl Write) -> Result<()> {
+    use footprint::mine::{outcomes, waste};
+    let issues = match &args.issues {
+        Some(path) => outcomes::issues(&serde_json::from_str(&std::fs::read_to_string(path)?)?),
+        None => Default::default(),
+    };
+    let bugs: std::collections::BTreeSet<String> = issues
+        .iter()
+        .filter(|(_, i)| i.issue_type == "bug")
+        .map(|(id, _)| id.clone())
+        .collect();
+    let mut changes = waste::changes(&args.repo, &waste::Refs::default(), &bugs)?;
+    changes.retain(|c| {
+        args.since.as_deref().is_none_or(|s| c.at.as_str() >= s)
+            && args.until.as_deref().is_none_or(|u| c.at.as_str() < u)
+    });
+    let activity = footprint::branches::branch_activity(&args.db.open()?)?;
+    let config = footprint::config::Config::load(&args.repo, args.config.as_deref())?;
+    for row in outcomes::outcomes(&args.repo, &changes, &activity, &issues, &config.beads) {
+        writeln!(out, "{}", serde_json::to_string(&row)?)?;
     }
     Ok(())
 }
