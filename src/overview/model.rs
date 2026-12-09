@@ -171,7 +171,7 @@ pub fn basis(kind: &str) -> (Purpose, Support, &'static str) {
         "complex_function" => (
             Purpose::Reading,
             Support::Weak,
-            "tasks changing functions with more branches for their length took more turns and tokens, beyond the functions' length and the task's and repository's size (SWE-rebench, 243 tasks; within noise in the Python ones); cognitive complexity and exit points didn't, once length was held",
+            "tasks changing functions with more branches for their length took more turns and tokens, beyond the functions' length and the task's and repository's size (SWE-rebench, 243 tasks; within noise in the Python ones); and on wicket such changes were more often fixed later by a bug fix (+0.21, beyond the change's size); cognitive complexity and exit points didn't predict cost once length was held",
         ),
         _ => (Purpose::Health, Support::Fact, "a fact about the code"),
     }

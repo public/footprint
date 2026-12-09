@@ -16,3 +16,4 @@ pub mod shell;
 pub mod shell_eval;
 pub mod szz;
 pub mod tokens;
+pub mod waste;

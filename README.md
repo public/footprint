@@ -146,7 +146,7 @@ on agent sessions and git histories (`fp mine reads`, `fp mine agents`,
 | `cycle` | spread | not shown | Cycle size didn't predict agents' cost consistently. |
 | `churn` | rework | observed | This repository's history. |
 | `untested` | rework | weak | Files with more test code were fixed later less often (wicket). |
-| `complex_function` | reading | weak | A function with many branches for its length: branches (cyclomatic) in the repository's top 1% (at least 10), and more branches per line than the repository's median. Tasks changing such functions took more turns and tokens beyond the functions' length and the task's and repository's size (SWE-rebench, 243 tasks, +0.17; +0.28 outside Python, within noise in Python; `fp mine tokens`, research note 08). Cognitive complexity and exit points predicted nothing once length was held, and complexity didn't predict reading or rework. |
+| `complex_function` | reading | weak | A function with many branches for its length: branches (cyclomatic) in the repository's top 1% (at least 10), and more branches per line than the repository's median. Tasks changing such functions took more turns and tokens beyond the functions' length and the task's and repository's size (SWE-rebench, 243 tasks, +0.17; +0.28 outside Python, within noise in Python; `fp mine tokens`, research note 08). On wicket, changes touching such functions were also more often fixed later by a bug fix (+0.21 beyond the change's size; not shown on microforge, with few fixes; `fp mine waste`, research note 10). Cognitive complexity and exit points predicted nothing once length was held, and complexity didn't predict reading or rework. |
 | `undeclared` | health | fact | A fact about the code. |
 
 *Observed* findings report what happened rather than predict it. *Strong* held
@@ -169,6 +169,7 @@ fp mine reads CLONES/owner__repo              # does fp's reading list hold what
 fp mine shell-eval --tasks TASKS.jsonl --repos CLONES --checkout-alias /testbed TRAJS/*
                                               # is fp reading shell commands right
 fp mine tokens --runs RUNS.jsonl --tasks TASKS.jsonl --repos CLONES   # do metrics predict tokens per task
+fp mine waste REPO --bugs BUGS.json   # changes redone: CI failures, send-backs, later fixes, per file
 ```
 
 `fp mine shell-eval` scores how fp reads agents' shell commands against bash-only agents'

@@ -47,6 +47,36 @@ pub enum MineCommand {
     /// task's size: published runs' token counts against the reference patch's files at the
     /// base commit (docs/research/08).
     Tokens(TokensArgs),
+    /// Effort that didn't stick, per file: changes whose CI failed on the code, that were sent
+    /// back in review (and the files the review cited), that a bug fix later changed, or that
+    /// were reverted; from the forge's notes and audit log and the tracker's bugs; against fp's
+    /// metrics (docs/research/10).
+    Waste(WasteArgs),
+}
+
+#[derive(Args)]
+pub struct WasteArgs {
+    /// The repository, a clone with the forge's notes and audit ref fetched
+    /// (`git fetch origin 'refs/notes/*:refs/notes/*' refs/mf/audit:refs/mf/audit`).
+    #[arg(default_value = ".")]
+    repo: PathBuf,
+    /// The bug issues: the tracker's export as JSON (an array of objects with `id`, like
+    /// `bd list --all --type bug --json`), or one id per line.
+    #[arg(long)]
+    bugs: Option<PathBuf>,
+    /// Count a file only with this many changes.
+    #[arg(long, default_value_t = 3)]
+    min_changes: usize,
+    /// The forge's notes and audit refs.
+    #[arg(long, default_value = "refs/notes/ci")]
+    ci_notes: String,
+    #[arg(long, default_value = "refs/notes/review")]
+    review_notes: String,
+    #[arg(long, default_value = "refs/mf/audit")]
+    audit: String,
+    /// Print as JSON.
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Args)]
@@ -283,6 +313,7 @@ pub fn run(command: MineCommand, out: &mut impl Write) -> Result<()> {
         MineCommand::Trajectories(args) => trajectories(args, out),
         MineCommand::ShellEval(args) => shell_eval(args, out),
         MineCommand::Tokens(args) => tokens(args, out),
+        MineCommand::Waste(args) => waste(args, out),
         MineCommand::Git(args) => {
             let options = git::Options {
                 max_files: args.max_files,
@@ -712,6 +743,51 @@ fn tokens(args: TokensArgs, out: &mut impl Write) -> Result<()> {
         writeln!(out, "{}", serde_json::to_string_pretty(&report)?)?;
     } else {
         write!(out, "{}", tokens::text(&report))?;
+    }
+    Ok(())
+}
+
+fn waste(args: WasteArgs, out: &mut impl Write) -> Result<()> {
+    use footprint::mine::waste;
+    let mut bugs = std::collections::BTreeSet::new();
+    if let Some(path) = &args.bugs {
+        let text = std::fs::read_to_string(path)?;
+        match serde_json::from_str::<serde_json::Value>(&text) {
+            Ok(serde_json::Value::Array(items)) => {
+                bugs.extend(
+                    items
+                        .iter()
+                        .filter_map(|i| i.get("id")?.as_str().map(str::to_owned)),
+                );
+            }
+            _ => bugs.extend(
+                text.lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .map(str::to_owned),
+            ),
+        }
+    }
+    let refs = waste::Refs {
+        ci_notes: args.ci_notes,
+        review_notes: args.review_notes,
+        audit: args.audit,
+        ..waste::Refs::default()
+    };
+    let changes = waste::changes(&args.repo, &refs, &bugs)?;
+    let project = footprint::project::Project::load(
+        std::slice::from_ref(&args.repo),
+        &footprint::project::Options {
+            history: false,
+            agents_db: None,
+            ..footprint::project::Options::default()
+        },
+    )?;
+    let report = waste::analyse(&project, &changes, args.min_changes);
+    if args.json {
+        writeln!(out, "{}", serde_json::to_string_pretty(&report)?)?;
+    } else {
+        write!(out, "{}", waste::text(&report, args.min_changes))?;
     }
     Ok(())
 }
