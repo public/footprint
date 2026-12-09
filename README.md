@@ -268,7 +268,9 @@ least two commits (and how many of those are in other modules), and when it
 changed, how often a file depending on it changed too. Also its distinct authors (by
 email, bots left out: where agents commit under one person's name this says nothing), the days
 since its first and last change, and how scattered its co-change partners are (the entropy, in
-bits, of its co-changes over them: 0 for one partner). Merges, commits of more
+bits, of its co-changes over them: 0 for one partner). And the code files it changes with
+(in at least two commits) that no path in the dependency graph links it to, either way:
+coupling an agent can't find by following imports. Merges, commits of more
 than 50 files, bots, lockfiles and vendored paths are left out; renames are
 followed. `fp mine git` prints the commits themselves.
 

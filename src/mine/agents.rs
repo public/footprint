@@ -75,6 +75,9 @@ const METRICS: &[(&str, Extract)] = &[
         f.h.map(|h| f64::from(h.co_changed_across_modules))
     }),
     ("ripple", |f| f.h.and_then(|h| h.ripple)),
+    ("hidden_co_changed", |f| {
+        f.h.map(|h| f64::from(h.hidden_co_changed))
+    }),
     ("authors", |f| f.h.map(|h| f64::from(h.authors))),
     ("age_days", |f| f.h.and_then(|h| h.age_days)),
     ("idle_days", |f| f.h.and_then(|h| h.idle_days)),

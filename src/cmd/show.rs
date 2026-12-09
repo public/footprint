@@ -40,6 +40,11 @@ pub fn run(args: ShowArgs, out: &mut impl Write) -> Result<()> {
     let overview = project.overview();
     let mut shown = show::shown(&project.files, &project.graph, id);
     shown.history = project.history.as_ref().map(|h| h[id].clone());
+    shown.hidden_with = shown
+        .history
+        .as_ref()
+        .and_then(|h| h.hidden_partner)
+        .map(|(p, _)| project.files[p].path.as_str());
     shown.findings = project.findings_for(&overview, id);
     shown.selected = project
         .selection

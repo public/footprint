@@ -30,6 +30,9 @@ pub struct Shown<'a> {
     /// Its git history, when it is in a git repository.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub history: Option<crate::history::FileHistory>,
+    /// The path of its strongest co-change partner that no import links it to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden_with: Option<&'a str>,
     /// What the repository's test selection runs when it changes, and the selection modelled.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selected: Option<(&'static str, crate::selection::Selected)>,
@@ -105,6 +108,7 @@ pub fn shown<'a>(files: &'a [FileMetrics], graph: &'a Graph, id: usize) -> Shown
             .map(|&i| files[i].path.as_str())
             .collect(),
         history: None,
+        hidden_with: None,
         findings: Vec::new(),
         selected: None,
     }
@@ -223,6 +227,15 @@ pub fn text(s: &Shown<'_>) -> String {
             "  history     {} changes; changes with {} files ({} in other modules); dependents changed too in {}",
             h.changes, h.co_changed, h.co_changed_across_modules, ripple
         );
+        if let Some((_, n)) = h.hidden_partner {
+            let _ = writeln!(
+                out,
+                "  hidden      changes with {} code files no import links it to; most with {} ({} commits)",
+                h.hidden_co_changed,
+                s.hidden_with.map_or("?", display),
+                n
+            );
+        }
         let days = |d: Option<f64>| d.map_or_else(|| "-".to_owned(), |d| format!("{d:.0}"));
         let entropy = h
             .co_change_entropy

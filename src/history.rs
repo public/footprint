@@ -26,6 +26,12 @@ pub struct FileHistory {
     pub co_changed: u32,
     /// Of those, the ones in another module.
     pub co_changed_across_modules: u32,
+    /// Code files it changed with (at least `MIN_SUPPORT` commits, both code) with no path
+    /// between the two in the dependency graph, either way: coupling an agent can't find by
+    /// following imports. Its strongest such partner, (file index, commits together).
+    pub hidden_co_changed: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden_partner: Option<(usize, u32)>,
     /// Of the commits that changed it, the share that also changed a file depending on it.
     /// `None` when nothing depends on it or it never changed.
     pub ripple: Option<f64>,
@@ -131,12 +137,42 @@ pub fn analyse(
     }
 
     let mut spread: Vec<Vec<u32>> = vec![Vec::new(); files.len()];
+    // Each file's reach over the dependency graph at any distance, computed when needed.
+    let mut reach: HashMap<usize, std::collections::HashSet<usize>> = HashMap::new();
+    let mut reaches = |from: usize, to: usize| -> bool {
+        reach
+            .entry(from)
+            .or_insert_with(|| {
+                let mut seen = std::collections::HashSet::new();
+                let mut stack = vec![from];
+                while let Some(f) = stack.pop() {
+                    for &d in &graph.files[f].dependencies {
+                        if seen.insert(d) {
+                            stack.push(d);
+                        }
+                    }
+                }
+                seen
+            })
+            .contains(&to)
+    };
     for (&(a, b), &n) in &pairs {
         if n < MIN_SUPPORT {
             continue;
         }
         spread[a].push(n);
         spread[b].push(n);
+        if !files[a].is_test && !files[b].is_test && !reaches(a, b) && !reaches(b, a) {
+            for (id, other) in [(a, b), (b, a)] {
+                out[id].hidden_co_changed += 1;
+                if out[id]
+                    .hidden_partner
+                    .is_none_or(|(p, m)| n > m || (n == m && other < p))
+                {
+                    out[id].hidden_partner = Some((other, n));
+                }
+            }
+        }
         let across = module_of.get(&a) != module_of.get(&b);
         for (id, other) in [(a, b), (b, a)] {
             out[id].co_changed += 1;

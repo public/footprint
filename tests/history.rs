@@ -103,6 +103,11 @@ fn co_change_ripple_and_renames() {
     // Its co-changes split evenly over two partners: one bit; b.py's all go to a.py: none.
     assert_eq!(a.co_change_entropy, Some(1.0));
     assert_eq!(of("b.py").co_change_entropy, Some(0.0));
+    // d.py changes with a.py and neither imports the other: hidden; b.py imports a.py.
+    assert_eq!(a.hidden_co_changed, 1);
+    let d = files.iter().position(|f| f.path.ends_with("d.py")).unwrap();
+    assert_eq!(a.hidden_partner, Some((d, 3)));
+    assert_eq!(of("b.py").hidden_co_changed, 0);
     // One author; every commit made within seconds of the newest.
     assert_eq!(a.authors, 1);
     assert!(a.age_days.is_some_and(|d| d < 1.0) && a.idle_days == Some(0.0));
