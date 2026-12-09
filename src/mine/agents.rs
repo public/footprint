@@ -61,6 +61,11 @@ const METRICS: &[(&str, Extract)] = &[
     ("dynamic_names", |f| {
         Some(f64::from(f.m.hazards.dynamic_names))
     }),
+    ("long_lines", |f| Some(f64::from(f.m.hazards.long_lines))),
+    ("blobs", |f| Some(f64::from(f.m.hazards.blobs))),
+    ("uses_generated", |f| {
+        Some(f64::from(u8::from(f.m.hazards.uses_generated)))
+    }),
     ("shared_literals", |f| Some(f.g.shared_literals as f64)),
     ("shared_numbers", |f| Some(f.g.shared_numbers as f64)),
     ("documented_exports", |f| f.m.hazards.documented_exports),

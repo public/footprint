@@ -35,6 +35,14 @@ pub struct Hazards {
     /// (`ValueOf`, `TypeOf`, `MethodByName`, `FieldByName`); TS/JS `eval`, `Reflect.*` and
     /// `new Function`. Rust has no such calls.
     pub dynamic_names: u32,
+    /// Lines longer than 200 characters, which an agent's read window and its exact-string
+    /// edits handle badly.
+    pub long_lines: u32,
+    /// String literals of 200 or more characters drawn from base64 or hex: embedded data.
+    pub blobs: u32,
+    /// It uses generated code: Rust's `include!` of a build script's output, or an import of a
+    /// generated module (`_pb2`, `.pb.`, `_pb`, `generated`).
+    pub uses_generated: bool,
     /// Comments stating a rule (`must`, `never`, `always`, `before calling`, `invariant`…).
     pub rule_comments: u32,
     /// Of the items it exports, the share with a doc comment (`None` without exports).
@@ -68,6 +76,17 @@ pub fn hazards(
         stack.extend(n.children(&mut c));
     }
     h.documented_exports = documented(code, facts);
+    h.long_lines = std::str::from_utf8(code).map_or(0, |t| {
+        t.lines().filter(|l| l.chars().count() > 200).count() as u32
+    });
+    h.uses_generated = facts.includes_generated
+        || facts.imports.iter().any(|i| {
+            let m = i.module.to_lowercase();
+            m.contains("_pb2")
+                || m.contains(".pb.")
+                || m.ends_with("_pb")
+                || m.contains("generated")
+        });
     h.name_matches = name_matches(path, facts);
     h
 }
@@ -108,6 +127,23 @@ fn count(language: Language, n: Node<'_>, code: &[u8], h: &mut Hazards) {
         return;
     }
     let kind = n.kind();
+    if matches!(
+        kind,
+        "string_literal"
+            | "raw_string_literal"
+            | "string"
+            | "interpreted_string_literal"
+            | "template_string"
+    ) {
+        let t = text(n, code);
+        if t.len() >= 200
+            && t.trim_matches(|c| matches!(c, '"' | '\'' | '`' | 'r' | '#' | 'b'))
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=' | '-' | '_'))
+        {
+            h.blobs += 1;
+        }
+    }
     if kind.contains("comment") {
         let t = format!(" {} ", text(n, code).to_lowercase());
         if RULE_WORDS.iter().any(|w| t.contains(w)) {
@@ -392,6 +428,17 @@ mod tests {
         // Store is documented, get isn't (its comment is a rule, but a comment all the same).
         assert_eq!(h.documented_exports, Some(1.0));
         assert_eq!(h.name_matches, Some(true));
+    }
+
+    #[test]
+    fn noise_and_generated_code() {
+        let blob = "QUJD".repeat(60);
+        let code = format!(
+            "include!(concat!(env!(\"OUT_DIR\"), \"/gen.rs\"));\nconst B: &str = \"{blob}\";\nconst S: &str = \"{}\";\n",
+            "word ".repeat(50)
+        );
+        let h = of("a.rs", &code);
+        assert_eq!((h.blobs, h.long_lines, h.uses_generated), (1, 2, true));
     }
 
     #[test]

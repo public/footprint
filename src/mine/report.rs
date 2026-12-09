@@ -50,6 +50,13 @@ pub const METRICS: &[(&str, Extract)] = &[
     ("dynamic_names", |r| {
         Some(f64::from(r.metrics.hazards.dynamic_names))
     }),
+    ("long_lines", |r| {
+        Some(f64::from(r.metrics.hazards.long_lines))
+    }),
+    ("blobs", |r| Some(f64::from(r.metrics.hazards.blobs))),
+    ("uses_generated", |r| {
+        Some(f64::from(u8::from(r.metrics.hazards.uses_generated)))
+    }),
     ("documented_exports", |r| {
         r.metrics.hazards.documented_exports
     }),
