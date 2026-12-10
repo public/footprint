@@ -40,6 +40,11 @@ pub struct Hazards {
     /// `Getenv`/`LookupEnv` names, Python's `os.environ`/`getenv` keys and `sys.platform`,
     /// TS/JS `process.env` names. A local build covers one combination; CI may run another.
     pub config_gates: u32,
+    /// Assertions against stored output anywhere in the file, tests included: snapshot
+    /// macros and matchers (`insta`'s `assert_*snapshot!`, `expect!`, `toMatchSnapshot`,
+    /// `toMatchInlineSnapshot`, `snapshot.assert_match`) and golden files (`.golden`, a
+    /// `golden` helper). A correct change fails them until the stored output is updated.
+    pub snapshots: u32,
     /// Lines longer than 200 characters, which an agent's read window and its exact-string
     /// edits handle badly.
     pub long_lines: u32,
@@ -85,6 +90,23 @@ pub fn hazards(
         stack.extend(n.children(&mut c));
     }
     h.config_gates = gates.len() as u32;
+    h.snapshots = std::str::from_utf8(code).map_or(0, |t| {
+        const MARKS: &[&str] = &[
+            "assert_snapshot!",
+            "assert_debug_snapshot!",
+            "assert_yaml_snapshot!",
+            "assert_json_snapshot!",
+            "assert_display_snapshot!",
+            "expect![",
+            "toMatchSnapshot(",
+            "toMatchInlineSnapshot(",
+            "snapshot.assert_match(",
+            "assert_match_snapshot(",
+            ".golden",
+            "golden(",
+        ];
+        MARKS.iter().map(|m| t.matches(m).count() as u32).sum()
+    });
     h.documented_exports = documented(code, facts);
     h.long_lines = std::str::from_utf8(code).map_or(0, |t| {
         t.lines().filter(|l| l.chars().count() > 200).count() as u32
@@ -492,6 +514,16 @@ mod tests {
         // Store is documented, get isn't (its comment is a rule, but a comment all the same).
         assert_eq!(h.documented_exports, Some(1.0));
         assert_eq!(h.name_matches, Some(true));
+    }
+
+    #[test]
+    fn snapshots_and_golden_files() {
+        let code = "#[test]\nfn a() { insta::assert_snapshot!(x()); }\n#[test]\nfn b() { let w = read(\"testdata/b.golden\"); }\n";
+        assert_eq!(of("a.rs", code).snapshots, 2);
+        assert_eq!(
+            of("a.test.ts", "expect(f()).toMatchSnapshot();\n").snapshots,
+            1
+        );
     }
 
     #[test]

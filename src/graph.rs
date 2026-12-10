@@ -77,6 +77,14 @@ pub struct FileGraph {
     /// only where a file declares them as functions.
     pub ambiguous_names: usize,
     pub name_ambiguity: Option<f64>,
+    /// How far its tests are: 0 for inline tests or a test in the same directory, else the
+    /// directory steps to its nearest linked test file (a mirrored `tests/` tree counts as
+    /// beside it); `None` untested. And the size, in tokens, of its smallest test (inline or
+    /// linked): the least an agent runs and reads to check a change. And how many of its tests
+    /// (linked test files, and itself for inline tests) assert against stored output.
+    pub test_distance: Option<usize>,
+    pub narrowest_test_tokens: Option<u64>,
+    pub golden_tests: usize,
     /// Files that embed this one (`include_str!` and the like): a change to it changes their
     /// build, so their tests are among those it can affect. Not a reading dependency.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -448,11 +456,47 @@ pub fn build(files: &[FileMetrics], hops: usize, tests: &crate::config::Tests) -
 
     shared_literals(files, &mut out);
     name_ambiguity(files, &mut out);
+    test_reach(files, &mut out, tests);
 
     Graph {
         hops,
         files: out,
         cycles,
+    }
+}
+
+/// Fill `test_distance`, `narrowest_test_tokens` and `golden_tests` (see `FileGraph`).
+fn test_reach(files: &[FileMetrics], out: &mut [FileGraph], config: &crate::config::Tests) {
+    let dir = |p: &str| p.rsplit_once('/').map_or("", |(d, _)| d).to_owned();
+    for (id, f) in files.iter().enumerate() {
+        if f.is_test {
+            continue;
+        }
+        let g = &out[id];
+        let inline = g.inline_tests;
+        let mut distance = inline.then_some(0);
+        let mut narrowest = inline.then_some(f.test_tokens);
+        let mut golden = usize::from(inline && f.hazards.snapshots > 0);
+        for &t in &g.tested_by {
+            // From where the two paths part, so a mirrored tree is seen at its top.
+            let (td, cd) = (dir(&files[t].path), dir(&f.path));
+            let common: usize = td
+                .split('/')
+                .zip(cd.split('/'))
+                .take_while(|(x, y)| x == y)
+                .map(|(x, _)| x.len() + 1)
+                .sum();
+            let rest = |p: &str| p.get(common.min(p.len())..).unwrap_or("").to_owned();
+            let d = steps(&rest(&td), &rest(&cd), &config.mirror_dirs);
+            distance = Some(distance.map_or(d, |x: usize| x.min(d)));
+            let tokens = files[t].test_tokens;
+            narrowest = Some(narrowest.map_or(tokens, |x: u64| x.min(tokens)));
+            golden += usize::from(files[t].hazards.snapshots > 0);
+        }
+        let g = &mut out[id];
+        g.test_distance = distance;
+        g.narrowest_test_tokens = narrowest;
+        g.golden_tests = golden;
     }
 }
 

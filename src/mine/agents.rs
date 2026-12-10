@@ -73,6 +73,11 @@ const METRICS: &[(&str, Extract)] = &[
     ("shared_numbers", |f| Some(f.g.shared_numbers as f64)),
     ("ambiguous_names", |f| Some(f.g.ambiguous_names as f64)),
     ("name_ambiguity", |f| f.g.name_ambiguity),
+    ("test_distance", |f| f.g.test_distance.map(|d| d as f64)),
+    ("narrowest_test_tokens", |f| {
+        f.g.narrowest_test_tokens.map(|t| t as f64)
+    }),
+    ("golden_tests", |f| Some(f.g.golden_tests as f64)),
     ("documented_exports", |f| f.m.hazards.documented_exports),
     ("name_matches", |f| {
         f.m.hazards.name_matches.map(|b| f64::from(u8::from(b)))

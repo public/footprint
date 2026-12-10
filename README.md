@@ -312,6 +312,9 @@ Per file, from the dependency graph:
   lists the files);
 - whether nothing declares it (a Rust file no `mod` names isn't compiled,
   unless a build script or `include!` brings it in).
+- its tests' reach: how far its nearest test is (0 inline or in the same directory, else
+  directory steps, a mirrored `tests/` tree counting as beside it), the tokens of its smallest
+  test, and how many of its tests assert against stored output (snapshots, golden files);
 - name ambiguity: the names its code uses that two or more other files declare at top level,
   and how many files declare each name it uses on average (a grep for a definition finds that
   many);
