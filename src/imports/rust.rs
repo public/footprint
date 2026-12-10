@@ -104,11 +104,7 @@ pub fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
             }
             _ => {}
         }
-        for i in (0..node.named_child_count() as u32).rev() {
-            if let Some(child) = node.named_child(i) {
-                stack.push(child);
-            }
-        }
+        super::push_children(node, &mut stack);
     }
 
     dedup(&mut facts.imports);
@@ -570,10 +566,9 @@ fn walk_use(
             }
         }
         "use_list" => {
-            for i in 0..node.named_child_count() as u32 {
-                if let Some(child) = node.named_child(i) {
-                    walk_use(child, prefix, None, code, add);
-                }
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                walk_use(child, prefix, None, code, add);
             }
         }
         "use_as_clause" => {
@@ -597,10 +592,9 @@ fn walk_use(
             add(&path, b)
         }
         _ => {
-            for i in 0..node.child_count() as u32 {
-                if let Some(child) = node.child(i) {
-                    walk_use(child, prefix, alias, code, add);
-                }
+            let mut cursor = node.walk();
+            for child in node.children(&mut cursor) {
+                walk_use(child, prefix, alias, code, add);
             }
         }
     }

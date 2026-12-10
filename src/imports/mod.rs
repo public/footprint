@@ -4,7 +4,7 @@
 //! each language turns its import syntax into language-neutral [`Import`]s, and a resolver
 //! (see [`crate::resolve`]) later maps them to files.
 
-use big_code_analysis::tree_sitter::Tree;
+use big_code_analysis::tree_sitter::{Node, Tree};
 use serde::Serialize;
 
 use crate::lang::Language;
@@ -189,6 +189,16 @@ pub fn facts(language: Language, tree: &Tree, code: &[u8]) -> FileFacts {
         Language::TypeScript | Language::JavaScript => typescript::facts(tree, code),
         Language::Go => go::facts(tree, code),
     }
+}
+
+/// Pushes `node`'s named children onto `stack` in reverse, so they are popped in source order.
+/// Walks them with a cursor: `named_child(i)` scans from the first child on every call, which
+/// is quadratic on a node with tens of thousands of children (a large generated file).
+fn push_children<'t>(node: Node<'t>, stack: &mut Vec<Node<'t>>) {
+    let start = stack.len();
+    let mut cursor = node.walk();
+    stack.extend(node.named_children(&mut cursor));
+    stack[start..].reverse();
 }
 
 #[cfg(test)]

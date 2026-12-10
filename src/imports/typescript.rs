@@ -69,11 +69,7 @@ pub fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
             }
             _ => {}
         }
-        for i in (0..node.named_child_count() as u32).rev() {
-            if let Some(child) = node.named_child(i) {
-                stack.push(child);
-            }
-        }
+        super::push_children(node, &mut stack);
     }
 
     let mut seen = std::collections::HashSet::new();
@@ -111,11 +107,7 @@ fn passed_on(node: Node<'_>, code: &[u8], facts: &mut FileFacts) {
             _ => {}
         }
         // In reverse, so they are popped in source order.
-        for i in (0..n.named_child_count() as u32).rev() {
-            if let Some(c) = n.named_child(i) {
-                stack.push(c);
-            }
-        }
+        super::push_children(n, &mut stack);
     }
 }
 

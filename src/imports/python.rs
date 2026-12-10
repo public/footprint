@@ -67,11 +67,7 @@ pub fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
             }
             _ => {}
         }
-        for i in (0..node.named_child_count() as u32).rev() {
-            if let Some(child) = node.named_child(i) {
-                stack.push(child);
-            }
-        }
+        super::push_children(node, &mut stack);
     }
 
     let mut seen = std::collections::HashSet::new();
@@ -137,9 +133,9 @@ fn declared(item: Node<'_>, code: &[u8], out: &mut Vec<Declared>) {
             }
         }
         "expression_statement" => {
-            for i in 0..item.named_child_count() as u32 {
-                if let Some(assign) = item.named_child(i)
-                    && assign.kind() == "assignment"
+            let mut cursor = item.walk();
+            for assign in item.named_children(&mut cursor) {
+                if assign.kind() == "assignment"
                     && let Some(left) = assign.child_by_field_name("left")
                     && left.kind() == "identifier"
                 {

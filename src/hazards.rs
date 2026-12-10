@@ -93,17 +93,17 @@ pub fn hazards(
     };
     let mut h = Hazards::default();
     let mut gates = std::collections::BTreeSet::new();
-    let mut stack = vec![tree.root_node()];
-    while let Some(n) = stack.pop() {
+    let mut stack = vec![(tree.root_node(), 0u32)];
+    while let Some((n, depth)) = stack.pop() {
         if in_tests(n) {
             continue;
         }
-        count(language, n, code, &mut h);
+        count(language, n, depth == 1, code, &mut h);
         if let Some(g) = gate(language, n, code) {
             gates.insert(g);
         }
         let mut c = n.walk();
-        stack.extend(n.children(&mut c));
+        stack.extend(n.children(&mut c).map(|c| (c, depth + 1)));
     }
     h.config_gates = gates.len() as u32;
     h.repeated_lines = std::str::from_utf8(code).ok().and_then(|t| {
@@ -232,7 +232,9 @@ const RULE_WORDS: &[&str] = &[
     "don't call",
 ];
 
-fn count(language: Language, n: Node<'_>, code: &[u8], h: &mut Hazards) {
+/// `top`: `n` is a direct child of the file's root (passed down, as `Node::parent` searches
+/// from the root on every call).
+fn count(language: Language, n: Node<'_>, top: bool, code: &[u8], h: &mut Hazards) {
     // Keywords are nodes too (Python's `await` expression holds an `await` token).
     if !n.is_named() {
         return;
@@ -312,7 +314,6 @@ fn count(language: Language, n: Node<'_>, code: &[u8], h: &mut Hazards) {
     if dynamic {
         h.dynamic_names += 1;
     }
-    let top = n.parent().is_some_and(|p| p.parent().is_none());
     let global = match language {
         Language::Rust => {
             (kind == "static_item"
@@ -493,22 +494,22 @@ pub fn global_names(
     test_regions: &[(usize, usize)],
 ) -> Vec<String> {
     let mut out = std::collections::BTreeSet::new();
-    let mut stack = vec![tree.root_node()];
-    while let Some(n) = stack.pop() {
+    let mut stack = vec![(tree.root_node(), 0u32)];
+    while let Some((n, depth)) = stack.pop() {
         let line = n.start_position().row + 1;
         if test_regions.iter().any(|&(a, b)| (a..=b).contains(&line)) {
             continue;
         }
         let mut c = n.walk();
-        stack.extend(n.children(&mut c));
+        stack.extend(n.children(&mut c).map(|c| (c, depth + 1)));
         if !n.is_named() {
             continue;
         }
-        let top = n.parent().is_some_and(|p| p.parent().is_none());
+        let top = depth == 1;
         let mut h = Hazards::default();
         match (language, n.kind()) {
             (Language::Rust, "static_item") => {
-                count(language, n, code, &mut h);
+                count(language, n, top, code, &mut h);
                 if h.global_state > 0
                     && let Some(name) = n.child_by_field_name("name")
                 {
@@ -516,7 +517,7 @@ pub fn global_names(
                 }
             }
             (Language::Rust, "macro_invocation") => {
-                count(language, n, code, &mut h);
+                count(language, n, top, code, &mut h);
                 if h.global_state > 0 {
                     // `static NAME:` inside the macro's tokens.
                     let t = text(n, code);

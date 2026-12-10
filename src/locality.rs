@@ -62,8 +62,8 @@ fn skipped(language: Language, node: Node<'_>) -> bool {
 /// `pkg.T`); both are skipped. A few nodes use `name` for a use instead, and are kept: a
 /// generic type's base (`Promise<T>`), a JSX element's tag (`<Button />`) and a Rust struct
 /// literal's type (`Ledger { .. }`).
-fn is_definition_or_member(node: Node<'_>) -> bool {
-    let Some(parent) = node.parent() else {
+fn is_definition_or_member(node: Node<'_>, parent: Option<Node<'_>>) -> bool {
+    let Some(parent) = parent else {
         return false;
     };
     let is_field = |field: &str| parent.child_by_field_name(field) == Some(node);
@@ -82,24 +82,25 @@ fn is_definition_or_member(node: Node<'_>) -> bool {
 pub fn uses(language: Language, tree: &Tree, code: &[u8]) -> Vec<(usize, String)> {
     let kinds = use_kinds(language);
     let mut out = Vec::new();
-    let mut stack = vec![tree.root_node()];
-    while let Some(node) = stack.pop() {
+    // Each node with its parent: `Node::parent` searches down from the root on every call.
+    let mut stack = vec![(tree.root_node(), None)];
+    while let Some((node, parent)) = stack.pop() {
         if skipped(language, node) {
             continue;
         }
         if kinds.contains(&node.kind()) {
-            if !is_definition_or_member(node)
+            if !is_definition_or_member(node, parent)
                 && let Ok(name) = node.utf8_text(code)
             {
                 out.push((node.start_position().row + 1, name.to_owned()));
             }
             continue;
         }
-        for i in (0..node.child_count() as u32).rev() {
-            if let Some(child) = node.child(i) {
-                stack.push(child);
-            }
-        }
+        // In reverse, so they are popped in source order; a cursor, as `child(i)` rescans.
+        let start = stack.len();
+        let mut cursor = node.walk();
+        stack.extend(node.children(&mut cursor).map(|c| (c, Some(node))));
+        stack[start..].reverse();
     }
     out.sort();
     out

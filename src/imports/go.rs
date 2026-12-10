@@ -48,7 +48,7 @@ pub fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
             }
             continue;
         }
-        push_children(node, &mut stack);
+        super::push_children(node, &mut stack);
     }
     facts
 }
@@ -220,19 +220,11 @@ fn declared(item: Node<'_>, code: &[u8], out: &mut Vec<Declared>) {
                             out.push(Declared::new(name_of(name), name.start_position().row + 1));
                         }
                     }
-                    _ => push_children(node, &mut stack),
+                    _ => super::push_children(node, &mut stack),
                 }
             }
         }
         _ => {}
-    }
-}
-
-fn push_children<'t>(node: Node<'t>, stack: &mut Vec<Node<'t>>) {
-    for i in (0..node.named_child_count() as u32).rev() {
-        if let Some(child) = node.named_child(i) {
-            stack.push(child);
-        }
     }
 }
 

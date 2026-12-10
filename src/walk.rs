@@ -174,7 +174,108 @@ fn measure_path(
     if let Some(why) = machine_written(&code) {
         return Err(skip(why.into()));
     }
-    measure_file(path, role, language, grammar, &code, tests).map_err(|e| skip(format!("{e:#}")))
+    let cancel = big_code_analysis::ParseCancel::new();
+    let _watch = watchdog::watch(cancel.clone(), PARSE_LIMIT);
+    let measured = cancel.run(|| measure_file(path, role, language, grammar, &code, tests));
+    if cancel.is_cancelled() {
+        return Err(skip(format!(
+            "parsing took over {} s (tree-sitter's error recovery on this file)",
+            PARSE_LIMIT.as_secs()
+        )));
+    }
+    measured.map_err(|e| skip(format!("{e:#}")))
+}
+
+/// A file whose parse and measuring run longer than this is skipped. tree-sitter's error
+/// recovery takes many minutes on some malformed files (a compiler's test cases), and one such
+/// file held a whole study for hours; well-formed files of 50,000 lines take seconds.
+const PARSE_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// One thread that cancels the parses that pass their deadline: big-code-analysis' cancel flag
+/// is read by tree-sitter's progress callback, but something else must set it.
+mod watchdog {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+
+    use big_code_analysis::ParseCancel;
+
+    struct Entry {
+        deadline: Instant,
+        cancel: ParseCancel,
+        done: Arc<AtomicBool>,
+    }
+
+    static PENDING: OnceLock<Mutex<Vec<Entry>>> = OnceLock::new();
+
+    /// Ends the watch when dropped.
+    pub struct Watch(Arc<AtomicBool>);
+
+    impl Drop for Watch {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Cancels `cancel` once `limit` has passed, unless the returned watch is dropped first.
+    pub fn watch(cancel: ParseCancel, limit: Duration) -> Watch {
+        let pending = PENDING.get_or_init(|| {
+            let _ = std::thread::Builder::new()
+                .name("fp-parse-watchdog".into())
+                .spawn(check_every_half_second);
+            Mutex::new(Vec::new())
+        });
+        let done = Arc::new(AtomicBool::new(false));
+        pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(Entry {
+                deadline: Instant::now() + limit,
+                cancel,
+                done: done.clone(),
+            });
+        Watch(done)
+    }
+
+    fn check_every_half_second() {
+        loop {
+            std::thread::sleep(Duration::from_millis(500));
+            let Some(pending) = PENDING.get() else {
+                continue;
+            };
+            let now = Instant::now();
+            pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .retain(|e| {
+                    if e.done.load(Ordering::Relaxed) {
+                        return false;
+                    }
+                    if now >= e.deadline {
+                        e.cancel.cancel();
+                        return false;
+                    }
+                    true
+                });
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn cancels_past_the_deadline_and_not_before() {
+            let late = ParseCancel::new();
+            let _w = watch(late.clone(), Duration::ZERO);
+            let early = ParseCancel::new();
+            let w = watch(early.clone(), Duration::ZERO);
+            drop(w);
+            std::thread::sleep(Duration::from_millis(1_200));
+            assert!(late.is_cancelled());
+            assert!(!early.is_cancelled());
+        }
+    }
 }
 
 #[cfg(test)]

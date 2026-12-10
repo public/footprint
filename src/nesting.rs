@@ -77,11 +77,17 @@ fn is_function(language: Language, kind: &str) -> bool {
 pub fn blocks(language: Language, tree: &Tree) -> Vec<(usize, u32)> {
     let mut out = Vec::new();
     // An `else if` is a chain, not a deeper block: Rust's and TS's `if` inside an `else`.
-    fn walk(language: Language, node: Node, depth: u32, out: &mut Vec<(usize, u32)>) {
+    fn walk(
+        language: Language,
+        node: Node,
+        parent: Option<Node>,
+        depth: u32,
+        out: &mut Vec<(usize, u32)>,
+    ) {
         let kind = node.kind();
         let depth = if is_function(language, kind) {
             0
-        } else if opens_block(language, kind) && !is_else_if(node) {
+        } else if opens_block(language, kind) && !is_else_if(node, parent) {
             out.push((node.start_position().row + 1, depth + 1));
             depth + 1
         } else {
@@ -89,16 +95,17 @@ pub fn blocks(language: Language, tree: &Tree) -> Vec<(usize, u32)> {
         };
         let mut cursor = node.walk();
         for child in node.children(&mut cursor) {
-            walk(language, child, depth, out);
+            walk(language, child, Some(node), depth, out);
         }
     }
-    walk(language, tree.root_node(), 0, &mut out);
+    walk(language, tree.root_node(), None, 0, &mut out);
     out
 }
 
 /// An `if` that is the `else` branch of another `if` (`else if`): the same level.
-fn is_else_if(node: Node) -> bool {
-    let Some(parent) = node.parent() else {
+/// `parent` is the `if`'s parent, passed down: `Node::parent` searches from the root.
+fn is_else_if(node: Node, parent: Option<Node>) -> bool {
+    let Some(parent) = parent else {
         return false;
     };
     match parent.kind() {
