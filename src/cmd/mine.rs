@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::{Args, Subcommand};
-use footprint::mine::{agents, claude, git, join, openhands, report};
+use footprint::mine::{agents, claude, git, join, openhands, pi, report};
 
 use super::db::DbPath;
 
@@ -161,11 +161,12 @@ pub struct ShellEvalArgs {
 
 #[derive(Args)]
 pub struct SessionsArgs {
-    /// Transcript files, or directories holding them (one level down).
+    /// Transcript files, or directories holding them (one level down; pi's `sessions/` tree is
+    /// read recursively).
     #[arg(required = true)]
     paths: Vec<PathBuf>,
     /// The agent harness that wrote them.
-    #[arg(long, default_value = "claude-code", value_parser = ["claude-code"])]
+    #[arg(long, default_value = "claude-code", value_parser = ["claude-code", "pi"])]
     harness: String,
     /// Store the records in the database (replacing earlier mining of the same sessions)
     /// instead of printing them.
@@ -480,11 +481,16 @@ fn sessions(args: SessionsArgs, out: &mut impl Write) -> Result<()> {
     let mut transcripts = Vec::new();
     for path in &args.paths {
         if path.is_dir() {
-            let mut found: Vec<PathBuf> = std::fs::read_dir(path)?
-                .flatten()
-                .map(|e| e.path())
-                .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "jsonl"))
-                .collect();
+            let mut found: Vec<PathBuf> = if args.harness == "pi" {
+                // pi keeps sessions under a directory named for their working directory.
+                pi::transcripts(path)?
+            } else {
+                std::fs::read_dir(path)?
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "jsonl"))
+                    .collect()
+            };
             found.sort();
             transcripts.extend(found);
         } else {
@@ -499,7 +505,11 @@ fn sessions(args: SessionsArgs, out: &mut impl Write) -> Result<()> {
     let mut skipped = 0;
     let mut stored = 0;
     for transcript in transcripts {
-        match claude::mine_mapped(&transcript, &args.map_path)? {
+        let mined = match args.harness.as_str() {
+            "pi" => pi::mine_mapped(&transcript, &args.map_path)?,
+            _ => claude::mine_mapped(&transcript, &args.map_path)?,
+        };
+        match mined {
             Some(events) => match conn.as_mut() {
                 Some(conn) => {
                     footprint::db::replace_sessions(conn, "transcript", &events)?;

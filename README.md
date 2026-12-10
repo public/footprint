@@ -164,6 +164,7 @@ fp mine git REPO > commits.jsonl        # what each commit changed
 fp mine join REPO --sample 100 > repo.jsonl   # edited files, metrics from before
 fp mine report a.jsonl b.jsonl c.jsonl  # which metrics predict spread beyond size
 fp mine sessions TRANSCRIPTS > events.jsonl   # what agents read and edited
+fp mine sessions --harness pi ~/.pi/agent/sessions > events.jsonl   # pi's own sessions
 fp mine sessions --into-db TRANSCRIPTS        # the same, into the database
 fp mine trajectories --format openhands --repos CLONES --instances INSTANCES.jsonl \
     --checkout-alias /testbed --checkout-alias /repo \
@@ -178,6 +179,11 @@ fp mine outcomes REPO --issues ISSUES.json [--since DATE]
                                               # one JSON line per branch that reached main: its issue,
                                               # what agents spent on it by model, how it went
 ```
+
+`fp mine sessions` reads Claude Code transcripts by default, and pi's version 3 sessions with
+`--harness pi` (`~/.pi/agent/sessions/<cwd>/<session>.jsonl`, or a wicket run's
+`runs/<run>/state/pi/sessions/`): each response's model and usage, and what its tools read, edited,
+searched and ran, in the same records.
 
 `fp mine shell-eval` scores how fp reads agents' shell commands against bash-only agents'
 published runs: classified reads checked against what each command printed, reads missed,

@@ -1,0 +1,657 @@
+//! pi session transcripts (`~/.pi/agent/sessions/<cwd>/<session>.jsonl`, version 3) to activity
+//! records.
+//!
+//! - A task begins at each `user` message: pi writes tool results as `toolResult` messages, so
+//!   a user message is a prompt a person typed.
+//! - `model_change` sets the model; an assistant message can name another (a subagent or a
+//!   switch), and its `usage` counts once per response, however many tool calls it holds.
+//! - Tool calls map as Claude Code's do: `read`, `write`, `edit` and `bash` directly; `grep`,
+//!   `find` and `ls` are searches; `bash` goes through `shell::classify`. A result's text is the
+//!   bytes that came back into context.
+//! - Paths are made relative to the git checkout they are in, and name its repository when it
+//!   isn't the session's (see `super::checkouts`), exactly as for Claude Code.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use anyhow::Result;
+use serde_json::{Value, json};
+
+use super::checkouts::Checkouts;
+use super::claude::{self, PathMap};
+use crate::events::{EVENTS_VERSION, Event};
+
+/// Records for one pi session transcript. `None` when the session didn't run inside a git
+/// repository.
+pub fn mine(transcript: &Path) -> Result<Option<Vec<Event>>> {
+    mine_mapped(transcript, &[])
+}
+
+/// As `mine`, with the transcript's paths mapped to this machine's first.
+pub fn mine_mapped(transcript: &Path, maps: &[PathMap]) -> Result<Option<Vec<Event>>> {
+    let session = transcript
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("unknown")
+        .to_owned();
+    let named_most = claude::most_named(transcript, maps);
+    let lines = claude::read_lines(transcript, maps)?;
+    let Some(cwd) = lines
+        .iter()
+        .find_map(|e| e.get("cwd").and_then(Value::as_str))
+    else {
+        return Ok(None);
+    };
+    let checkouts = learn_checkouts(cwd, &lines);
+    let Some(repo) = checkouts
+        .locate(Path::new(cwd), ".")
+        .or_else(|| checkouts.locate(Path::new(named_most.as_deref()?), "."))
+        .map(|p| p.root)
+    else {
+        return Ok(None);
+    };
+
+    let mut out = vec![Event::Session {
+        version: EVENTS_VERSION,
+        session: session.clone(),
+        harness: "pi".into(),
+        repo: Some(repo.to_string_lossy().into_owned()),
+        commit: None,
+        dirty: None,
+        model: lines
+            .iter()
+            .find_map(|e| {
+                if e.get("type").and_then(Value::as_str) == Some("model_change") {
+                    e.get("modelId").and_then(Value::as_str)
+                } else {
+                    None
+                }
+            })
+            .or_else(|| {
+                lines
+                    .iter()
+                    .find_map(|e| e.pointer("/message/model").and_then(Value::as_str))
+            })
+            .map(str::to_owned),
+        at: lines
+            .iter()
+            .find(|e| e.get("type").and_then(Value::as_str) == Some("session"))
+            .or_else(|| lines.first())
+            .and_then(|e| e.get("timestamp").and_then(Value::as_str))
+            .map(str::to_owned),
+    }];
+
+    let mut walker = Walker::new(&session, &repo, &checkouts);
+    for e in &lines {
+        match e.get("type").and_then(Value::as_str) {
+            Some("model_change") => {
+                if let Some(model) = e.get("modelId").and_then(Value::as_str) {
+                    walker.model = Some(model.to_owned());
+                }
+            }
+            Some("message")
+                if e.pointer("/message/role").and_then(Value::as_str) == Some("user") =>
+            {
+                let at = e
+                    .get("timestamp")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                out.push(Event::Task {
+                    session: session.clone(),
+                    task: walker.task,
+                    at,
+                    commit: None,
+                });
+                walker.task += 1;
+            }
+            Some("message") => walker.message(e, &mut out),
+            _ => {}
+        }
+    }
+
+    // A checkout record each time a task's edits move to another checkout, as for Claude Code.
+    let mut last: HashMap<usize, String> = HashMap::new();
+    out.retain(|e| match e {
+        Event::Checkout { task, root, .. } => {
+            last.insert(*task, root.clone()).as_ref() != Some(root)
+        }
+        _ => true,
+    });
+    out.push(Event::End {
+        session,
+        commit: None,
+        changed: Vec::new(),
+    });
+    Ok(Some(out))
+}
+
+/// Every `.jsonl` session under `dir`, recursively: pi keeps them in a directory named for the
+/// session's working directory, so a whole `sessions/` tree is one argument.
+pub fn transcripts(dir: &Path) -> Result<Vec<PathBuf>> {
+    fn visit(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)?
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            if path.is_dir() {
+                visit(&path, out)?;
+            } else if path.extension().is_some_and(|x| x == "jsonl") {
+                out.push(path);
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    visit(dir, &mut out)?;
+    out.sort();
+    Ok(out)
+}
+
+/// The worktrees a session added, from every bash call it made, before any path is placed.
+fn learn_checkouts(session_cwd: &str, lines: &[Value]) -> Checkouts {
+    let mut checkouts = Checkouts::default();
+    for e in lines {
+        if e.get("type").and_then(Value::as_str) != Some("message")
+            || e.pointer("/message/role").and_then(Value::as_str) != Some("assistant")
+        {
+            continue;
+        }
+        let cwd = Path::new(e.get("cwd").and_then(Value::as_str).unwrap_or(session_cwd));
+        let Some(message) = e.get("message") else {
+            continue;
+        };
+        for block in claude::content(message) {
+            if block.get("type").and_then(Value::as_str) == Some("toolCall")
+                && block.get("name").and_then(Value::as_str) == Some("bash")
+                && let Some(command) = block.pointer("/arguments/command").and_then(Value::as_str)
+            {
+                checkouts.learn(cwd, command);
+            }
+        }
+    }
+    checkouts
+}
+
+/// A pi tool call in the shape the records' shared tool reader takes: Claude Code's tool names
+/// and arguments. Other tools keep their name and arguments and become runs.
+fn canonical(name: &str, input: &Value) -> (String, Value) {
+    let s = |k: &str| input.get(k).and_then(Value::as_str);
+    match name {
+        "read" => (
+            "Read".into(),
+            json!({"file_path": s("path"), "offset": input.get("offset"), "limit": input.get("limit")}),
+        ),
+        "write" => ("Write".into(), json!({"file_path": s("path")})),
+        "edit" => (
+            "Edit".into(),
+            json!({"file_path": s("path").or_else(|| s("file_path"))}),
+        ),
+        "bash" => ("Bash".into(), json!({"command": s("command")})),
+        "grep" => (
+            "Grep".into(),
+            json!({"pattern": s("pattern"), "path": s("path")}),
+        ),
+        "find" => (
+            "Glob".into(),
+            json!({"pattern": s("pattern"), "path": s("path")}),
+        ),
+        "ls" => ("Glob".into(), json!({"pattern": "*", "path": s("path")})),
+        _ => (name.to_owned(), input.clone()),
+    }
+}
+
+/// A tool call waiting for its result.
+struct Pending {
+    name: String,
+    input: Value,
+    cwd: PathBuf,
+}
+
+/// Turns a pi session's messages into records, remembering pending tool calls and counted
+/// responses.
+struct Walker<'a> {
+    session: &'a str,
+    repo: &'a Path,
+    checkouts: &'a Checkouts,
+    task: usize,
+    /// The model the last `model_change` set.
+    model: Option<String>,
+    pending: HashMap<String, Pending>,
+    /// Responses whose usage has been counted.
+    counted: HashSet<String>,
+}
+
+impl<'a> Walker<'a> {
+    fn new(session: &'a str, repo: &'a Path, checkouts: &'a Checkouts) -> Self {
+        Walker {
+            session,
+            repo,
+            checkouts,
+            task: 0,
+            model: None,
+            pending: HashMap::new(),
+            counted: HashSet::new(),
+        }
+    }
+
+    fn message(&mut self, e: &Value, out: &mut Vec<Event>) {
+        let Some(message) = e.get("message") else {
+            return;
+        };
+        let cwd = e
+            .get("cwd")
+            .and_then(Value::as_str)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.repo.to_path_buf());
+        match message.get("role").and_then(Value::as_str) {
+            Some("assistant") => {
+                let model = message
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .or_else(|| self.model.clone());
+                let request = e
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .or_else(|| message.get("responseId").and_then(Value::as_str))
+                    .map(str::to_owned);
+                if let Some(usage) = message.get("usage")
+                    && request
+                        .as_ref()
+                        .is_none_or(|r| self.counted.insert(r.clone()))
+                {
+                    let n = |k: &str| usage.get(k).and_then(Value::as_u64).unwrap_or(0);
+                    out.push(Event::Tokens {
+                        agent: None,
+                        model,
+                        session: self.session.to_owned(),
+                        task: self.task,
+                        input: n("input"),
+                        cache_read: n("cacheRead"),
+                        cache_write: n("cacheWrite"),
+                        output: n("output"),
+                    });
+                }
+                for block in claude::content(message) {
+                    if block.get("type").and_then(Value::as_str) == Some("toolCall")
+                        && let (Some(id), Some(name)) = (
+                            block.get("id").and_then(Value::as_str),
+                            block.get("name").and_then(Value::as_str),
+                        )
+                    {
+                        self.pending.insert(
+                            id.to_owned(),
+                            Pending {
+                                name: name.to_owned(),
+                                input: block.get("arguments").cloned().unwrap_or(Value::Null),
+                                cwd: cwd.clone(),
+                            },
+                        );
+                    }
+                }
+            }
+            Some("toolResult") => {
+                let Some(id) = message.get("toolCallId").and_then(Value::as_str) else {
+                    return;
+                };
+                let Some(pending) = self.pending.remove(id) else {
+                    return;
+                };
+                let content = message.get("content");
+                let bytes = claude::result_bytes(content);
+                let text = claude::result_text(content);
+                let (name, input) = canonical(&pending.name, &pending.input);
+                let failed = message.get("isError").and_then(Value::as_bool) == Some(true);
+                if let Some(e) = claude::check_event(
+                    self.session,
+                    self.task,
+                    &name,
+                    &input,
+                    failed,
+                    text.as_deref(),
+                ) {
+                    out.push(e);
+                }
+                claude::tool_events(
+                    self.session,
+                    self.repo,
+                    self.checkouts,
+                    self.task,
+                    &name,
+                    &input,
+                    &pending.cwd,
+                    bytes,
+                    text.as_deref(),
+                    out,
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SESSION: &str = include_str!("../../tests/fixtures/pi/session.jsonl");
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("fp-pi-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write(dir: &Path, name: &str, lines: &[Value]) -> PathBuf {
+        let path = dir.join(name);
+        let text: Vec<String> = lines.iter().map(Value::to_string).collect();
+        std::fs::write(&path, text.join("\n") + "\n").unwrap();
+        path
+    }
+
+    /// Tokens by model, summed from the fixture's own `usage`.
+    fn usage_totals(lines: &[Value]) -> HashMap<String, [u64; 4]> {
+        let mut out: HashMap<String, [u64; 4]> = HashMap::new();
+        for e in lines {
+            let Some(message) = e.get("message") else {
+                continue;
+            };
+            let Some(usage) = message.get("usage") else {
+                continue;
+            };
+            let model = message
+                .get("model")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown")
+                .to_owned();
+            let n = |k: &str| usage.get(k).and_then(Value::as_u64).unwrap_or(0);
+            let t = out.entry(model).or_default();
+            t[0] += n("input");
+            t[1] += n("cacheRead");
+            t[2] += n("cacheWrite");
+            t[3] += n("output");
+        }
+        out
+    }
+
+    #[test]
+    fn a_real_session_keeps_its_usage_per_model_and_its_activity() {
+        let dir = temp("real");
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let fixture = dir.join("session.jsonl");
+        std::fs::write(
+            &fixture,
+            SESSION.replace("/work/wicket", &repo.to_string_lossy()),
+        )
+        .unwrap();
+        let lines: Vec<Value> = SESSION
+            .lines()
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect();
+        let expected = usage_totals(&lines);
+        let events = mine(&fixture).unwrap().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let session = events
+            .iter()
+            .find_map(|e| match e {
+                Event::Session {
+                    harness,
+                    model,
+                    repo,
+                    ..
+                } => Some((harness.as_str(), model.as_deref(), repo.clone())),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(session.0, "pi");
+        assert_eq!(session.1, Some("deepseek-v4.1-flash"));
+        // One task for the prompt, not for each tool result.
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, Event::Task { .. }))
+                .count(),
+            1
+        );
+        let mut got: HashMap<String, [u64; 4]> = HashMap::new();
+        for e in &events {
+            if let Event::Tokens {
+                model,
+                input,
+                cache_read,
+                cache_write,
+                output,
+                ..
+            } = e
+            {
+                let t = got.entry(model.clone().unwrap_or_default()).or_default();
+                t[0] += input;
+                t[1] += cache_read;
+                t[2] += cache_write;
+                t[3] += output;
+            }
+        }
+        assert_eq!(got, expected);
+        // Both tool calls in one response were recorded, once each.
+        let paths: Vec<(&str, &str)> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Read { path, .. } => Some(("read", path.as_str())),
+                Event::Search { path, via, .. } => {
+                    let _ = via;
+                    Some(("search", path.as_deref().unwrap_or("")))
+                }
+                Event::Edit { path, .. } => Some(("edit", path.as_str())),
+                Event::Run { program, .. } => Some(("run", program.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert!(paths.contains(&("read", "changes/README.md")), "{paths:?}");
+        assert!(paths.contains(&("read", "ci/changelog.py")), "{paths:?}");
+        assert!(paths.contains(&("edit", "changes/wk-1gw.md")), "{paths:?}");
+        assert!(
+            paths
+                .iter()
+                .any(|(kind, path)| *kind == "search" && path.contains("changes")),
+            "{paths:?}"
+        );
+    }
+
+    #[test]
+    fn a_model_switch_splits_each_response_into_its_model() {
+        let dir = temp("models");
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let cwd = repo.to_string_lossy();
+        let lines = [
+            json!({"type":"session","version":3,"id":"s","timestamp":"2026-12-09T12:00:00.000Z","cwd":cwd}),
+            json!({"type":"model_change","id":"m0","timestamp":"2026-12-09T12:00:01.000Z","provider":"p","modelId":"first"}),
+            json!({"type":"message","id":"u1","timestamp":"2026-12-09T12:00:02.000Z","message":{"role":"user","content":[{"type":"text","text":"go"}]}}),
+            json!({"type":"message","id":"a1","timestamp":"2026-12-09T12:00:03.000Z","message":{"role":"assistant","model":"first","usage":{"input":10,"cacheRead":20,"cacheWrite":3,"output":4},"content":[{"type":"toolCall","id":"t1","name":"read","arguments":{"path":"a.py"}},{"type":"toolCall","id":"t2","name":"read","arguments":{"path":"b.py"}}]}}),
+            json!({"type":"message","id":"r1","timestamp":"2026-12-09T12:00:04.000Z","message":{"role":"toolResult","toolCallId":"t1","toolName":"read","isError":false,"content":[{"type":"text","text":"one"}]}}),
+            json!({"type":"message","id":"r2","timestamp":"2026-12-09T12:00:05.000Z","message":{"role":"toolResult","toolCallId":"t2","toolName":"read","isError":false,"content":[{"type":"text","text":"two"}]}}),
+            json!({"type":"model_change","id":"m1","timestamp":"2026-12-09T12:00:06.000Z","provider":"p","modelId":"second"}),
+            json!({"type":"message","id":"a2","timestamp":"2026-12-09T12:00:07.000Z","message":{"role":"assistant","model":"second","usage":{"input":5,"cacheRead":6,"cacheWrite":0,"output":7},"content":[{"type":"text","text":"done"}]}}),
+        ];
+        let transcript = write(&dir, "s.jsonl", &lines);
+        let events = mine(&transcript).unwrap().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let tokens: Vec<(&str, usize, [u64; 4])> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Tokens {
+                    model,
+                    input,
+                    cache_read,
+                    cache_write,
+                    output,
+                    ..
+                } => Some((
+                    model.as_deref().unwrap_or(""),
+                    events
+                        .iter()
+                        .filter(|x| matches!(x, Event::Task { .. }))
+                        .count(),
+                    [*input, *cache_read, *cache_write, *output],
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            tokens,
+            [("first", 1, [10, 20, 3, 4]), ("second", 1, [5, 6, 0, 7])]
+        );
+        // Both tool calls of the first response were read, not lost when the second came.
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, Event::Read { .. }))
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn every_pi_tool_maps_to_the_same_activity_as_claude_code() {
+        let dir = temp("tools");
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        std::fs::write(repo.join("src/a.rs"), "fn a() {}\n").unwrap();
+        let cwd = repo.to_string_lossy();
+        let pi = [
+            json!({"type":"session","version":3,"id":"s","timestamp":"2026-12-09T12:00:00.000Z","cwd":cwd}),
+            json!({"type":"message","id":"u","timestamp":"2026-12-09T12:00:01.000Z","message":{"role":"user","content":[{"type":"text","text":"go"}]}}),
+            json!({"type":"message","id":"a1","timestamp":"2026-12-09T12:00:02.000Z","message":{"role":"assistant","model":"m","usage":{"input":1,"cacheRead":2,"cacheWrite":3,"output":4},"content":[{"type":"toolCall","id":"t1","name":"read","arguments":{"path":"src/a.rs","offset":2,"limit":3}}]}}),
+            json!({"type":"message","id":"r1","timestamp":"2026-12-09T12:00:03.000Z","message":{"role":"toolResult","toolCallId":"t1","toolName":"read","isError":false,"content":[{"type":"text","text":"abc"}]}}),
+            json!({"type":"message","id":"a2","timestamp":"2026-12-09T12:00:04.000Z","message":{"role":"assistant","model":"m","usage":{"input":1,"cacheRead":2,"cacheWrite":3,"output":4},"content":[{"type":"toolCall","id":"t2","name":"bash","arguments":{"command":"sed -n '1,20p' src/a.rs"}}]}}),
+            json!({"type":"message","id":"r2","timestamp":"2026-12-09T12:00:05.000Z","message":{"role":"toolResult","toolCallId":"t2","toolName":"bash","isError":false,"content":[{"type":"text","text":"abcd"}]}}),
+            json!({"type":"message","id":"a3","timestamp":"2026-12-09T12:00:06.000Z","message":{"role":"assistant","model":"m","usage":{"input":1,"cacheRead":2,"cacheWrite":3,"output":4},"content":[{"type":"toolCall","id":"t3","name":"grep","arguments":{"pattern":"fn","path":"src"}}]}}),
+            json!({"type":"message","id":"r3","timestamp":"2026-12-09T12:00:07.000Z","message":{"role":"toolResult","toolCallId":"t3","toolName":"grep","isError":false,"content":[{"type":"text","text":"src/a.rs:1:fn a() {}"}]}}),
+            json!({"type":"message","id":"a4","timestamp":"2026-12-09T12:00:08.000Z","message":{"role":"assistant","model":"m","usage":{"input":1,"cacheRead":2,"cacheWrite":3,"output":4},"content":[{"type":"toolCall","id":"t4","name":"find","arguments":{"pattern":"*.rs","path":"src"}}]}}),
+            json!({"type":"message","id":"r4","timestamp":"2026-12-09T12:00:09.000Z","message":{"role":"toolResult","toolCallId":"t4","toolName":"find","isError":false,"content":[{"type":"text","text":"src/a.rs"}]}}),
+            json!({"type":"message","id":"a5","timestamp":"2026-12-09T12:00:10.000Z","message":{"role":"assistant","model":"m","usage":{"input":1,"cacheRead":2,"cacheWrite":3,"output":4},"content":[{"type":"toolCall","id":"t5","name":"ls","arguments":{"path":"src"}}]}}),
+            json!({"type":"message","id":"r5","timestamp":"2026-12-09T12:00:11.000Z","message":{"role":"toolResult","toolCallId":"t5","toolName":"ls","isError":false,"content":[{"type":"text","text":"a.rs"}]}}),
+            json!({"type":"message","id":"a6","timestamp":"2026-12-09T12:00:12.000Z","message":{"role":"assistant","model":"m","usage":{"input":1,"cacheRead":2,"cacheWrite":3,"output":4},"content":[{"type":"toolCall","id":"t6","name":"write","arguments":{"path":"src/b.rs","content":"fn b() {}\n"}}]}}),
+            json!({"type":"message","id":"r6","timestamp":"2026-12-09T12:00:13.000Z","message":{"role":"toolResult","toolCallId":"t6","toolName":"write","isError":false,"content":[{"type":"text","text":"ok"}]}}),
+            json!({"type":"message","id":"a7","timestamp":"2026-12-09T12:00:14.000Z","message":{"role":"assistant","model":"m","usage":{"input":1,"cacheRead":2,"cacheWrite":3,"output":4},"content":[{"type":"toolCall","id":"t7","name":"edit","arguments":{"path":"src/a.rs","edits":[]}}]}}),
+            json!({"type":"message","id":"r7","timestamp":"2026-12-09T12:00:15.000Z","message":{"role":"toolResult","toolCallId":"t7","toolName":"edit","isError":false,"content":[{"type":"text","text":"ok"}]}}),
+            json!({"type":"message","id":"a8","timestamp":"2026-12-09T12:00:16.000Z","message":{"role":"assistant","model":"m","usage":{"input":1,"cacheRead":2,"cacheWrite":3,"output":4},"content":[{"type":"toolCall","id":"t8","name":"bash","arguments":{"command":"cargo test -q"}}]}}),
+            json!({"type":"message","id":"r8","timestamp":"2026-12-09T12:00:17.000Z","message":{"role":"toolResult","toolCallId":"t8","toolName":"bash","isError":false,"content":[{"type":"text","text":"test result: FAILED. 0 passed; 1 failed"}]}}),
+        ];
+        // The Claude Code equivalent: one response per tool call, with its result on the user
+        // message that follows.
+        let mut claude = vec![
+            json!({"type":"user","cwd":cwd,"timestamp":"2026-12-09T12:00:01.000Z","origin":{"kind":"human"},"message":{"content":"go"}}),
+        ];
+        let calls = [
+            (
+                "t1",
+                "Read",
+                json!({"file_path":format!("{cwd}/src/a.rs"),"offset":2,"limit":3}),
+                "abc",
+            ),
+            (
+                "t2",
+                "Bash",
+                json!({"command":"sed -n '1,20p' src/a.rs"}),
+                "abcd",
+            ),
+            (
+                "t3",
+                "Grep",
+                json!({"pattern":"fn","path":"src"}),
+                "src/a.rs:1:fn a() {}",
+            ),
+            (
+                "t4",
+                "Glob",
+                json!({"pattern":"*.rs","path":"src"}),
+                "src/a.rs",
+            ),
+            ("t5", "Glob", json!({"pattern":"*","path":"src"}), "a.rs"),
+            (
+                "t6",
+                "Write",
+                json!({"file_path":format!("{cwd}/src/b.rs")}),
+                "ok",
+            ),
+            (
+                "t7",
+                "Edit",
+                json!({"file_path":format!("{cwd}/src/a.rs")}),
+                "ok",
+            ),
+            (
+                "t8",
+                "Bash",
+                json!({"command":"cargo test -q"}),
+                "test result: FAILED. 0 passed; 1 failed",
+            ),
+        ];
+        for (id, name, input, text) in calls {
+            claude.push(json!({"type":"assistant","cwd":cwd,"message":{"id":format!("m{id}"),"usage":{"input_tokens":1,"cache_read_input_tokens":2,"cache_creation_input_tokens":3,"output_tokens":4},"content":[{"type":"tool_use","id":id,"name":name,"input":input}]}}));
+            claude.push(json!({"type":"user","cwd":cwd,"message":{"content":[{"type":"tool_result","tool_use_id":id,"content":text}]}}));
+        }
+        let pi_path = write(&dir, "pi.jsonl", &pi);
+        let claude_path = write(&dir, "claude.jsonl", &claude);
+        let pi_events = mine(&pi_path).unwrap().unwrap();
+        let claude_events = claude::mine(&claude_path).unwrap().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let activity = |events: &[Event]| -> Vec<String> {
+            events
+                .iter()
+                .filter_map(|e| match e {
+                    Event::Read {
+                        path,
+                        start_line,
+                        end_line,
+                        bytes,
+                        via,
+                        ..
+                    } => Some(format!(
+                        "read {path} {start_line:?} {end_line:?} {bytes:?} {via}"
+                    )),
+                    Event::Search {
+                        via,
+                        pattern,
+                        path,
+                        bytes,
+                        ..
+                    } => Some(format!("search {via} {pattern:?} {path:?} {bytes:?}")),
+                    Event::Edit { path, via, .. } => Some(format!("edit {path} {via}")),
+                    Event::Run { program, bytes, .. } => Some(format!("run {program} {bytes:?}")),
+                    Event::Check {
+                        check,
+                        program,
+                        passed,
+                        ..
+                    } => Some(format!("check {check} {program} {passed}")),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(activity(&pi_events), activity(&claude_events));
+    }
+
+    #[test]
+    fn a_whole_pi_sessions_tree_is_read_recursively() {
+        let dir = temp("tree");
+        std::fs::create_dir_all(dir.join("work/repo")).unwrap();
+        std::fs::write(dir.join("top.jsonl"), "{}\n").unwrap();
+        std::fs::write(dir.join("work/repo/s.jsonl"), "{}\n").unwrap();
+        std::fs::write(dir.join("work/repo/notes.txt"), "").unwrap();
+        let found = transcripts(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let names: Vec<String> = found
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["top.jsonl", "s.jsonl"]);
+    }
+}

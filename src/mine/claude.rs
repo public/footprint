@@ -75,7 +75,7 @@ fn map_text(text: &str, maps: &[PathMap]) -> String {
 }
 
 /// The `to` of the mapping whose `from` the transcript names most often, if any.
-fn most_named(transcript: &Path, maps: &[PathMap]) -> Option<String> {
+pub(crate) fn most_named(transcript: &Path, maps: &[PathMap]) -> Option<String> {
     if maps.is_empty() {
         return None;
     }
@@ -272,7 +272,7 @@ fn learn_checkouts(session_cwd: &str, lines: &[Value], subagents: &[Vec<Value>])
     checkouts
 }
 
-fn read_lines(path: &Path, maps: &[PathMap]) -> Result<Vec<Value>> {
+pub(crate) fn read_lines(path: &Path, maps: &[PathMap]) -> Result<Vec<Value>> {
     let text =
         std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     // A line that doesn't parse (a partly written last line) is skipped.
@@ -550,7 +550,7 @@ pub fn tool_events(
                 });
             }
         }
-        "Grep" | "Glob" => {
+        "Grep" | "Glob" | "Ls" => {
             // A search outside every git checkout isn't recorded, as a read there isn't.
             let Some((in_repo, path)) = search_place(repo, checkouts, cwd, s("path")) else {
                 return;
@@ -787,7 +787,7 @@ pub fn tool_paths(name: &str, input: &Value) -> Vec<String> {
     }
 }
 
-fn content(message: &Value) -> impl Iterator<Item = &Value> {
+pub(crate) fn content(message: &Value) -> impl Iterator<Item = &Value> {
     message
         .get("content")
         .and_then(Value::as_array)
@@ -796,7 +796,7 @@ fn content(message: &Value) -> impl Iterator<Item = &Value> {
 }
 
 /// A tool result's text, whether a string or a list of text blocks.
-fn result_text(content: Option<&Value>) -> Option<String> {
+pub(crate) fn result_text(content: Option<&Value>) -> Option<String> {
     match content {
         Some(Value::String(s)) => Some(s.clone()),
         Some(Value::Array(blocks)) => Some(
@@ -811,7 +811,7 @@ fn result_text(content: Option<&Value>) -> Option<String> {
 }
 
 /// The size of a tool result's text, whether a string or a list of text blocks.
-fn result_bytes(content: Option<&Value>) -> u64 {
+pub(crate) fn result_bytes(content: Option<&Value>) -> u64 {
     match content {
         Some(Value::String(s)) => s.len() as u64,
         Some(Value::Array(blocks)) => blocks

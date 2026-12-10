@@ -1,8 +1,8 @@
 //! What a coding agent did in a session, in one format whatever the agent: the files it read
 //! and edited, what it searched for, what it ran, and the tokens each step cost.
 //!
-//! Every adapter (a Claude Code transcript, a live hook, a published trajectory) writes these
-//! records, one JSON object per line, so the same analysis runs on all of them. The format
+//! Every adapter (a Claude Code or pi transcript, a live hook, a published trajectory) writes
+//! these records, one JSON object per line, so the same analysis runs on all of them. The format
 //! holds no source text and no command output: paths, line ranges, sizes and counts, plus the
 //! one free-text field a search's pattern. A command keeps only its program name, since a
 //! command line can carry secrets. Paths are relative to the repository root; activity outside

@@ -1,9 +1,9 @@
 # Agent activity records
 
 footprint turns what a coding agent did into one record format, whatever the agent: Claude
-Code transcripts, live hooks and published trajectories all write it. The records are JSON
-lines; the Rust types are in `src/events.rs`, and `tests/fixtures/events/sample.jsonl` is an
-example session.
+Code and pi transcripts, live hooks and published trajectories all write it. The records are
+JSON lines; the Rust types are in `src/events.rs`, and `tests/fixtures/events/sample.jsonl` is
+an example session.
 
 Each record has a `kind` and a `session`. Records about one prompt also carry `task`, the
 prompt's number in the session from 0.
@@ -36,6 +36,18 @@ every line between), `-l` lists give a read with no range. Such a read's `bytes`
 file's output lines, and the search keeps the rest of the call's bytes, so a call's bytes are
 still counted once. Only the first 2,000 output lines are looked at, only when the command
 line holds one search, and only when it numbered lines (`-n`) or listed files (`-l`).
+
+## pi sessions
+
+`fp mine sessions --harness pi` reads pi's version 3 session files (`~/.pi/agent/sessions/<cwd>/<session>.jsonl`,
+or a wicket run's `runs/<run>/state/pi/sessions/`), recursively when given a directory. A `user`
+message is a prompt, so it starts a task; pi writes a tool's result as a `toolResult` message, not a
+user one. Each assistant message is one model call: its `usage.input`, `usage.cacheRead`,
+`usage.cacheWrite` and `usage.output` are counted once, and its `model` (else the latest
+`model_change`) is the call's model. `read`, `write`, `edit` and `bash` map as Claude Code's tools do;
+`grep`, `find` and `ls` are searches; `bash` goes through the same shell reading, checks included.
+Paths and checkouts are read as for Claude Code, and a directory given to `--harness pi` is searched
+recursively because pi keeps each working directory's sessions under its own directory.
 
 ## Published trajectories
 
