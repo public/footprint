@@ -1,0 +1,20 @@
+# Screen candidate repositories through GitHub's API (fp-2bz.9). A program, no model: it may
+# reach only api.github.com, and wicket's egress adds the read-only token to its requests, so the
+# box never holds it. Output: one JSON line per repository on stdout. The live view truncates
+# long lines, so read them from the run's log:
+#   sg wicket-operators -c 'wicket run scripts/screen-repos/manifest.yaml'
+#   sg wicket-operators -c 'wicket logs RUN' | grep '"repo"' | sed 's/^[^{]*//' > screen.jsonl
+# Rows with "error" can be rerun with a list of just those repositories in place of repos.txt.
+task: Screen candidate repositories for footprint's research.
+program:
+  name: fp-screen-repos
+  source: program
+  command: [python3, /workspace/screen.py, /workspace/repos.txt]
+zone:
+  name: fp-screen
+  isolation: gvisor
+  reach:
+    - { host: api.github.com, methods: [GET], paths: ["/repos/**", "/repositories/**", "/search/issues"] }
+  inject:
+    - { host: api.github.com, header: Authorization, format: "Bearer {secret}", secret: github-readonly-pat }
+  limits: { memory: 512m, cpus: 1, timeout: 90m }

@@ -20,6 +20,7 @@ mf package list swe-gym-openhands                              # its versions
 | `mini-swe-agent-verified` | 2026-12-06 | mini-swe-agent bash-only runs on SWE-bench Verified (6 entries × 40 runs) and their results | `fp mine shell-eval` (note 06), `fp mine tokens` |
 | `swe-gym-openhands` | 2026-12-05 | SWE-Gym's OpenHands trajectories (2,251 runs) and task table | `fp mine trajectories`, `reads`, `context` (notes 01, 07, 09) |
 | `swe-bench-verified` | 2026-12-10 | SWE-bench Verified's 500 tasks and the per-task results of 175 published submissions (87,441 rows: resolved, API calls where published); `scripts/swebench-submissions/fetch` | `fp mine tokens` (note 15) |
+| `repo-screen` | 2026-12-10 | GitHub API screen of 90 candidate repositories (PR counts, merge rates, reviews, bug labels, agent authors and trailers); `scripts/screen-repos` | choosing projects to mine (note 17) |
 | `dataset-survey` | 2026-12-06 | Metadata of the candidate trajectory datasets surveyed | choosing datasets |
 
 **Adding one.** Download it with a script under `scripts/` (so it can be fetched again), pack the
