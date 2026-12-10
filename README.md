@@ -183,7 +183,7 @@ fp mine outcomes REPO --issues ISSUES.json [--since DATE]
 `fp mine sessions` reads Claude Code transcripts by default, and pi's version 3 sessions with
 `--harness pi` (`~/.pi/agent/sessions/<cwd>/<session>.jsonl`, or a wicket run's
 `runs/<run>/state/pi/sessions/`): each response's model and usage, and what its tools read, edited,
-searched and ran, in the same records.
+searched and ran, in the same records. The pi extension below records new sessions live instead.
 
 `fp mine shell-eval` scores how fp reads agents' shell commands against bash-only agents'
 published runs: classified reads checked against what each command printed, reads missed,
@@ -221,6 +221,23 @@ for every session, add to `~/.claude/settings.json`:
   }
 }
 ```
+
+pi has no Claude Code hooks, so the same records come from a small extension in
+[`extensions/footprint/`](extensions/footprint): it forwards pi's session, prompt, tool,
+model-call and end events to `fp hook --pi`, which maps them exactly as it maps Claude Code's
+hooks (including each task's changed files and the model each call used). Install it where pi
+finds extensions and put `fp` on `PATH`:
+
+```sh
+cargo install --path .
+mkdir -p ~/.pi/agent/extensions
+ln -s "$PWD/extensions/footprint" ~/.pi/agent/extensions/footprint
+```
+
+A project-local copy under `.pi/extensions/` works too. `FOOTPRINT_BIN` names another `fp`, and
+`FOOTPRINT_DIR` another data directory. In a wicket box's agent image, install `fp` and copy
+the same directory into the image's `~/.pi/agent/extensions/footprint` (or add its path to
+`settings.json`'s `extensions`); a pi session there then writes the same database `fp db` reads.
 
 ## Install
 

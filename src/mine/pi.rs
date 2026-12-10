@@ -92,6 +92,10 @@ pub fn mine_mapped(transcript: &Path, maps: &[PathMap]) -> Result<Option<Vec<Eve
             Some("message")
                 if e.pointer("/message/role").and_then(Value::as_str) == Some("user") =>
             {
+                if walker.started {
+                    walker.task += 1;
+                }
+                walker.started = true;
                 let at = e
                     .get("timestamp")
                     .and_then(Value::as_str)
@@ -102,7 +106,6 @@ pub fn mine_mapped(transcript: &Path, maps: &[PathMap]) -> Result<Option<Vec<Eve
                     at,
                     commit: None,
                 });
-                walker.task += 1;
             }
             Some("message") => walker.message(e, &mut out),
             _ => {}
@@ -176,7 +179,7 @@ fn learn_checkouts(session_cwd: &str, lines: &[Value]) -> Checkouts {
 
 /// A pi tool call in the shape the records' shared tool reader takes: Claude Code's tool names
 /// and arguments. Other tools keep their name and arguments and become runs.
-fn canonical(name: &str, input: &Value) -> (String, Value) {
+pub(crate) fn canonical(name: &str, input: &Value) -> (String, Value) {
     let s = |k: &str| input.get(k).and_then(Value::as_str);
     match name {
         "read" => (
@@ -216,6 +219,8 @@ struct Walker<'a> {
     repo: &'a Path,
     checkouts: &'a Checkouts,
     task: usize,
+    /// Whether a user message has started the first task.
+    started: bool,
     /// The model the last `model_change` set.
     model: Option<String>,
     pending: HashMap<String, Pending>,
@@ -230,6 +235,7 @@ impl<'a> Walker<'a> {
             repo,
             checkouts,
             task: 0,
+            started: false,
             model: None,
             pending: HashMap::new(),
             counted: HashSet::new(),
@@ -437,6 +443,20 @@ mod tests {
             }
         }
         assert_eq!(got, expected);
+        // Everything after the prompt is in task 0, as the hook records it.
+        for e in &events {
+            match e {
+                Event::Tokens { task, .. }
+                | Event::Read { task, .. }
+                | Event::Search { task, .. }
+                | Event::Edit { task, .. }
+                | Event::Run { task, .. }
+                | Event::Check { task, .. }
+                | Event::TaskEnd { task, .. }
+                | Event::Checkout { task, .. } => assert_eq!(*task, 0, "{e:?}"),
+                _ => {}
+            }
+        }
         // Both tool calls in one response were recorded, once each.
         let paths: Vec<(&str, &str)> = events
             .iter()

@@ -1,0 +1,13 @@
+{
+  "name": "footprint-pi-extension",
+  "private": true,
+  "type": "module",
+  "pi": {
+    "extensions": [
+      "./index.js"
+    ]
+  },
+  "scripts": {
+    "test": "node --test index.test.js"
+  }
+}
