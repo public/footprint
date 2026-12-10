@@ -271,6 +271,13 @@ it shares with code files no import path links it to (a config key, an event nam
 field both sides spell out), and particular numbers it shares with other files. Measured only, as candidates
 (research note 12).
 
+Statefulness, per type and file: methods that change the instance outside its constructor,
+and temporal coupling, members one method writes outside the constructor and another reads
+(calling the reader assumes the writer ran); global mutable state (`static mut`, lock, cell
+and lazy statics, `thread_local!`, Python `global`, module-level `let`/`var`, Go package
+`var`s); and external state, calls that touch files, sockets and the network, databases, or
+other processes, each counted apart.
+
 Per function, named with the classes, impls or modules around it: its line
 span, source lines, lexical tokens, parameters, cyclomatic and cognitive complexity, and
 nesting depth: the most control blocks (conditionals, loops, `match`, `try`, `with`) open around

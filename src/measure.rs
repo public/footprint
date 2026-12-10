@@ -47,6 +47,10 @@ pub struct FileMetrics {
     pub types: Vec<crate::cohesion::TypeCohesion>,
     /// The most disconnected method groups in any of its types (LCOM4); 0 without types.
     pub max_lcom4: usize,
+    /// Statefulness from its types: the most temporally coupled members in one type, and its
+    /// methods that change the instance (`crate::cohesion`).
+    pub max_temporal: usize,
+    pub mutating_methods: usize,
     /// Counts of panics, dropped errors, concurrency, clocks, loose types, rule comments,
     /// documented exports and name agreement (`crate::hazards`).
     pub hazards: crate::hazards::Hazards,
@@ -197,6 +201,8 @@ pub fn measure_file(
             .max()
             .unwrap_or(0),
         max_lcom4: types.iter().map(|t| t.groups).max().unwrap_or(0),
+        max_temporal: types.iter().map(|t| t.temporal).max().unwrap_or(0),
+        mutating_methods: types.iter().map(|t| t.mutating).sum(),
         types,
         max_nesting: functions
             .iter()

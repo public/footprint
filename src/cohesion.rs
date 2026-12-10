@@ -29,10 +29,29 @@ pub struct TypeCohesion {
     pub memberless: usize,
     /// LCOM4: connected groups among the methods that use a member (1 is cohesive).
     pub groups: usize,
+    /// Methods that change the instance outside its constructor: assign a member through it,
+    /// or (Rust) take `&mut self`.
+    pub mutating: usize,
+    /// Temporal coupling: members one method writes outside the constructor and a different
+    /// method reads. Calling or changing the reader assumes the writer ran first, and nothing
+    /// in the reader says so.
+    pub temporal: usize,
 }
 
 /// Methods per type: each method's name and the members it uses through the instance.
-type Methods = BTreeMap<String, (usize, Vec<(String, BTreeSet<String>)>)>;
+type Methods = BTreeMap<String, (usize, Vec<Method>)>;
+
+/// One instance method: the members it uses and writes through the instance.
+#[derive(Default)]
+struct Method {
+    name: String,
+    uses: BTreeSet<String>,
+    writes: BTreeSet<String>,
+    /// Rust's `&mut self`.
+    mut_self: bool,
+    /// `__init__`, `constructor`: writes there set the instance up rather than change it.
+    constructor: bool,
+}
 
 /// The cohesion of each type in the file with at least two instance methods, in source order.
 pub fn types(language: Language, tree: &Tree, code: &[u8]) -> Vec<TypeCohesion> {
@@ -49,13 +68,34 @@ pub fn types(language: Language, tree: &Tree, code: &[u8]) -> Vec<TypeCohesion> 
         .filter(|(_, (_, m))| m.len() >= 2)
         .map(|(name, (line, m))| {
             let total = m.len();
-            let using: Vec<_> = m.into_iter().filter(|(_, u)| !u.is_empty()).collect();
+            let mutating = m
+                .iter()
+                .filter(|x| !x.constructor && (x.mut_self || !x.writes.is_empty()))
+                .count();
+            let temporal = m
+                .iter()
+                .filter(|w| !w.constructor)
+                .flat_map(|w| w.writes.iter().map(move |f| (w.name.as_str(), f)))
+                .filter(|(writer, f)| {
+                    m.iter()
+                        .any(|r| r.name != *writer && r.uses.contains(*f) && !r.writes.contains(*f))
+                })
+                .map(|(_, f)| f)
+                .collect::<BTreeSet<_>>()
+                .len();
+            let using: Vec<(String, BTreeSet<String>)> = m
+                .into_iter()
+                .filter(|x| !x.uses.is_empty())
+                .map(|x| (x.name, x.uses))
+                .collect();
             TypeCohesion {
                 name,
                 line,
                 methods: total,
                 memberless: total - using.len(),
                 groups: groups(&using),
+                mutating,
+                temporal,
             }
         })
         .collect();
@@ -143,12 +183,43 @@ fn members(
         .collect()
 }
 
-fn add(methods: &mut Methods, ty: &str, line: usize, name: &str, uses: BTreeSet<String>) {
+/// Members assigned through `receiver` in `body`: the member accesses (`kind`, object and
+/// member in fields `object_field` and `member_field`) on the left of an assignment, a
+/// compound assignment or an increment (`assigns`).
+fn writes(
+    body: Node<'_>,
+    code: &[u8],
+    assigns: &[&str],
+    kind: &str,
+    object_field: &str,
+    member_field: &str,
+    receiver: &str,
+) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for a in descendants(body)
+        .into_iter()
+        .filter(|n| assigns.contains(&n.kind()))
+    {
+        let target = a.child_by_field_name("left").or_else(|| a.named_child(0));
+        let Some(target) = target else { continue };
+        out.extend(members(
+            target,
+            code,
+            kind,
+            object_field,
+            member_field,
+            receiver,
+        ));
+    }
+    out
+}
+
+fn add(methods: &mut Methods, ty: &str, line: usize, method: Method) {
     let e = methods
         .entry(ty.to_owned())
         .or_insert_with(|| (line, Vec::new()));
     e.0 = e.0.min(line);
-    e.1.push((name.to_owned(), uses));
+    e.1.push(method);
 }
 
 fn rust(root: Node<'_>, code: &[u8], methods: &mut Methods) {
@@ -174,11 +245,13 @@ fn rust(root: Node<'_>, code: &[u8], methods: &mut Methods) {
             if f.kind() != "function_item" {
                 continue;
             }
-            let takes_self = f.child_by_field_name("parameters").is_some_and(|p| {
+            let self_param = f.child_by_field_name("parameters").and_then(|p| {
                 let mut c = p.walk();
                 p.named_children(&mut c)
-                    .any(|x| x.kind() == "self_parameter")
+                    .find(|x| x.kind() == "self_parameter")
             });
+            let takes_self = self_param.is_some();
+            let mut_self = self_param.is_some_and(|p| text(p, code).contains("mut"));
             let (Some(name), Some(fbody), true) = (
                 f.child_by_field_name("name"),
                 f.child_by_field_name("body"),
@@ -187,12 +260,26 @@ fn rust(root: Node<'_>, code: &[u8], methods: &mut Methods) {
                 continue;
             };
             let uses = members(fbody, code, "field_expression", "value", "field", "self");
+            let writes = writes(
+                fbody,
+                code,
+                &["assignment_expression", "compound_assignment_expr"],
+                "field_expression",
+                "value",
+                "field",
+                "self",
+            );
             add(
                 methods,
                 &ty,
                 imp.start_position().row + 1,
-                text(name, code),
-                uses,
+                Method {
+                    name: text(name, code).to_owned(),
+                    uses,
+                    writes,
+                    mut_self,
+                    constructor: false,
+                },
             );
         }
     }
@@ -242,12 +329,26 @@ fn python(root: Node<'_>, code: &[u8], methods: &mut Methods) {
                 continue;
             };
             let uses = members(fbody, code, "attribute", "object", "attribute", &me);
+            let writes = writes(
+                fbody,
+                code,
+                &["assignment", "augmented_assignment"],
+                "attribute",
+                "object",
+                "attribute",
+                &me,
+            );
             add(
                 methods,
                 text(cname, code),
                 class.start_position().row + 1,
-                text(name, code),
-                uses,
+                Method {
+                    name: text(name, code).to_owned(),
+                    uses,
+                    writes,
+                    mut_self: false,
+                    constructor: text(name, code) == "__init__",
+                },
             );
         }
     }
@@ -288,12 +389,30 @@ fn typescript(root: Node<'_>, code: &[u8], methods: &mut Methods) {
                 "property",
                 "this",
             );
+            let writes = writes(
+                mbody,
+                code,
+                &[
+                    "assignment_expression",
+                    "augmented_assignment_expression",
+                    "update_expression",
+                ],
+                "member_expression",
+                "object",
+                "property",
+                "this",
+            );
             add(
                 methods,
                 cname,
                 class.start_position().row + 1,
-                text(name, code),
-                uses,
+                Method {
+                    name: text(name, code).to_owned(),
+                    uses,
+                    writes,
+                    mut_self: false,
+                    constructor: text(name, code) == "constructor",
+                },
             );
         }
     }
@@ -331,12 +450,26 @@ fn go(root: Node<'_>, code: &[u8], methods: &mut Methods) {
             continue;
         };
         let uses = members(body, code, "selector_expression", "operand", "field", rname);
+        let writes = writes(
+            body,
+            code,
+            &["assignment_statement", "inc_statement", "dec_statement"],
+            "selector_expression",
+            "operand",
+            "field",
+            rname,
+        );
         add(
             methods,
             &rtype,
             m.start_position().row + 1,
-            text(name, code),
-            uses,
+            Method {
+                name: text(name, code).to_owned(),
+                uses,
+                writes,
+                mut_self: false,
+                constructor: false,
+            },
         );
     }
 }
@@ -360,6 +493,34 @@ mod tests {
             .into_iter()
             .map(|t| (t.name, t.methods, t.groups))
             .collect()
+    }
+
+    fn state(path: &str, code: &str) -> Vec<(String, usize, usize)> {
+        let (language, grammar) = Language::of(Path::new(path)).unwrap();
+        let mut parser = Parser::new();
+        parser
+            .set_language(&grammar.tree_sitter_language().unwrap())
+            .unwrap();
+        let tree = parser.parse(code, None).unwrap();
+        types(language, &tree, code.as_bytes())
+            .into_iter()
+            .map(|t| (t.name, t.mutating, t.temporal))
+            .collect()
+    }
+
+    /// A method that sets a member another relies on: one mutating method, one member of
+    /// temporal coupling. Writes in a constructor don't count.
+    #[test]
+    fn temporal_coupling_and_mutation() {
+        let rust = "struct S { ready: bool, n: u8 }\nimpl S {\n fn start(&mut self) { self.ready = true; }\n fn run(&self) -> bool { self.ready }\n fn peek(&self) -> u8 { self.n }\n}\n";
+        assert_eq!(state("a.rs", rust), [("S".to_owned(), 1, 1)]);
+        let py = "class C:\n    def __init__(self):\n        self.conn = None\n        self.n = 0\n    def connect(self):\n        self.conn = 1\n    def send(self):\n        return self.conn\n    def count(self):\n        return self.n\n";
+        assert_eq!(state("a.py", py), [("C".to_owned(), 1, 1)]);
+        let ts = "class K {\n  constructor() { this.a = 0; }\n  open() { this.h = 1; this.a += 1; }\n  send() { return this.h; }\n  size() { return this.a; }\n}\n";
+        // open writes h (read by send) and a (read by size): two members.
+        assert_eq!(state("a.ts", ts), [("K".to_owned(), 1, 2)]);
+        let go = "package m\n\ntype S struct{ conn int }\n\nfunc (s *S) Open() { s.conn = 1 }\nfunc (s *S) Send() int { return s.conn }\n";
+        assert_eq!(state("a.go", go), [("S".to_owned(), 1, 1)]);
     }
 
     #[test]

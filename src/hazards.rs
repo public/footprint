@@ -40,6 +40,17 @@ pub struct Hazards {
     /// `Getenv`/`LookupEnv` names, Python's `os.environ`/`getenv` keys and `sys.platform`,
     /// TS/JS `process.env` names. A local build covers one combination; CI may run another.
     pub config_gates: u32,
+    /// Global mutable state: Rust's `static mut`, statics holding a lock, cell, lazy value or
+    /// atomic, `lazy_static!` and `thread_local!`; Python's `global` statements; TS/JS
+    /// module-level `let` and `var`; Go's package-level `var`s. State a function can depend on
+    /// without it showing in what the function is passed.
+    pub global_state: u32,
+    /// External state: calls that read or write files, use sockets or the network, query a
+    /// database, or run another process. Behaviour then depends on what is outside the code.
+    pub io_files: u32,
+    pub io_network: u32,
+    pub io_database: u32,
+    pub io_process: u32,
     /// Assertions against stored output anywhere in the file, tests included: snapshot
     /// macros and matchers (`insta`'s `assert_*snapshot!`, `expect!`, `toMatchSnapshot`,
     /// `toMatchInlineSnapshot`, `snapshot.assert_match`) and golden files (`.golden`, a
@@ -301,6 +312,55 @@ fn count(language: Language, n: Node<'_>, code: &[u8], h: &mut Hazards) {
     if dynamic {
         h.dynamic_names += 1;
     }
+    let top = n.parent().is_some_and(|p| p.parent().is_none());
+    let global = match language {
+        Language::Rust => {
+            (kind == "static_item"
+                && ({
+                    let mut c = n.walk();
+                    n.children(&mut c).any(|x| x.kind() == "mutable_specifier")
+                } || n.child_by_field_name("type").is_some_and(|t| {
+                    let t = text(t, code);
+                    [
+                        "Mutex", "RwLock", "OnceLock", "OnceCell", "Lazy", "Atomic", "RefCell",
+                        "Cell<",
+                    ]
+                    .iter()
+                    .any(|w| t.contains(w))
+                })))
+                || (kind == "macro_invocation"
+                    && n.child_by_field_name("macro")
+                        .is_some_and(|m| matches!(text(m, code), "lazy_static" | "thread_local")))
+        }
+        Language::Python => kind == "global_statement",
+        Language::TypeScript | Language::JavaScript => {
+            top && (kind == "variable_declaration"
+                || (kind == "lexical_declaration" && text(n, code).starts_with("let")))
+        }
+        Language::Go => top && kind == "var_declaration",
+    };
+    if global {
+        h.global_state += 1;
+    }
+    if matches!(kind, "call_expression" | "call" | "new_expression")
+        && let Some(f) = n
+            .child_by_field_name("function")
+            .or_else(|| n.child_by_field_name("constructor"))
+    {
+        let raw = text(f, code).split_whitespace().collect::<String>();
+        let last = raw.rsplit(['.', ':']).next().unwrap_or("").to_owned();
+        // A chained call (`fs::read(x).unwrap()`) holds the inner call in its callee's text:
+        // only its own last segment is its own.
+        let path = if raw.contains('(') { last.clone() } else { raw };
+        let last = last.as_str();
+        match io_kind(language, &path, last) {
+            Some(Io::Files) => h.io_files += 1,
+            Some(Io::Network) => h.io_network += 1,
+            Some(Io::Database) => h.io_database += 1,
+            Some(Io::Process) => h.io_process += 1,
+            None => {}
+        }
+    }
     match language {
         Language::Rust => {
             if is(&[
@@ -418,6 +478,171 @@ fn count(language: Language, n: Node<'_>, code: &[u8], h: &mut Hazards) {
                 || (kind == "type_identifier" && text(n, code) == "any")
             {
                 h.opaque_types += 1;
+            }
+        }
+    }
+}
+
+enum Io {
+    Files,
+    Network,
+    Database,
+    Process,
+}
+
+/// What a call reaches outside the code, from its callee's path (`std::fs::write`,
+/// `self.conn.execute`) and last segment.
+fn io_kind(language: Language, path: &str, last: &str) -> Option<Io> {
+    let any = |words: &[&str]| words.iter().any(|w| path.contains(w));
+    let ends = |words: &[&str]| words.iter().any(|w| path.ends_with(w));
+    let named = |words: &[&str]| words.contains(&last);
+    match language {
+        Language::Rust => {
+            if any(&["Command::new"]) {
+                Some(Io::Process)
+            } else if any(&[
+                "rusqlite",
+                "sqlx::",
+                "postgres::",
+                "diesel::",
+                "Connection::open",
+            ]) || named(&[
+                "execute",
+                "execute_batch",
+                "query_row",
+                "query_map",
+                "prepare",
+                "transaction",
+            ]) {
+                Some(Io::Database)
+            } else if any(&[
+                "TcpStream::",
+                "TcpListener::",
+                "UdpSocket::",
+                "UnixStream::",
+                "UnixListener::",
+                "reqwest::",
+                "hyper::",
+            ]) || named(&["connect", "bind", "accept"])
+            {
+                Some(Io::Network)
+            } else if any(&["fs::"]) || ends(&["File::open", "File::create", "OpenOptions::new"]) {
+                Some(Io::Files)
+            } else {
+                None
+            }
+        }
+        Language::Python => {
+            if any(&["subprocess.", "os.system", "os.popen"]) {
+                Some(Io::Process)
+            } else if any(&["sqlite3.", "psycopg", "sqlalchemy", "pymysql"])
+                || named(&["cursor", "execute", "executemany", "commit", "rollback"])
+            {
+                Some(Io::Database)
+            } else if any(&[
+                "socket.",
+                "requests.",
+                "urllib",
+                "httpx.",
+                "aiohttp",
+                "http.client",
+            ]) {
+                Some(Io::Network)
+            } else if path == "open"
+                || path == "io.open"
+                || any(&[
+                    "os.remove",
+                    "os.rename",
+                    "os.makedirs",
+                    "os.unlink",
+                    "shutil.",
+                ])
+                || named(&[
+                    "read_text",
+                    "write_text",
+                    "read_bytes",
+                    "write_bytes",
+                    "unlink",
+                    "mkdir",
+                ])
+            {
+                Some(Io::Files)
+            } else {
+                None
+            }
+        }
+        Language::TypeScript | Language::JavaScript => {
+            if any(&["child_process"])
+                || named(&["execSync", "spawnSync", "execFile", "execFileSync"])
+            {
+                Some(Io::Process)
+            } else if any(&["knex", "prisma.", "pg.", "sqlite", "mysql"]) {
+                Some(Io::Database)
+            } else if path == "fetch"
+                || path == "WebSocket"
+                || path == "XMLHttpRequest"
+                || any(&[
+                    "axios",
+                    "http.request",
+                    "https.request",
+                    "http.get",
+                    "https.get",
+                    "net.connect",
+                    "net.createServer",
+                ])
+            {
+                Some(Io::Network)
+            } else if path.starts_with("fs.")
+                || path.starts_with("fsp.")
+                || named(&[
+                    "readFile",
+                    "writeFile",
+                    "readFileSync",
+                    "writeFileSync",
+                    "appendFile",
+                    "mkdirSync",
+                    "unlinkSync",
+                ])
+            {
+                Some(Io::Files)
+            } else {
+                None
+            }
+        }
+        Language::Go => {
+            if path == "exec.Command" || path == "exec.CommandContext" {
+                Some(Io::Process)
+            } else if path == "sql.Open"
+                || named(&[
+                    "Query",
+                    "QueryRow",
+                    "QueryContext",
+                    "Exec",
+                    "ExecContext",
+                    "Begin",
+                    "BeginTx",
+                ])
+            {
+                Some(Io::Database)
+            } else if path.starts_with("net.") || path.starts_with("http.") {
+                Some(Io::Network)
+            } else if path.starts_with("os.")
+                && named(&[
+                    "Open",
+                    "Create",
+                    "OpenFile",
+                    "ReadFile",
+                    "WriteFile",
+                    "Remove",
+                    "RemoveAll",
+                    "MkdirAll",
+                    "Rename",
+                ])
+                || path.starts_with("ioutil.")
+            {
+                Some(Io::Files)
+            } else {
+                None
             }
         }
     }
@@ -551,6 +776,55 @@ mod tests {
         assert_eq!(of("a.rs", code).snapshots, 2);
         assert_eq!(
             of("a.test.ts", "expect(f()).toMatchSnapshot();\n").snapshots,
+            1
+        );
+    }
+
+    #[test]
+    fn external_state() {
+        let rust = "fn f(c: &rusqlite::Connection) {\n    let t = std::fs::read_to_string(\"x\").unwrap();\n    std::process::Command::new(\"ls\");\n    c.execute(\"x\", []).unwrap();\n    let s = std::net::TcpStream::connect(\"a:1\");\n}\n";
+        let h = of("a.rs", rust);
+        assert_eq!(
+            (h.io_files, h.io_network, h.io_database, h.io_process),
+            (1, 1, 1, 1)
+        );
+        let py = "import requests, sqlite3, subprocess\ndef f():\n    open('x')\n    requests.get('u')\n    sqlite3.connect('d').cursor()\n    subprocess.run(['ls'])\n";
+        let h = of("a.py", py);
+        assert_eq!(
+            (h.io_files, h.io_network, h.io_database, h.io_process),
+            (1, 1, 2, 1)
+        );
+        let h = of(
+            "a.ts",
+            "async function f() { await fetch('u'); fs.readFileSync('x'); }\n",
+        );
+        assert_eq!((h.io_files, h.io_network), (1, 1));
+        let go = "package m\n\nfunc f() {\n\tos.ReadFile(\"x\")\n\tnet.Dial(\"tcp\", \"a\")\n\tsql.Open(\"x\", \"y\")\n\texec.Command(\"ls\")\n}\n";
+        let h = of("a.go", go);
+        assert_eq!(
+            (h.io_files, h.io_network, h.io_database, h.io_process),
+            (1, 1, 1, 1)
+        );
+    }
+
+    #[test]
+    fn global_state() {
+        let rust = "static mut N: u8 = 0;\nstatic C: std::sync::OnceLock<u8> = std::sync::OnceLock::new();\nstatic K: u8 = 1;\nthread_local! { static T: u8 = 0; }\n";
+        assert_eq!(of("a.rs", rust).global_state, 3);
+        assert_eq!(
+            of("a.py", "N = 0\ndef f():\n    global N\n    N += 1\n").global_state,
+            1
+        );
+        assert_eq!(
+            of(
+                "a.ts",
+                "let n = 0;\nconst k = 1;\nexport function f() { let local = 2; }\n"
+            )
+            .global_state,
+            1
+        );
+        assert_eq!(
+            of("a.go", "package m\n\nvar n int\nconst k = 1\n").global_state,
             1
         );
     }

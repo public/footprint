@@ -48,6 +48,15 @@ const METRICS: &[(&str, Extract)] = &[
     ("max_branches", |f| Some(f.m.max_branches as f64)),
     ("max_nesting", |f| Some(f64::from(f.m.max_nesting))),
     ("max_lcom4", |f| Some(f.m.max_lcom4 as f64)),
+    ("max_temporal", |f| Some(f.m.max_temporal as f64)),
+    ("mutating_methods", |f| Some(f.m.mutating_methods as f64)),
+    ("global_state", |f| {
+        Some(f64::from(f.m.hazards.global_state))
+    }),
+    ("io_files", |f| Some(f64::from(f.m.hazards.io_files))),
+    ("io_network", |f| Some(f64::from(f.m.hazards.io_network))),
+    ("io_database", |f| Some(f64::from(f.m.hazards.io_database))),
+    ("io_process", |f| Some(f64::from(f.m.hazards.io_process))),
     ("panics", |f| Some(f64::from(f.m.hazards.panics))),
     ("swallowed", |f| Some(f64::from(f.m.hazards.swallowed))),
     ("concurrency", |f| Some(f64::from(f.m.hazards.concurrency))),
