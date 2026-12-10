@@ -1,0 +1,16 @@
+#!/bin/sh
+# Download a pinned research dataset from footprint's mf packages and unpack it.
+#
+#     scripts/datasets/get PACKAGE VERSION [DIR]
+#
+# Run inside a footprint clone (mf finds the forge from origin), with MF_TOKEN or
+# MF_TOKEN_FILE set. Unpacks into DIR (default ./PACKAGE-VERSION). See docs/datasets.md.
+set -eu
+[ $# -ge 2 ] || { sed -n '2,8p' "$0"; exit 2; }
+pkg=$1 ver=$2 dir=${3:-$pkg-$ver}
+mkdir -p "$dir"
+mf package download "$pkg" "$ver" "$pkg.manifest.json" -o "$dir/$pkg.manifest.json"
+mf package download "$pkg" "$ver" "$pkg.tar.zst" -o "$dir/$pkg.tar.zst"
+zstd -dc "$dir/$pkg.tar.zst" | tar -xf - -C "$dir"
+rm "$dir/$pkg.tar.zst"
+echo "unpacked $pkg $ver into $dir"

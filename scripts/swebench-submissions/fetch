@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""Fetch SWE-bench Verified's tasks and every published submission's per-task results, as
+`fp mine tokens` reads them, and clone the tasks' repositories.
+
+    fetch OUT_DIR
+
+Writes OUT_DIR/tasks.jsonl (instance, repository, base commit, reference patch),
+OUT_DIR/runs.jsonl (one row per submission and task: resolved, and the model calls where the
+submission publishes them) and clones each repository into OUT_DIR/repos/<owner>__<name>.
+Submissions come from https://github.com/swe-bench/experiments (evaluation/verified): newer ones
+publish per_instance_details.json (resolved, cost, API calls), older ones results/results.json
+(the resolved instances; the rest of the 500 count as not resolved).
+"""
+
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.request
+
+HF = "https://datasets-server.huggingface.co/rows?dataset=princeton-nlp%2FSWE-bench_Verified&config=default&split=test"
+API = "https://api.github.com/repos/swe-bench/experiments/contents/evaluation/verified"
+RAW = "https://raw.githubusercontent.com/swe-bench/experiments/main/evaluation/verified"
+
+
+def get(url: str):
+    for attempt in range(4):
+        try:
+            with urllib.request.urlopen(url, timeout=60) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return None
+            time.sleep(5 * (attempt + 1))
+        except OSError:
+            time.sleep(5 * (attempt + 1))
+    return None
+
+
+def tasks() -> list[dict]:
+    rows, offset = [], 0
+    while True:
+        page = get(f"{HF}&offset={offset}&length=100")
+        if not page:
+            sys.exit(f"fetching tasks at {offset} failed")
+        batch = page.get("rows", [])
+        rows += [{k: x["row"][k] for k in ("instance_id", "repo", "base_commit", "patch")} for x in batch]
+        offset += len(batch)
+        if not batch or offset >= page.get("num_rows_total", 0):
+            return rows
+
+
+def runs(ids: list[str]) -> list[dict]:
+    out = []
+    for sub in get(API) or []:
+        name = sub["name"]
+        details = get(f"{RAW}/{name}/per_instance_details.json")
+        if isinstance(details, dict) and details:
+            for iid, d in details.items():
+                out.append({
+                    "source": "swe-bench-verified",
+                    "model": name,
+                    "agent_config_id": name,
+                    "instance_id": iid,
+                    "resolved": bool(d.get("resolved")),
+                    "turns": d.get("api_calls"),
+                })
+            continue
+        results = get(f"{RAW}/{name}/results/results.json")
+        if isinstance(results, dict) and isinstance(results.get("resolved"), list):
+            solved = set(results["resolved"])
+            for iid in ids:
+                out.append({
+                    "source": "swe-bench-verified",
+                    "model": name,
+                    "agent_config_id": name,
+                    "instance_id": iid,
+                    "resolved": iid in solved,
+                })
+    return out
+
+
+def main() -> None:
+    if len(sys.argv) != 2:
+        sys.exit(__doc__)
+    out_dir = sys.argv[1]
+    os.makedirs(os.path.join(out_dir, "repos"), exist_ok=True)
+    ts = tasks()
+    with open(os.path.join(out_dir, "tasks.jsonl"), "w") as f:
+        for t in ts:
+            f.write(json.dumps(t) + "\n")
+    rs = runs([t["instance_id"] for t in ts])
+    with open(os.path.join(out_dir, "runs.jsonl"), "w") as f:
+        for r in rs:
+            f.write(json.dumps(r) + "\n")
+    print(f"{len(ts)} tasks, {len(rs)} runs by {len({r['model'] for r in rs})} submissions")
+    for repo in sorted({t["repo"] for t in ts}):
+        dest = os.path.join(out_dir, "repos", repo.replace("/", "__"))
+        if not os.path.isdir(dest):
+            subprocess.run(["git", "clone", "-q", f"https://github.com/{repo}", dest], check=True)
+            print(f"cloned {repo}")
+
+
+if __name__ == "__main__":
+    main()

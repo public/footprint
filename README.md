@@ -184,6 +184,9 @@ published runs: classified reads checked against what each command printed, read
 and edits against the run's final patch, with the commonest misses by command shape
 (`scripts/shell-eval/fetch` gets runs; results in `docs/research/06-shell-classifier.md`).
 
+The external datasets these commands read are kept as pinned mf packages on footprint's forge;
+[docs/datasets.md](docs/datasets.md) lists them and `scripts/datasets/get` fetches one.
+
 `fp mine report` gives each metric's correlation with file size, the pairs of
 metrics that are near-duplicates, and its correlation with how many other code
 files the change edited, raw and with the change's and the file's size

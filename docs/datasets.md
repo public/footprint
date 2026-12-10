@@ -1,0 +1,27 @@
+# Research datasets
+
+The external datasets footprint's research reads are kept as packages on footprint's mf forge:
+one package per dataset, one version per download (named for its date or upstream version),
+each a `PACKAGE.tar.zst` of the files as downloaded plus `PACKAGE.manifest.json` (sources,
+licences, size, sha256, what reads it). Files never change once uploaded, every version a
+research note uses is pinned so retention keeps it, and mf's backups copy package files off
+the forge. Repositories the tasks name are never stored: clone them at the base commit each task
+gives.
+
+```sh
+scripts/datasets/get swe-rebench-trajectories 2026-12-06 data/   # download, check, unpack
+mf package list                                                # every package
+mf package list swe-gym-openhands                              # its versions
+```
+
+| Package | Version | What | Used by |
+|---|---|---|---|
+| `swe-rebench-trajectories` | 2026-12-06 | Nebius's SWE-rebench leaderboard runs (46 parquet files, 27k runs over 221 Python and multilingual tasks) and their task sets; CC-BY-4.0 | `fp mine tokens` (notes 08, 13) |
+| `mini-swe-agent-verified` | 2026-12-06 | mini-swe-agent bash-only runs on SWE-bench Verified (6 entries × 40 runs) and their results | `fp mine shell-eval` (note 06), `fp mine tokens` |
+| `swe-gym-openhands` | 2026-12-05 | SWE-Gym's OpenHands trajectories (2,251 runs) and task table | `fp mine trajectories`, `reads`, `context` (notes 01, 07, 09) |
+| `dataset-survey` | 2026-12-06 | Metadata of the candidate trajectory datasets surveyed | choosing datasets |
+
+**Adding one.** Download it with a script under `scripts/` (so it can be fetched again), pack the
+files as downloaded (`tar -cf - FILES | zstd -19`), write a manifest like the others, then
+`mf package upload NAME VERSION NAME.tar.zst NAME.manifest.json` and `mf package pin NAME
+VERSION`, and add a row here. Research notes name the package and version they read.
