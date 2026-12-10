@@ -211,7 +211,125 @@ fn writes(
             receiver,
         ));
     }
+    // Mutation through a call on a member, `self.items.push(x)` or
+    // `self.map.lock().unwrap().insert(k, v)`: the member is written.
+    for call in descendants(body)
+        .into_iter()
+        .filter(|n| matches!(n.kind(), "call_expression" | "call"))
+    {
+        let Some(f) = call.child_by_field_name("function") else {
+            continue;
+        };
+        if f.kind() != kind
+            || !f
+                .child_by_field_name(member_field)
+                .is_some_and(|m| MUTATORS.contains(&text(m, code)))
+        {
+            continue;
+        }
+        if let Some(member) = member_under(
+            f.child_by_field_name(object_field),
+            code,
+            kind,
+            object_field,
+            member_field,
+            receiver,
+        ) {
+            out.insert(member);
+        }
+    }
+    // Rust's `&mut self.x`, handed to something that changes it.
+    for r in descendants(body)
+        .into_iter()
+        .filter(|n| n.kind() == "reference_expression" && text(*n, code).starts_with("&mut"))
+    {
+        out.extend(members(r, code, kind, object_field, member_field, receiver));
+    }
     out
+}
+
+/// Method names that change what they're called on, across the four languages.
+const MUTATORS: &[&str] = &[
+    "push",
+    "push_str",
+    "push_back",
+    "push_front",
+    "pop",
+    "pop_back",
+    "pop_front",
+    "insert",
+    "remove",
+    "clear",
+    "extend",
+    "append",
+    "retain",
+    "truncate",
+    "drain",
+    "sort",
+    "sort_by",
+    "sort_by_key",
+    "dedup",
+    "swap",
+    "take",
+    "replace",
+    "set",
+    "get_mut",
+    "entry",
+    "iter_mut",
+    "borrow_mut",
+    "write",
+    "store",
+    "fetch_add",
+    "fetch_sub",
+    "send",
+    "update",
+    "add",
+    "discard",
+    "setdefault",
+    "shift",
+    "unshift",
+    "splice",
+    "delete",
+    "reverse",
+    "fill",
+];
+
+/// The member of `receiver` a call chain starts from: `self.items` in
+/// `self.items.lock().unwrap()`, passing through calls and further member accesses.
+fn member_under(
+    mut node: Option<Node<'_>>,
+    code: &[u8],
+    kind: &str,
+    object_field: &str,
+    member_field: &str,
+    receiver: &str,
+) -> Option<String> {
+    for _ in 0..16 {
+        let n = node?;
+        if n.kind() == kind {
+            let object = n.child_by_field_name(object_field)?;
+            if text(object, code) == receiver {
+                return n
+                    .child_by_field_name(member_field)
+                    .map(|m| text(m, code).to_owned());
+            }
+            node = Some(object);
+        } else if matches!(
+            n.kind(),
+            "call_expression"
+                | "call"
+                | "try_expression"
+                | "await_expression"
+                | "parenthesized_expression"
+        ) {
+            node = n
+                .child_by_field_name("function")
+                .or_else(|| n.named_child(0));
+        } else {
+            return None;
+        }
+    }
+    None
 }
 
 fn add(methods: &mut Methods, ty: &str, line: usize, method: Method) {
@@ -519,6 +637,14 @@ mod tests {
         let ts = "class K {\n  constructor() { this.a = 0; }\n  open() { this.h = 1; this.a += 1; }\n  send() { return this.h; }\n  size() { return this.a; }\n}\n";
         // open writes h (read by send) and a (read by size): two members.
         assert_eq!(state("a.ts", ts), [("K".to_owned(), 1, 2)]);
+        // Through calls on members: Rust's push behind a lock, Python's append, TS's push.
+        let rust_calls = "struct Q { items: Mutex<Vec<u8>>, log: Vec<u8> }\nimpl Q {\n fn add(&self, x: u8) { self.items.lock().unwrap().push(x); }\n fn len(&self) -> usize { self.items.lock().unwrap().len() }\n fn note(&mut self) { fill(&mut self.log); }\n fn show(&self) -> usize { self.log.len() }\n}\n";
+        assert_eq!(state("b.rs", rust_calls), [("Q".to_owned(), 2, 2)]);
+        let py_calls = "class B:\n    def __init__(self):\n        self.items = []\n    def add(self, x):\n        self.items.append(x)\n    def size(self):\n        return len(self.items)\n";
+        assert_eq!(state("b.py", py_calls), [("B".to_owned(), 1, 1)]);
+        let ts_calls =
+            "class L {\n  add(x) { this.xs.push(x); }\n  first() { return this.xs[0]; }\n}\n";
+        assert_eq!(state("b.ts", ts_calls), [("L".to_owned(), 1, 1)]);
         let go = "package m\n\ntype S struct{ conn int }\n\nfunc (s *S) Open() { s.conn = 1 }\nfunc (s *S) Send() int { return s.conn }\n";
         assert_eq!(state("a.go", go), [("S".to_owned(), 1, 1)]);
     }
