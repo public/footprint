@@ -78,6 +78,7 @@ const METRICS: &[(&str, Extract)] = &[
         f.g.narrowest_test_tokens.map(|t| t as f64)
     }),
     ("golden_tests", |f| Some(f.g.golden_tests as f64)),
+    ("rebuild_packages", |f| Some(f.g.rebuild_packages as f64)),
     ("documented_exports", |f| f.m.hazards.documented_exports),
     ("name_matches", |f| {
         f.m.hazards.name_matches.map(|b| f64::from(u8::from(b)))

@@ -229,3 +229,12 @@ fn uses_fp_agrees_on_with_other_tools() {
     let unresolved: usize = fx.graph.files.iter().map(|f| f.unresolved).sum();
     assert_eq!(unresolved, 0);
 }
+
+#[test]
+fn a_change_rebuilds_its_package_and_those_depending_on_it() {
+    let fx = Fixture::load("rust");
+    // app's files depend on core's store.rs: a change there rebuilds both packages.
+    assert_eq!(fx.file("core/src/store.rs").rebuild_packages, 2);
+    // Nothing outside app depends on app's own files.
+    assert_eq!(fx.file("app/src/cmd.rs").rebuild_packages, 1);
+}

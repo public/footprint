@@ -83,6 +83,10 @@ pub struct FileGraph {
     /// linked): the least an agent runs and reads to check a change. And how many of its tests
     /// (linked test files, and itself for inline tests) assert against stored output.
     pub test_distance: Option<usize>,
+    /// Packages (the nearest directory above a file holding a package manifest) that hold it
+    /// or a code file depending on it at any distance: those a change makes rebuild, and whose
+    /// tests a careful agent runs.
+    pub rebuild_packages: usize,
     pub narrowest_test_tokens: Option<u64>,
     pub golden_tests: usize,
     /// Files that embed this one (`include_str!` and the like): a change to it changes their
@@ -457,11 +461,69 @@ pub fn build(files: &[FileMetrics], hops: usize, tests: &crate::config::Tests) -
     shared_literals(files, &mut out);
     name_ambiguity(files, &mut out);
     test_reach(files, &mut out, tests);
+    rebuild_packages(files, &mut out);
 
     Graph {
         hops,
         files: out,
         cycles,
+    }
+}
+
+/// Fill `rebuild_packages` (see `FileGraph`), for code files.
+fn rebuild_packages(files: &[FileMetrics], out: &mut [FileGraph]) {
+    const MANIFESTS: &[&str] = &[
+        "Cargo.toml",
+        "package.json",
+        "go.mod",
+        "pyproject.toml",
+        "setup.py",
+    ];
+    let mut package_of_dir: HashMap<std::path::PathBuf, Option<std::path::PathBuf>> =
+        HashMap::new();
+    let mut package = |path: &str| -> Option<std::path::PathBuf> {
+        let mut dir = std::path::Path::new(path).parent();
+        let mut seen = Vec::new();
+        let found = loop {
+            let Some(d) = dir else { break None };
+            if let Some(p) = package_of_dir.get(d) {
+                break p.clone();
+            }
+            seen.push(d.to_path_buf());
+            if MANIFESTS.iter().any(|m| d.join(m).is_file()) {
+                break Some(d.to_path_buf());
+            }
+            dir = d.parent();
+        };
+        for d in seen {
+            package_of_dir.insert(d, found.clone());
+        }
+        found
+    };
+    let packages: Vec<Option<std::path::PathBuf>> =
+        files.iter().map(|f| package(&f.path)).collect();
+    let mut dependents: Vec<Vec<FileId>> = vec![Vec::new(); files.len()];
+    for (from, g) in out.iter().enumerate() {
+        for &to in &g.dependencies {
+            dependents[to].push(from);
+        }
+    }
+    for id in 0..files.len() {
+        if files[id].is_test {
+            continue;
+        }
+        let mut seen: HashSet<FileId> = HashSet::from([id]);
+        let mut stack = vec![id];
+        while let Some(f) = stack.pop() {
+            for &d in &dependents[f] {
+                if !files[d].is_test && seen.insert(d) {
+                    stack.push(d);
+                }
+            }
+        }
+        let set: HashSet<&std::path::PathBuf> =
+            seen.iter().filter_map(|&f| packages[f].as_ref()).collect();
+        out[id].rebuild_packages = set.len();
     }
 }
 

@@ -312,6 +312,8 @@ Per file, from the dependency graph:
   lists the files);
 - whether nothing declares it (a Rust file no `mod` names isn't compiled,
   unless a build script or `include!` brings it in).
+- its rebuild radius: the packages (nearest directory with a package manifest) holding it or a
+  code file depending on it at any distance, which a change makes rebuild;
 - its tests' reach: how far its nearest test is (0 inline or in the same directory, else
   directory steps, a mirrored `tests/` tree counting as beside it), the tokens of its smallest
   test, and how many of its tests assert against stored output (snapshots, golden files);
