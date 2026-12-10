@@ -1,5 +1,4 @@
-//! `fp hook`: Claude Code hooks (or, with `--pi`, a pi extension's events) to activity
-//! records, as they happen.
+//! `fp hook`: Claude Code hooks to activity records, as they happen.
 //!
 //! Configured for `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop` and `SessionEnd`,
 //! it reads the hook's JSON on standard input and adds records to the database in `<dir>`
@@ -108,12 +107,11 @@ pub fn handle(input: &str, dir: &Path) -> Result<()> {
         out.push(Event::Session {
             version: EVENTS_VERSION,
             session: session.clone(),
-            // A pi extension names its own harness and model; a Claude Code hook has neither.
-            harness: s("harness").unwrap_or("claude-code").to_owned(),
+            harness: "claude-code".into(),
             repo: state.repo.clone(),
             commit: head(&repo),
             dirty: dirty(&repo),
-            model: s("model").map(str::to_owned),
+            model: None,
             at: Some(now()),
         });
     }
@@ -213,24 +211,6 @@ pub fn handle(input: &str, dir: &Path) -> Result<()> {
             commit: head(&repo),
             changed: Vec::new(),
         }),
-        // Not a Claude Code hook event: a pi extension reports each model call's usage.
-        "Tokens" => {
-            let n = |k: &str| {
-                hook.pointer(&format!("/usage/{k}"))
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0)
-            };
-            out.push(Event::Tokens {
-                session: session.clone(),
-                task,
-                input: n("input"),
-                cache_read: n("cacheRead"),
-                cache_write: n("cacheWrite"),
-                output: n("output"),
-                model: s("model").map(str::to_owned),
-                agent: None,
-            });
-        }
         _ => {}
     }
 

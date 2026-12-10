@@ -179,7 +179,7 @@ fn learn_checkouts(session_cwd: &str, lines: &[Value]) -> Checkouts {
 
 /// A pi tool call in the shape the records' shared tool reader takes: Claude Code's tool names
 /// and arguments. Other tools keep their name and arguments and become runs.
-pub(crate) fn canonical(name: &str, input: &Value) -> (String, Value) {
+fn canonical(name: &str, input: &Value) -> (String, Value) {
     let s = |k: &str| input.get(k).and_then(Value::as_str);
     match name {
         "read" => (

@@ -49,19 +49,6 @@ user one. Each assistant message is one model call: its `usage.input`, `usage.ca
 Paths and checkouts are read as for Claude Code, and a directory given to `--harness pi` is searched
 recursively because pi keeps each working directory's sessions under its own directory.
 
-Distinct from reading saved sessions, the pi extension in `extensions/footprint/` records a
-session as it happens, as `fp hook` does for Claude Code. It listens to pi's `session_start`,
-`before_agent_start`, `tool_result`, `turn_end`, `agent_settled` and `session_shutdown` events
-and runs `fp hook --pi` with the fields that matter: the session id, working directory, model,
-tool name and arguments, the result's content, and each model call's usage. `fp hook --pi`
-translates pi's tool names and arguments to Claude Code's (the same translation `--harness pi`
-uses) and then takes the ordinary hook path, so reads, searches, edits, runs, checks, the
-task's changed files and its checkout get the same records, source `hook`. `turn_end` adds the
-`tokens` records a Claude Code hook cannot see. Only a `user` message starts a task, and a
-failed tool call is a `PostToolUseFailure` (only a failed check is kept), as for Claude Code.
-The extension prints nothing and ignores every error, including a missing `fp`; see the
-README for installing it into pi and a wicket box.
-
 ## Published trajectories
 
 `fp mine trajectories --format openhands` reads OpenHands runs as SWE-Gym and SWE-rebench

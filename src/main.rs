@@ -29,9 +29,8 @@ enum Command {
     /// Turn agent sessions and git history into records (see docs/events.md).
     #[command(subcommand)]
     Mine(cmd::mine::MineCommand),
-    /// Record a Claude Code hook call, or a pi extension event with `--pi` (its JSON on
-    /// standard input) as activity records. Prints nothing and always exits 0, so it never gets
-    /// in the agent's way.
+    /// Record a Claude Code hook call (its JSON on standard input) as activity records. Prints
+    /// nothing and always exits 0, so it never gets in the agent's way.
     Hook(cmd::hook::HookArgs),
     /// The store of agent activity records (a SQLite database; see docs/events.md).
     #[command(subcommand)]

@@ -11,7 +11,6 @@ pub mod loops;
 pub mod openhands;
 pub mod outcomes;
 pub mod pi;
-pub mod pi_hook;
 pub mod ranking;
 pub mod reads;
 pub mod report;
