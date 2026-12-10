@@ -233,6 +233,16 @@ fn measure(p: &Project, repo_dir: &Path, task: &Task) -> TaskCode {
     let max = |f: &dyn Fn(usize) -> f64| code.iter().map(|&i| f(i)).fold(0.0, f64::max);
     let sum = |f: &dyn Fn(usize) -> f64| code.iter().map(|&i| f(i)).sum::<f64>();
     v.insert("code_files_changed", code.len() as f64);
+    // Every file metric fp measures, at its worst over the changed code files (a metric with no
+    // value for any of them is left out, and the task out of that metric's row).
+    for (name, value) in super::agents::metric_names()
+        .into_iter()
+        .zip(super::agents::max_over(p, &code))
+    {
+        if let Some(value) = value {
+            v.entry(name).or_insert(value);
+        }
+    }
     let old_lines = patch_old_lines(&task.patch);
     let mut fns: Vec<&crate::measure::FunctionMetrics> = Vec::new();
     for &i in &code {
@@ -481,6 +491,34 @@ pub fn analyse(
                 beyond_repo_and_size: (!is_control)
                     .then(|| partial_spearman(&x, &y, &hard))
                     .flatten(),
+            });
+        }
+        // The file metrics, each over the tasks where it has a value.
+        for name in super::agents::metric_names() {
+            if PREDICTORS.contains(&name) {
+                continue;
+            }
+            let have: Vec<usize> = (0..rows.len())
+                .filter(|&i| rows[i].values.contains_key(name))
+                .collect();
+            let pick = |v: &[f64]| have.iter().map(|&i| v[i]).collect::<Vec<f64>>();
+            let x: Vec<f64> = have.iter().map(|&i| rows[i].values[name]).collect();
+            let yy = pick(&y);
+            let ctl: Vec<Vec<f64>> = controls.iter().map(|c| pick(c)).collect();
+            let ctl_refs: Vec<&[f64]> = ctl.iter().map(Vec::as_slice).collect();
+            let (r, sz) = (pick(&repo), pick(&size));
+            let mut hard: Vec<&[f64]> = ctl_refs.clone();
+            hard.push(&r);
+            if name != "code_tokens" {
+                hard.push(&sz);
+            }
+            correlations.push(Correlation {
+                outcome,
+                predictor: name,
+                n: have.len(),
+                raw: spearman(&x, &yy),
+                beyond_task_size: partial_spearman(&x, &yy, &ctl_refs),
+                beyond_repo_and_size: partial_spearman(&x, &yy, &hard),
             });
         }
     }

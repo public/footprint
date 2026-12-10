@@ -232,6 +232,32 @@ pub(crate) fn metric_results(rows: &[(File<'_>, Cost)]) -> Vec<MetricResult> {
     results_from_values(&rows)
 }
 
+/// The names of every file metric, in `METRICS` order: the one list the other studies
+/// (`mine::tokens`, `mine::waste`) score too, so a metric added here is tested everywhere.
+pub(crate) fn metric_names() -> Vec<&'static str> {
+    METRICS.iter().map(|(n, _)| *n).collect()
+}
+
+/// Each metric's largest value over `files` (indices into `project`), `None` where no file has
+/// a value: what a change or task touching those files met at worst.
+pub(crate) fn max_over(project: &crate::project::Project, files: &[usize]) -> Vec<Option<f64>> {
+    let mut out: Vec<Option<f64>> = vec![None; METRICS.len()];
+    for &i in files {
+        let file = File {
+            m: &project.files[i],
+            g: &project.graph.files[i],
+            h: project.history.as_ref().map(|h| &h[i]),
+            s: project.selection.as_ref().and_then(|s| s.files[i].as_ref()),
+        };
+        for (o, v) in out.iter_mut().zip(values(&file)) {
+            if let Some(v) = v {
+                *o = Some(o.map_or(v, |x: f64| x.max(v)));
+            }
+        }
+    }
+    out
+}
+
 /// Every metric's value for `file`, in `METRICS` order (the first is size in code tokens).
 pub(crate) fn values(file: &File<'_>) -> Vec<Option<f64>> {
     METRICS.iter().map(|(_, get)| get(file)).collect()

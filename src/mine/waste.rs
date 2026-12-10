@@ -670,6 +670,11 @@ pub struct WasteReport {
     pub cost_by_outcome: Vec<CostByOutcome>,
     /// Per change with a cost, tokens and calls against the code it touched, beyond its size.
     pub cost_correlations: Vec<Correlation>,
+    /// Every file metric fp measures (`mine::agents`' list), each change taking its largest
+    /// value over the code files it touched, against each outcome and, for changes with a
+    /// cost, tokens and calls; beyond the change's code files and lines. Changes where a metric
+    /// has no value are left out of that metric's row.
+    pub file_metric_correlations: Vec<Correlation>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -837,6 +842,48 @@ pub fn analyse(project: &Project, changes: &[Change], min_changes: usize) -> Was
             });
         }
     }
+    // Every file metric, at its worst over each change's files.
+    let names = super::agents::metric_names();
+    let maxima: Vec<Vec<Option<f64>>> = measured
+        .iter()
+        .map(|(_, fs)| super::agents::max_over(project, fs))
+        .collect();
+    let mut file_metric_correlations = Vec::new();
+    let outcome_of = |c: &Change, o: &str| -> Option<f64> {
+        match o {
+            "ci_failed" => Some(f64::from(c.ci_failed_runs > 0)),
+            "sent_back" => Some(f64::from(c.sent_back > 0)),
+            "cited" => Some(f64::from(!c.cited.is_empty())),
+            "fixed_later" => Some(f64::from(!c.fixed_later.is_empty())),
+            "tokens" => c.cost.map(|k| k.tokens),
+            _ => c.cost.map(|k| k.calls),
+        }
+    };
+    for &outcome in OUTCOMES.iter().chain(&["tokens", "calls"]) {
+        for (k, &metric) in names.iter().enumerate() {
+            let rows: Vec<(f64, f64, f64, f64)> = measured
+                .iter()
+                .zip(&maxima)
+                .filter_map(|((c, fs), m)| {
+                    Some((
+                        m[k]?,
+                        outcome_of(c, outcome)?,
+                        fs.len() as f64,
+                        c.lines as f64,
+                    ))
+                })
+                .collect();
+            let col = |f: fn(&(f64, f64, f64, f64)) -> f64| rows.iter().map(f).collect::<Vec<_>>();
+            let (x, y, nf, nl) = (col(|r| r.0), col(|r| r.1), col(|r| r.2), col(|r| r.3));
+            file_metric_correlations.push(Correlation {
+                outcome,
+                metric,
+                n: rows.len(),
+                raw: spearman(&x, &y),
+                beyond_size: partial_spearman(&x, &y, &[&nf, &nl]),
+            });
+        }
+    }
     // Agent cost.
     let costed: Vec<&Change> = changes.iter().filter(|c| c.cost.is_some()).collect();
     let median = |mut v: Vec<f64>| -> f64 {
@@ -917,6 +964,7 @@ pub fn analyse(project: &Project, changes: &[Change], min_changes: usize) -> Was
         with_cost: costed.len(),
         cost_by_outcome,
         cost_correlations,
+        file_metric_correlations,
     }
 }
 
@@ -1081,6 +1129,43 @@ pub fn text(r: &WasteReport, min_changes: usize) -> String {
             );
         }
         let _ = writeln!(out);
+    }
+    // Every file metric: those clearing noise beyond the change's size, per outcome.
+    for outcome in OUTCOMES.iter().chain(&["tokens", "calls"]) {
+        let mut rows: Vec<&Correlation> = r
+            .file_metric_correlations
+            .iter()
+            .filter(|c| c.outcome == *outcome && c.n > 0)
+            .filter(|c| {
+                c.beyond_size
+                    .is_some_and(|b| b.abs() >= 2.0 / (c.n as f64).sqrt())
+            })
+            .collect();
+        if rows.is_empty() {
+            continue;
+        }
+        rows.sort_by(|a, b| {
+            b.beyond_size
+                .unwrap_or(0.0)
+                .abs()
+                .total_cmp(&a.beyond_size.unwrap_or(0.0).abs())
+        });
+        let list: Vec<String> = rows
+            .iter()
+            .map(|c| {
+                format!(
+                    "{} {:+.2} (n={})",
+                    c.metric,
+                    c.beyond_size.unwrap_or(0.0),
+                    c.n
+                )
+            })
+            .collect();
+        let _ = writeln!(
+            out,
+            "  {outcome}, file metrics beyond the change's size and past noise: {}",
+            list.join(", ")
+        );
     }
     out
 }

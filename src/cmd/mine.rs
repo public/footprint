@@ -819,10 +819,10 @@ fn waste(args: WasteArgs, out: &mut impl Write) -> Result<()> {
         let conn = args.db.open()?;
         waste::attach_costs(&mut changes, &waste::branch_costs(&conn)?);
     }
+    // History too: the file metrics every change is scored on include history's.
     let project = footprint::project::Project::load(
         std::slice::from_ref(&args.repo),
         &footprint::project::Options {
-            history: false,
             agents_db: None,
             ..footprint::project::Options::default()
         },
