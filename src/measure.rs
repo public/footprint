@@ -160,6 +160,15 @@ pub fn measure_file(
     };
     facts.literals =
         crate::literals::literals(language, ast.as_tree_sitter(), code, &inline.regions);
+    let own: std::collections::HashSet<&str> =
+        facts.declared.iter().map(|d| d.name.as_str()).collect();
+    let used: std::collections::BTreeSet<String> = uses
+        .iter()
+        .filter(|(line, _)| !inline.regions.iter().any(|&(a, b)| (a..=b).contains(line)))
+        .filter(|(_, n)| !own.contains(n.as_str()))
+        .map(|(_, n)| n.clone())
+        .collect();
+    facts.used = used.into_iter().collect();
     let hazards = crate::hazards::hazards(
         language,
         ast.as_tree_sitter(),

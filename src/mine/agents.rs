@@ -71,6 +71,8 @@ const METRICS: &[(&str, Extract)] = &[
     }),
     ("shared_literals", |f| Some(f.g.shared_literals as f64)),
     ("shared_numbers", |f| Some(f.g.shared_numbers as f64)),
+    ("ambiguous_names", |f| Some(f.g.ambiguous_names as f64)),
+    ("name_ambiguity", |f| f.g.name_ambiguity),
     ("documented_exports", |f| f.m.hazards.documented_exports),
     ("name_matches", |f| {
         f.m.hazards.name_matches.map(|b| f64::from(u8::from(b)))

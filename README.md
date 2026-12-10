@@ -312,6 +312,9 @@ Per file, from the dependency graph:
   lists the files);
 - whether nothing declares it (a Rust file no `mod` names isn't compiled,
   unless a build script or `include!` brings it in).
+- name ambiguity: the names its code uses that two or more other files declare at top level,
+  and how many files declare each name it uses on average (a grep for a definition finds that
+  many);
 - its interface: the items it exports (Rust's `pub` items, not `pub mod`; TypeScript's and
   JavaScript's exports; Python's top-level names without a leading `_`; Go's capitalised
   names), and how many of those other files import by name. A whole-module import names no

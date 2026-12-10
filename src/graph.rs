@@ -70,6 +70,13 @@ pub struct FileGraph {
     /// Literals in more than 5 files are common words, not ties, and aren't counted.
     pub shared_literals: usize,
     pub shared_numbers: usize,
+    /// Names its code uses that two or more other code files declare at top level: a grep for
+    /// the definition finds several. And the mean number of code files declaring each name it
+    /// uses that some file declares (`None` when it uses none): how many definitions a lookup
+    /// turns up on average. Methods aren't top-level declarations, so `new` or `run` count
+    /// only where a file declares them as functions.
+    pub ambiguous_names: usize,
+    pub name_ambiguity: Option<f64>,
     /// Files that embed this one (`include_str!` and the like): a change to it changes their
     /// build, so their tests are among those it can affect. Not a reading dependency.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -440,11 +447,37 @@ pub fn build(files: &[FileMetrics], hops: usize, tests: &crate::config::Tests) -
     }
 
     shared_literals(files, &mut out);
+    name_ambiguity(files, &mut out);
 
     Graph {
         hops,
         files: out,
         cycles,
+    }
+}
+
+/// Fill `ambiguous_names` and `name_ambiguity` (see `FileGraph`), for code files.
+fn name_ambiguity(files: &[FileMetrics], out: &mut [FileGraph]) {
+    let mut declaring: HashMap<&str, usize> = HashMap::new();
+    for f in files.iter().filter(|f| !f.is_test) {
+        let names: BTreeSet<&str> = f.facts.declared.iter().map(|d| d.name.as_str()).collect();
+        for n in names {
+            *declaring.entry(n).or_default() += 1;
+        }
+    }
+    for (f, g) in files.iter().zip(out.iter_mut()) {
+        if f.is_test {
+            continue;
+        }
+        let counts: Vec<usize> = f
+            .facts
+            .used
+            .iter()
+            .filter_map(|n| declaring.get(n.as_str()).copied())
+            .collect();
+        g.ambiguous_names = counts.iter().filter(|&&c| c >= 2).count();
+        g.name_ambiguity =
+            (!counts.is_empty()).then(|| counts.iter().sum::<usize>() as f64 / counts.len() as f64);
     }
 }
 

@@ -161,6 +161,10 @@ pub struct FileFacts {
     /// Key-like string literals and particular numbers it holds (`crate::literals`), to find
     /// files tied by a literal rather than an import. Never written out.
     pub literals: Vec<String>,
+    /// Names its code uses (`crate::locality::uses`, inline tests left out) that it doesn't
+    /// declare itself: what an agent would grep for to find their definitions. Not written
+    /// out.
+    pub used: Vec<String>,
 }
 
 /// A name a file exports that is defined elsewhere: `export { local as name }` (an imported
