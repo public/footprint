@@ -45,6 +45,11 @@ pub struct Hazards {
     /// `toMatchInlineSnapshot`, `snapshot.assert_match`) and golden files (`.golden`, a
     /// `golden` helper). A correct change fails them until the stored output is updated.
     pub snapshots: u32,
+    /// The share of its non-blank lines whose text (trimmed, eight or more characters)
+    /// occurs more than once in it: repeated match arms, boilerplate. An exact-string edit
+    /// whose old text isn't unique fails and is retried with more context. `None` for a file
+    /// with no such lines.
+    pub repeated_lines: Option<f64>,
     /// Lines longer than 200 characters, which an agent's read window and its exact-string
     /// edits handle badly.
     pub long_lines: u32,
@@ -90,6 +95,15 @@ pub fn hazards(
         stack.extend(n.children(&mut c));
     }
     h.config_gates = gates.len() as u32;
+    h.repeated_lines = std::str::from_utf8(code).ok().and_then(|t| {
+        let lines: Vec<&str> = t.lines().map(str::trim).filter(|l| l.len() >= 8).collect();
+        let mut seen: std::collections::HashMap<&str, u32> = std::collections::HashMap::new();
+        for l in &lines {
+            *seen.entry(l).or_default() += 1;
+        }
+        let repeated = lines.iter().filter(|l| seen[*l] > 1).count();
+        (!lines.is_empty()).then(|| repeated as f64 / lines.len() as f64)
+    });
     h.snapshots = std::str::from_utf8(code).map_or(0, |t| {
         const MARKS: &[&str] = &[
             "assert_snapshot!",
@@ -514,6 +528,21 @@ mod tests {
         // Store is documented, get isn't (its comment is a rule, but a comment all the same).
         assert_eq!(h.documented_exports, Some(1.0));
         assert_eq!(h.name_matches, Some(true));
+    }
+
+    #[test]
+    fn repeated_lines() {
+        let code = "fn f(x: u8) -> u8 {\n    match x {\n        1 => return_value(1),\n        2 => return_value(1),\n        _ => return_value(1),\n    }\n}\n";
+        // Three identical arms' right-hand sides differ by their patterns: no repeats; the
+        // closing braces are under eight characters.
+        assert_eq!(of("a.rs", code).repeated_lines, Some(0.0));
+        let dup =
+            "let total = sum(values);\nlet other = 1;\nlet total = sum(values);\nlet more__ = 2;\n";
+        // `fn g() {` and the four lets: two of the five repeat.
+        assert_eq!(
+            of("a.rs", &format!("fn g() {{\n{dup}}}\n")).repeated_lines,
+            Some(0.4)
+        );
     }
 
     #[test]

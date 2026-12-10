@@ -65,6 +65,7 @@ const METRICS: &[(&str, Extract)] = &[
     ("config_gates", |f| {
         Some(f64::from(f.m.hazards.config_gates))
     }),
+    ("repeated_lines", |f| f.m.hazards.repeated_lines),
     ("blobs", |f| Some(f64::from(f.m.hazards.blobs))),
     ("uses_generated", |f| {
         Some(f64::from(u8::from(f.m.hazards.uses_generated)))

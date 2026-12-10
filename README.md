@@ -265,7 +265,8 @@ comment, whether its name matches an item it declares, and names looked up at ru
 (long base64 or hex strings), and whether it uses generated code (`include!` of a build
 script's output, generated protobuf modules). And the distinct build or run configurations its code depends on: Rust
 `cfg` predicates, Go build constraints, environment variables read (`os.getenv`,
-`process.env`), `sys.platform`. Per file from its literals: key-like strings
+`process.env`), `sys.platform`. And the share of its lines (trimmed, eight characters or more) that occur
+more than once in it, where an exact-string edit's old text may not be unique. Per file from its literals: key-like strings
 it shares with code files no import path links it to (a config key, an event name, an API
 field both sides spell out), and particular numbers it shares with other files. Measured only, as candidates
 (research note 12).

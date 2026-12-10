@@ -56,6 +56,7 @@ pub const METRICS: &[(&str, Extract)] = &[
     ("config_gates", |r| {
         Some(f64::from(r.metrics.hazards.config_gates))
     }),
+    ("repeated_lines", |r| r.metrics.hazards.repeated_lines),
     ("blobs", |r| Some(f64::from(r.metrics.hazards.blobs))),
     ("uses_generated", |r| {
         Some(f64::from(u8::from(r.metrics.hazards.uses_generated)))
