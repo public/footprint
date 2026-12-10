@@ -80,6 +80,9 @@ pub const OUTCOMES: &[&str] = &[
     "output_tokens",
     "reasoning_tokens",
     "carried_output",
+    // Whether the run failed the task (its tests didn't pass): agents' mistakes rather than
+    // their cost. Per task, after normalising per agent configuration, the share failing.
+    "failed",
 ];
 
 impl Run {
@@ -95,6 +98,7 @@ impl Run {
                 .or(self.tool_calls)
                 .or((!self.steps.is_empty()).then_some(self.steps.len() as f64)),
             "output_tokens" => self.output_tokens,
+            "failed" => self.resolved.map(|r| f64::from(!r)),
             "reasoning_tokens" => self.reasoning_tokens,
             "carried_output" => {
                 let n = self.steps.len();
@@ -628,6 +632,13 @@ mod tests {
         // 10 bytes carried over 2 turns, 4 over 1.
         assert_eq!(r.outcome("carried_output"), Some(24.0));
         assert_eq!(r.outcome("turns"), Some(2.0));
+        // A run that solved its task didn't fail; one without a result says nothing.
+        let solved = Run {
+            resolved: Some(true),
+            ..r.clone()
+        };
+        assert_eq!(solved.outcome("failed"), Some(0.0));
+        assert_eq!(r.outcome("failed"), None);
         // Two models ranking five tasks the same way: the scores follow that order.
         let mut runs = Vec::new();
         for m in ["a", "b"] {
