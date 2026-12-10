@@ -483,6 +483,104 @@ fn count(language: Language, n: Node<'_>, code: &[u8], h: &mut Hazards) {
     }
 }
 
+/// The names of the mutable globals a file defines: those `Hazards::global_state` counts
+/// (Rust statics, including those `lazy_static!` and `thread_local!` declare; the names Python
+/// `global` statements name; TS/JS module-level `let` and `var`; Go package `var`s).
+pub fn global_names(
+    language: Language,
+    tree: &Tree,
+    code: &[u8],
+    test_regions: &[(usize, usize)],
+) -> Vec<String> {
+    let mut out = std::collections::BTreeSet::new();
+    let mut stack = vec![tree.root_node()];
+    while let Some(n) = stack.pop() {
+        let line = n.start_position().row + 1;
+        if test_regions.iter().any(|&(a, b)| (a..=b).contains(&line)) {
+            continue;
+        }
+        let mut c = n.walk();
+        stack.extend(n.children(&mut c));
+        if !n.is_named() {
+            continue;
+        }
+        let top = n.parent().is_some_and(|p| p.parent().is_none());
+        let mut h = Hazards::default();
+        match (language, n.kind()) {
+            (Language::Rust, "static_item") => {
+                count(language, n, code, &mut h);
+                if h.global_state > 0
+                    && let Some(name) = n.child_by_field_name("name")
+                {
+                    out.insert(text(name, code).to_owned());
+                }
+            }
+            (Language::Rust, "macro_invocation") => {
+                count(language, n, code, &mut h);
+                if h.global_state > 0 {
+                    // `static NAME:` inside the macro's tokens.
+                    let t = text(n, code);
+                    for part in t.split("static").skip(1) {
+                        let name: String = part
+                            .trim_start()
+                            .trim_start_matches("ref ")
+                            .chars()
+                            .take_while(|c| c.is_alphanumeric() || *c == '_')
+                            .collect();
+                        if !name.is_empty() {
+                            out.insert(name);
+                        }
+                    }
+                }
+            }
+            (Language::Python, "global_statement") => {
+                let mut c = n.walk();
+                for x in n.named_children(&mut c) {
+                    out.insert(text(x, code).to_owned());
+                }
+            }
+            (
+                Language::TypeScript | Language::JavaScript,
+                "variable_declaration" | "lexical_declaration",
+            ) if top
+                && (n.kind() == "variable_declaration" || text(n, code).starts_with("let")) =>
+            {
+                let mut c = n.walk();
+                for d in n.named_children(&mut c) {
+                    if let Some(name) = d.child_by_field_name("name")
+                        && name.kind() == "identifier"
+                    {
+                        out.insert(text(name, code).to_owned());
+                    }
+                }
+            }
+            (Language::Go, "var_declaration") if top => {
+                for d in descendants_of(n) {
+                    if d.kind() == "var_spec" {
+                        let mut c = d.walk();
+                        for name in d.children_by_field_name("name", &mut c) {
+                            out.insert(text(name, code).to_owned());
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out.into_iter().collect()
+}
+
+fn descendants_of(n: Node<'_>) -> Vec<Node<'_>> {
+    let mut out = Vec::new();
+    let mut stack = vec![n];
+    while let Some(x) = stack.pop() {
+        out.push(x);
+        let mut c = x.walk();
+        stack.extend(x.children(&mut c));
+    }
+    out
+}
+
 enum Io {
     Files,
     Network,
@@ -804,6 +902,27 @@ mod tests {
         assert_eq!(
             (h.io_files, h.io_network, h.io_database, h.io_process),
             (1, 1, 1, 1)
+        );
+    }
+
+    #[test]
+    fn global_names_defined() {
+        let names = |path: &str, code: &str| {
+            let (language, grammar) = Language::of(Path::new(path)).unwrap();
+            let mut parser = Parser::new();
+            parser
+                .set_language(&grammar.tree_sitter_language().unwrap())
+                .unwrap();
+            let tree = parser.parse(code, None).unwrap();
+            global_names(language, &tree, code.as_bytes(), &[])
+        };
+        let rust = "static mut N: u8 = 0;\nstatic K: u8 = 1;\nthread_local! { static T: Cell<u8> = Cell::new(0); }\nlazy_static! { static ref M: Mutex<u8> = Mutex::new(0); }\n";
+        assert_eq!(names("a.rs", rust), ["M", "N", "T"]);
+        assert_eq!(names("a.py", "def f():\n    global A, B\n"), ["A", "B"]);
+        assert_eq!(names("a.ts", "let s = 0;\nconst k = 1;\n"), ["s"]);
+        assert_eq!(
+            names("a.go", "package m\n\nvar (\n\tx int\n\ty int\n)\n"),
+            ["x", "y"]
         );
     }
 

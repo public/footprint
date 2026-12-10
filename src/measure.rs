@@ -47,10 +47,17 @@ pub struct FileMetrics {
     pub types: Vec<crate::cohesion::TypeCohesion>,
     /// The most disconnected method groups in any of its types (LCOM4); 0 without types.
     pub max_lcom4: usize,
-    /// Statefulness from its types: the most temporally coupled members in one type, and its
-    /// methods that change the instance (`crate::cohesion`).
-    pub max_temporal: usize,
+    /// Statefulness from its types (`crate::cohesion`, research note 14): sequential coupling
+    /// pairs and those whose reader branches on the member, summed over its types; the most
+    /// state flowing through one method; and its methods that change the instance.
+    pub sequential_pairs: usize,
+    pub guarded_pairs: usize,
+    pub max_state_flow: usize,
     pub mutating_methods: usize,
+    /// Pairs of its functions whose names differ only by a paired verb (`open_x`/`close_x`,
+    /// `start`/`stop`, `lock`/`unlock`, `begin`/`commit`, `connect`/`disconnect`...): an
+    /// order callers must keep, by name (cargo-coupling's heuristic; research note 14).
+    pub paired_operations: usize,
     /// Counts of panics, dropped errors, concurrency, clocks, loose types, rule comments,
     /// documented exports and name agreement (`crate::hazards`).
     pub hazards: crate::hazards::Hazards,
@@ -173,6 +180,8 @@ pub fn measure_file(
         .map(|(_, n)| n.clone())
         .collect();
     facts.used = used.into_iter().collect();
+    facts.globals =
+        crate::hazards::global_names(language, ast.as_tree_sitter(), code, &inline.regions);
     let hazards = crate::hazards::hazards(
         language,
         ast.as_tree_sitter(),
@@ -201,8 +210,11 @@ pub fn measure_file(
             .max()
             .unwrap_or(0),
         max_lcom4: types.iter().map(|t| t.groups).max().unwrap_or(0),
-        max_temporal: types.iter().map(|t| t.temporal).max().unwrap_or(0),
+        sequential_pairs: types.iter().map(|t| t.sequential_pairs).sum(),
+        guarded_pairs: types.iter().map(|t| t.guarded_pairs).sum(),
+        max_state_flow: types.iter().map(|t| t.max_state_flow).max().unwrap_or(0),
         mutating_methods: types.iter().map(|t| t.mutating).sum(),
+        paired_operations: paired_operations(functions.iter().map(|f| f.name.as_str())),
         types,
         max_nesting: functions
             .iter()
@@ -213,6 +225,67 @@ pub fn measure_file(
         functions,
         facts,
     })
+}
+
+/// Verbs that come in pairs, one undoing or ending what the other starts.
+const PAIRED: &[(&str, &str)] = &[
+    ("open", "close"),
+    ("start", "stop"),
+    ("lock", "unlock"),
+    ("begin", "commit"),
+    ("begin", "end"),
+    ("acquire", "release"),
+    ("connect", "disconnect"),
+    ("subscribe", "unsubscribe"),
+    ("attach", "detach"),
+    ("register", "unregister"),
+    ("mount", "unmount"),
+    ("setup", "teardown"),
+    ("enter", "exit"),
+    ("init", "shutdown"),
+    ("enable", "disable"),
+    ("pause", "resume"),
+    ("claim", "release"),
+];
+
+/// How many verb pairs `names` (functions, `Type.method` or plain) hold with the same rest
+/// of the name in the same scope: `open_stream` and `close_stream`, `Conn.start` and
+/// `Conn.stop`. Words split on `_` and on lower-to-upper case changes.
+fn paired_operations<'a>(names: impl Iterator<Item = &'a str>) -> usize {
+    let words = |s: &str| -> Vec<String> {
+        let mut out = Vec::new();
+        let mut cur = String::new();
+        let mut prev_lower = false;
+        for c in s.chars() {
+            if (c == '_' || (c.is_uppercase() && prev_lower)) && !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+            }
+            if c != '_' {
+                cur.push(c.to_ascii_lowercase());
+            }
+            prev_lower = c.is_lowercase() || c.is_ascii_digit();
+        }
+        if !cur.is_empty() {
+            out.push(cur);
+        }
+        out
+    };
+    // (scope, first word, rest of the name)
+    let keys: std::collections::HashSet<(String, String, String)> = names
+        .filter_map(|n| {
+            let (scope, last) = n.rsplit_once('.').unwrap_or(("", n));
+            let w = words(last);
+            let (first, rest) = w.split_first()?;
+            Some((scope.to_owned(), first.clone(), rest.join("_")))
+        })
+        .collect();
+    keys.iter()
+        .filter(|(scope, first, rest)| {
+            PAIRED.iter().any(|(a, b)| {
+                first == a && keys.contains(&(scope.clone(), (*b).to_owned(), rest.clone()))
+            })
+        })
+        .count()
 }
 
 /// Walk the space tree, recording every function with its enclosing names.
@@ -311,6 +384,24 @@ mod tests {
         assert_eq!(f.functions.len(), 2);
         assert_eq!(f.functions[0].params, 2);
         assert_eq!(f.functions[1].cyclomatic, 2);
+    }
+
+    #[test]
+    fn paired_operations_by_name() {
+        let names = [
+            "Conn.open",
+            "Conn.close",
+            "open_stream",
+            "close_stream",
+            "startServer",
+            "stopServer",
+            "start",
+            "lock_table",
+            "Other.close",
+        ];
+        // Conn.open/close, open/close_stream, start/stopServer; lone start, lock_table, and
+        // Other.close (no open in Other).
+        assert_eq!(paired_operations(names.iter().copied()), 3);
     }
 
     #[test]

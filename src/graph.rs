@@ -87,6 +87,12 @@ pub struct FileGraph {
     /// or a code file depending on it at any distance: those a change makes rebuild, and whose
     /// tests a careful agent runs.
     pub rebuild_packages: usize,
+    /// Mutable globals defined in another code file that its code uses by name, where it can
+    /// see that file (it imports it, or shares its Go package directory), and the other code
+    /// files it shares a mutable global with, defining or using it (Offutt's common coupling;
+    /// research note 14). Uses through a path (`crate::state::N`) aren't seen.
+    pub foreign_globals: usize,
+    pub common_coupled: usize,
     pub narrowest_test_tokens: Option<u64>,
     pub golden_tests: usize,
     /// Files that embed this one (`include_str!` and the like): a change to it changes their
@@ -462,11 +468,66 @@ pub fn build(files: &[FileMetrics], hops: usize, tests: &crate::config::Tests) -
     name_ambiguity(files, &mut out);
     test_reach(files, &mut out, tests);
     rebuild_packages(files, &mut out);
+    global_sharing(files, &mut out);
 
     Graph {
         hops,
         files: out,
         cycles,
+    }
+}
+
+/// Fill `foreign_globals` and `common_coupled` (see `FileGraph`), for code files.
+fn global_sharing(files: &[FileMetrics], out: &mut [FileGraph]) {
+    let mut definers: HashMap<&str, Vec<FileId>> = HashMap::new();
+    for (id, f) in files.iter().enumerate().filter(|(_, f)| !f.is_test) {
+        for g in &f.facts.globals {
+            definers.entry(g.as_str()).or_default().push(id);
+        }
+    }
+    // Each global is its name in its defining file: two files each defining a `failed` share
+    // nothing.
+    let mut sharing: HashMap<(&str, FileId), BTreeSet<FileId>> = definers
+        .iter()
+        .flat_map(|(g, ds)| ds.iter().map(move |&d| ((*g, d), BTreeSet::from([d]))))
+        .collect();
+    let dir = |p: &str| p.rsplit_once('/').map_or("", |(d, _)| d).to_owned();
+    // A name is the global only where the user can see its definer: it imports the definer's
+    // file, or (Go) shares its package directory. Same names elsewhere are other things.
+    let sees = |u: FileId, d: FileId| {
+        out[u].dependencies.contains(&d)
+            || (files[u].language == crate::lang::Language::Go
+                && files[d].language == crate::lang::Language::Go
+                && dir(&files[u].path) == dir(&files[d].path))
+    };
+    let mut foreign = vec![0usize; files.len()];
+    for (id, f) in files.iter().enumerate().filter(|(_, f)| !f.is_test) {
+        for u in &f.facts.used {
+            let Some(defs) = definers.get(u.as_str()) else {
+                continue;
+            };
+            if defs.contains(&id) {
+                continue;
+            }
+            let seen: Vec<FileId> = defs.iter().copied().filter(|&d| sees(id, d)).collect();
+            if seen.is_empty() {
+                continue;
+            }
+            foreign[id] += 1;
+            for d in seen {
+                sharing.entry((u.as_str(), d)).or_default().insert(id);
+            }
+        }
+    }
+    let mut partners: Vec<BTreeSet<FileId>> = vec![BTreeSet::new(); files.len()];
+    for set in sharing.values().filter(|s| s.len() > 1) {
+        for &a in set {
+            partners[a].extend(set.iter().copied().filter(|&b| b != a));
+        }
+    }
+    for (id, g) in out.iter_mut().enumerate() {
+        g.foreign_globals = foreign[id];
+        g.common_coupled = partners[id].len();
     }
 }
 

@@ -32,10 +32,16 @@ pub struct TypeCohesion {
     /// Methods that change the instance outside its constructor: assign a member through it,
     /// or (Rust) take `&mut self`.
     pub mutating: usize,
-    /// Temporal coupling: members one method writes outside the constructor and a different
-    /// method reads. Calling or changing the reader assumes the writer ran first, and nothing
-    /// in the reader says so.
-    pub temporal: usize,
+    /// Sequential coupling (research note 14): inter-method def-use pairs, (writer, reader,
+    /// member) where one method writes the member outside the constructor and a different one
+    /// reads it. Calling or changing the reader assumes the writer ran first.
+    pub sequential_pairs: usize,
+    /// Of those, the ones whose reader branches on the member (`if self.ready`, `match
+    /// self.state`, `self.conn.is_none()`, `.unwrap()`): a state check implying a prerequisite.
+    pub guarded_pairs: usize,
+    /// The most state flowing through one method: members it reads times members it writes
+    /// (Henry and Kafura's fan-in and fan-out, over the instance's members).
+    pub max_state_flow: usize,
 }
 
 /// Methods per type: each method's name and the members it uses through the instance.
@@ -47,6 +53,8 @@ struct Method {
     name: String,
     uses: BTreeSet<String>,
     writes: BTreeSet<String>,
+    /// Members it branches on: in a condition, or checked (`is_none`, `unwrap`).
+    guards: BTreeSet<String>,
     /// Rust's `&mut self`.
     mut_self: bool,
     /// `__init__`, `constructor`: writes there set the instance up rather than change it.
@@ -72,17 +80,24 @@ pub fn types(language: Language, tree: &Tree, code: &[u8]) -> Vec<TypeCohesion> 
                 .iter()
                 .filter(|x| !x.constructor && (x.mut_self || !x.writes.is_empty()))
                 .count();
-            let temporal = m
+            let (mut sequential_pairs, mut guarded_pairs) = (0, 0);
+            for w in m.iter().filter(|w| !w.constructor) {
+                for f in &w.writes {
+                    // A constructor reads nothing set before it.
+                    for r in m
+                        .iter()
+                        .filter(|r| r.name != w.name && !r.constructor && r.uses.contains(f))
+                    {
+                        sequential_pairs += 1;
+                        guarded_pairs += usize::from(r.guards.contains(f));
+                    }
+                }
+            }
+            let max_state_flow = m
                 .iter()
-                .filter(|w| !w.constructor)
-                .flat_map(|w| w.writes.iter().map(move |f| (w.name.as_str(), f)))
-                .filter(|(writer, f)| {
-                    m.iter()
-                        .any(|r| r.name != *writer && r.uses.contains(*f) && !r.writes.contains(*f))
-                })
-                .map(|(_, f)| f)
-                .collect::<BTreeSet<_>>()
-                .len();
+                .map(|x| x.uses.difference(&x.writes).count().max(1) * x.writes.len())
+                .max()
+                .unwrap_or(0);
             let using: Vec<(String, BTreeSet<String>)> = m
                 .into_iter()
                 .filter(|x| !x.uses.is_empty())
@@ -95,7 +110,9 @@ pub fn types(language: Language, tree: &Tree, code: &[u8]) -> Vec<TypeCohesion> 
                 memberless: total - using.len(),
                 groups: groups(&using),
                 mutating,
-                temporal,
+                sequential_pairs,
+                guarded_pairs,
+                max_state_flow,
             }
         })
         .collect();
@@ -248,6 +265,47 @@ fn writes(
     out
 }
 
+/// Members `receiver` branches on in `body`: those inside the conditions `conds` names (node
+/// kind, field), and those a check is called on (`is_none`, `is_empty`, `unwrap`...).
+#[allow(clippy::too_many_arguments)]
+fn guards(
+    body: Node<'_>,
+    code: &[u8],
+    conds: &[(&str, &str)],
+    kind: &str,
+    object_field: &str,
+    member_field: &str,
+    receiver: &str,
+) -> BTreeSet<String> {
+    const CHECKS: &[&str] = &[
+        "is_none", "is_some", "is_empty", "is_ok", "is_err", "unwrap", "expect", "is_set",
+    ];
+    let mut out = BTreeSet::new();
+    for n in descendants(body) {
+        if let Some(&(_, field)) = conds.iter().find(|(k, _)| *k == n.kind())
+            && let Some(c) = n.child_by_field_name(field)
+        {
+            out.extend(members(c, code, kind, object_field, member_field, receiver));
+        }
+        if matches!(n.kind(), "call_expression" | "call")
+            && let Some(f) = n.child_by_field_name("function")
+            && f.kind() == kind
+            && f.child_by_field_name(member_field)
+                .is_some_and(|m| CHECKS.contains(&text(m, code)))
+            // On the member itself (`self.c.unwrap()`), not on something derived from it
+            // (`self.items.lock().unwrap()` unwraps a lock, not state).
+            && let Some(o) = f.child_by_field_name(object_field)
+            && o.kind() == kind
+            && o.child_by_field_name(object_field)
+                .is_some_and(|x| text(x, code) == receiver)
+            && let Some(member) = o.child_by_field_name(member_field).map(|m| text(m, code).to_owned())
+        {
+            out.insert(member);
+        }
+    }
+    out
+}
+
 /// Method names that change what they're called on, across the four languages.
 const MUTATORS: &[&str] = &[
     "push",
@@ -387,6 +445,19 @@ fn rust(root: Node<'_>, code: &[u8], methods: &mut Methods) {
                 "field",
                 "self",
             );
+            let guards = guards(
+                fbody,
+                code,
+                &[
+                    ("if_expression", "condition"),
+                    ("while_expression", "condition"),
+                    ("match_expression", "value"),
+                ],
+                "field_expression",
+                "value",
+                "field",
+                "self",
+            );
             add(
                 methods,
                 &ty,
@@ -395,6 +466,7 @@ fn rust(root: Node<'_>, code: &[u8], methods: &mut Methods) {
                     name: text(name, code).to_owned(),
                     uses,
                     writes,
+                    guards,
                     mut_self,
                     constructor: false,
                 },
@@ -456,6 +528,20 @@ fn python(root: Node<'_>, code: &[u8], methods: &mut Methods) {
                 "attribute",
                 &me,
             );
+            let guards = guards(
+                fbody,
+                code,
+                &[
+                    ("if_statement", "condition"),
+                    ("elif_clause", "condition"),
+                    ("while_statement", "condition"),
+                    ("match_statement", "subject"),
+                ],
+                "attribute",
+                "object",
+                "attribute",
+                &me,
+            );
             add(
                 methods,
                 text(cname, code),
@@ -464,6 +550,7 @@ fn python(root: Node<'_>, code: &[u8], methods: &mut Methods) {
                     name: text(name, code).to_owned(),
                     uses,
                     writes,
+                    guards,
                     mut_self: false,
                     constructor: text(name, code) == "__init__",
                 },
@@ -520,6 +607,20 @@ fn typescript(root: Node<'_>, code: &[u8], methods: &mut Methods) {
                 "property",
                 "this",
             );
+            let guards = guards(
+                mbody,
+                code,
+                &[
+                    ("if_statement", "condition"),
+                    ("while_statement", "condition"),
+                    ("switch_statement", "value"),
+                    ("ternary_expression", "condition"),
+                ],
+                "member_expression",
+                "object",
+                "property",
+                "this",
+            );
             add(
                 methods,
                 cname,
@@ -528,6 +629,7 @@ fn typescript(root: Node<'_>, code: &[u8], methods: &mut Methods) {
                     name: text(name, code).to_owned(),
                     uses,
                     writes,
+                    guards,
                     mut_self: false,
                     constructor: text(name, code) == "constructor",
                 },
@@ -577,6 +679,19 @@ fn go(root: Node<'_>, code: &[u8], methods: &mut Methods) {
             "field",
             rname,
         );
+        let guards = guards(
+            body,
+            code,
+            &[
+                ("if_statement", "condition"),
+                ("expression_switch_statement", "value"),
+                ("for_statement", "condition"),
+            ],
+            "selector_expression",
+            "operand",
+            "field",
+            rname,
+        );
         add(
             methods,
             &rtype,
@@ -585,6 +700,7 @@ fn go(root: Node<'_>, code: &[u8], methods: &mut Methods) {
                 name: text(name, code).to_owned(),
                 uses,
                 writes,
+                guards,
                 mut_self: false,
                 constructor: false,
             },
@@ -613,7 +729,7 @@ mod tests {
             .collect()
     }
 
-    fn state(path: &str, code: &str) -> Vec<(String, usize, usize)> {
+    fn state(path: &str, code: &str) -> Vec<(String, usize, usize, usize)> {
         let (language, grammar) = Language::of(Path::new(path)).unwrap();
         let mut parser = Parser::new();
         parser
@@ -622,31 +738,33 @@ mod tests {
         let tree = parser.parse(code, None).unwrap();
         types(language, &tree, code.as_bytes())
             .into_iter()
-            .map(|t| (t.name, t.mutating, t.temporal))
+            .map(|t| (t.name, t.mutating, t.sequential_pairs, t.guarded_pairs))
             .collect()
     }
 
-    /// A method that sets a member another relies on: one mutating method, one member of
-    /// temporal coupling. Writes in a constructor don't count.
+    /// (type, mutating methods, sequential pairs, guarded pairs): a method sets a member
+    /// another reads; the reader branching on it makes the pair guarded. Writes in a
+    /// constructor don't count.
     #[test]
-    fn temporal_coupling_and_mutation() {
-        let rust = "struct S { ready: bool, n: u8 }\nimpl S {\n fn start(&mut self) { self.ready = true; }\n fn run(&self) -> bool { self.ready }\n fn peek(&self) -> u8 { self.n }\n}\n";
-        assert_eq!(state("a.rs", rust), [("S".to_owned(), 1, 1)]);
-        let py = "class C:\n    def __init__(self):\n        self.conn = None\n        self.n = 0\n    def connect(self):\n        self.conn = 1\n    def send(self):\n        return self.conn\n    def count(self):\n        return self.n\n";
-        assert_eq!(state("a.py", py), [("C".to_owned(), 1, 1)]);
+    fn sequential_coupling_and_mutation() {
+        let rust = "struct S { ready: bool, n: u8 }\nimpl S {\n fn start(&mut self) { self.ready = true; }\n fn run(&self) -> u8 { if self.ready { 1 } else { 0 } }\n fn peek(&self) -> u8 { self.n }\n}\n";
+        assert_eq!(state("a.rs", rust), [("S".to_owned(), 1, 1, 1)]);
+        let py = "class C:\n    def __init__(self):\n        self.conn = None\n        self.n = 0\n    def connect(self):\n        self.conn = 1\n    def send(self):\n        if self.conn is None:\n            raise ValueError()\n        return self.conn\n    def count(self):\n        return self.n\n";
+        assert_eq!(state("a.py", py), [("C".to_owned(), 1, 1, 1)]);
+        // open writes h (read by send) and a (read by size): two pairs, neither guarded.
         let ts = "class K {\n  constructor() { this.a = 0; }\n  open() { this.h = 1; this.a += 1; }\n  send() { return this.h; }\n  size() { return this.a; }\n}\n";
-        // open writes h (read by send) and a (read by size): two members.
-        assert_eq!(state("a.ts", ts), [("K".to_owned(), 1, 2)]);
-        // Through calls on members: Rust's push behind a lock, Python's append, TS's push.
-        let rust_calls = "struct Q { items: Mutex<Vec<u8>>, log: Vec<u8> }\nimpl Q {\n fn add(&self, x: u8) { self.items.lock().unwrap().push(x); }\n fn len(&self) -> usize { self.items.lock().unwrap().len() }\n fn note(&mut self) { fill(&mut self.log); }\n fn show(&self) -> usize { self.log.len() }\n}\n";
-        assert_eq!(state("b.rs", rust_calls), [("Q".to_owned(), 2, 2)]);
+        assert_eq!(state("a.ts", ts), [("K".to_owned(), 1, 2, 0)]);
+        // Through calls on members: a push behind a lock and `&mut self.log`; an unwrap on an
+        // Option member is a check.
+        let rust_calls = "struct Q { items: Mutex<Vec<u8>>, log: Vec<u8>, c: Option<u8> }\nimpl Q {\n fn add(&self, x: u8) { self.items.lock().unwrap().push(x); }\n fn len(&self) -> usize { self.items.lock().unwrap().len() }\n fn note(&mut self) { fill(&mut self.log); self.c = Some(1); }\n fn show(&self) -> usize { self.log.len() + self.c.unwrap() as usize }\n}\n";
+        assert_eq!(state("b.rs", rust_calls), [("Q".to_owned(), 2, 3, 1)]);
         let py_calls = "class B:\n    def __init__(self):\n        self.items = []\n    def add(self, x):\n        self.items.append(x)\n    def size(self):\n        return len(self.items)\n";
-        assert_eq!(state("b.py", py_calls), [("B".to_owned(), 1, 1)]);
+        assert_eq!(state("b.py", py_calls), [("B".to_owned(), 1, 1, 0)]);
         let ts_calls =
             "class L {\n  add(x) { this.xs.push(x); }\n  first() { return this.xs[0]; }\n}\n";
-        assert_eq!(state("b.ts", ts_calls), [("L".to_owned(), 1, 1)]);
-        let go = "package m\n\ntype S struct{ conn int }\n\nfunc (s *S) Open() { s.conn = 1 }\nfunc (s *S) Send() int { return s.conn }\n";
-        assert_eq!(state("a.go", go), [("S".to_owned(), 1, 1)]);
+        assert_eq!(state("b.ts", ts_calls), [("L".to_owned(), 1, 1, 0)]);
+        let go = "package m\n\ntype S struct{ conn int }\n\nfunc (s *S) Open() { s.conn = 1 }\nfunc (s *S) Send() int { if s.conn == 0 { return 0 }; return s.conn }\n";
+        assert_eq!(state("a.go", go), [("S".to_owned(), 1, 1, 1)]);
     }
 
     #[test]

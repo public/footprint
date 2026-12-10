@@ -271,12 +271,16 @@ it shares with code files no import path links it to (a config key, an event nam
 field both sides spell out), and particular numbers it shares with other files. Measured only, as candidates
 (research note 12).
 
-Statefulness, per type and file: methods that change the instance outside its constructor,
-and temporal coupling, members one method writes outside the constructor and another reads
-(calling the reader assumes the writer ran); global mutable state (`static mut`, lock, cell
-and lazy statics, `thread_local!`, Python `global`, module-level `let`/`var`, Go package
-`var`s); and external state, calls that touch files, sockets and the network, databases, or
-other processes, each counted apart.
+Statefulness (research note 14), per type and file: methods that change the instance outside
+its constructor; sequential coupling, the (writer, reader, member) pairs where one method writes
+a member outside the constructor and another reads it, and those whose reader branches on it
+(`if self.ready`, `match self.state`, `self.conn.is_none()`); the most state flowing through one
+method (members read times members written); pairs of functions named for paired operations
+(`open_x`/`close_x`, `start`/`stop`, `lock`/`unlock`); global mutable state, where defined
+(`static mut`, lock, cell and lazy statics, `thread_local!`, Python `global`, module-level
+`let`/`var`, Go package `var`s) and where used: globals defined in other files that its code
+uses, and the files it shares one with (common coupling); and external state, calls that
+touch files, sockets and the network, databases, or other processes, each counted apart.
 
 Per function, named with the classes, impls or modules around it: its line
 span, source lines, lexical tokens, parameters, cyclomatic and cognitive complexity, and

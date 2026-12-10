@@ -48,8 +48,11 @@ const METRICS: &[(&str, Extract)] = &[
     ("max_branches", |f| Some(f.m.max_branches as f64)),
     ("max_nesting", |f| Some(f64::from(f.m.max_nesting))),
     ("max_lcom4", |f| Some(f.m.max_lcom4 as f64)),
-    ("max_temporal", |f| Some(f.m.max_temporal as f64)),
+    ("sequential_pairs", |f| Some(f.m.sequential_pairs as f64)),
+    ("guarded_pairs", |f| Some(f.m.guarded_pairs as f64)),
+    ("max_state_flow", |f| Some(f.m.max_state_flow as f64)),
     ("mutating_methods", |f| Some(f.m.mutating_methods as f64)),
+    ("paired_operations", |f| Some(f.m.paired_operations as f64)),
     ("global_state", |f| {
         Some(f64::from(f.m.hazards.global_state))
     }),
@@ -89,6 +92,8 @@ const METRICS: &[(&str, Extract)] = &[
     }),
     ("golden_tests", |f| Some(f.g.golden_tests as f64)),
     ("rebuild_packages", |f| Some(f.g.rebuild_packages as f64)),
+    ("foreign_globals", |f| Some(f.g.foreign_globals as f64)),
+    ("common_coupled", |f| Some(f.g.common_coupled as f64)),
     ("documented_exports", |f| f.m.hazards.documented_exports),
     ("name_matches", |f| {
         f.m.hazards.name_matches.map(|b| f64::from(u8::from(b)))

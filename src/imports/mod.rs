@@ -165,6 +165,9 @@ pub struct FileFacts {
     /// declare itself: what an agent would grep for to find their definitions. Not written
     /// out.
     pub used: Vec<String>,
+    /// Names of the mutable globals it defines (`crate::hazards::global_names`). Not written
+    /// out.
+    pub globals: Vec<String>,
 }
 
 /// A name a file exports that is defined elsewhere: `export { local as name }` (an imported
