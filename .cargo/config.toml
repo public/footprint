@@ -1,0 +1,5 @@
+# C dependencies (tree-sitter's runtime and grammars) are built without their debug assertions,
+# as C release builds are: an assertion inside the parser aborts the whole process on one odd
+# file, which a Rust caller can't catch (seen measuring AIDev pull requests, fp-2bz.4).
+[env]
+CFLAGS = "-DNDEBUG"
