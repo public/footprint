@@ -35,6 +35,11 @@ pub struct Hazards {
     /// (`ValueOf`, `TypeOf`, `MethodByName`, `FieldByName`); TS/JS `eval`, `Reflect.*` and
     /// `new Function`. Rust has no such calls.
     pub dynamic_names: u32,
+    /// Distinct build or run configurations its code depends on: Rust `cfg` predicates
+    /// (`#[cfg(...)]`, `cfg!(...)`, `#[cfg_attr(...)]`), Go build constraints and
+    /// `Getenv`/`LookupEnv` names, Python's `os.environ`/`getenv` keys and `sys.platform`,
+    /// TS/JS `process.env` names. A local build covers one combination; CI may run another.
+    pub config_gates: u32,
     /// Lines longer than 200 characters, which an agent's read window and its exact-string
     /// edits handle badly.
     pub long_lines: u32,
@@ -66,15 +71,20 @@ pub fn hazards(
         test_regions.iter().any(|&(a, b)| (a..=b).contains(&line))
     };
     let mut h = Hazards::default();
+    let mut gates = std::collections::BTreeSet::new();
     let mut stack = vec![tree.root_node()];
     while let Some(n) = stack.pop() {
         if in_tests(n) {
             continue;
         }
         count(language, n, code, &mut h);
+        if let Some(g) = gate(language, n, code) {
+            gates.insert(g);
+        }
         let mut c = n.walk();
         stack.extend(n.children(&mut c));
     }
+    h.config_gates = gates.len() as u32;
     h.documented_exports = documented(code, facts);
     h.long_lines = std::str::from_utf8(code).map_or(0, |t| {
         t.lines().filter(|l| l.chars().count() > 200).count() as u32
@@ -89,6 +99,60 @@ pub fn hazards(
         });
     h.name_matches = name_matches(path, facts);
     h
+}
+
+/// The configuration a node depends on, if it is a gate (see `Hazards::config_gates`),
+/// normalised so the same gate written twice counts once.
+fn gate(language: Language, n: Node<'_>, code: &[u8]) -> Option<String> {
+    if !n.is_named() {
+        return None;
+    }
+    let t = text(n, code);
+    let squash = |s: &str| s.split_whitespace().collect::<String>();
+    match (language, n.kind()) {
+        (Language::Rust, "attribute_item" | "inner_attribute_item") => {
+            let inner = t.trim_start_matches("#!").trim_start_matches('#');
+            let inner = inner.trim_start_matches('[').trim_end_matches(']');
+            (inner.starts_with("cfg(") || inner.starts_with("cfg_attr(")).then(|| {
+                squash(
+                    inner
+                        .strip_prefix("cfg_attr(")
+                        .map_or(inner, |r| r.split(',').next().unwrap_or(r)),
+                )
+            })
+        }
+        (Language::Rust, "macro_invocation") => t.starts_with("cfg!").then(|| squash(t)),
+        (Language::Go, "comment") => t
+            .strip_prefix("//go:build")
+            .map(|c| format!("build:{}", squash(c))),
+        (Language::Go, "call_expression") => {
+            let f = n.child_by_field_name("function").map(|f| text(f, code))?;
+            matches!(f, "os.Getenv" | "os.LookupEnv").then(|| {
+                let arg = n
+                    .child_by_field_name("arguments")
+                    .map_or("", |a| text(a, code));
+                format!("env:{}", squash(arg))
+            })
+        }
+        (Language::Python, "attribute") if t == "sys.platform" => Some("sys.platform".into()),
+        (Language::Python, "subscript") if t.starts_with("os.environ[") => Some(squash(t)),
+        (Language::Python, "call") => {
+            let f = n.child_by_field_name("function").map(|f| text(f, code))?;
+            matches!(f, "os.getenv" | "os.environ.get" | "getenv").then(|| {
+                let arg = n
+                    .child_by_field_name("arguments")
+                    .and_then(|a| a.named_child(0))
+                    .map_or("", |a| text(a, code));
+                format!("env:{}", squash(arg))
+            })
+        }
+        (Language::TypeScript | Language::JavaScript, "member_expression")
+            if t.starts_with("process.env.") =>
+        {
+            Some(squash(t))
+        }
+        _ => None,
+    }
 }
 
 fn text<'a>(n: Node<'_>, code: &'a [u8]) -> &'a str {
@@ -428,6 +492,25 @@ mod tests {
         // Store is documented, get isn't (its comment is a rule, but a comment all the same).
         assert_eq!(h.documented_exports, Some(1.0));
         assert_eq!(h.name_matches, Some(true));
+    }
+
+    #[test]
+    fn configuration_gates() {
+        let rust = "#[cfg(test)]\nmod t {}\n#[cfg(feature = \"gvisor\")]\nfn a() { if cfg!(target_os = \"linux\") {} }\n#[cfg(feature=\"gvisor\")]\nfn b() {}\n";
+        // test, the gvisor feature (twice, spaced differently) and target_os: three.
+        assert_eq!(of("a.rs", rust).config_gates, 3);
+        let py = "import os, sys\nA = os.environ.get('HOME')\nB = os.getenv('HOME')\nif sys.platform == 'win32':\n    pass\nC = os.environ['PATH']\n";
+        assert_eq!(of("a.py", py).config_gates, 3);
+        let go = "//go:build linux\n\npackage m\n\nimport \"os\"\n\nvar h = os.Getenv(\"HOME\")\n";
+        assert_eq!(of("a.go", go).config_gates, 2);
+        assert_eq!(
+            of(
+                "a.ts",
+                "const a = process.env.TOKEN ?? process.env.TOKEN;\n"
+            )
+            .config_gates,
+            1
+        );
     }
 
     #[test]

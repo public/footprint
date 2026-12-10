@@ -263,7 +263,9 @@ stating a rule (`must`, `never`, `before calling`), the share of its exports wit
 comment, whether its name matches an item it declares, and names looked up at run time
 (`getattr`, `import_module`, reflection, `eval`). Its line noise too: lines over 200 characters, embedded data blobs
 (long base64 or hex strings), and whether it uses generated code (`include!` of a build
-script's output, generated protobuf modules). Per file from its literals: key-like strings
+script's output, generated protobuf modules). And the distinct build or run configurations its code depends on: Rust
+`cfg` predicates, Go build constraints, environment variables read (`os.getenv`,
+`process.env`), `sys.platform`. Per file from its literals: key-like strings
 it shares with code files no import path links it to (a config key, an event name, an API
 field both sides spell out), and particular numbers it shares with other files. Measured only, as candidates
 (research note 12).
