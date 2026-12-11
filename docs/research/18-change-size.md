@@ -71,7 +71,12 @@ for files with packages held, +0.02 the other way, and both fade once lines are 
 
 **AIDev** (368 agent pull requests touching code, in 6 agents' work on other people's
 repositories; sampled as equal numbers merged and not, so only comparisons between rows mean
-anything):
+anything). **Caveat:** the sample kept 211 of 360 merged pull requests but 295 of 360 unmerged.
+`scripts/aidev/fetch` takes a pull request's base as the merge base of its head with the
+default branch; for one merged with a merge commit (or fast-forwarded) that is the head
+itself, the diff is empty and the pull request is dropped. So merged pull requests from
+projects that merge that way are missing, and those projects' merge habits are mixed into the
+comparison; fp-2bz.11 fixes the base and reruns:
 
 | Code files changed | 1 | 2 | 3–5 | 6+ |
 |---|---|---|---|---|

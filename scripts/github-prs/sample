@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""Turn fetched pull requests (prs.py list) into `fp mine tokens` input, with each one's outcomes.
+
+    sample PRS_JSONL REPOS_DIR OUT_DIR [PER_REPO]
+
+REPOS_DIR holds a full clone per repository, named owner__name, with every pull request's head
+fetched (git fetch origin '+refs/pull/*/head:refs/pull/*/head'). Per repository this takes
+PER_REPO (default 600) closed pull requests at random (seed 20261211), whatever their outcome,
+leaving out drafts, bot authors (integration and dependency pull requests bundle others' work)
+and those not against the default branch. A pull request's base is the merge base of its head
+(as GitHub has it) with its base branch's commit, so one merged with a merge commit keeps its
+own diff. Those with no diff, or over 300 files, are left out and counted.
+
+Writes OUT_DIR/tasks.jsonl and runs.jsonl (resolved = merged, turns = inline review comments
+by people; agent_config_id = the repository, so comparisons stay within one codebase), and
+OUT_DIR/outcomes.jsonl: per pull request, merged, review and comment counts by people and by
+bots, the issues it closes and their bug labels, its own labels, and its author and branch.
+"""
+
+import json
+import os
+import random
+import subprocess
+import sys
+from collections import Counter, defaultdict
+
+BUG = ("bug", "regression", "defect", "crash")
+
+
+def git(repo, *args):
+    return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True).stdout.strip()
+
+
+def main():
+    if len(sys.argv) not in (4, 5):
+        sys.exit(__doc__)
+    prs_path, repos_dir, out = sys.argv[1:4]
+    per_repo = int(sys.argv[4]) if len(sys.argv) == 5 else 600
+    prs, talk, issues = defaultdict(list), {}, {}
+    for line in open(prs_path):
+        r = json.loads(line)
+        if r["kind"] == "pr":
+            prs[r["repo"]].append(r)
+        elif r["kind"] == "talk":
+            talk[(r["repo"], r["number"])] = r
+        elif r["kind"] == "issue":
+            issues[(r["repo"], r["number"])] = r
+    os.makedirs(out, exist_ok=True)
+    tasks, runs, outcomes, left_out = [], [], [], Counter()
+    for repo, rows in sorted(prs.items()):
+        clone = os.path.join(repos_dir, repo.replace("/", "__"))
+        default = git(clone, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").split("/")[-1]
+        pool = [p for p in rows if p["state"] == "closed" and not p["draft"]
+                and not p["author"]["bot"] and p["base_ref"] == default]
+        left_out["not closed, draft, bot or other base"] += len(rows) - len(pool)
+        random.Random(20261211).shuffle(pool)
+        kept = 0
+        for p in pool:
+            if kept >= per_repo:
+                break
+            head = p["head"]
+            if not git(clone, "rev-parse", "--verify", "-q", f"{head}^{{commit}}"):
+                left_out["head not fetched"] += 1
+                continue
+            base = git(clone, "merge-base", head, p["base"]) or git(clone, "merge-base", head, f"origin/{default}")
+            if not base or base == head:
+                left_out["no base or no diff"] += 1
+                continue
+            files = git(clone, "diff", "--name-only", base, head).splitlines()
+            if not files or len(files) > 300:
+                left_out["no files or over 300"] += 1
+                continue
+            patch = subprocess.run(["git", "-C", clone, "diff", base, head], capture_output=True,
+                                   text=True, errors="replace").stdout
+            iid = f"{repo}#{p['number']}"
+            t = talk.get((repo, p["number"]), {"comments": {}, "review_comments": {}})
+            bot = lambda login: str(login).endswith("[bot]")
+            people = lambda d: sum(v for k, v in d.items() if not bot(k) and k != p["author"]["login"])
+            bots = lambda d: sum(v for k, v in d.items() if bot(k))
+            closes = [issues.get((repo, n)) for n in p["closes"]]
+            tasks.append({"instance_id": iid, "repo": repo, "base_commit": base, "patch": patch})
+            runs.append({"source": "github", "model": "craft", "agent_config_id": repo,
+                         "instance_id": iid, "resolved": p["merged_at"] is not None,
+                         "turns": people(t["review_comments"])})
+            outcomes.append({
+                "instance_id": iid, "merged": p["merged_at"] is not None,
+                "created": p["created"], "closed": p["closed"],
+                "review_comments_people": people(t["review_comments"]),
+                "review_comments_bots": bots(t["review_comments"]),
+                "comments_people": people(t["comments"]), "comments_bots": bots(t["comments"]),
+                "bot_reviewers": sorted(k for k in t["review_comments"] if bot(k)),
+                "closes": p["closes"],
+                "closes_bug": any(i and any(b in l.lower() for l in i["labels"] for b in BUG) for i in closes),
+                "labels": p["labels"], "author": p["author"]["login"], "head_ref": p["head_ref"],
+                "base": base, "head": head, "merge_commit": p["merge_commit"],
+                "files": len(files),
+            })
+            kept += 1
+        print(f"{repo}: {kept} kept of {len(pool)} eligible", flush=True)
+    for name, rows in (("tasks", tasks), ("runs", runs), ("outcomes", outcomes)):
+        with open(os.path.join(out, f"{name}.jsonl"), "w") as f:
+            for r in rows:
+                f.write(json.dumps(r) + "\n")
+    print(f"{len(tasks)} pull requests kept; left out: {dict(left_out)}", flush=True)
+
+
+if __name__ == "__main__":
+    main()

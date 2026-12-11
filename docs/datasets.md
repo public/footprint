@@ -22,6 +22,7 @@ mf package list swe-gym-openhands                              # its versions
 | `swe-bench-verified` | 2026-12-10 | SWE-bench Verified's 500 tasks and the per-task results of 175 published submissions (87,441 rows: resolved, API calls where published); `scripts/swebench-submissions/fetch` | `fp mine tokens` (note 15) |
 | `repo-screen` | 2026-12-10 | GitHub API screen of 90 candidate repositories (PR counts, merge rates, reviews, bug labels, agent authors and trailers); `scripts/screen-repos` | choosing projects to mine (note 17) |
 | `aidev` | 2026-10-21 | AIDev's pull_request, repository, pr_reviews and pr_commits tables (CC-BY-4.0, arXiv 2602.09185) and footprint's sample of 506 closed agent pull requests with base and patch; `scripts/aidev/fetch` | `fp mine tokens` (note 18) |
+| `craft-prs` | 2026-12-10 | Every pull request, issue and comment total of PhotoCraft, Filmcraft, Lightcraft, VectorCraft and SolidCraft (41,673 pull requests, GitHub REST API), fp mine szz per repository, and a 3,000-pull-request sample with outcomes and fp's measures; `scripts/github-prs` | note 19 |
 | `dataset-survey` | 2026-12-06 | Metadata of the candidate trajectory datasets surveyed | choosing datasets |
 
 **Adding one.** Download it with a script under `scripts/` (so it can be fetched again), pack the

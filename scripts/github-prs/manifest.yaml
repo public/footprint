@@ -1,0 +1,20 @@
+# Fetch every pull request, issue and comment of the repositories in program/repos.txt through
+# GitHub's REST API (fp-2bz.5; GraphQL is a POST, which wicket treats as able to mutate). A
+# program, no model: it may reach only GET api.github.com/repos/**, and wicket's egress adds the
+# read-only token, so the box never holds it. Output: JSON lines (program/prs.py says which).
+#   sg wicket-operators -c 'wicket run scripts/github-prs/manifest.yaml'
+#   sg wicket-operators -c 'wicket logs RUN' | sed -n 's/^[^{]*\({"kind".*\)$/\1/p' > out.jsonl
+# For the reviews of chosen pull requests, the command is: prs.py reviews /workspace/FILE
+task: Fetch pull requests and their reviews for footprint's research.
+program:
+  name: fp-github-prs
+  source: program
+  command: [python3, /workspace/prs.py, list, /workspace/repos.txt]
+zone:
+  name: fp-github-prs
+  isolation: gvisor
+  reach:
+    - { host: api.github.com, methods: [GET], paths: ["/repos/**"] }
+  inject:
+    - { host: api.github.com, header: Authorization, format: "Bearer {secret}", secret: github-readonly-pat }
+  limits: { memory: 512m, cpus: 1, timeout: 6h }

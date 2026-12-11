@@ -1,0 +1,32 @@
+#!/usr/bin/env python3
+"""Mark each sampled merged pull request later fixed if a fix commit outside it blames one of
+its commits (fp mine szz: the most recent inducing commit per fix and file).
+
+    later-fixed DIR      (DIR holds szz-OWNER__NAME.jsonl per repository, repos/ and sample/)
+"""
+import json, subprocess, sys
+from collections import defaultdict
+base_dir = sys.argv[1]  # holds szz-OWNER__NAME.jsonl, repos/ and sample/
+induced = defaultdict(dict)   # repo -> inducing commit -> set of fixes
+import glob, os
+for path in sorted(glob.glob(f"{base_dir}/szz-*.jsonl")):
+    repo = os.path.basename(path)[4:-6]
+    for l in open(f"{base_dir}/szz-{repo}.jsonl"):
+        r = json.loads(l)
+        if r.get("kind") == "inducing" and r["most_recent"]:
+            induced[repo].setdefault(r["inducing"], set()).add(r["fix"])
+out = []
+for l in open(f"{base_dir}/sample/outcomes.jsonl"):
+    o = json.loads(l)
+    repo = o["instance_id"].split("#")[0].replace("/", "__")
+    if not o["merged"]:
+        continue
+    commits = set(subprocess.run(["git", "-C", f"{base_dir}/repos/{repo}", "rev-list", f"{o['base']}..{o['head']}"],
+                                 capture_output=True, text=True).stdout.split())
+    fixes = set()
+    for c in commits & induced[repo].keys():
+        fixes |= induced[repo][c] - commits      # a fix inside the same PR is review, not a later fix
+    out.append({"instance_id": o["instance_id"], "commits": len(commits), "later_fixes": len(fixes)})
+json.dump(out, open(f"{base_dir}/sample/later_fixed.json", "w"))
+n = len(out); k = sum(1 for r in out if r["later_fixes"])
+print(n, "merged;", k, f"later fixed ({k/n:.0%})")
