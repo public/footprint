@@ -1,0 +1,71 @@
+//! `fp plan FILE...`: before changing files, whether to consider refactoring them first.
+
+use std::io::Write;
+use std::path::PathBuf;
+
+use anyhow::{Result, anyhow, bail};
+use clap::Args;
+use footprint::plan::{self, Detail, Target};
+use footprint::project::Project;
+use footprint::show;
+
+use super::Load;
+
+#[derive(Args)]
+pub struct PlanArgs {
+    /// The files to change: `FILE`, `FILE:START-END` for the lines being changed, or
+    /// `FILE#function` for one function. The verdict judges that part.
+    #[arg(required = true)]
+    files: Vec<String>,
+    /// The lines behind each reason.
+    #[arg(long = "where")]
+    locations: bool,
+    /// Every finding about each file, with its evidence and suggested action.
+    #[arg(long)]
+    why: bool,
+    /// The directory to measure. Defaults to the nearest one holding `.git` above the first
+    /// file, so its history, partners and tests are found.
+    #[arg(long)]
+    root: Option<PathBuf>,
+    /// Print as JSON.
+    #[arg(long)]
+    json: bool,
+    #[command(flatten)]
+    load: Load,
+}
+
+pub fn run(args: PlanArgs, out: &mut impl Write) -> Result<()> {
+    let targets = args
+        .files
+        .iter()
+        .map(|s| Target::parse(s).map_err(|e| anyhow!(e)))
+        .collect::<Result<Vec<_>>>()?;
+    for t in &targets {
+        if !t.path.is_file() {
+            bail!("no file {}", t.path.display());
+        }
+    }
+    let root = args
+        .root
+        .unwrap_or_else(|| show::root_for(&targets[0].path));
+    let project = Project::load(&[root], &args.load.options(true))?;
+    let cwd = std::env::current_dir()?;
+    let shown = |p: &str| -> String {
+        let abs = std::path::absolute(p).unwrap_or_else(|_| PathBuf::from(p));
+        abs.strip_prefix(&cwd)
+            .map(|r| r.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| p.to_owned())
+    };
+    let planned = plan::plan(&project, &targets, &shown).map_err(|e| anyhow!(e))?;
+    if args.json {
+        serde_json::to_writer(&mut *out, &planned)?;
+        writeln!(out)?;
+    } else {
+        let detail = Detail {
+            locations: args.locations,
+            why: args.why,
+        };
+        write!(out, "{}", plan::text(&planned, detail))?;
+    }
+    Ok(())
+}

@@ -9,6 +9,7 @@ cycles and how much code it reaches.
 
 ```sh
 fp                       # the overview of the current directory's project
+fp plan src/store.rs src/api.rs:120-180   # before changing them: refactor first, or fine?
 fp show src/store.rs     # one file: what it depends on, what uses it, its reach
 fp check --max-cognitive 50 --findings cycle   # exit 1 past limits or on findings
 fp --json > overview.json # the same overview, and every metric, for programs
@@ -40,6 +41,17 @@ repeatable) on top of the `.gitignore` files it already honours, and leaves
 out vendored and generated code (`vendor/`, `third_party/`, `third-party/`,
 and what `.gitattributes` marks `linguist-vendored` or `linguist-generated`)
 unless given `--include-vendored`.
+
+**`fp plan FILE...`** is for an agent about to change files: for each, a verdict,
+*consider refactoring first* or *fine to change*, the reasons in a few words, the files that
+changed with it most often (its likely partners, with their share of its changes) and its
+narrowest test, then how many code files the change spans. `FILE:START-END` or
+`FILE#function` judges only the part being changed. The verdict comes from the rework
+findings with support (`swallowed_errors`, `external_io`, `config_gates`, `paired_state`, and
+a complex function the change edits); in a narrowed part a few places don't decide it and
+show as a note. `--where` gives the lines behind each reason, `--why` every finding about the
+file with its evidence and suggested action, `--json` the same for programs. It is advice and
+always exits 0.
 
 **`fp show <file>`** measures the repository around the file (the nearest
 directory with `.git`, or `--root`) and prints the overview's findings about
@@ -93,7 +105,9 @@ tables) and CI's commands in every forge's workflow directory (`.<forge>/workflo
 
 ### For agents
 
-Before changing a file, `fp show <file>` says what else is worth reading: the
+Before changing files, `fp plan FILE...` says whether to consider refactoring them first,
+what else the change will likely need and where to test it, in a few lines; `--where` and
+`--why` drill down. For everything about one file, `fp show <file>` says what else is worth reading: the
 files under "depends on" are what its code calls into, "used by" is what a
 change can break, and the reach is the upper bound. Its functions table points
 at the ones most entangled with other files (high imported/local) or hardest

@@ -5,6 +5,7 @@ pub mod db;
 pub mod hook;
 pub mod mine;
 pub mod overview;
+pub mod plan;
 pub mod show;
 
 use clap::Args;

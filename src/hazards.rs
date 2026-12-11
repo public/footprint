@@ -79,6 +79,81 @@ pub struct Hazards {
 }
 
 /// The counts for one file's `tree`, leaving out lines in `test_regions` (1-based, inclusive).
+/// Where in a file one of the rework findings' hazards is (`fp plan --where`).
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct Spot {
+    pub line: usize,
+    /// The finding it counts toward: `swallowed_errors`, `external_io` or `config_gates`.
+    pub kind: &'static str,
+    /// For I/O, which: `database`, `process`, `network`, `files`; for a gate, the gate.
+    pub what: String,
+    /// The start of the code there, on one line.
+    pub code: String,
+}
+
+/// Every place `hazards` counts a discarded error, an I/O call or a configuration gate, found
+/// by running the same detector on each node alone, outside `test_regions`.
+pub fn spots(
+    language: Language,
+    tree: &Tree,
+    code: &[u8],
+    test_regions: &[(usize, usize)],
+) -> Vec<Spot> {
+    let mut out = Vec::new();
+    let mut stack = vec![(tree.root_node(), 0u32)];
+    while let Some((n, depth)) = stack.pop() {
+        let line = n.start_position().row + 1;
+        if test_regions.iter().any(|&(a, b)| (a..=b).contains(&line)) {
+            continue;
+        }
+        let mut h = Hazards::default();
+        count(language, n, depth == 1, code, &mut h);
+        let shown = || {
+            let t = text(n, code).lines().next().unwrap_or("").trim();
+            let mut s: String = t.chars().take(80).collect();
+            if t.chars().count() > 80 {
+                s.push('…');
+            }
+            s
+        };
+        if h.swallowed > 0 {
+            out.push(Spot {
+                line,
+                kind: "swallowed_errors",
+                what: String::new(),
+                code: shown(),
+            });
+        }
+        for (k, what) in [
+            (h.io_database, "database"),
+            (h.io_process, "process"),
+            (h.io_network, "network"),
+            (h.io_files, "files"),
+        ] {
+            if k > 0 {
+                out.push(Spot {
+                    line,
+                    kind: "external_io",
+                    what: what.into(),
+                    code: shown(),
+                });
+            }
+        }
+        if let Some(g) = gate(language, n, code) {
+            out.push(Spot {
+                line,
+                kind: "config_gates",
+                what: g,
+                code: shown(),
+            });
+        }
+        let mut c = n.walk();
+        stack.extend(n.children(&mut c).map(|c| (c, depth + 1)));
+    }
+    out.sort_by(|a, b| (a.line, a.kind).cmp(&(b.line, b.kind)));
+    out
+}
+
 pub fn hazards(
     language: Language,
     tree: &Tree,

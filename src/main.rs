@@ -20,6 +20,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Before changing files: whether to consider refactoring them first, what else the change
+    /// will likely need, and where to test it. Short; --where and --why drill down.
+    Plan(cmd::plan::PlanArgs),
     /// One file's footprint: what the overview says about it, its size and complexity, the
     /// files it depends on and that depend on it, everything within reach, and its functions.
     Show(cmd::show::ShowArgs),
@@ -54,6 +57,7 @@ fn run() -> Result<ExitCode> {
     let mut out = std::io::stdout().lock();
     match cli.command {
         None => cmd::overview::run(cli.overview, &mut out)?,
+        Some(Command::Plan(args)) => cmd::plan::run(args, &mut out)?,
         Some(Command::Show(args)) => cmd::show::run(args, &mut out)?,
         Some(Command::Check(args)) => return cmd::check::run(args, &mut out),
         Some(Command::Mine(command)) => cmd::mine::run(command, &mut out)?,

@@ -1,0 +1,507 @@
+//! `fp plan`: before changing files, whether to consider refactoring them first, what else the
+//! change will likely need, and where to test it. Short by design: the agent drills down with
+//! `--where` (the lines behind each reason), `--why` (every finding, with its evidence) or
+//! `fp show`.
+//!
+//! The verdict comes from the rework findings with support (research notes 19-21): discarded
+//! errors, paired operations, configuration gates and I/O calls in the part being changed, and
+//! a complex function the change edits. Reading and spread findings don't decide it.
+
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+
+use crate::hazards::Spot;
+use crate::overview::{Finding, Support};
+use crate::project::Project;
+
+/// The rework findings that decide a verdict, located in the file, with how many places a
+/// narrowed part needs for one to decide it (the overview's floors for a whole file).
+const LOCATED: &[(&str, usize)] = &[
+    ("swallowed_errors", 3),
+    ("external_io", 5),
+    ("config_gates", 3),
+];
+
+/// A file the agent plans to change, and optionally the part of it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Target {
+    pub path: PathBuf,
+    pub part: Part,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Part {
+    Whole,
+    Lines(usize, usize),
+    Function(String),
+}
+
+impl Target {
+    /// `FILE`, `FILE:START-END` or `FILE#function`.
+    pub fn parse(s: &str) -> Result<Target, String> {
+        if let Some((file, name)) = s.rsplit_once('#') {
+            return Ok(Target {
+                path: file.into(),
+                part: Part::Function(name.to_owned()),
+            });
+        }
+        if let Some((file, range)) = s.rsplit_once(':')
+            && let Some((a, b)) = range.split_once('-')
+            && let (Ok(a), Ok(b)) = (a.parse::<usize>(), b.parse::<usize>())
+        {
+            if a == 0 || b < a {
+                return Err(format!("{s}: lines run from 1, start before end"));
+            }
+            return Ok(Target {
+                path: file.into(),
+                part: Part::Lines(a, b),
+            });
+        }
+        Ok(Target {
+            path: s.into(),
+            part: Part::Whole,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    ConsiderRefactoring,
+    FineToChange,
+}
+
+/// One reason for the verdict, in a few words.
+#[derive(Clone, Debug, Serialize)]
+pub struct Reason {
+    pub kind: &'static str,
+    pub text: String,
+    /// Whether it decides the verdict: in a narrowed part, a few places don't.
+    pub decides: bool,
+    /// The lines behind it, for `--where`.
+    pub spots: Vec<Spot>,
+}
+
+/// What `fp plan` says about one file.
+#[derive(Clone, Debug, Serialize)]
+pub struct Planned {
+    pub file: String,
+    /// The lines judged, when narrowed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lines: Option<(usize, usize)>,
+    pub verdict: Verdict,
+    pub reasons: Vec<Reason>,
+    /// The files that changed with it most often, with the share of its changes.
+    pub partners: Vec<(String, f64)>,
+    /// Inline tests, and the smallest test file that tests it.
+    pub inline_tests: bool,
+    pub test_file: Option<String>,
+    /// Every finding about the file, for `--why`.
+    #[serde(skip)]
+    pub findings: Vec<Finding>,
+}
+
+/// What `fp plan` says about a change to `targets`.
+#[derive(Clone, Debug, Serialize)]
+pub struct Plan {
+    pub files: Vec<Planned>,
+    /// Code files the change names, and with their likely partners.
+    pub code_files: usize,
+    pub with_partners: usize,
+}
+
+/// Plan a change to `targets` in `project`, showing paths through `show`.
+pub fn plan(
+    project: &Project,
+    targets: &[Target],
+    show: &dyn Fn(&str) -> String,
+) -> Result<Plan, String> {
+    let overview = project.overview();
+    let mut files = Vec::new();
+    let mut named = std::collections::BTreeSet::new();
+    let mut partners_all = std::collections::BTreeSet::new();
+    for t in targets {
+        let id = project.find(&t.path).ok_or_else(|| {
+            format!(
+                "{} isn't a file fp reads (Python, TypeScript, Rust or Go, not ignored)",
+                t.path.display()
+            )
+        })?;
+        let f = &project.files[id];
+        let lines = match &t.part {
+            Part::Whole => None,
+            Part::Lines(a, b) => Some((*a, *b)),
+            Part::Function(name) => {
+                let g = f
+                    .functions
+                    .iter()
+                    .find(|g| g.name == *name || g.name.rsplit('.').next() == Some(name))
+                    .ok_or_else(|| format!("{}: no function {name}", t.path.display()))?;
+                Some((g.start_line, g.end_line))
+            }
+        };
+        let within = |line: usize| lines.is_none_or(|(a, b)| (a..=b).contains(&line));
+        let findings: Vec<Finding> = project
+            .findings_for(&overview, id)
+            .into_iter()
+            .cloned()
+            .collect();
+        let has = |kind: &str| findings.iter().any(|x| x.kind == kind);
+        let spots = spots_of(&project.files[id].path).unwrap_or_default();
+        let mut reasons = Vec::new();
+        for &(kind, floor) in LOCATED {
+            if !has(kind) {
+                continue;
+            }
+            let here: Vec<Spot> = spots
+                .iter()
+                .filter(|s| s.kind == kind && within(s.line))
+                .cloned()
+                .collect();
+            if here.is_empty() {
+                continue;
+            }
+            let places = if kind == "config_gates" {
+                here.iter()
+                    .map(|s| &s.what)
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .len()
+            } else {
+                here.len()
+            };
+            reasons.push(Reason {
+                kind,
+                text: reason_text(kind, &here),
+                decides: lines.is_none() || places >= floor,
+                spots: here,
+            });
+        }
+        if has("paired_state") {
+            let names = f.functions.iter().map(|g| g.name.as_str());
+            let mut here = Vec::new();
+            for (a, b) in crate::measure::operation_pairs(names) {
+                let at = |n: &str| f.functions.iter().find(|g| g.name == n);
+                let touched = [at(&a), at(&b)]
+                    .into_iter()
+                    .flatten()
+                    .any(|g| lines.is_none_or(|(x, y)| g.start_line <= y && x <= g.end_line));
+                if touched && let Some(g) = at(&a) {
+                    here.push(Spot {
+                        line: g.start_line,
+                        kind: "paired_state",
+                        what: format!("{a} / {b}"),
+                        code: String::new(),
+                    });
+                }
+            }
+            if !here.is_empty() {
+                let text = format!(
+                    "{} that must be undone in step ({})",
+                    count(here.len(), "paired operation"),
+                    here.iter()
+                        .take(2)
+                        .map(|s| s.what.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+                reasons.push(Reason {
+                    kind: "paired_state",
+                    text,
+                    decides: true,
+                    spots: here,
+                });
+            }
+        }
+        // A complex function counts when the change is narrowed to it.
+        if lines.is_some() {
+            for x in findings.iter().filter(|x| x.kind == "complex_function") {
+                if let Some(line) = x.line
+                    && let Some(g) = f.functions.iter().find(|g| g.start_line == line)
+                    && lines.is_some_and(|(a, b)| g.start_line <= b && a <= g.end_line)
+                {
+                    reasons.push(Reason {
+                        kind: "complex_function",
+                        decides: true,
+                        text: format!(
+                            "{} has {} branches in {} lines",
+                            g.name, g.cyclomatic, g.sloc
+                        ),
+                        spots: vec![Spot {
+                            line,
+                            kind: "complex_function",
+                            what: g.name.clone(),
+                            code: String::new(),
+                        }],
+                    });
+                }
+            }
+        }
+        let verdict = if !reasons.iter().any(|r| r.decides) {
+            Verdict::FineToChange
+        } else {
+            Verdict::ConsiderRefactoring
+        };
+        let partners: Vec<(String, f64)> = project
+            .history
+            .as_ref()
+            .map(|h| {
+                let changes = f64::from(h[id].changes.max(1));
+                h[id]
+                    .partners
+                    .iter()
+                    .take(3)
+                    .map(|&(p, together, _)| (p, f64::from(together) / changes))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(p, share)| {
+                partners_all.insert(p);
+                (show(&project.files[p].path), share)
+            })
+            .collect();
+        named.insert(id);
+        let g = &project.graph.files[id];
+        let test_file = g
+            .tested_by
+            .iter()
+            .min_by_key(|&&t| project.files[t].code_tokens + project.files[t].test_tokens)
+            .map(|&t| show(&project.files[t].path));
+        files.push(Planned {
+            file: show(&f.path),
+            lines,
+            verdict,
+            reasons,
+            partners,
+            inline_tests: g.inline_tests,
+            test_file,
+            findings,
+        });
+    }
+    let code = |i: &usize| !project.files[*i].is_test;
+    let code_files = named.iter().filter(|i| code(i)).count();
+    let with_partners = named.union(&partners_all).filter(|i| code(i)).count();
+    Ok(Plan {
+        files,
+        code_files,
+        with_partners,
+    })
+}
+
+/// Parse `path` again and find its hazards' lines (outside its inline tests).
+fn spots_of(path: &str) -> Option<Vec<Spot>> {
+    use big_code_analysis::{Ast, Source};
+    let (language, grammar) = crate::lang::Language::of(Path::new(path))?;
+    let code = std::fs::read(path).ok()?;
+    let ast = Ast::parse(Source::new(grammar, &code)).ok()?;
+    let tree = ast.as_tree_sitter();
+    let inline = crate::testcode::inline_tests(language, tree, &code);
+    Some(crate::hazards::spots(
+        language,
+        tree,
+        &code,
+        &inline.regions,
+    ))
+}
+
+fn reason_text(kind: &str, spots: &[Spot]) -> String {
+    match kind {
+        "swallowed_errors" => format!("discards {}", count(spots.len(), "error")),
+        "external_io" => {
+            let mut what: Vec<&str> = spots.iter().map(|s| s.what.as_str()).collect();
+            what.sort_unstable();
+            what.dedup();
+            format!("{} ({})", count(spots.len(), "I/O call"), what.join(", "))
+        }
+        "config_gates" => {
+            let mut what: Vec<&str> = spots.iter().map(|s| s.what.as_str()).collect();
+            what.sort_unstable();
+            what.dedup();
+            format!(
+                "{}: a change must hold under each",
+                count(what.len(), "configuration gate")
+            )
+        }
+        _ => String::new(),
+    }
+}
+
+fn count(n: usize, noun: &str) -> String {
+    if n == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{n} {noun}s")
+    }
+}
+
+/// How the text reads, short by default.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Detail {
+    /// The lines behind each reason.
+    pub locations: bool,
+    /// Every finding about each file, with its evidence.
+    pub why: bool,
+}
+
+/// The plan as text for an agent.
+pub fn text(p: &Plan, detail: Detail) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    for f in &p.files {
+        let part = f
+            .lines
+            .map(|(a, b)| format!(":{a}-{b}"))
+            .unwrap_or_default();
+        let verdict = match f.verdict {
+            Verdict::ConsiderRefactoring => "CONSIDER REFACTORING FIRST",
+            Verdict::FineToChange => "FINE TO CHANGE",
+        };
+        let _ = writeln!(out, "{}{part}  {verdict}", f.file);
+        for (label, decides) in [("rework", true), ("note", false)] {
+            let reasons: Vec<&str> = f
+                .reasons
+                .iter()
+                .filter(|r| r.decides == decides)
+                .map(|r| r.text.as_str())
+                .collect();
+            if !reasons.is_empty() {
+                let few = if decides {
+                    ""
+                } else {
+                    " (too few here to call for a refactor)"
+                };
+                let _ = writeln!(out, "  {label:<9} {}{few}", reasons.join("; "));
+            }
+        }
+        if detail.locations {
+            for r in &f.reasons {
+                where_text(&mut out, r);
+            }
+        }
+        if !f.partners.is_empty() {
+            let partners: Vec<String> = f
+                .partners
+                .iter()
+                .map(|(p, share)| format!("{p} {:.0}%", share * 100.0))
+                .collect();
+            let _ = writeln!(
+                out,
+                "  partners  {}  (share of its changes)",
+                partners.join(", ")
+            );
+        }
+        // Inline tests are the narrowest a file has; otherwise its smallest test file.
+        let tests = match (&f.test_file, f.inline_tests) {
+            (_, true) => "its inline tests".into(),
+            (Some(t), false) => t.clone(),
+            (None, false) => "none found: add one with the change".into(),
+        };
+        let _ = writeln!(out, "  test      {tests}");
+        if detail.why {
+            let mut fs: Vec<&Finding> = f.findings.iter().collect();
+            fs.sort_by_key(|x| x.support);
+            for x in fs {
+                let at = x.line.map(|l| format!(" (line {l})")).unwrap_or_default();
+                let _ = writeln!(
+                    out,
+                    "    {} [{}]{at}: {}",
+                    x.kind,
+                    support_name(x.support),
+                    x.message
+                );
+                let _ = writeln!(out, "      → {}", x.action);
+            }
+        }
+        out.push('\n');
+    }
+    let wider = if p.with_partners > p.code_files {
+        format!(", {} with their usual partners", p.with_partners)
+    } else {
+        String::new()
+    };
+    let _ = writeln!(
+        out,
+        "change    {}{wider}. Agents fail and are fixed later more as a change spans more code files\n          (SWE-bench: 42% at one, 72% at two): settle the list before starting.",
+        count(p.code_files, "code file")
+    );
+    if !detail.locations && !detail.why {
+        let _ = writeln!(
+            out,
+            "more      fp plan FILE --where (the lines behind each reason), --why (every finding and its\n          evidence); fp show FILE (dependencies, dependents, functions)"
+        );
+    }
+    out
+}
+
+/// The lines behind one reason: I/O grouped by kind as line numbers, the rest with their code.
+fn where_text(out: &mut String, r: &Reason) {
+    use std::fmt::Write;
+    const MAX: usize = 10;
+    if r.kind == "external_io" {
+        let mut by: std::collections::BTreeMap<&str, Vec<usize>> = Default::default();
+        for s in &r.spots {
+            by.entry(s.what.as_str()).or_default().push(s.line);
+        }
+        for (what, mut lines) in by {
+            lines.dedup();
+            let shown: Vec<String> = lines.iter().take(MAX * 2).map(usize::to_string).collect();
+            let more = lines.len().saturating_sub(MAX * 2);
+            let more = if more > 0 {
+                format!(" and {more} more")
+            } else {
+                String::new()
+            };
+            let _ = writeln!(
+                out,
+                "    {:<16} {what} at lines {}{more}",
+                r.kind,
+                shown.join(", ")
+            );
+        }
+        return;
+    }
+    for s in r.spots.iter().take(MAX) {
+        let what = if s.what.is_empty() || r.kind == "swallowed_errors" {
+            String::new()
+        } else {
+            format!("{}  ", s.what)
+        };
+        let _ = writeln!(
+            out,
+            "    {:<16} line {:<5} {what}{}",
+            r.kind, s.line, s.code
+        );
+    }
+    if r.spots.len() > MAX {
+        let _ = writeln!(out, "    {:<16} and {} more", r.kind, r.spots.len() - MAX);
+    }
+}
+
+fn support_name(s: Support) -> &'static str {
+    s.name()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn targets_name_a_file_a_range_or_a_function() {
+        assert_eq!(Target::parse("a/b.rs").unwrap().part, Part::Whole);
+        assert_eq!(
+            Target::parse("a/b.rs:10-20").unwrap().part,
+            Part::Lines(10, 20)
+        );
+        assert_eq!(
+            Target::parse("a/b.rs#wake").unwrap(),
+            Target {
+                path: "a/b.rs".into(),
+                part: Part::Function("wake".into())
+            }
+        );
+        assert!(Target::parse("a/b.rs:20-10").is_err());
+        // A colon that isn't a range is part of the path.
+        assert_eq!(Target::parse("c:/x.rs").unwrap().part, Part::Whole);
+    }
+}

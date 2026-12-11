@@ -18,6 +18,7 @@ pub mod mine;
 pub mod models;
 pub mod nesting;
 pub mod overview;
+pub mod plan;
 pub mod project;
 pub mod report;
 pub mod resolve;

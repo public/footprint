@@ -252,6 +252,11 @@ const PAIRED: &[(&str, &str)] = &[
 /// of the name in the same scope: `open_stream` and `close_stream`, `Conn.start` and
 /// `Conn.stop`. Words split on `_` and on lower-to-upper case changes.
 fn paired_operations<'a>(names: impl Iterator<Item = &'a str>) -> usize {
+    operation_pairs(names).len()
+}
+
+/// The verb pairs `paired_operations` counts, as the two functions' names, first verb first.
+pub fn operation_pairs<'a>(names: impl Iterator<Item = &'a str>) -> Vec<(String, String)> {
     let words = |s: &str| -> Vec<String> {
         let mut out = Vec::new();
         let mut cur = String::new();
@@ -270,22 +275,27 @@ fn paired_operations<'a>(names: impl Iterator<Item = &'a str>) -> usize {
         }
         out
     };
-    // (scope, first word, rest of the name)
-    let keys: std::collections::HashSet<(String, String, String)> = names
+    // (scope, first word, rest of the name) -> the name
+    let keys: std::collections::BTreeMap<(String, String, String), &str> = names
         .filter_map(|n| {
             let (scope, last) = n.rsplit_once('.').unwrap_or(("", n));
             let w = words(last);
             let (first, rest) = w.split_first()?;
-            Some((scope.to_owned(), first.clone(), rest.join("_")))
+            Some(((scope.to_owned(), first.clone(), rest.join("_")), n))
         })
         .collect();
-    keys.iter()
-        .filter(|(scope, first, rest)| {
-            PAIRED.iter().any(|(a, b)| {
-                first == a && keys.contains(&(scope.clone(), (*b).to_owned(), rest.clone()))
-            })
-        })
-        .count()
+    let mut pairs = Vec::new();
+    for ((scope, first, rest), name) in &keys {
+        for (a, b) in PAIRED {
+            if first == a
+                && let Some(other) = keys.get(&(scope.clone(), (*b).to_owned(), rest.clone()))
+            {
+                pairs.push(((*name).to_owned(), (*other).to_owned()));
+                break;
+            }
+        }
+    }
+    pairs
 }
 
 /// Walk the space tree, recording every function with its enclosing names.

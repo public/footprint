@@ -178,3 +178,53 @@ fn a_file_that_drops_errors_gets_a_swallowed_errors_finding() {
         Some(1)
     );
 }
+
+#[test]
+fn fp_plan_says_whether_to_refactor_the_part_being_changed() {
+    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("plan");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let drops = (0..4)
+        .map(|i| {
+            format!("def f{i}():\n    try:\n        g()\n    except Exception:\n        pass\n")
+        })
+        .collect::<String>();
+    std::fs::write(
+        root.join("risky.py"),
+        format!("{drops}def g():\n    return 1\n\n\ndef calm():\n    return 2\n"),
+    )
+    .unwrap();
+    std::fs::write(root.join("clean.py"), "def h():\n    return 2\n").unwrap();
+    let fp = env!("CARGO_BIN_EXE_fp");
+    let plan = |args: &[&str]| {
+        let out = Command::new(fp)
+            .env("XDG_DATA_HOME", env!("CARGO_TARGET_TMPDIR"))
+            .current_dir(&root)
+            .arg("plan")
+            .args(args)
+            .args(["--root", "."])
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let both = plan(&["risky.py", "clean.py"]);
+    assert!(
+        both.contains("risky.py  CONSIDER REFACTORING FIRST"),
+        "{both}"
+    );
+    assert!(both.contains("discards 4 errors"), "{both}");
+    assert!(both.contains("clean.py  FINE TO CHANGE"), "{both}");
+    assert!(both.contains("2 code files"), "{both}");
+    // Narrowed to a function with no discarded errors, the same file is fine to change.
+    let calm = plan(&["risky.py#calm"]);
+    assert!(calm.contains("FINE TO CHANGE"), "{calm}");
+    // --where names the lines.
+    let lines = plan(&["risky.py", "--where"]);
+    assert!(lines.contains("swallowed_errors line 4"), "{lines}");
+}
