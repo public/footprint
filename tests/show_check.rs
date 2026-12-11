@@ -327,22 +327,24 @@ fn the_pre_commit_hint_advises_and_never_changes_whether_a_commit_goes_through()
     assert!(git(&["init", "-q"]).status.success());
     // Its own hooks directory: a machine-wide core.hooksPath (as on CI) must not receive the
     // test's hook.
-    assert!(git(&["config", "core.hooksPath", ".git/hooks"]).status.success());
+    assert!(
+        git(&["config", "core.hooksPath", ".git/hooks"])
+            .status
+            .success()
+    );
     std::fs::write(root.join("a.py"), "def g():\n    return 1\n").unwrap();
     git(&["add", "."]);
     assert!(git(&["commit", "-q", "-m", "base"]).status.success());
     let install = Command::new(fp)
         .current_dir(&root)
-        .arg("review")
-        .arg("--install-hook")
+        .arg("install-hooks")
         .output()
         .unwrap();
     assert!(install.status.success());
     // Twice is the same as once.
     Command::new(fp)
         .current_dir(&root)
-        .arg("review")
-        .arg("--install-hook")
+        .arg("install-hooks")
         .output()
         .unwrap();
     let hook = std::fs::read_to_string(root.join(".git/hooks/pre-commit")).unwrap();
@@ -375,4 +377,75 @@ fn the_pre_commit_hint_advises_and_never_changes_whether_a_commit_goes_through()
     std::fs::write(root.join("a.py"), "def g():\n    return 3\n").unwrap();
     git(&["add", "a.py"]);
     assert!(!git(&["commit", "-q", "-m", "blocked"]).status.success());
+}
+
+#[test]
+fn a_new_branch_for_an_issue_gets_the_plan_hint_once() {
+    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("pickup");
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(root.with_extension("wt"));
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    let fp = env!("CARGO_BIN_EXE_fp");
+    let path = format!(
+        "{}:{}",
+        std::path::Path::new(fp).parent().unwrap().display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(&root)
+            .env("PATH", &path)
+            .env("XDG_DATA_HOME", env!("CARGO_TARGET_TMPDIR"))
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "core.hooksPath", ".git/hooks"]);
+    std::fs::write(root.join("src/a.py"), "def f():\n    return 1\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "feat: a (Part of fp-zz9.1)"]);
+    let install = Command::new(fp)
+        .current_dir(&root)
+        .arg("install-hooks")
+        .output()
+        .unwrap();
+    assert!(install.status.success());
+    let first = git(&["checkout", "-b", "agent/fp-zz9.2-next"]);
+    assert!(first.contains("fp: starting fp-zz9.2"), "{first}");
+    assert!(first.contains("src/a.py (1)"), "{first}");
+    git(&["checkout", "main"]);
+    let again = git(&["checkout", "agent/fp-zz9.2-next"]);
+    assert!(!again.contains("fp: starting"), "{again}");
+    let other = git(&["checkout", "-b", "feature/x"]);
+    assert!(!other.contains("fp: starting"), "{other}");
+    // A worktree started on a new branch gets it too.
+    let wt = root.with_extension("wt");
+    let added = git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "agent/fp-zz9.3-more",
+        wt.to_str().unwrap(),
+    ]);
+    assert!(added.contains("fp: starting fp-zz9.3"), "{added}");
 }

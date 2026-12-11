@@ -11,6 +11,7 @@ cycles and how much code it reaches.
 fp                       # the overview of the current directory's project
 fp plan src/store.rs src/api.rs:120-180   # before changing them: refactor first, or fine?
 fp review --staged       # before committing: does the change want refactoring first?
+fp install-hooks         # both, as advice in this repository's git hooks
 fp show src/store.rs     # one file: what it depends on, what uses it, its reach
 fp check --max-cognitive 50 --findings cycle   # exit 1 past limits or on findings
 fp --json > overview.json # the same overview, and every metric, for programs
@@ -62,11 +63,17 @@ new configuration gates, files that usually change with a changed file but aren'
 change, and how many code files it spans are notes. `--staged` reviews what `git commit`
 would record; otherwise the working tree, new files included, against `--base` (default
 `HEAD`; `origin/main` for a whole branch). `--hint` is for a git hook: nothing when there is
-nothing to say, and no errors. It is advice and always exits 0. `fp review --install-hook`
-adds it to the repository's pre-commit hook (a marked section beside anything else there,
-under a 20-second `timeout` where there is one, leaving the hook's exit status as the lines
-before it set it, so it never decides whether a commit goes through); `--uninstall-hook`
-takes it out.
+nothing to say, and no errors. It is advice and always exits 0.
+
+**`fp install-hooks`** puts both into the repository's git hooks, where git looks for them
+(`core.hooksPath` included, shared by every worktree), as marked sections beside anything else
+in the hooks; `--uninstall` takes them out. Post-checkout: when an agent starts a branch for
+an issue (a new branch whose name matches `[beads] branch`, by `git checkout -b` or
+`git worktree add -b`), it says once to run `fp plan`, and names the code files earlier commits
+for the issue's family (the id before its first `.`) changed most. Pre-commit: `fp review
+--staged --hint`. Each runs under a `timeout` where there is one, says nothing when fp is
+missing or fails, and leaves the hook's exit status as the lines before it set it, so it never
+decides whether git's command succeeds.
 
 **`fp show <file>`** measures the repository around the file (the nearest
 directory with `.git`, or `--root`) and prints the overview's findings about

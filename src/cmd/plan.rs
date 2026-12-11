@@ -15,7 +15,7 @@ use super::Load;
 pub struct PlanArgs {
     /// The files to change: `FILE`, `FILE:START-END` for the lines being changed, or
     /// `FILE#function` for one function. The verdict judges that part.
-    #[arg(required = true)]
+    #[arg(required_unless_present = "pickup")]
     files: Vec<String>,
     /// The lines behind each reason.
     #[arg(long = "where")]
@@ -30,11 +30,23 @@ pub struct PlanArgs {
     /// Print as JSON.
     #[arg(long)]
     json: bool,
+    /// For a post-checkout hook: when the current branch was just created for an issue, say to
+    /// run fp plan, and which files earlier work on the issue's family changed; else nothing.
+    #[arg(long)]
+    pickup: bool,
     #[command(flatten)]
     load: Load,
 }
 
 pub fn run(args: PlanArgs, out: &mut impl Write) -> Result<()> {
+    let start = args.root.clone().unwrap_or_else(|| PathBuf::from("."));
+    if args.pickup {
+        // A hook: nothing on any failure.
+        if let Ok(Some(hint)) = plan::pickup(&start) {
+            write!(out, "{hint}")?;
+        }
+        return Ok(());
+    }
     let targets = args
         .files
         .iter()

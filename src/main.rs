@@ -27,6 +27,9 @@ enum Command {
     /// (discarded errors, functions grown complex, paired operations) and what it spans.
     /// Advice only: always exits 0.
     Review(cmd::review::ReviewArgs),
+    /// Add fp's advice to this repository's git hooks: a hint to run fp plan when a branch for
+    /// an issue starts, and fp review's advice before each commit. Never changes git's result.
+    InstallHooks(cmd::githook::InstallHooksArgs),
     /// One file's footprint: what the overview says about it, its size and complexity, the
     /// files it depends on and that depend on it, everything within reach, and its functions.
     Show(cmd::show::ShowArgs),
@@ -63,6 +66,7 @@ fn run() -> Result<ExitCode> {
         None => cmd::overview::run(cli.overview, &mut out)?,
         Some(Command::Plan(args)) => cmd::plan::run(args, &mut out)?,
         Some(Command::Review(args)) => cmd::review::run(args, &mut out),
+        Some(Command::InstallHooks(args)) => cmd::githook::run(args, &mut out)?,
         Some(Command::Show(args)) => cmd::show::run(args, &mut out)?,
         Some(Command::Check(args)) => return cmd::check::run(args, &mut out),
         Some(Command::Mine(command)) => cmd::mine::run(command, &mut out)?,

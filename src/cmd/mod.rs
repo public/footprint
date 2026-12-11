@@ -2,6 +2,7 @@
 
 pub mod check;
 pub mod db;
+pub mod githook;
 pub mod hook;
 pub mod mine;
 pub mod overview;

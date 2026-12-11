@@ -487,6 +487,100 @@ fn support_name(s: Support) -> &'static str {
     s.name()
 }
 
+/// What a hook says when an agent starts a branch for an issue: `None` unless the current
+/// branch was just created (its reflog has one entry), its name says which issue it is for
+/// (`[beads] branch` in footprint.toml), and it hasn't been hinted before (the git directory's
+/// `fp-pickup-hinted` lists those that have). The hint names `fp plan` and the code files earlier
+/// commits for the same issue family (the id before its first `.`) touched most.
+pub fn pickup(repo: &Path) -> anyhow::Result<Option<String>> {
+    use std::collections::BTreeMap;
+    use std::process::Command;
+    let git = |args: &[&str]| -> Option<String> {
+        let o = Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(args)
+            .output()
+            .ok()?;
+        o.status
+            .success()
+            .then(|| String::from_utf8_lossy(&o.stdout).into_owned())
+    };
+    let Some(branch) = git(&["symbolic-ref", "--short", "HEAD"]) else {
+        return Ok(None);
+    };
+    let branch = branch.trim();
+    let top = git(&["rev-parse", "--show-toplevel"]).unwrap_or_default();
+    let top = Path::new(top.trim());
+    let config = crate::config::Config::load(top, None)?;
+    let Some(issue) = config.beads.issue_of(branch) else {
+        return Ok(None);
+    };
+    let entries = git(&[
+        "reflog",
+        "show",
+        "--format=%gs",
+        &format!("refs/heads/{branch}"),
+    ])
+    .unwrap_or_default();
+    if entries.lines().count() != 1 {
+        return Ok(None);
+    }
+    // Once per branch: checking it out again adds nothing to its own reflog.
+    let seen = git(&[
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-path",
+        "fp-pickup-hinted",
+    ])
+    .map(|p| std::path::PathBuf::from(p.trim()));
+    if let Some(seen) = &seen {
+        let before = std::fs::read_to_string(seen).unwrap_or_default();
+        if before.lines().any(|l| l == branch) {
+            return Ok(None);
+        }
+        let _ = std::fs::write(seen, format!("{before}{branch}\n"));
+    }
+    let family = issue.split('.').next().unwrap_or(issue);
+    let tests = crate::testcode::TestRules::new(&config.tests)?;
+    let log = git(&[
+        "log",
+        "-F",
+        &format!("--grep={family}"),
+        "--max-count=300",
+        "--name-only",
+        "--format=",
+    ])
+    .unwrap_or_default();
+    let mut touched: BTreeMap<&str, usize> = BTreeMap::new();
+    for path in log.lines().filter(|l| !l.is_empty()) {
+        let Some((language, _)) = crate::lang::Language::of(Path::new(path)) else {
+            continue;
+        };
+        if tests.is_test_file(language, Path::new(path)) || !top.join(path).exists() {
+            continue;
+        }
+        *touched.entry(path).or_default() += 1;
+    }
+    let mut top_files: Vec<(&str, usize)> = touched.into_iter().collect();
+    top_files.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    let mut out = format!(
+        "fp: starting {issue}. Before editing, run `fp plan FILE...` on the files you expect to change\n    (FILE:START-END or FILE#function for the part): it says whether to refactor first, what else\n    will likely change, and where to test.\n"
+    );
+    if !top_files.is_empty() {
+        let shown: Vec<String> = top_files
+            .iter()
+            .take(5)
+            .map(|(p, n)| format!("{p} ({n})"))
+            .collect();
+        out.push_str(&format!(
+            "    Earlier commits for {family} changed most: {}\n",
+            shown.join(", ")
+        ));
+    }
+    Ok(Some(out))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
