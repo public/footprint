@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Turn fetched pull requests (prs.py list) into `fp mine tokens` input, with each one's outcomes.
 
-    sample PRS_JSONL REPOS_DIR OUT_DIR [PER_REPO]
+    sample PRS_JSONL REPOS_DIR OUT_DIR [PER_REPO [SINCE]]
 
 REPOS_DIR holds a full clone per repository, named owner__name, with every pull request's head
 fetched (git fetch origin '+refs/pull/*/head:refs/pull/*/head'). Per repository this takes
@@ -9,7 +9,9 @@ PER_REPO (default 600) closed pull requests at random (seed 20261211), whatever 
 leaving out drafts, bot authors (integration and dependency pull requests bundle others' work)
 and those not against the default branch. A pull request's base is the merge base of its head
 (as GitHub has it) with its base branch's commit, so one merged with a merge commit keeps its
-own diff. Those with no diff, or over 300 files, are left out and counted.
+own diff. Those with no diff, or over 300 files, are left out and counted. SINCE (an ISO date)
+keeps only pull requests opened on or after it: a repository that changed language (bun, Zig to
+Rust in 2026) is sampled from when fp can read it.
 
 Writes OUT_DIR/tasks.jsonl and runs.jsonl (resolved = merged, turns = inline review comments
 by people; agent_config_id = the repository, so comparisons stay within one codebase), and
@@ -32,10 +34,11 @@ def git(repo, *args):
 
 
 def main():
-    if len(sys.argv) not in (4, 5):
+    if len(sys.argv) not in (4, 5, 6):
         sys.exit(__doc__)
     prs_path, repos_dir, out = sys.argv[1:4]
-    per_repo = int(sys.argv[4]) if len(sys.argv) == 5 else 600
+    per_repo = int(sys.argv[4]) if len(sys.argv) >= 5 else 600
+    since = sys.argv[5] if len(sys.argv) == 6 else ""
     prs, talk, issues = defaultdict(list), {}, {}
     for line in open(prs_path):
         r = json.loads(line)
@@ -51,8 +54,8 @@ def main():
         clone = os.path.join(repos_dir, repo.replace("/", "__"))
         default = git(clone, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").split("/")[-1]
         pool = [p for p in rows if p["state"] == "closed" and not p["draft"]
-                and not p["author"]["bot"] and p["base_ref"] == default]
-        left_out["not closed, draft, bot or other base"] += len(rows) - len(pool)
+                and not p["author"]["bot"] and p["base_ref"] == default and p["created"] >= since]
+        left_out["not closed, draft, bot, other base or before SINCE"] += len(rows) - len(pool)
         random.Random(20261211).shuffle(pool)
         kept = 0
         for p in pool:

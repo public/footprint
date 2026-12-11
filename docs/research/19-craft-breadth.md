@@ -30,7 +30,7 @@ multi-crate workspaces with many changes on both sides: 1,100 PhotoCraft pull re
   - **bot findings:** inline comments by review bots (mostly CodeRabbit), on the 938 pull
     requests a bot reviewed;
   - **later fixed:** a later fix commit (`fp mine szz`, most recent inducing commit) blames one
-    of the pull request's commits; 101 of 2,572 merged (4%);
+    of the pull request's commits or its merge commit; 163 of 2,572 merged (6%);
   - **not merged:** 5 to 25% by repository.
 
 ## Files, not crates
@@ -39,17 +39,17 @@ Same file count, one crate against several:
 
 | Code files | Bot findings: 1 crate | 2+ crates | Later fixed: 1 crate | 2+ crates | Not merged: 1 crate | 2+ crates |
 |---|---|---|---|---|---|---|
-| 1 | 2.8 (246) | | 2% (807) | | 14% (942) | |
-| 2–3 | 3.6 (168) | 3.2 (104) | 3% (437) | 1% (228) | 12% (494) | 13% (263) |
-| 4–9 | 4.3 (73) | 4.7 (226) | 5% (164) | 7% (406) | 11% (184) | 14% (471) |
-| 10+ | 8.1 (7) | 10.9 (114) | 8% (12) | 19% (166) | 25% (16) | 25% (220) |
+| 1 | 2.8 (246) | | 3% (807) | | 14% (942) | |
+| 2–3 | 3.6 (168) | 3.2 (104) | 4% (437) | 4% (228) | 12% (494) | 13% (263) |
+| 4–9 | 4.3 (73) | 4.7 (226) | 8% (164) | 12% (406) | 11% (184) | 14% (471) |
+| 10+ | 8.1 (7) | 10.9 (114) | 25% (12) | 28% (166) | 25% (16) | 25% (220) |
 
 Partial correlations (within-repository percentiles):
 
 | Outcome | n | noise | Files, crates held | Crates, files held | Lines, files and crates held | Files, crates and lines held |
 |---|---|---|---|---|---|---|
 | Bot findings | 938 | ±0.07 | **+0.18** | +0.07 | **+0.30** | +0.02 |
-| Later fixed | 2,220 | ±0.04 | **+0.10** | +0.02 | **+0.10** | +0.05 |
+| Later fixed | 2,220 | ±0.04 | **+0.12** | +0.04 | **+0.12** | +0.06 |
 | Not merged | 2,590 | ±0.04 | +0.01 | +0.04 | +0.00 | +0.01 |
 
 - **Crossing a crate adds little once the number of files is held.** With 2–3 or 4–9 files,
@@ -68,6 +68,11 @@ Partial correlations (within-repository percentiles):
 **With time held** (each pull request's date, as a within-repository percentile; note 20 found
 it matters), every figure above stays within 0.01, and paired_operations stays at +0.12.
 
+**Correction, 2026-12-11.** The first version counted a pull request later fixed only when
+SZZ blamed one of its branch's commits, which missed squash merges (their one commit on the
+default branch is new). Counting the merge commit GitHub gives raised later fixes from 101 to
+163; the later-fix figures here are the corrected ones, with time held. The conclusions stand.
+
 ## Other metrics, beyond files, crates and lines
 
 Every fp metric of the changed files, against each outcome with size held (about 70 metrics
@@ -75,7 +80,7 @@ per outcome, so a few pass the noise level by chance):
 
 | Outcome | Strongest beyond size |
 |---|---|
-| Later fixed (n 2,220, noise ±0.04) | **paired_operations +0.12**, io_process +0.09, selected_tests −0.08, uses_generated +0.06, fn_params_max +0.06 |
+| Later fixed (n 2,220, noise ±0.04) | **paired_operations +0.12**, io_process +0.08, fn_params_max +0.06, swallowed +0.06, opaque_types +0.06 |
 | Bot findings (n 938, noise ±0.07) | golden_tests +0.10, repo_code_tokens +0.10, io_files +0.08 |
 | Not merged (n 2,590, noise ±0.04) | paired_operations +0.06, repeated_lines +0.06 |
 

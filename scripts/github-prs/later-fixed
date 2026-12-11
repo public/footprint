@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Mark each sampled merged pull request later fixed if a fix commit outside it blames one of
-its commits (fp mine szz: the most recent inducing commit per fix and file).
+its commits or its merge commit (a squash merge's only commit on the default branch); fp mine
+szz, the most recent inducing commit per fix and file.
 
     later-fixed DIR      (DIR holds szz-OWNER__NAME.jsonl per repository, repos/ and sample/)
 """
@@ -23,6 +24,10 @@ for l in open(f"{base_dir}/sample/outcomes.jsonl"):
         continue
     commits = set(subprocess.run(["git", "-C", f"{base_dir}/repos/{repo}", "rev-list", f"{o['base']}..{o['head']}"],
                                  capture_output=True, text=True).stdout.split())
+    # A squash or rebase merge lands as new commits on the default branch, which SZZ blames: the
+    # merge commit GitHub gives is the squash (or the last rebased commit).
+    if o.get("merge_commit"):
+        commits.add(o["merge_commit"])
     fixes = set()
     for c in commits & induced[repo].keys():
         fixes |= induced[repo][c] - commits      # a fix inside the same PR is review, not a later fix
