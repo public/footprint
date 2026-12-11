@@ -77,13 +77,10 @@ fn is_function(language: Language, kind: &str) -> bool {
 pub fn blocks(language: Language, tree: &Tree) -> Vec<(usize, u32)> {
     let mut out = Vec::new();
     // An `else if` is a chain, not a deeper block: Rust's and TS's `if` inside an `else`.
-    fn walk(
-        language: Language,
-        node: Node,
-        parent: Option<Node>,
-        depth: u32,
-        out: &mut Vec<(usize, u32)>,
-    ) {
+    // Iterative, in the same (pre-)order a recursive walk gives: a generated or minified file
+    // nests deep enough to overflow a thread's stack one call per level.
+    let mut stack = vec![(tree.root_node(), None, 0u32)];
+    while let Some((node, parent, depth)) = stack.pop() {
         let kind = node.kind();
         let depth = if is_function(language, kind) {
             0
@@ -93,12 +90,11 @@ pub fn blocks(language: Language, tree: &Tree) -> Vec<(usize, u32)> {
         } else {
             depth
         };
+        let start = stack.len();
         let mut cursor = node.walk();
-        for child in node.children(&mut cursor) {
-            walk(language, child, Some(node), depth, out);
-        }
+        stack.extend(node.children(&mut cursor).map(|c| (c, Some(node), depth)));
+        stack[start..].reverse();
     }
-    walk(language, tree.root_node(), None, 0, &mut out);
     out
 }
 
