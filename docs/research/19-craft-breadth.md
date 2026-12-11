@@ -65,6 +65,9 @@ Partial correlations (within-repository percentiles):
 - **Merging doesn't follow size or breadth**, as in AIDev, except that 10+ file pull requests
   are closed unmerged twice as often.
 
+**With time held** (each pull request's date, as a within-repository percentile; note 20 found
+it matters), every figure above stays within 0.01, and paired_operations stays at +0.12.
+
 ## Other metrics, beyond files, crates and lines
 
 Every fp metric of the changed files, against each outcome with size held (about 70 metrics

@@ -2,44 +2,60 @@
 """Files against crates against lines, and every fp metric beyond them, for three outcomes (bot
 review findings, later fixed, not merged), in within-repository percentiles.
 
-    analyse SAMPLE_DIR   (after later-fixed)
+    analyse SAMPLE_DIR [UNIT]   (after later-fixed; UNIT: modules_spanned, the default, counts
+                                 manifests such as crates; dirs_spanned counts Go packages)
 """
 import json, math
 from collections import defaultdict
 import sys
 B = sys.argv[1].rstrip("/") + "/"
+UNIT = sys.argv[2] if len(sys.argv) > 2 else "modules_spanned"
 d = json.load(open(B + "tokens.json"))
 vals = {t["instance_id"]: t["values"] for t in d["tasks"]}
 out = {json.loads(l)["instance_id"]: json.loads(l) for l in open(B + "outcomes.jsonl")}
 lf = {r["instance_id"]: r["later_fixes"] > 0 for r in json.load(open(B + "later_fixed.json"))}
+# Formal reviews, when fetched (prs.py reviews, into SAMPLE_DIR/reviews.jsonl): changes asked for.
+asked = {}
+try:
+    for l in open(B + "reviews.jsonl"):
+        r = json.loads(l)
+        if r.get("kind") == "reviews":
+            asked[f"{r['repo']}#{r['number']}"] = any(x["state"] == "CHANGES_REQUESTED" and not x["bot"] for x in r["reviews"])
+except FileNotFoundError:
+    pass
 rows = []
 for i, v in vals.items():
     o = out[i]
     if v["code_files_changed"] == 0:
         continue
-    rows.append({"id": i, "repo": i.split("#")[0], "files": v["code_files_changed"], "crates": v["modules_spanned"],
+    rows.append({"id": i, "repo": i.split("#")[0], "files": v["code_files_changed"], "crates": v[UNIT],
                  "lines": v["patch_lines"], "dirs": v["dirs_spanned"], "merged": o["merged"],
                  "bot": o["review_comments_bots"], "botrev": o["review_comments_bots"] > 0,
+                 "talk": o["comments_people"] + o["review_comments_people"], "asked": asked.get(i),
+                 "when": o["created"],
                  "later": lf.get(i), "v": v})
 print(len(rows), "PRs touching code")
 fb = lambda f: "1" if f == 1 else "2-3" if f <= 3 else "4-9" if f <= 9 else "10+"
-cb = lambda c: "1 crate" if c == 1 else "2+ crates"
+cb = lambda c: "1 package" if c == 1 else "2+ packages"
 def tab(name, sel, val):
     cell = defaultdict(list)
     for r in rows:
         if sel(r):
             cell[(fb(r["files"]), cb(r["crates"]))].append(val(r))
     print(f"\n{name}")
-    print(f"{'files':6}" + "".join(f"{c:>24}" for c in ("1 crate", "2+ crates")))
+    print(f"{'files':6}" + "".join(f"{c:>24}" for c in ("1 package", "2+ packages")))
     for f in ("1", "2-3", "4-9", "10+"):
         line = f"{f:6}"
-        for c in ("1 crate", "2+ crates"):
+        for c in ("1 package", "2+ packages"):
             xs = cell[(f, c)]
             line += f"{(f'{sum(xs)/len(xs):.2f} (n={len(xs)})' if xs else '-'):>24}"
         print(line)
-tab("CodeRabbit findings per PR it reviewed (mean inline comments)", lambda r: r["botrev"], lambda r: r["bot"])
+tab("Bot findings per PR a bot reviewed (mean inline comments)", lambda r: r["botrev"], lambda r: r["bot"])
 tab("Later fixed (share of merged PRs)", lambda r: r["merged"], lambda r: r["later"])
 tab("Not merged (share)", lambda r: True, lambda r: not r["merged"])
+tab("Comments by people other than the author (mean)", lambda r: True, lambda r: r["talk"])
+if asked:
+    tab("Changes requested by a person (share)", lambda r: r["asked"] is not None, lambda r: r["asked"])
 
 # partial rank correlations, within repository: ranks as within-repo percentiles
 def pct(key, subset):
@@ -79,39 +95,50 @@ def corr(a, b):
     sa = math.sqrt(sum((x - ma) ** 2 for x in a)); sb = math.sqrt(sum((x - mb) ** 2 for x in b))
     return sum((x - ma) * (y - mb) for x, y in zip(a, b)) / (sa * sb) if sa and sb else float("nan")
 def partials(name, subset, outcome):
-    P = {k: pct(lambda r, k=k: r[k], subset) for k in ("files", "crates", "lines")}
+    P = {k: pct(lambda r, k=k: r[k], subset) for k in ("files", "crates", "lines", "when")}
     Y = pct(outcome, subset)
     ids = [r["id"] for r in subset]
-    y = [Y[i] for i in ids]; f = [P["files"][i] for i in ids]; c = [P["crates"][i] for i in ids]; l = [P["lines"][i] for i in ids]
+    t = [P["when"][i] for i in ids]
+    # Time is held throughout: a later pull request has had less time to be fixed later, and a
+    # project's review habits change over its life.
+    y = resid([Y[i] for i in ids], [t]); f = resid([P["files"][i] for i in ids], [t])
+    c = resid([P["crates"][i] for i in ids], [t]); l = resid([P["lines"][i] for i in ids], [t])
     noise = 2 / math.sqrt(len(ids))
-    print(f"\n{name} (n={len(ids)}, noise ±{noise:.2f})")
-    print(f"  files alone {corr(f, y):+.2f} | files, crates held {corr(resid(f, [c]), resid(y, [c])):+.2f} | files, crates+lines held {corr(resid(f, [c, l]), resid(y, [c, l])):+.2f}")
-    print(f"  crates alone {corr(c, y):+.2f} | crates, files held {corr(resid(c, [f]), resid(y, [f])):+.2f} | crates, files+lines held {corr(resid(c, [f, l]), resid(y, [f, l])):+.2f}")
-    print(f"  lines alone {corr(l, y):+.2f} | lines, files+crates held {corr(resid(l, [f, c]), resid(y, [f, c])):+.2f}")
-partials("CodeRabbit findings (PRs it reviewed)", [r for r in rows if r["botrev"]], lambda r: r["bot"])
+    print(f"\n{name} (n={len(ids)}, noise ±{noise:.2f}; time held throughout)")
+    print(f"  files alone {corr(f, y):+.2f} | files, packages held {corr(resid(f, [c]), resid(y, [c])):+.2f} | files, packages+lines held {corr(resid(f, [c, l]), resid(y, [c, l])):+.2f}")
+    print(f"  packages alone {corr(c, y):+.2f} | packages, files held {corr(resid(c, [f]), resid(y, [f])):+.2f} | packages, files+lines held {corr(resid(c, [f, l]), resid(y, [f, l])):+.2f}")
+    print(f"  lines alone {corr(l, y):+.2f} | lines, files+packages held {corr(resid(l, [f, c]), resid(y, [f, c])):+.2f}")
+partials("Bot findings (PRs a bot reviewed)", [r for r in rows if r["botrev"]], lambda r: r["bot"])
 partials("Later fixed (merged)", [r for r in rows if r["merged"]], lambda r: r["later"])
 partials("Not merged", rows, lambda r: not r["merged"])
+partials("Comments by people", rows, lambda r: r["talk"])
+if asked:
+    partials("Changes requested", [r for r in rows if r["asked"] is not None], lambda r: r["asked"])
 json.dump([{k: v for k, v in r.items() if k != "v"} for r in rows], open(B + "analysis-rows.json", "w"))
 
-print("\n\nEvery metric, beyond files, crates and lines (within-repo percentiles):")
+print("\n\nEvery metric, beyond files, packages, lines and time (within-repo percentiles):")
 keys = sorted(rows[0]["v"].keys())
 res = []
 for oname, subset, outcome in (("findings", [r for r in rows if r["botrev"]], lambda r: r["bot"]),
                                ("later_fixed", [r for r in rows if r["merged"]], lambda r: r["later"]),
-                               ("not_merged", rows, lambda r: not r["merged"])):
+                               ("not_merged", rows, lambda r: not r["merged"]),
+                               ("comments_by_people", rows, lambda r: r["talk"])) + (
+                              (("changes_requested", [r for r in rows if r["asked"] is not None], lambda r: r["asked"]),) if asked else ()):
     ids = [r["id"] for r in subset]
     Y = pct(outcome, subset); y = [Y[i] for i in ids]
-    ctrl = [[pct(lambda r, k=k: r[k], subset)[i] for i in ids] for k in ("files", "crates", "lines")]
+    ctrl = [[pct(lambda r, k=k: r[k], subset)[i] for i in ids] for k in ("files", "crates", "lines", "when")]
     ry = resid(y, ctrl)
     for k in keys:
-        if k in ("code_files_changed", "modules_spanned", "patch_lines", "patch_files", "time_random"):
+        if k in ("code_files_changed", UNIT, "patch_lines", "patch_files", "time_random"):
             continue
         X = pct(lambda r, k=k: r["v"].get(k, 0), subset); x = [X[i] for i in ids]
         if len(set(x)) < 3:
             continue
         res.append((oname, k, len(ids), corr(x, y), corr(resid(x, ctrl), ry)))
-for oname in ("findings", "later_fixed", "not_merged"):
+for oname in ("findings", "later_fixed", "not_merged", "comments_by_people", "changes_requested"):
     rs = sorted([r for r in res if r[0] == oname], key=lambda r: -abs(r[4]))[:12]
+    if not rs:
+        continue
     n = rs[0][2]
     print(f"\n{oname} (n={n}, noise ±{2/math.sqrt(n):.2f}): metric raw / beyond size")
     for _, k, n, raw, part in rs:
