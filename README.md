@@ -62,7 +62,11 @@ new configuration gates, files that usually change with a changed file but aren'
 change, and how many code files it spans are notes. `--staged` reviews what `git commit`
 would record; otherwise the working tree, new files included, against `--base` (default
 `HEAD`; `origin/main` for a whole branch). `--hint` is for a git hook: nothing when there is
-nothing to say, and no errors. It is advice and always exits 0.
+nothing to say, and no errors. It is advice and always exits 0. `fp review --install-hook`
+adds it to the repository's pre-commit hook (a marked section beside anything else there,
+under a 20-second `timeout` where there is one, leaving the hook's exit status as the lines
+before it set it, so it never decides whether a commit goes through); `--uninstall-hook`
+takes it out.
 
 **`fp show <file>`** measures the repository around the file (the nearest
 directory with `.git`, or `--root`) and prints the overview's findings about

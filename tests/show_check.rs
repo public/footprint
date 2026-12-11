@@ -294,3 +294,85 @@ fn fp_review_reports_what_a_staged_change_added_and_never_fails() {
     assert_eq!(review(&outside, &["--hint"]), "");
     let _ = std::fs::remove_dir_all(&outside);
 }
+
+#[test]
+fn the_pre_commit_hint_advises_and_never_changes_whether_a_commit_goes_through() {
+    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("hint");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let fp = env!("CARGO_BIN_EXE_fp");
+    // The hook finds fp on PATH.
+    let path = format!(
+        "{}:{}",
+        std::path::Path::new(fp).parent().unwrap().display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .current_dir(&root)
+            .env("PATH", &path)
+            .env("XDG_DATA_HOME", env!("CARGO_TARGET_TMPDIR"))
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    assert!(git(&["init", "-q"]).status.success());
+    // Its own hooks directory: a machine-wide core.hooksPath (as on CI) must not receive the
+    // test's hook.
+    assert!(git(&["config", "core.hooksPath", ".git/hooks"]).status.success());
+    std::fs::write(root.join("a.py"), "def g():\n    return 1\n").unwrap();
+    git(&["add", "."]);
+    assert!(git(&["commit", "-q", "-m", "base"]).status.success());
+    let install = Command::new(fp)
+        .current_dir(&root)
+        .arg("review")
+        .arg("--install-hook")
+        .output()
+        .unwrap();
+    assert!(install.status.success());
+    // Twice is the same as once.
+    Command::new(fp)
+        .current_dir(&root)
+        .arg("review")
+        .arg("--install-hook")
+        .output()
+        .unwrap();
+    let hook = std::fs::read_to_string(root.join(".git/hooks/pre-commit")).unwrap();
+    assert_eq!(
+        hook.matches("fp review --staged --hint").count(),
+        2,
+        "{hook}"
+    ); // the two branches of one section
+    // A change that discards an error: the commit goes through, with advice.
+    std::fs::write(
+        root.join("a.py"),
+        "def g():\n    try:\n        return 1\n    except Exception:\n        pass\n",
+    )
+    .unwrap();
+    git(&["add", "a.py"]);
+    let commit = git(&["commit", "-m", "swallow"]);
+    assert!(commit.status.success());
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&commit.stdout),
+        String::from_utf8_lossy(&commit.stderr)
+    );
+    assert!(said.contains("CONSIDER REFACTORING FIRST"), "{said}");
+    // A failing check before the section still stops the commit.
+    std::fs::write(
+        root.join(".git/hooks/pre-commit"),
+        hook.replacen("#!/bin/sh\n", "#!/bin/sh\nfalse\n", 1),
+    )
+    .unwrap();
+    std::fs::write(root.join("a.py"), "def g():\n    return 3\n").unwrap();
+    git(&["add", "a.py"]);
+    assert!(!git(&["commit", "-q", "-m", "blocked"]).status.success());
+}
