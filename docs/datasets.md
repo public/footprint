@@ -24,6 +24,7 @@ mf package list swe-gym-openhands                              # its versions
 | `aidev` | 2026-10-21 | AIDev's pull_request, repository, pr_reviews and pr_commits tables (CC-BY-4.0, arXiv 2602.09185) and footprint's sample of 506 closed agent pull requests with base and patch; `scripts/aidev/fetch` | `fp mine tokens` (note 18) |
 | `craft-prs` | 2026-12-10 | Every pull request, issue and comment total of PhotoCraft, Filmcraft, Lightcraft, VectorCraft and SolidCraft (41,673 pull requests, GitHub REST API), fp mine szz per repository, and a 3,000-pull-request sample with outcomes and fp's measures; `scripts/github-prs` | note 19 |
 | `beads-prs` | 2026-12-11 | Every pull request, issue and comment total of Beads (5,527 pull requests, GitHub REST API), fp mine szz, and a 1,500-pull-request sample with formal reviews, outcomes and fp's measures; `scripts/github-prs` | note 20 |
+| `bun-prs` | 2026-12-11 | Every pull request, issue and comment total of bun (29,407 pull requests, GitHub REST API), fp mine szz, and a 2,000-pull-request sample of its Rust era with outcomes and fp's measures; `scripts/github-prs` | note 21 |
 | `dataset-survey` | 2026-12-06 | Metadata of the candidate trajectory datasets surveyed | choosing datasets |
 
 **Adding one.** Download it with a script under `scripts/` (so it can be fetched again), pack the
