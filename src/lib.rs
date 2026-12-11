@@ -22,6 +22,7 @@ pub mod plan;
 pub mod project;
 pub mod report;
 pub mod resolve;
+pub mod review;
 pub mod selection;
 pub mod show;
 pub mod splits;

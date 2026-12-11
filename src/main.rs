@@ -23,6 +23,10 @@ enum Command {
     /// Before changing files: whether to consider refactoring them first, what else the change
     /// will likely need, and where to test it. Short; --where and --why drill down.
     Plan(cmd::plan::PlanArgs),
+    /// Before committing: whether the change wants refactoring first, from what it added
+    /// (discarded errors, functions grown complex, paired operations) and what it spans.
+    /// Advice only: always exits 0.
+    Review(cmd::review::ReviewArgs),
     /// One file's footprint: what the overview says about it, its size and complexity, the
     /// files it depends on and that depend on it, everything within reach, and its functions.
     Show(cmd::show::ShowArgs),
@@ -58,6 +62,7 @@ fn run() -> Result<ExitCode> {
     match cli.command {
         None => cmd::overview::run(cli.overview, &mut out)?,
         Some(Command::Plan(args)) => cmd::plan::run(args, &mut out)?,
+        Some(Command::Review(args)) => cmd::review::run(args, &mut out),
         Some(Command::Show(args)) => cmd::show::run(args, &mut out)?,
         Some(Command::Check(args)) => return cmd::check::run(args, &mut out),
         Some(Command::Mine(command)) => cmd::mine::run(command, &mut out)?,

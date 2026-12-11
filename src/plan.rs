@@ -291,9 +291,14 @@ pub fn plan(
 
 /// Parse `path` again and find its hazards' lines (outside its inline tests).
 fn spots_of(path: &str) -> Option<Vec<Spot>> {
+    spots_in(Path::new(path), &std::fs::read(path).ok()?)
+}
+
+/// The hazards' lines in `code`, a version of the file at `path` (outside its inline tests).
+pub(crate) fn spots_in(path: &Path, code: &[u8]) -> Option<Vec<Spot>> {
     use big_code_analysis::{Ast, Source};
-    let (language, grammar) = crate::lang::Language::of(Path::new(path))?;
-    let code = std::fs::read(path).ok()?;
+    let (language, grammar) = crate::lang::Language::of(path)?;
+    let code = code.to_vec();
     let ast = Ast::parse(Source::new(grammar, &code)).ok()?;
     let tree = ast.as_tree_sitter();
     let inline = crate::testcode::inline_tests(language, tree, &code);

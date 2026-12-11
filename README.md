@@ -10,6 +10,7 @@ cycles and how much code it reaches.
 ```sh
 fp                       # the overview of the current directory's project
 fp plan src/store.rs src/api.rs:120-180   # before changing them: refactor first, or fine?
+fp review --staged       # before committing: does the change want refactoring first?
 fp show src/store.rs     # one file: what it depends on, what uses it, its reach
 fp check --max-cognitive 50 --findings cycle   # exit 1 past limits or on findings
 fp --json > overview.json # the same overview, and every metric, for programs
@@ -52,6 +53,16 @@ a complex function the change edits); in a narrowed part a few places don't deci
 show as a note. `--where` gives the lines behind each reason, `--why` every finding about the
 file with its evidence and suggested action, `--json` the same for programs. It is advice and
 always exits 0.
+
+**`fp review`** is for an agent about to commit: it measures each changed file before and
+after and says *consider refactoring first* or *commit as is*, from what the change added.
+Discarded errors (with their line and code), functions taken past the repository's top 1% of
+branches or grown by 5 or more past it, and new paired operations decide it; new I/O calls,
+new configuration gates, files that usually change with a changed file but aren't in this
+change, and how many code files it spans are notes. `--staged` reviews what `git commit`
+would record; otherwise the working tree, new files included, against `--base` (default
+`HEAD`; `origin/main` for a whole branch). `--hint` is for a git hook: nothing when there is
+nothing to say, and no errors. It is advice and always exits 0.
 
 **`fp show <file>`** measures the repository around the file (the nearest
 directory with `.git`, or `--root`) and prints the overview's findings about

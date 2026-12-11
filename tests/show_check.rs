@@ -228,3 +228,69 @@ fn fp_plan_says_whether_to_refactor_the_part_being_changed() {
     let lines = plan(&["risky.py", "--where"]);
     assert!(lines.contains("swallowed_errors line 4"), "{lines}");
 }
+
+#[test]
+fn fp_review_reports_what_a_staged_change_added_and_never_fails() {
+    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("review");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let git = |args: &[&str]| {
+        let ok = Command::new("git")
+            .current_dir(&root)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap()
+            .status
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    std::fs::write(root.join("a.py"), "def g():\n    return 1\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "base"]);
+    let fp = env!("CARGO_BIN_EXE_fp");
+    let review = |dir: &std::path::Path, args: &[&str]| {
+        let out = Command::new(fp)
+            .env("XDG_DATA_HOME", env!("CARGO_TARGET_TMPDIR"))
+            .current_dir(dir)
+            .arg("review")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    // A clean change: the hint says nothing.
+    std::fs::write(root.join("a.py"), "def g():\n    return 2\n").unwrap();
+    git(&["add", "a.py"]);
+    assert_eq!(review(&root, &["--staged", "--hint"]), "");
+    // A change that swallows an error.
+    std::fs::write(
+        root.join("a.py"),
+        "def g():\n    return 2\n\n\ndef h():\n    try:\n        g()\n    except Exception:\n        pass\n",
+    )
+    .unwrap();
+    git(&["add", "a.py"]);
+    let said = review(&root, &["--staged"]);
+    assert!(said.contains("CONSIDER REFACTORING FIRST"), "{said}");
+    assert!(said.contains("a.py:8  discards an error"), "{said}");
+    // Outside a repository, the hint is silent and still exits 0.
+    // (The temporary directory, not the target directory, which sits inside this repository.)
+    let outside = std::env::temp_dir().join(format!("fp-not-a-repo-{}", std::process::id()));
+    std::fs::create_dir_all(&outside).unwrap();
+    assert_eq!(review(&outside, &["--hint"]), "");
+    let _ = std::fs::remove_dir_all(&outside);
+}

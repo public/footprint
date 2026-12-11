@@ -1,0 +1,72 @@
+//! `fp review`: before committing, whether the change wants refactoring first. Advice only:
+//! it always exits 0, so a hook running it never stops a commit.
+
+use std::io::Write;
+use std::path::PathBuf;
+
+use clap::Args;
+use footprint::project::Project;
+use footprint::review::{self, Against};
+
+use super::Load;
+
+#[derive(Args)]
+pub struct ReviewArgs {
+    /// Review what `git commit` would record (the index against HEAD), not the working tree.
+    #[arg(long, conflicts_with = "base")]
+    staged: bool,
+    /// Review the working tree against this commit (a branch's base, say `origin/main`).
+    #[arg(long, default_value = "HEAD")]
+    base: String,
+    /// For a git hook: print nothing when there is nothing to say, and never an error.
+    #[arg(long)]
+    hint: bool,
+    /// The repository (default: the one the current directory is in).
+    #[arg(long)]
+    root: Option<PathBuf>,
+    /// Print as JSON.
+    #[arg(long)]
+    json: bool,
+    #[command(flatten)]
+    load: Load,
+}
+
+pub fn run(args: ReviewArgs, out: &mut impl Write) {
+    if let Err(e) = review(&args, out)
+        && !args.hint
+    {
+        eprintln!("fp review: {e:#}");
+    }
+}
+
+fn review(args: &ReviewArgs, out: &mut impl Write) -> anyhow::Result<()> {
+    let start = args.root.clone().unwrap_or_else(|| PathBuf::from("."));
+    let top = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&start)
+        .args(["rev-parse", "--show-toplevel"])
+        .output()?;
+    anyhow::ensure!(top.status.success(), "not in a git repository");
+    let repo = PathBuf::from(String::from_utf8_lossy(&top.stdout).trim());
+    let project = Project::load(std::slice::from_ref(&repo), &args.load.options(true))?;
+    let against = if args.staged {
+        Against::Staged
+    } else {
+        Against::WorkingTree(args.base.clone())
+    };
+    let cwd = std::env::current_dir()?;
+    let shown = |p: &str| -> String {
+        let abs = std::path::absolute(p).unwrap_or_else(|_| PathBuf::from(p));
+        abs.strip_prefix(&cwd)
+            .map(|r| r.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| p.to_owned())
+    };
+    let r = review::review(&project, &repo, &against, &shown)?;
+    if args.json {
+        serde_json::to_writer(&mut *out, &r)?;
+        writeln!(out)?;
+    } else {
+        write!(out, "{}", review::text(&r, args.hint))?;
+    }
+    Ok(())
+}
