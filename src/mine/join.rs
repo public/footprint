@@ -174,6 +174,7 @@ fn rows_for(commit: &CommitRecord, tree: &Path, options: &Options) -> Result<Vec
             history_days: None,
             config: None,
             test_timings: None,
+            cache: None,
         },
     )?;
     let (files, graph) = (&project.files, &project.graph);

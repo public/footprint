@@ -113,15 +113,100 @@ pub fn tidy(path: &Path) -> PathBuf {
     }
 }
 
+/// Measurements kept across loads of versions of one project (`fp mine tokens` measures a
+/// snapshot per task, and consecutive snapshots differ in a few files): a file whose path
+/// within its root and whose contents are unchanged is not measured again. A file's
+/// measurements depend only on those and on the project's test configuration, so the cache
+/// empties itself when that changes (`scope`).
+#[derive(Default)]
+pub struct Cache {
+    scope: std::sync::Mutex<String>,
+    files: std::sync::Mutex<std::collections::HashMap<CacheKey, Result<FileMetrics, Skipped>>>,
+}
+
+/// A file's path within its root, and the length and hash of its contents.
+type CacheKey = (PathBuf, usize, u64);
+
+impl std::fmt::Debug for Cache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let n = self.files.lock().map_or(0, |m| m.len());
+        write!(f, "Cache({n} files)")
+    }
+}
+
+impl Cache {
+    /// Empties the cache unless `scope` (the test configuration, printed) is the one its
+    /// entries were measured under.
+    pub fn scope(&self, scope: &str) {
+        let mut current = self
+            .scope
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *current != scope {
+            scope.clone_into(&mut current);
+            self.files
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clear();
+        }
+    }
+
+    fn key(role: &Path, code: &[u8]) -> CacheKey {
+        use std::hash::{Hash, Hasher};
+        // SipHash with fixed keys: the same contents hash the same in every run.
+        let mut h = std::hash::DefaultHasher::new();
+        code.hash(&mut h);
+        (role.to_path_buf(), code.len(), h.finish())
+    }
+
+    fn get(&self, key: &CacheKey, path: &Path) -> Option<Result<FileMetrics, Skipped>> {
+        let found = self
+            .files
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(key)
+            .cloned()?;
+        // The same file under another snapshot's directory.
+        let shown = path.to_string_lossy().into_owned();
+        Some(match found {
+            Ok(mut f) => {
+                f.path = shown;
+                Ok(f)
+            }
+            Err(mut s) => {
+                s.path = shown;
+                Err(s)
+            }
+        })
+    }
+
+    fn put(&self, key: CacheKey, measured: &Result<FileMetrics, Skipped>) {
+        self.files
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(key, measured.clone());
+    }
+}
+
 /// Measure every file, in parallel. Results come back in path order.
 pub fn measure_all(
     roots: &[PathBuf],
     exclude: &[String],
     tests: &crate::testcode::TestRules,
 ) -> anyhow::Result<(Vec<FileMetrics>, Vec<Skipped>)> {
+    measure_all_cached(roots, exclude, tests, None)
+}
+
+/// `measure_all`, reusing and filling `cache`.
+pub fn measure_all_cached(
+    roots: &[PathBuf],
+    exclude: &[String],
+    tests: &crate::testcode::TestRules,
+    cache: Option<&Cache>,
+) -> anyhow::Result<(Vec<FileMetrics>, Vec<Skipped>)> {
     let results: Vec<Result<FileMetrics, Skipped>> = source_files(roots, exclude)?
         .into_par_iter()
-        .map(|f| measure_path(&f.path, &f.role, f.language, f.grammar, tests))
+        .map(|f| measure_path(&f.path, &f.role, f.language, f.grammar, tests, cache))
         .collect();
     let mut files = Vec::with_capacity(results.len());
     let mut skipped = Vec::new();
@@ -165,18 +250,43 @@ fn measure_path(
     language: Language,
     grammar: big_code_analysis::LANG,
     tests: &crate::testcode::TestRules,
+    cache: Option<&Cache>,
 ) -> Result<FileMetrics, Skipped> {
     let skip = |reason: String| Skipped {
         path: path.to_string_lossy().into_owned(),
         reason,
     };
     let code = std::fs::read(path).map_err(|e| skip(e.to_string()))?;
-    if let Some(why) = machine_written(&code) {
+    let Some(cache) = cache else {
+        return measure_code(path, role, language, grammar, tests, &code);
+    };
+    let key = Cache::key(role, &code);
+    if let Some(found) = cache.get(&key, path) {
+        return found;
+    }
+    let measured = measure_code(path, role, language, grammar, tests, &code);
+    cache.put(key, &measured);
+    measured
+}
+
+fn measure_code(
+    path: &Path,
+    role: &Path,
+    language: Language,
+    grammar: big_code_analysis::LANG,
+    tests: &crate::testcode::TestRules,
+    code: &[u8],
+) -> Result<FileMetrics, Skipped> {
+    let skip = |reason: String| Skipped {
+        path: path.to_string_lossy().into_owned(),
+        reason,
+    };
+    if let Some(why) = machine_written(code) {
         return Err(skip(why.into()));
     }
     let cancel = big_code_analysis::ParseCancel::new();
     let _watch = watchdog::watch(cancel.clone(), PARSE_LIMIT);
-    let measured = cancel.run(|| measure_file(path, role, language, grammar, &code, tests));
+    let measured = cancel.run(|| measure_file(path, role, language, grammar, code, tests));
     if cancel.is_cancelled() {
         return Err(skip(format!(
             "parsing took over {} s (tree-sitter's error recovery on this file)",
@@ -281,6 +391,46 @@ mod watchdog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cache_reuses_unchanged_files_under_another_root() {
+        let tmp = std::env::temp_dir().join(format!("fp-cache-test-{}", std::process::id()));
+        let (a, b) = (tmp.join("a"), tmp.join("b"));
+        for d in [&a, &b] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join("same.py"), "def f(x):\n    return x\n").unwrap();
+        }
+        std::fs::write(a.join("changed.py"), "def g():\n    return 1\n").unwrap();
+        std::fs::write(
+            b.join("changed.py"),
+            "def g():\n    if True:\n        return 2\n",
+        )
+        .unwrap();
+        let rules = crate::testcode::TestRules::default();
+        let cache = Cache::default();
+        let cached = |root: &PathBuf| {
+            measure_all_cached(std::slice::from_ref(root), &[], &rules, Some(&cache))
+                .unwrap()
+                .0
+        };
+        let plain = |root: &PathBuf| {
+            measure_all(std::slice::from_ref(root), &[], &rules)
+                .unwrap()
+                .0
+        };
+        let first = cached(&a);
+        assert_eq!(cache.files.lock().unwrap().len(), 2);
+        let second = cached(&b);
+        // same.py came from the cache (one new entry, for b's changed.py), under b's path.
+        assert_eq!(cache.files.lock().unwrap().len(), 3);
+        let show = |fs: &[FileMetrics]| format!("{fs:?}");
+        assert_eq!(show(&first), show(&plain(&a)));
+        assert_eq!(show(&second), show(&plain(&b)));
+        assert!(second.iter().all(|f| f.path.contains("/b/")));
+        cache.scope("other tests");
+        assert!(cache.files.lock().unwrap().is_empty());
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
 
     #[test]
     fn machine_written_files() {

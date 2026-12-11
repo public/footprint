@@ -59,6 +59,7 @@ impl Load {
             } else {
                 None
             },
+            cache: None,
         }
     }
 }

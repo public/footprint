@@ -12,7 +12,7 @@ use crate::history::{self, FileHistory};
 use crate::measure::FileMetrics;
 use crate::mine::git;
 use crate::overview::{self, Finding, Overview};
-use crate::walk::{Skipped, measure_all};
+use crate::walk::Skipped;
 
 /// What to load.
 #[derive(Clone, Debug)]
@@ -36,6 +36,9 @@ pub struct Options {
     /// A JUnit report with test durations (nextest's junit.xml), to state test selection in
     /// time as well as test files.
     pub test_timings: Option<PathBuf>,
+    /// Measurements of unchanged files to reuse, and fill, when loading many versions of one
+    /// project (`fp mine tokens`).
+    pub cache: Option<std::sync::Arc<crate::walk::Cache>>,
 }
 
 impl Default for Options {
@@ -49,6 +52,7 @@ impl Default for Options {
             history_days: None,
             config: None,
             test_timings: None,
+            cache: None,
         }
     }
 }
@@ -100,7 +104,11 @@ impl Project {
         )?;
         let rules = crate::testcode::TestRules::new(&config.tests)?;
         exclude.extend(config.paths.exclude.iter().cloned());
-        let (files, skipped) = measure_all(&roots, &exclude, &rules)?;
+        if let Some(cache) = &options.cache {
+            cache.scope(&format!("{:?}", config.tests));
+        }
+        let (files, skipped) =
+            crate::walk::measure_all_cached(&roots, &exclude, &rules, options.cache.as_deref())?;
         let graph = graph::build(&files, options.hops, &config.tests);
         let base = match &repo {
             Some(r) => crate::resolve::normalise(&std::path::absolute(r)?),

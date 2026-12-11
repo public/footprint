@@ -420,8 +420,13 @@ pub fn analyse(
     let scratch = std::env::temp_dir().join(format!("fp-tokens-{}", std::process::id()));
     let (mut measured, mut skipped) = (Vec::new(), 0);
     let total = by_snapshot.len();
+    // One repository's snapshots share most of their files: measure each version of a file once.
+    let mut cache: Option<(&str, std::sync::Arc<crate::walk::Cache>)> = None;
     for (n, ((repo, commit), ts)) in by_snapshot.iter().enumerate() {
         progress(n, total);
+        if cache.as_ref().is_none_or(|(r, _)| *r != repo.as_str()) {
+            cache = Some((repo.as_str(), std::sync::Arc::default()));
+        }
         let dir = match super::shell_eval::checkout(repos, repo) {
             Ok(d) => d,
             Err(e) => {
@@ -441,6 +446,7 @@ pub fn analyse(
             &project::Options {
                 history: false,
                 agents_db: None,
+                cache: cache.as_ref().map(|(_, c)| c.clone()),
                 ..project::Options::default()
             },
         );
