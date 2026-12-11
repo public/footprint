@@ -133,3 +133,48 @@ fn vendored_and_generated_code_is_left_out_unless_asked() {
         ["gen/schema.py", "src/app.py", "third_party/dep/src/lib.py"]
     );
 }
+
+#[test]
+fn a_file_that_drops_errors_gets_a_swallowed_errors_finding() {
+    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("swallowed_errors");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let drops = (0..4)
+        .map(|i| {
+            format!("def f{i}():\n    try:\n        g()\n    except Exception:\n        pass\n")
+        })
+        .collect::<String>();
+    std::fs::write(
+        root.join("drops.py"),
+        format!("def g():\n    return 1\n{drops}"),
+    )
+    .unwrap();
+    std::fs::write(root.join("clean.py"), "def h():\n    return 2\n").unwrap();
+    let fp = env!("CARGO_BIN_EXE_fp");
+    let run = |args: &[&str]| {
+        Command::new(fp)
+            .env("XDG_DATA_HOME", env!("CARGO_TARGET_TMPDIR"))
+            .args(args)
+            .arg(&root)
+            .output()
+            .unwrap()
+    };
+    let out = run(&["--json", "--no-history"]);
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let flagged: Vec<&str> = json["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["kind"] == "swallowed_errors")
+        .map(|f| f["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(flagged.len(), 1, "{flagged:?}");
+    assert!(flagged[0].ends_with("drops.py"));
+    // It is a kind `fp check --findings` can fail on.
+    assert_eq!(
+        run(&["check", "--findings", "swallowed_errors"])
+            .status
+            .code(),
+        Some(1)
+    );
+}

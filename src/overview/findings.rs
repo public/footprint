@@ -32,6 +32,18 @@ pub(super) struct Thresholds {
     churn: u64,
     co_change: u64,
     read_heavy: u64,
+    /// State and the outside world (research notes 19-21): paired operations, swallowed
+    /// errors, configuration gates, I/O calls.
+    paired: u64,
+    swallowed: u64,
+    gates: u64,
+    io: u64,
+}
+
+/// A file's calls to the outside world: files, network, databases, processes.
+fn io_calls(f: &FileMetrics) -> u64 {
+    let h = &f.hazards;
+    u64::from(h.io_files + h.io_network + h.io_database + h.io_process)
 }
 
 impl Thresholds {
@@ -84,6 +96,10 @@ impl Thresholds {
             churn,
             co_change,
             read_heavy: thr(&|i| activity[i].map_or(0, |a| a.read_bytes), 0.05, 20_000),
+            paired: thr(&|i| files[i].paired_operations as u64, 0.05, 2),
+            swallowed: thr(&|i| u64::from(files[i].hazards.swallowed), 0.05, 3),
+            gates: thr(&|i| u64::from(files[i].hazards.config_gates), 0.05, 3),
+            io: thr(&|i| io_calls(&files[i]), 0.05, 5),
         }
     }
 }
@@ -504,6 +520,7 @@ pub(super) fn code(
         );
     }
     untested(f, g, h, t, out);
+    state(f, t, out);
     if g.undeclared {
         add(
             out,
@@ -513,6 +530,81 @@ pub(super) fn code(
             serde_json::json!({}),
             "No `mod` declares it, so it isn't compiled (unless a build script includes it)".into(),
             "declare it or delete it",
+        );
+    }
+}
+
+/// What a code file's state and its dealings with the outside world suggest: across the agent-
+/// built projects mined (research notes 19-21), these predicted later fixes beyond a change's
+/// size and date.
+fn state(f: &FileMetrics, t: &Thresholds, out: &mut Vec<Finding>) {
+    if f.paired_operations as u64 >= t.paired {
+        add(
+            out,
+            &f.path,
+            "paired_state",
+            Source::Code,
+            serde_json::json!({"paired_operations": f.paired_operations, "guarded_pairs": f.guarded_pairs, "sequential_pairs": f.sequential_pairs}),
+            format!(
+                "{} that must be undone in step (open and close, lock and unlock, begin and end)",
+                plural(f.paired_operations, "paired operation")
+            ),
+            "keep each pair in one function or behind a guard that undoes it, so a change can't leave one side out",
+        );
+    }
+    let h = &f.hazards;
+    if u64::from(h.swallowed) >= t.swallowed {
+        add(
+            out,
+            &f.path,
+            "swallowed_errors",
+            Source::Code,
+            serde_json::json!({"swallowed": h.swallowed}),
+            format!(
+                "{} discarded without being handled",
+                plural(h.swallowed as usize, "error")
+            ),
+            "handle or return the errors it drops, so a change that breaks something fails where it breaks",
+        );
+    }
+    if u64::from(h.config_gates) >= t.gates {
+        add(
+            out,
+            &f.path,
+            "config_gates",
+            Source::Code,
+            serde_json::json!({"config_gates": h.config_gates}),
+            format!(
+                "{}: a change has to hold under each",
+                plural(h.config_gates as usize, "configuration or feature gate")
+            ),
+            "fold gates together or move gated code behind one interface, and test each gated path",
+        );
+    }
+    let io = io_calls(f);
+    if io >= t.io {
+        let kinds: Vec<&str> = [
+            (h.io_database, "database"),
+            (h.io_process, "processes"),
+            (h.io_network, "network"),
+            (h.io_files, "files"),
+        ]
+        .iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|&(_, k)| k)
+        .collect();
+        add(
+            out,
+            &f.path,
+            "external_io",
+            Source::Code,
+            serde_json::json!({"io_database": h.io_database, "io_process": h.io_process, "io_network": h.io_network, "io_files": h.io_files}),
+            format!(
+                "{} to the outside world ({})",
+                plural(io as usize, "call"),
+                kinds.join(", ")
+            ),
+            "keep the I/O at the edges, apart from the logic, so a change can be checked without the outside world",
         );
     }
 }

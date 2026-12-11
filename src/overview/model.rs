@@ -62,7 +62,7 @@ pub enum Support {
     Observed,
     /// Held across repositories and agents.
     Strong,
-    /// Held in one repository's history.
+    /// Held in one repository's history, or in some sources and not others.
     Moderate,
     /// Small effects, one repository.
     Weak,
@@ -171,7 +171,32 @@ pub fn basis(kind: &str) -> (Purpose, Support, &'static str) {
         "complex_function" => (
             Purpose::Reading,
             Support::Weak,
-            "tasks changing functions with more branches for their length took more turns and tokens, beyond the functions' length and the task's and repository's size (SWE-rebench, 243 tasks; within noise in the Python ones); and on wicket such changes were more often fixed later by a bug fix (+0.21, beyond the change's size); cognitive complexity and exit points didn't predict cost once length was held",
+            "tasks changing functions with more branches for their length took more turns and tokens, beyond the functions' length and the task's and repository's size (SWE-rebench, 243 tasks; within noise in the Python ones); and on wicket such changes were more often fixed later by a bug fix (+0.21, beyond the change's size); cognitive complexity and exit points didn't predict cost once length was held; in Beads, the changed functions' cognitive complexity predicted later fixes (+0.14 beyond the change's size and date, note 20), in the craft workspaces barely",
+        ),
+        "paired_state" => (
+            Purpose::Rework,
+            Support::Moderate,
+            "in five agent-built Rust workspaces, changes to files with more paired operations were fixed later more often (+0.12 beyond the change's code files, lines and date; 2,220 merged pull requests, research note 19) and closed unmerged more often (+0.06); on SWE-bench, guarded pairs went with agents failing (note 14); not among the leaders in Beads (note 20)",
+        ),
+        "swallowed_errors" => (
+            Purpose::Rework,
+            Support::Moderate,
+            "changes to files that discard errors were fixed later more often: Beads +0.16 beyond the change's size and date (835 merged pull requests, note 20), the craft workspaces +0.06 (note 19); in bun they drew more review-bot findings (+0.10, note 21)",
+        ),
+        "config_gates" => (
+            Purpose::Rework,
+            Support::Moderate,
+            "changes to files with more configuration or feature gates were fixed later more often: Beads +0.18 beyond the change's size and date (note 20), the craft workspaces +0.05 (note 19); in bun they drew more review-bot findings (+0.07, note 21)",
+        ),
+        "external_io" => (
+            Purpose::Rework,
+            Support::Moderate,
+            "changes to files that call databases or processes were fixed later more often: database calls in Beads +0.15 beyond the change's size and date (note 20), process calls in the craft workspaces +0.08 (note 19); which kind of I/O leads differs by project",
+        ),
+        "wide_change" => (
+            Purpose::Rework,
+            Support::Strong,
+            "a change touching more code files fails and is fixed more often: SWE-bench agents fail 42% of one-file fixes, 72% of two-file and 85% of three-or-more, also with lines held (note 18); later fixes and review findings follow code files in the craft workspaces, Beads and bun (notes 19-21) and AIDev's review rounds (note 18); the packages a change spans add nothing once its files are held; per line, larger changes cost less, so the advice is to know the files a change needs, not to split it",
         ),
         _ => (Purpose::Health, Support::Fact, "a fact about the code"),
     }
@@ -197,6 +222,11 @@ pub const KINDS: &[&str] = &[
     "cycle",
     "complex_function",
     "imports_function",
+    "paired_state",
+    "swallowed_errors",
+    "config_gates",
+    "external_io",
+    "wide_change",
 ];
 
 /// One notable fact about a file or one of its functions.

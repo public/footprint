@@ -386,9 +386,15 @@ fn count(language: Language, n: Node<'_>, top: bool, code: &[u8], h: &mut Hazard
             {
                 h.concurrency += 1;
             }
+            // `let _ = writeln!(out, …)` is the idiom for formatting into a String, which
+            // can't fail: not a discarded error.
             if kind == "let_declaration"
                 && n.child_by_field_name("pattern")
                     .is_some_and(|p| text(p, code) == "_")
+                && !n.child_by_field_name("value").is_some_and(|v| {
+                    let t = text(v, code);
+                    t.starts_with("write!(") || t.starts_with("writeln!(")
+                })
             {
                 h.swallowed += 1;
             }
@@ -836,7 +842,8 @@ mod tests {
 
     #[test]
     fn rust() {
-        let code = "/// A store.\npub struct Store;\n// The caller must hold the lock.\npub fn get(m: &std::sync::Mutex<u8>) -> u8 {\n    let _ = std::fs::remove_file(\"x\");\n    let g = m.lock().unwrap();\n    let _t = std::time::Instant::now();\n    let v: serde_json::Value = serde_json::json!(1);\n    *g\n}\n";
+        // `let _ = writeln!` into a String isn't a discarded error; `remove_file`'s is.
+        let code = "/// A store.\npub struct Store;\n// The caller must hold the lock.\npub fn get(m: &std::sync::Mutex<u8>) -> u8 {\n    let _ = std::fs::remove_file(\"x\");\n    let mut s = String::new();\n    let _ = writeln!(s, \"x\");\n    let g = m.lock().unwrap();\n    let _t = std::time::Instant::now();\n    let v: serde_json::Value = serde_json::json!(1);\n    *g\n}\n";
         let h = of("store.rs", code);
         assert_eq!(
             (
