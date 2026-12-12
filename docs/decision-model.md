@@ -36,12 +36,16 @@ and comparisons within one repository (percentiles).
 Three layers, built at different times, turn strengths into what fp says:
 
 1. **Findings** flag a file when a metric passes a threshold: mostly the repository's top 5%,
-   with a floor. Each kind has a *purpose* (reading, spread, rework, testing, health) and a
-   *support* (observed, strong, moderate, weak, not shown), both written by hand from the
-   research notes in `src/overview/model.rs`, covering every outcome the notes measured.
-2. **Priors** (`priors.toml`) hold each study's strength and sample size, for six findings and
-   one outcome, later fixes. fp pools them (random effects), and a finding decides `fp plan`'s
-   and `fp review`'s verdicts when its pooled strength is above zero with 90% confidence.
+   with a floor. Each kind has a *purpose* (reading, spread, rework, testing, health) written by
+   hand in `src/overview/model.rs`, and a *support* (observed, strong, moderate, weak, not
+   shown) derived from the priors where the research measured the kind's purpose, by the rules
+   in "Support comes from the table" below. Kinds that report what happened here (observed), the
+   plain fact, the purposes no outcome measures yet, and kinds whose notes give no number keep a
+   written label, and a test names them.
+2. **Priors** (`priors.toml`) hold each study's strength and sample size for every finding and
+   outcome the notes measured. fp pools them (random effects), and a finding decides `fp plan`'s
+   and `fp review`'s verdicts when its pooled strength for later fixes is above zero with 90%
+   confidence.
 3. **Calibration** (`fp calibrate`, `footprint.calibration.json`) measures the same strengths on
    the repository's own history, for later fixes, and combines them with the priors by
    certainty.
@@ -51,8 +55,9 @@ What falls short:
 - **One outcome decides.** Only later fixes reach the verdicts. A finding that costs agents
   turns and tokens but never leads to a fix can't decide anything, though tokens and turns are
   most of what the research measured (notes 08-10, 13).
-- **Two sources of support.** The hand-written support labels and the numeric priors can
-  disagree: `external_io` reads *moderate* while its prior is too mixed to decide.
+- **Support by purpose only in part.** A reading or rework finding's label is its pooled
+  strength, but nothing in fp's studies measures a *spread* or *testing* finding's claim, so
+  those (`hub`, `cycle`, `over_selection`) still carry a written label.
 - **Thresholds are conventions.** Top 5% says nothing about where a metric starts to matter.
 - **No single cost.** Nothing adds "+X% chance of a later fix" and "+Y turns".
 
@@ -102,7 +107,8 @@ comparable (what a later fix costs in turns); kept per outcome until the data ca
 1. (fp-7ow.5) `priors.toml` covers every finding and outcome the research notes measured, effects and
    null results, each with its source and sample size.
 2. (fp-7ow.6) Support labels derived from the table; `src/overview/model.rs` keeps only purposes and
-   evidence text.
+   evidence text. Done: `overview::support` pools a finding's outcomes for its purpose and
+   labels it, and README's findings table is tested against it.
 3. (fp-7ow.7) Verdicts by purpose: rework decides, cost advises; configurable.
 4. (fp-7ow.3) Calibration for more outcomes (parked until the priors and calibration have been
    used for a while).

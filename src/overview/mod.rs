@@ -27,7 +27,9 @@ use crate::measure::FileMetrics;
 
 use findings::Thresholds;
 pub use history::{History, Hot};
-pub use model::{Finding, KINDS, Measured, Overall, Overview, Purpose, Source, Support};
+pub use model::{
+    Finding, KINDS, Measured, Overall, Overview, Purpose, Source, Support, basis, support,
+};
 pub use text::{finding_text, text};
 
 /// Everything fp has to say. `history` and `agents` are what was available (`None`: not

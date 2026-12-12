@@ -85,121 +85,165 @@ impl Support {
     }
 }
 
-/// A kind of finding's purpose and support, and the measurement behind the support.
-pub fn basis(kind: &str) -> (Purpose, Support, &'static str) {
+/// A kind of finding's purpose, and the measurement behind its support in words (the label
+/// itself comes from the numbers: `support`).
+pub fn basis(kind: &str) -> (Purpose, &'static str) {
     match kind {
-        "read_heavy" => (
-            Purpose::Reading,
-            Support::Observed,
-            "what agents read in this repository",
-        ),
+        "read_heavy" => (Purpose::Reading, "what agents read in this repository"),
         "wide_reach" => (
             Purpose::Reading,
-            Support::Strong,
             "agents read within a change's dependencies and dependents, fp's reading list (44-92% of code reads per SWE-Gym repository, 95% on wicket); reach also predicts how far changes spread; on wicket a change cost more tokens the more dependencies its files had (+0.19, beyond its size)",
         ),
         "unfocused_reads" => (
             Purpose::Reading,
-            Support::Observed,
             "what agents read in this file when changing it, against the lines they changed",
         ),
         "module_co_change" => (
             Purpose::Spread,
-            Support::Observed,
             "this repository's history; changes spanning more modules cost agents more turns and more reading after the first edit (wicket, beyond files and edits)",
         ),
         "over_selection" => (
             Purpose::Testing,
-            Support::Moderate,
             "the repository's test selection as fp models it from its CI (it agreed with wicket's own selection on 150 of 150 files), against the tests a change can affect by fp's static graph: imports, #[path] modules, cfg gates, include_str! and the like, impl blocks through their module, crate roots through their crate's users, build scripts; it doesn't see files read at run time or other packages' binaries a test runs, so check before restructuring",
         ),
         "split_point" => (
             Purpose::Reading,
-            Support::Observed,
             "this repository's history at function level: groups of functions never changed in the same commit",
         ),
         "two_way" => (
             Purpose::Reading,
-            Support::Moderate,
             "agents read two-way neighbours of a changed file more often than its direct dependencies (9 of 11 SWE-Gym repositories, typically 2-4 times; wicket 3.7 times); on wicket a change cost more tokens the more two-way neighbours its files had (+0.28, beyond its size)",
         ),
         "large" => (
             Purpose::Reading,
-            Support::Weak,
             "tasks changing larger files took more turns and tokens beyond the task's and repository's size (SWE-rebench Python tasks, not shown in other languages); agents read more of the file but not more in total (10 public repositories)",
         ),
         "inline_tests" => (
             Purpose::Reading,
-            Support::NotShown,
             "inline test size didn't predict agents' cost; test code went with less rework",
         ),
         "imports_function" => (
             Purpose::Reading,
-            Support::NotShown,
             "imported names didn't predict agents' cost",
         ),
         "co_change" => (
             Purpose::Spread,
-            Support::Observed,
             "this repository's history; changes spanning more modules cost agents more turns (+0.26) and more reading after the first edit (+0.22) on wicket, beyond files and edits; more files in one module didn't",
         ),
-        "ripple" => (
-            Purpose::Spread,
-            Support::Observed,
-            "this repository's history",
-        ),
+        "ripple" => (Purpose::Spread, "this repository's history"),
         "hub" => (
             Purpose::Spread,
-            Support::NotShown,
             "dependents didn't predict change spread or SWE-Gym agents' cost; on wicket alone a change cost more tokens the more dependents its files had (+0.26, beyond its size)",
         ),
         "cycle" => (
             Purpose::Spread,
-            Support::NotShown,
             "cycle size didn't predict agents' cost consistently",
         ),
-        "churn" => (
-            Purpose::Rework,
-            Support::Observed,
-            "this repository's history",
-        ),
+        "churn" => (Purpose::Rework, "this repository's history"),
         "untested" => (
             Purpose::Rework,
-            Support::Weak,
             "files with more test code were fixed later less often (wicket)",
         ),
         "complex_function" => (
             Purpose::Reading,
-            Support::Weak,
             "tasks changing functions with more branches for their length took more turns and tokens, beyond the functions' length and the task's and repository's size (SWE-rebench, 243 tasks; within noise in the Python ones); and on wicket such changes were more often fixed later by a bug fix (+0.21, beyond the change's size); cognitive complexity and exit points didn't predict cost once length was held; in Beads, the changed functions' cognitive complexity predicted later fixes (+0.14 beyond the change's size and date, note 20), in the craft workspaces barely",
         ),
         "paired_state" => (
             Purpose::Rework,
-            Support::Moderate,
             "in five agent-built Rust workspaces, changes to files with more paired operations were fixed later more often (+0.12 beyond the change's code files, lines and date; 2,220 merged pull requests, research note 19) and closed unmerged more often (+0.06); on SWE-bench, guarded pairs went with agents failing (note 14); in Beads +0.04 and bun -0.04 (notes 20, 21): pooled, too mixed to decide fp plan's or fp review's verdicts (priors.toml)",
         ),
         "swallowed_errors" => (
             Purpose::Rework,
-            Support::Moderate,
             "changes to files that discard errors were fixed later more often: Beads +0.16 beyond the change's size and date (835 merged pull requests, note 20), the craft workspaces +0.06 (note 19); in bun they drew more review-bot findings (+0.10, note 21)",
         ),
         "config_gates" => (
             Purpose::Rework,
-            Support::Moderate,
             "changes to files with more configuration or feature gates were fixed later more often: Beads +0.18 beyond the change's size and date (note 20), the craft workspaces +0.05 (note 19); in bun they drew more review-bot findings (+0.07, note 21)",
         ),
         "external_io" => (
             Purpose::Rework,
-            Support::Moderate,
             "changes to files with more calls to databases, processes, the network or files were fixed later more often in Beads (+0.14 beyond the change's size and date, note 20) but not in the craft workspaces or bun (+0.01 each, notes 19 and 21); pooled, too mixed to decide fp plan's or fp review's verdicts (priors.toml)",
         ),
         "wide_change" => (
             Purpose::Rework,
-            Support::Strong,
             "a change touching more code files fails and is fixed more often: SWE-bench agents fail 42% of one-file fixes, 72% of two-file and 85% of three-or-more, also with lines held (note 18); later fixes and review findings follow code files in the craft workspaces, Beads and bun (notes 19-21) and AIDev's review rounds (note 18); the packages a change spans add nothing once its files are held; per line, larger changes cost less, so the advice is to know the files a change needs, not to split it",
         ),
-        _ => (Purpose::Health, Support::Fact, "a fact about the code"),
+        _ => (Purpose::Health, "a fact about the code"),
     }
+}
+
+/// The outcomes that measure a purpose, as docs/decision-model.md's table has them: what a
+/// change cost an agent (tokens, turns) for a reading finding, and how it went in review and
+/// afterwards for a rework finding. No outcome fp's studies record measures how far a change
+/// spreads (`spread`) or how many tests it makes CI run (`testing`), and a health finding
+/// predicts nothing: those keep a written label.
+pub fn outcomes(purpose: Purpose) -> &'static [&'static str] {
+    match purpose {
+        Purpose::Reading => &["tokens", "turns"],
+        Purpose::Rework => &[
+            "later_fixed",
+            "sent_back",
+            "changes_requested",
+            "ci_failed",
+            "review_findings",
+            "failed",
+        ],
+        Purpose::Spread | Purpose::Testing | Purpose::Health => &[],
+    }
+}
+
+/// How well a kind of finding is supported, by docs/decision-model.md's rules: where the
+/// research measured the kind's purpose, from the pooled strength of every study of that
+/// purpose's outcomes (`priors::purpose_strength`):
+///
+/// | Support | Rule |
+/// |---|---|
+/// | strong | confidently above zero, from two or more studies, each positive |
+/// | moderate | confidently above zero |
+/// | weak | not confident, pooled mean +0.05 or more |
+/// | not shown | not confident, pooled mean below +0.05 |
+///
+/// The rest keep a written label (`written_support`).
+pub fn support(kind: &str) -> Support {
+    if let Some(written) = written_support(kind) {
+        return written;
+    }
+    crate::priors::purpose_strength(kind, outcomes(basis(kind).0))
+        .map_or(Support::Fact, |strength| label(&strength))
+}
+
+/// The label a pooled strength earns.
+fn label(strength: &crate::priors::PurposeStrength) -> Support {
+    if !strength.confident() {
+        return if strength.mean >= 0.05 {
+            Support::Weak
+        } else {
+            Support::NotShown
+        };
+    }
+    if strength.sources.len() >= 2 && strength.sources.iter().all(|e| e.estimate > 0.0) {
+        Support::Strong
+    } else {
+        Support::Moderate
+    }
+}
+
+/// The kinds whose label isn't a pooled strength, and the one their evidence text gives: a test
+/// names them, so the list can't grow unseen.
+fn written_support(kind: &str) -> Option<Support> {
+    Some(match kind {
+        // It reports what happened in this repository: agents' reads, its own history.
+        "read_heavy" | "unfocused_reads" | "split_point" | "co_change" | "module_co_change"
+        | "ripple" | "churn" => Support::Observed,
+        "undeclared" => Support::Fact,
+        // No outcome fp's studies record measures these purposes' claims.
+        "hub" | "cycle" => Support::NotShown,
+        "over_selection" => Support::Moderate,
+        // Measured, but no study reports a number for the outcomes its purpose pools.
+        "inline_tests" | "imports_function" => Support::NotShown,
+        "untested" => Support::Weak,
+        _ => return None,
+    })
 }
 
 /// Every kind of finding, for `fp check --findings`.
@@ -292,12 +336,75 @@ mod tests {
     #[test]
     fn every_kind_says_what_it_is_for() {
         for kind in KINDS {
-            let (_, support, why) = basis(kind);
+            let (_, why) = basis(kind);
             // Only undeclared is a plain fact; every other kind has its own entry.
-            assert_eq!(support == Support::Fact, *kind == "undeclared", "{kind}");
+            assert_eq!(
+                support(kind) == Support::Fact,
+                *kind == "undeclared",
+                "{kind}"
+            );
             assert!(!why.is_empty(), "{kind}");
         }
         assert_eq!(basis("wide_reach").0, Purpose::Reading);
-        assert_eq!(basis("complex_function").1, Support::Weak);
+    }
+
+    /// The kinds whose label is written down rather than pooled. They stay listed here so the
+    /// list can't grow unseen, and so a kind that gains a measured number for its purpose is
+    /// moved to the derivation deliberately.
+    #[test]
+    fn the_kinds_that_keep_a_written_label_are_named() {
+        let mut written: Vec<&str> = KINDS
+            .iter()
+            .copied()
+            .filter(|kind| written_support(kind).is_some())
+            .collect();
+        written.sort_unstable();
+        let mut expected = vec![
+            // Observed: what agents read here, and this repository's history.
+            "read_heavy",
+            "unfocused_reads",
+            "module_co_change",
+            "split_point",
+            "co_change",
+            "churn",
+            "ripple",
+            // A fact about the code.
+            "undeclared",
+            // Spread and testing: no outcome fp's studies record measures their claim.
+            "hub",
+            "cycle",
+            "over_selection",
+            // Measured, with no number for the outcomes the kind's purpose pools.
+            "inline_tests",
+            "untested",
+            "imports_function",
+        ];
+        expected.sort_unstable();
+        assert_eq!(written, expected);
+    }
+
+    /// Every kind gets a label: a pooled strength where the research measured its purpose, a
+    /// written one otherwise, never a silent default.
+    #[test]
+    fn every_kind_has_a_pooled_or_a_written_label() {
+        for kind in KINDS {
+            assert!(
+                written_support(kind).is_some()
+                    || crate::priors::purpose_strength(kind, outcomes(basis(kind).0)).is_some(),
+                "{kind}: no measured evidence for its purpose and no written label"
+            );
+        }
+    }
+
+    #[test]
+    fn a_label_follows_the_pooled_strength() {
+        // Confidently above zero from three positive studies: strong.
+        assert_eq!(support("swallowed_errors"), Support::Strong);
+        // Confidently above zero, but one study is against it: moderate.
+        assert_eq!(support("wide_change"), Support::Moderate);
+        // Not confident, with a pooled mean above +0.05: weak.
+        assert_eq!(support("external_io"), Support::Weak);
+        // Not confident, pooled near zero: not shown.
+        assert_eq!(support("hub"), Support::NotShown);
     }
 }

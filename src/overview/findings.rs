@@ -657,7 +657,7 @@ pub(super) fn functions(f: &FileMetrics, t: &Thresholds, out: &mut Vec<Finding>)
                 line: Some(func.start_line),
                 kind: "complex_function",
                 purpose: super::model::basis("complex_function").0,
-                support: super::model::basis("complex_function").1,
+                support: super::model::support("complex_function"),
                 source: Source::Code,
                 evidence: serde_json::json!({"branches": func.cyclomatic, "lines": func.sloc, "cognitive": func.cognitive}),
                 message: format!(
@@ -674,7 +674,7 @@ pub(super) fn functions(f: &FileMetrics, t: &Thresholds, out: &mut Vec<Finding>)
                 line: Some(func.start_line),
                 kind: "imports_function",
                 purpose: super::model::basis("imports_function").0,
-                support: super::model::basis("imports_function").1,
+                support: super::model::support("imports_function"),
                 source: Source::Code,
                 evidence: serde_json::json!({"imported_names": func.imported_names, "local_names": func.local_names}),
                 message: format!(
@@ -704,7 +704,7 @@ pub(super) fn add(
         line: None,
         kind,
         purpose: super::model::basis(kind).0,
-        support: super::model::basis(kind).1,
+        support: super::model::support(kind),
         source,
         evidence,
         message,

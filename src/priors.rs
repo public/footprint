@@ -140,6 +140,41 @@ pub fn decides(kind: &str) -> bool {
     later_fixed(kind).is_some_and(Strength::confident)
 }
 
+/// One finding's pooled strength for a purpose: every study of every outcome that measures it
+/// (`overview::model::outcomes`), pooled as one by random effects, so a purpose with several
+/// outcomes is judged by its evidence as a whole.
+#[derive(Clone, Debug)]
+pub struct PurposeStrength {
+    pub mean: f64,
+    /// The pooled estimate's standard error, the spread between studies included.
+    pub sd: f64,
+    /// The studies pooled: one entry per source and outcome.
+    pub sources: Vec<Evidence>,
+}
+
+impl PurposeStrength {
+    /// Whether it is above zero with confidence (90% one-sided).
+    pub fn confident(&self) -> bool {
+        self.mean - CONFIDENT * self.sd > 0.0
+    }
+}
+
+/// A finding's pooled strength for a purpose over `outcomes`, if a study measured one of them.
+pub fn purpose_strength(kind: &str, outcomes: &[&str]) -> Option<PurposeStrength> {
+    let mut sources = Vec::new();
+    for outcome in outcomes {
+        if let Some(strength) = all().get(&(kind.to_owned(), (*outcome).to_owned())) {
+            sources.extend(strength.evidence.iter().filter(|e| e.n > 0).cloned());
+        }
+    }
+    if sources.is_empty() {
+        return None;
+    }
+    let pairs: Vec<(f64, u32)> = sources.iter().map(|e| (e.estimate, e.n)).collect();
+    let (mean, sd) = pool(&pairs);
+    Some(PurposeStrength { mean, sd, sources })
+}
+
 /// A finding's strength in one repository: the research, its own history, and the two
 /// combined by precision (each weighted by one over its variance), so a repository with little
 /// history follows the research and one with much follows itself.
@@ -198,8 +233,9 @@ mod tests {
         }
     }
 
-    /// The findings table in README.md, each row's backticked kinds (a row may name two).
-    fn readme_findings() -> Vec<&'static str> {
+    /// The findings table in README.md, each row's backticked kinds (a row may name two) and
+    /// the support it gives them.
+    fn readme_findings() -> Vec<(&'static str, &'static str)> {
         let readme = include_str!("../README.md");
         let mut kinds = Vec::new();
         let mut in_table = false;
@@ -217,17 +253,41 @@ mod tests {
             if !line.starts_with("| `") {
                 break;
             }
-            let first = line.split('|').nth(1).unwrap_or_default();
-            kinds.extend(first.split('`').skip(1).step_by(2));
+            let mut cells = line.split('|').skip(1);
+            let first = cells.next().unwrap_or_default();
+            let support = cells.nth(1).unwrap_or_default().trim();
+            kinds.extend(
+                first
+                    .split('`')
+                    .skip(1)
+                    .step_by(2)
+                    .map(|kind| (kind, support)),
+            );
         }
         kinds
+    }
+
+    /// README's support column is the label the research's numbers give, not a second opinion.
+    #[test]
+    fn readme_support_matches_the_label_the_numbers_give() {
+        let wrong: Vec<String> = readme_findings()
+            .into_iter()
+            .filter(|(kind, support)| crate::overview::support(kind).name() != *support)
+            .map(|(kind, support)| {
+                format!(
+                    "{kind}: README says {support}, its numbers say {}",
+                    crate::overview::support(kind).name()
+                )
+            })
+            .collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     #[test]
     fn every_readme_finding_has_a_prior_for_a_known_outcome() {
         let findings = readme_findings();
         assert_eq!(findings.len(), 23, "{findings:?}");
-        for kind in findings {
+        for (kind, _) in findings {
             assert!(
                 all().keys().any(|(k, _)| k == kind),
                 "no prior for README finding {kind}"

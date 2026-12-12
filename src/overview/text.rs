@@ -162,8 +162,12 @@ fn legend(findings: &[&Finding]) -> String {
         kinds.sort();
         kinds.dedup();
         for k in kinds {
-            let (_, support, why) = super::model::basis(k);
-            let _ = writeln!(out, "           {k}: {} ({why})", support.name());
+            let (_, why) = super::model::basis(k);
+            let _ = writeln!(
+                out,
+                "           {k}: {} ({why})",
+                super::model::support(k).name()
+            );
         }
     }
     out
