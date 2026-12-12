@@ -281,9 +281,7 @@ fn missing_partners(
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     for &id in code_ids {
-        let changes = f64::from(h[id].changes.max(1));
-        for &(p, together, _) in &h[id].partners {
-            let share = f64::from(together) / changes;
+        for (p, share) in crate::plan::partners_of(&h[id]) {
             if share >= 0.5 && !code_ids.contains(&p) && !project.files[p].is_test && seen.insert(p)
             {
                 out.push((

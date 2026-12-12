@@ -270,15 +270,7 @@ pub fn plan(
         let partners: Vec<(String, f64)> = project
             .history
             .as_ref()
-            .map(|h| {
-                let changes = f64::from(h[id].changes.max(1));
-                h[id]
-                    .partners
-                    .iter()
-                    .take(3)
-                    .map(|&(p, together, _)| (p, f64::from(together) / changes))
-                    .collect::<Vec<_>>()
-            })
+            .map(|h| partners_of(&h[id]).take(3).collect::<Vec<_>>())
             .unwrap_or_default()
             .into_iter()
             .map(|(p, share)| {
@@ -328,6 +320,23 @@ pub fn plan(
         stale_calibration,
     })
 }
+
+/// A file's partners with enough history to name: the files that changed with it, and their
+/// share of its changes, when it has changed at least `PARTNER_MIN_CHANGES` times and they
+/// together at least `PARTNER_MIN_TOGETHER`. A file changed three times, each with the command
+/// that registers it, has no partners worth naming yet.
+pub fn partners_of(h: &crate::history::FileHistory) -> impl Iterator<Item = (usize, f64)> + '_ {
+    let enough = h.changes >= PARTNER_MIN_CHANGES;
+    let changes = f64::from(h.changes.max(1));
+    h.partners
+        .iter()
+        .filter(move |&&(_, together, _)| enough && together >= PARTNER_MIN_TOGETHER)
+        .map(move |&(p, together, _)| (p, f64::from(together) / changes))
+}
+
+/// How much history a file needs before fp names its partners (`partners_of`).
+pub const PARTNER_MIN_CHANGES: u32 = 8;
+pub const PARTNER_MIN_TOGETHER: u32 = 4;
 
 /// Parse `path` again and find its hazards' lines (outside its inline tests).
 fn spots_of(path: &str) -> Option<Vec<Spot>> {
@@ -649,6 +658,21 @@ pub fn pickup(repo: &Path) -> anyhow::Result<Option<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn partners_need_history_behind_them() {
+        let h = |changes: u32, partners: Vec<(usize, u32, bool)>| crate::history::FileHistory {
+            changes,
+            partners,
+            ..Default::default()
+        };
+        // Changed 3 times, each with main.rs: too little to name it.
+        assert_eq!(partners_of(&h(3, vec![(1, 3, false)])).count(), 0);
+        // Changed 10 times, 6 with run.rs and twice with a file once in a while.
+        let named: Vec<(usize, f64)> =
+            partners_of(&h(10, vec![(1, 6, false), (2, 2, false)])).collect();
+        assert_eq!(named, vec![(1, 0.6)]);
+    }
 
     #[test]
     fn targets_name_a_file_a_range_or_a_function() {
