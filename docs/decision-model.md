@@ -1,0 +1,109 @@
+# How fp decides, and how it should
+
+fp tells an agent which code to refactor before changing it (`fp plan`) and which changes want
+refactoring before they are committed (`fp review`). This note says how those decisions are made
+today, where that falls short, and the model they should move to. Fixes are tracked under epic
+fp-7ow.
+
+## The parts
+
+**Outcomes** are what a change cost or how it went:
+
+| Outcome | What it measures | Where it comes from |
+|---|---|---|
+| tokens, turns, tool calls, time | an agent's effort on the change | fp's records of agent sessions; benchmark trajectories |
+| failed | a benchmark task's tests didn't pass | SWE-bench, SWE-rebench |
+| later fixed | a later fix commit blames the change (SZZ) | any git history (`fp mine szz`) |
+| sent back, changes requested, review findings | reviewers, people or bots, objected | mf reviews; GitHub reviews and comments |
+| CI failed | the change broke a check | mf CI |
+| not merged | it was rejected or abandoned | GitHub; a poor signal (research notes 18, 21) |
+
+**Inputs** are metrics of the code a change touches, per file or per change: size, complexity,
+the dependency graph (reach, dependents, cycles), history (churn, co-change), hazards (discarded
+errors, I/O, configuration gates, paired operations), names, and breadth (code files, packages,
+hunks, symbols changed). About 80 in all; fp keeps measuring metrics whatever their evidence
+("measure everything", Alex 2026-12-10 and 2026-12-12).
+
+**Controls** keep a metric from standing in for size: the change's code files and lines always,
+its date where outcomes accumulate over time (a later change has had less time to be fixed),
+and comparisons within one repository (percentiles).
+
+**A strength** is a metric's partial correlation with an outcome beyond the controls: the
+"+0.12" in the research notes.
+
+## Today
+
+Three layers, built at different times, turn strengths into what fp says:
+
+1. **Findings** flag a file when a metric passes a threshold: mostly the repository's top 5%,
+   with a floor. Each kind has a *purpose* (reading, spread, rework, testing, health) and a
+   *support* (observed, strong, moderate, weak, not shown), both written by hand from the
+   research notes in `src/overview/model.rs`, covering every outcome the notes measured.
+2. **Priors** (`priors.toml`) hold each study's strength and sample size, for six findings and
+   one outcome, later fixes. fp pools them (random effects), and a finding decides `fp plan`'s
+   and `fp review`'s verdicts when its pooled strength is above zero with 90% confidence.
+3. **Calibration** (`fp calibrate`, `footprint.calibration.json`) measures the same strengths on
+   the repository's own history, for later fixes, and combines them with the priors by
+   certainty.
+
+What falls short:
+
+- **One outcome decides.** Only later fixes reach the verdicts. A finding that costs agents
+  turns and tokens but never leads to a fix can't decide anything, though tokens and turns are
+  most of what the research measured (notes 08-10, 13).
+- **Two sources of support.** The hand-written support labels and the numeric priors can
+  disagree: `external_io` reads *moderate* while its prior is too mixed to decide.
+- **Thresholds are conventions.** Top 5% says nothing about where a metric starts to matter.
+- **No single cost.** Nothing adds "+X% chance of a later fix" and "+Y turns".
+
+## The model
+
+**One table of strengths, per finding and outcome.** Each cell holds:
+
+- the research's evidence: every study's strength and sample size (`priors.toml`, extended from
+  six findings and one outcome to every finding and every outcome the notes measured, including
+  "measured, no effect" results, which narrow a prior as much as effects do);
+- the repository's own strength, where its history gives that outcome (`fp calibrate`, extended
+  from later fixes to review outcomes and agent cost where the data exists: mf reviews, fp's
+  records);
+- the two combined by certainty, as now.
+
+**Outcomes answer a purpose.** Rework: later fixed, sent back, changes requested, CI failed,
+review findings. Cost: tokens, turns, time. Reading: what agents read. A finding's strength for
+a purpose pools its outcomes for that purpose.
+
+**Support comes from the table,** not from hand-written labels:
+
+| Support | Rule |
+|---|---|
+| observed | it reports what happened here (history, agents' reads), not a prediction; unchanged |
+| strong | confidently above zero for its purpose, from two or more sources that agree |
+| moderate | confidently above zero, from one source or from sources that disagree |
+| weak | above zero, not confidently |
+| not shown | measured, and its interval holds zero with no more than a small effect either side |
+
+The evidence text stays hand-written: it says what the numbers mean. The label and the verdict
+follow from the numbers.
+
+**Verdicts by purpose.** A finding whose rework strength is confident decides `fp plan`'s and
+`fp review`'s verdict (*consider refactoring first*), as now. A finding whose cost strength is
+confident doesn't decide, but `fp plan` says what it costs here ("changes here took more turns:
++0.2"), so the agent can weigh it. Which purposes decide is configuration, not code, with rework
+as the default.
+
+**Thresholds from where the strength starts** (later): for each finding, strength by percentile
+band, and the threshold at the band where it becomes confident. Until then, top 5%.
+
+**Not yet: one expected cost.** Adding outcomes into one number needs their units to be
+comparable (what a later fix costs in turns); kept per outcome until the data can say.
+
+## Steps (epic fp-7ow)
+
+1. (fp-7ow.5) `priors.toml` covers every finding and outcome the research notes measured, effects and
+   null results, each with its source and sample size.
+2. (fp-7ow.6) Support labels derived from the table; `src/overview/model.rs` keeps only purposes and
+   evidence text.
+3. (fp-7ow.7) Verdicts by purpose: rework decides, cost advises; configurable.
+4. (fp-7ow.3) Calibration for more outcomes (parked until the priors and calibration have been
+   used for a while).
+5. (fp-7ow.8) Thresholds from where each strength starts.

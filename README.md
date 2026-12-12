@@ -214,7 +214,8 @@ on agent sessions and git histories (`fp mine reads`, `fp mine agents`,
 across repositories and agents; *moderate* held in one repository's history, or in some
 sources and not others; *weak* is a small effect in one repository;
 *not shown* was measured and didn't predict agents' cost or rework, and is kept
-as a code-health note. The supports are revised as fp measures more.
+as a code-health note. The supports are revised as fp measures more. [docs/decision-model.md](docs/decision-model.md) says how supports
+and verdicts are decided, and the model they are moving to.
 
 ## Checking the metrics against real changes
 
