@@ -1,0 +1,26 @@
+# fp's own build, for agents in wicket's boxes: on main, CI builds fp (release, glibc) in the CI
+# image, and mf publishes it as version <commit> of the package fp-main, with its sha256. The CI
+# image is built from wicket's agent image, which agents' boxes run on, so the binary links
+# against the same glibc; an image installs it by version and checksum, as it does mf
+# (microforge's build.yml). Unpinned versions expire: an image that installs one pins it
+# (mf package pin fp-main <commit>).
+on:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: rust
+    timeout-minutes: 30
+    steps:
+      - name: release build
+        run: |
+          cargo build --offline --locked --release
+          mkdir -p dist && cp target/release/fp dist/fp
+          (cd dist && sha256sum fp > fp.sha256)
+          ldd dist/fp
+          dist/fp --version
+    publish:
+      package: fp-main
+      version: ${MF_SHA}
+      files: [dist/fp, dist/fp.sha256]

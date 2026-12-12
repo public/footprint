@@ -284,6 +284,12 @@ for every session, add to `~/.claude/settings.json`:
 
 ## Install
 
+Each commit on main is built by CI (`.mf/workflows/build.yml`) and published on mf as version
+`<commit>` of the package `fp-main` (`fp` and `fp.sha256`), linked against the glibc of wicket's
+agent image, so a box image can install it pinned by version and checksum:
+`mf package download fp-main <commit> -o DIR`.
+
+
 ```sh
 cargo install --path .   # or: cargo build --release; cp target/release/fp ~/bin/
 ```
