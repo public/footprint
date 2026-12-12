@@ -30,6 +30,9 @@ enum Command {
     /// Add fp's advice to this repository's git hooks: a hint to run fp plan when a branch for
     /// an issue starts, and fp review's advice before each commit. Never changes git's result.
     InstallHooks(cmd::githook::InstallHooksArgs),
+    /// Measure each finding's strength in this repository from its history (later fixes), to
+    /// tune the research priors; writes footprint.calibration.json at its root, to commit.
+    Calibrate(cmd::calibrate::CalibrateArgs),
     /// One file's footprint: what the overview says about it, its size and complexity, the
     /// files it depends on and that depend on it, everything within reach, and its functions.
     Show(cmd::show::ShowArgs),
@@ -67,6 +70,7 @@ fn run() -> Result<ExitCode> {
         Some(Command::Plan(args)) => cmd::plan::run(args, &mut out)?,
         Some(Command::Review(args)) => cmd::review::run(args, &mut out),
         Some(Command::InstallHooks(args)) => cmd::githook::run(args, &mut out)?,
+        Some(Command::Calibrate(args)) => cmd::calibrate::run(args, &mut out)?,
         Some(Command::Show(args)) => cmd::show::run(args, &mut out)?,
         Some(Command::Check(args)) => return cmd::check::run(args, &mut out),
         Some(Command::Mine(command)) => cmd::mine::run(command, &mut out)?,

@@ -195,10 +195,13 @@ fn rank(findings: &mut [Finding]) {
         .enumerate()
         .map(|(n, (p, _))| ((*p).to_owned(), n))
         .collect();
+    let prior = |kind: &str| crate::priors::later_fixed(kind).map_or(0.0, |p| p.mean);
     findings.sort_by(|a, b| {
         rank[&a.path]
             .cmp(&rank[&b.path])
             .then(a.support.cmp(&b.support))
+            // Equally supported, the stronger in the research first.
+            .then(prior(b.kind).total_cmp(&prior(a.kind)))
             .then(a.line.cmp(&b.line))
     });
 }

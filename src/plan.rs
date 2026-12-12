@@ -7,6 +7,7 @@
 //! errors, paired operations, configuration gates and I/O calls in the part being changed, and
 //! a complex function the change edits. Reading and spread findings don't decide it.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -77,8 +78,12 @@ pub enum Verdict {
 pub struct Reason {
     pub kind: &'static str,
     pub text: String,
-    /// Whether it decides the verdict: in a narrowed part, a few places don't.
+    /// Whether it decides the verdict: in a narrowed part, a few places don't, and a finding
+    /// whose research is mixed never does (`priors`).
     pub decides: bool,
+    /// Why it doesn't decide, when it doesn't: `few` places, or `mixed` research.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held_back: Option<&'static str>,
     /// The lines behind it, for `--where`.
     pub spots: Vec<Spot>,
 }
@@ -100,6 +105,10 @@ pub struct Planned {
     /// Every finding about the file, for `--why`.
     #[serde(skip)]
     pub findings: Vec<Finding>,
+    /// Each of its findings' strength here: the research, and this repository's history when
+    /// it is calibrated.
+    #[serde(skip)]
+    pub strengths: BTreeMap<String, crate::priors::Combined>,
 }
 
 /// What `fp plan` says about a change to `targets`.
@@ -118,6 +127,7 @@ pub fn plan(
     show: &dyn Fn(&str) -> String,
 ) -> Result<Plan, String> {
     let overview = project.overview();
+    let cal = project.repo.as_deref().and_then(crate::calibrate::load);
     let mut files = Vec::new();
     let mut named = std::collections::BTreeSet::new();
     let mut partners_all = std::collections::BTreeSet::new();
@@ -174,6 +184,7 @@ pub fn plan(
                 kind,
                 text: reason_text(kind, &here),
                 decides: lines.is_none() || places >= floor,
+                held_back: None,
                 spots: here,
             });
         }
@@ -209,6 +220,7 @@ pub fn plan(
                     kind: "paired_state",
                     text,
                     decides: true,
+                    held_back: None,
                     spots: here,
                 });
             }
@@ -223,6 +235,7 @@ pub fn plan(
                     reasons.push(Reason {
                         kind: "complex_function",
                         decides: true,
+                        held_back: None,
                         text: format!(
                             "{} has {} branches in {} lines",
                             g.name, g.cyclomatic, g.sloc
@@ -235,6 +248,15 @@ pub fn plan(
                         }],
                     });
                 }
+            }
+        }
+        // The research decides which findings may call for a refactor.
+        for r in &mut reasons {
+            if !r.decides {
+                r.held_back = Some("few");
+            } else if !crate::priors::decides_in(r.kind, cal.as_ref()) {
+                r.decides = false;
+                r.held_back = Some("mixed");
             }
         }
         let verdict = if !reasons.iter().any(|r| r.decides) {
@@ -276,6 +298,15 @@ pub fn plan(
             partners,
             inline_tests: g.inline_tests,
             test_file,
+            strengths: findings
+                .iter()
+                .filter_map(|x| {
+                    Some((
+                        x.kind.to_owned(),
+                        crate::priors::combined(x.kind, cal.as_ref())?,
+                    ))
+                })
+                .collect(),
             findings,
         });
     }
@@ -363,20 +394,27 @@ pub fn text(p: &Plan, detail: Detail) -> String {
             Verdict::FineToChange => "FINE TO CHANGE",
         };
         let _ = writeln!(out, "{}{part}  {verdict}", f.file);
-        for (label, decides) in [("rework", true), ("note", false)] {
+        for (label, held, why) in [
+            ("rework", None, ""),
+            (
+                "note",
+                Some("few"),
+                " (too few here to call for a refactor)",
+            ),
+            (
+                "note",
+                Some("mixed"),
+                " (research mixed on whether this leads to fixes)",
+            ),
+        ] {
             let reasons: Vec<&str> = f
                 .reasons
                 .iter()
-                .filter(|r| r.decides == decides)
+                .filter(|r| r.held_back == held)
                 .map(|r| r.text.as_str())
                 .collect();
             if !reasons.is_empty() {
-                let few = if decides {
-                    ""
-                } else {
-                    " (too few here to call for a refactor)"
-                };
-                let _ = writeln!(out, "  {label:<9} {}{few}", reasons.join("; "));
+                let _ = writeln!(out, "  {label:<9} {}{why}", reasons.join("; "));
             }
         }
         if detail.locations {
@@ -408,9 +446,24 @@ pub fn text(p: &Plan, detail: Detail) -> String {
             fs.sort_by_key(|x| x.support);
             for x in fs {
                 let at = x.line.map(|l| format!(" (line {l})")).unwrap_or_default();
+                let prior = f
+                    .strengths
+                    .get(x.kind)
+                    .map(|c| {
+                        let here = c
+                            .here
+                            .as_ref()
+                            .map(|l| format!(", here {:+.2} ±{:.2}", l.estimate, l.se))
+                            .unwrap_or_default();
+                        format!(
+                            "; later fixes: research {:+.2} ±{:.2}{here}",
+                            c.research.mean, c.research.sd
+                        )
+                    })
+                    .unwrap_or_default();
                 let _ = writeln!(
                     out,
-                    "    {} [{}]{at}: {}",
+                    "    {} [{}{prior}]{at}: {}",
                     x.kind,
                     support_name(x.support),
                     x.message

@@ -330,6 +330,13 @@ pub fn review(
         new_pairs(&c, &mut added);
         grown_functions(&c, complex, &mut added);
     }
+    // The research decides which additions may call for a refactor (priors.toml).
+    let cal = crate::calibrate::load(repo);
+    for a in &mut added {
+        if a.decides && !crate::priors::decides_in(a.kind, cal.as_ref()) {
+            a.decides = false;
+        }
+    }
     let verdict = if added.iter().any(|a| a.decides) {
         "consider_refactoring"
     } else {

@@ -1,0 +1,72 @@
+# What fp's research found each finding to predict: the priors fp starts every repository
+# with, before its own history tunes them (fp calibrate). fp pools each finding's evidence
+# itself (random effects: sources that disagree widen the uncertainty), so this file holds only
+# what each study measured.
+#
+# estimate: the partial correlation between the finding's metric on the files a change touched
+# and the outcome, beyond the change's code files, lines and date, in within-repository
+# percentiles (docs/research/). n: the changes it rests on.
+#
+# outcome later_fixed: a later fix commit blames one of the change's commits (fp mine szz).
+# A finding decides fp plan's and fp review's verdicts when its pooled strength for
+# later_fixed is confidently above zero (see src/priors.rs).
+
+[[finding]]
+kind = "swallowed_errors"
+metric = "swallowed"
+outcome = "later_fixed"
+evidence = [
+  { source = "note 19: five agent-built Rust workspaces", estimate = 0.06, n = 2220 },
+  { source = "note 20: Beads (Go)", estimate = 0.16, n = 835 },
+  { source = "note 21: bun (Rust)", estimate = 0.06, n = 379 },
+]
+
+[[finding]]
+kind = "complex_function"
+metric = "fn_cyclomatic_max"
+outcome = "later_fixed"
+evidence = [
+  { source = "note 19: five agent-built Rust workspaces", estimate = 0.03, n = 2220 },
+  { source = "note 20: Beads (Go)", estimate = 0.14, n = 835 },
+  { source = "note 21: bun (Rust)", estimate = 0.11, n = 379 },
+]
+
+[[finding]]
+kind = "config_gates"
+metric = "config_gates"
+outcome = "later_fixed"
+evidence = [
+  { source = "note 19: five agent-built Rust workspaces", estimate = 0.05, n = 2220 },
+  { source = "note 20: Beads (Go)", estimate = 0.18, n = 835 },
+  { source = "note 21: bun (Rust)", estimate = -0.01, n = 379 },
+]
+
+[[finding]]
+kind = "paired_state"
+metric = "paired_operations"
+outcome = "later_fixed"
+evidence = [
+  { source = "note 19: five agent-built Rust workspaces", estimate = 0.12, n = 2220 },
+  { source = "note 20: Beads (Go)", estimate = 0.04, n = 835 },
+  { source = "note 21: bun (Rust)", estimate = -0.04, n = 379 },
+]
+
+[[finding]]
+kind = "external_io"
+metric = "io calls (database, process, network, files)"
+outcome = "later_fixed"
+evidence = [
+  { source = "note 19: five agent-built Rust workspaces", estimate = 0.01, n = 2220 },
+  { source = "note 20: Beads (Go)", estimate = 0.14, n = 835 },
+  { source = "note 21: bun (Rust)", estimate = 0.01, n = 379 },
+]
+
+[[finding]]
+kind = "wide_change"
+metric = "code files a change touches (beyond its packages and lines)"
+outcome = "later_fixed"
+evidence = [
+  { source = "note 19: five agent-built Rust workspaces", estimate = 0.06, n = 2220 },
+  { source = "note 20: Beads (Go)", estimate = 0.17, n = 835 },
+  { source = "note 21: bun (Rust)", estimate = 0.05, n = 379 },
+]

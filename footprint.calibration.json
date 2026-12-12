@@ -1,0 +1,46 @@
+{
+  "fp": "0.1.0",
+  "head": "31a3cc25943c3dce2795fb00d82fbe314f842193",
+  "from": "2026-12-05",
+  "to": "2026-12-12",
+  "changes": 110,
+  "later_fixed": 20,
+  "findings": [
+    {
+      "kind": "complex_function",
+      "metric": "fn_cyclomatic_max",
+      "estimate": 0.022278402044921323,
+      "se": 0.09534625892455924
+    },
+    {
+      "kind": "config_gates",
+      "metric": "config_gates",
+      "estimate": -0.021604363262434496,
+      "se": 0.09534625892455924
+    },
+    {
+      "kind": "external_io",
+      "metric": "io calls (database, process, network, files)",
+      "estimate": -0.08757320034673878,
+      "se": 0.09534625892455924
+    },
+    {
+      "kind": "paired_state",
+      "metric": "paired_operations",
+      "estimate": 0.065887732639533,
+      "se": 0.09534625892455924
+    },
+    {
+      "kind": "swallowed_errors",
+      "metric": "swallowed",
+      "estimate": -0.03204913051261413,
+      "se": 0.09534625892455924
+    },
+    {
+      "kind": "wide_change",
+      "metric": "code files a change touches (beyond its packages and lines)",
+      "estimate": 0.1333010568938653,
+      "se": 0.09534625892455924
+    }
+  ]
+}

@@ -400,23 +400,13 @@ pub struct TokensReport {
 }
 
 /// Measure every task's repository at its base commit and correlate.
-pub fn analyse(
-    runs: &[Run],
-    tasks: &[Task],
-    repos: &Path,
-    mut progress: impl FnMut(usize, usize),
-) -> Result<TokensReport> {
-    let wanted: BTreeSet<&str> = runs.iter().map(|r| r.instance_id.as_str()).collect();
-    let mut by_snapshot: BTreeMap<(String, String), Vec<&Task>> = BTreeMap::new();
-    for t in tasks
-        .iter()
-        .filter(|t| wanted.contains(t.instance_id.as_str()))
-    {
-        by_snapshot
-            .entry((t.repo.clone(), t.base_commit.clone()))
-            .or_default()
-            .push(t);
-    }
+/// Measure each task's files at its snapshot, `(repo, base commit)` by `(repo, base commit)`:
+/// `dir_of` gives a repository's clone. Returns the tasks measured and how many were skipped.
+pub fn measure_snapshots(
+    by_snapshot: &BTreeMap<(String, String), Vec<&Task>>,
+    dir_of: impl Fn(&str) -> Result<std::path::PathBuf>,
+    progress: &mut impl FnMut(usize, usize),
+) -> (Vec<TaskCode>, usize) {
     let scratch = std::env::temp_dir().join(format!("fp-tokens-{}", std::process::id()));
     let (mut measured, mut skipped) = (Vec::new(), 0);
     let total = by_snapshot.len();
@@ -427,7 +417,7 @@ pub fn analyse(
         if cache.as_ref().is_none_or(|(r, _)| *r != repo.as_str()) {
             cache = Some((repo.as_str(), std::sync::Arc::default()));
         }
-        let dir = match super::shell_eval::checkout(repos, repo) {
+        let dir = match dir_of(repo) {
             Ok(d) => d,
             Err(e) => {
                 eprintln!("fp: {repo}: {e:#}");
@@ -465,6 +455,31 @@ pub fn analyse(
         let _ = std::fs::remove_dir_all(&tree);
     }
     let _ = std::fs::remove_dir_all(&scratch);
+    (measured, skipped)
+}
+
+pub fn analyse(
+    runs: &[Run],
+    tasks: &[Task],
+    repos: &Path,
+    mut progress: impl FnMut(usize, usize),
+) -> Result<TokensReport> {
+    let wanted: BTreeSet<&str> = runs.iter().map(|r| r.instance_id.as_str()).collect();
+    let mut by_snapshot: BTreeMap<(String, String), Vec<&Task>> = BTreeMap::new();
+    for t in tasks
+        .iter()
+        .filter(|t| wanted.contains(t.instance_id.as_str()))
+    {
+        by_snapshot
+            .entry((t.repo.clone(), t.base_commit.clone()))
+            .or_default()
+            .push(t);
+    }
+    let (measured, skipped) = measure_snapshots(
+        &by_snapshot,
+        |repo| super::shell_eval::checkout(repos, repo),
+        &mut progress,
+    );
     let scores = scores(runs);
     let mut correlations = Vec::new();
     for &outcome in OUTCOMES {

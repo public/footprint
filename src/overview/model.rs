@@ -176,7 +176,7 @@ pub fn basis(kind: &str) -> (Purpose, Support, &'static str) {
         "paired_state" => (
             Purpose::Rework,
             Support::Moderate,
-            "in five agent-built Rust workspaces, changes to files with more paired operations were fixed later more often (+0.12 beyond the change's code files, lines and date; 2,220 merged pull requests, research note 19) and closed unmerged more often (+0.06); on SWE-bench, guarded pairs went with agents failing (note 14); not among the leaders in Beads (note 20)",
+            "in five agent-built Rust workspaces, changes to files with more paired operations were fixed later more often (+0.12 beyond the change's code files, lines and date; 2,220 merged pull requests, research note 19) and closed unmerged more often (+0.06); on SWE-bench, guarded pairs went with agents failing (note 14); in Beads +0.04 and bun -0.04 (notes 20, 21): pooled, too mixed to decide fp plan's or fp review's verdicts (priors.toml)",
         ),
         "swallowed_errors" => (
             Purpose::Rework,
@@ -191,7 +191,7 @@ pub fn basis(kind: &str) -> (Purpose, Support, &'static str) {
         "external_io" => (
             Purpose::Rework,
             Support::Moderate,
-            "changes to files that call databases or processes were fixed later more often: database calls in Beads +0.15 beyond the change's size and date (note 20), process calls in the craft workspaces +0.08 (note 19); which kind of I/O leads differs by project",
+            "changes to files with more calls to databases, processes, the network or files were fixed later more often in Beads (+0.14 beyond the change's size and date, note 20) but not in the craft workspaces or bun (+0.01 each, notes 19 and 21); pooled, too mixed to decide fp plan's or fp review's verdicts (priors.toml)",
         ),
         "wide_change" => (
             Purpose::Rework,

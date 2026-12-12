@@ -1,6 +1,7 @@
 //! footprint: static code metrics that predict how much context an agent needs to change code.
 
 pub mod branches;
+pub mod calibrate;
 pub mod check;
 pub mod cohesion;
 pub mod config;
@@ -19,6 +20,7 @@ pub mod models;
 pub mod nesting;
 pub mod overview;
 pub mod plan;
+pub mod priors;
 pub mod project;
 pub mod report;
 pub mod resolve;

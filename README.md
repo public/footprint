@@ -12,6 +12,7 @@ fp                       # the overview of the current directory's project
 fp plan src/store.rs src/api.rs:120-180   # before changing them: refactor first, or fine?
 fp review --staged       # before committing: does the change want refactoring first?
 fp install-hooks         # both, as advice in this repository's git hooks
+fp calibrate             # tune fp's research priors to this repository's history
 fp show src/store.rs     # one file: what it depends on, what uses it, its reach
 fp check --max-cognitive 50 --findings cycle   # exit 1 past limits or on findings
 fp --json > overview.json # the same overview, and every metric, for programs
@@ -49,9 +50,13 @@ unless given `--include-vendored`.
 changed with it most often (its likely partners, with their share of its changes) and its
 narrowest test, then how many code files the change spans. `FILE:START-END` or
 `FILE#function` judges only the part being changed. The verdict comes from the rework
-findings with support (`swallowed_errors`, `external_io`, `config_gates`, `paired_state`, and
-a complex function the change edits); in a narrowed part a few places don't decide it and
-show as a note. `--where` gives the lines behind each reason, `--why` every finding about the
+findings fp's research supports: `priors.toml` holds what each study measured for each finding
+(its strength for later fixes beyond a change's size and date, and how many changes it rests
+on), fp pools them (sources that disagree widen the uncertainty), and a finding decides when
+its pooled strength is above zero with 90% confidence. Today that is `swallowed_errors`,
+`complex_function` (in the part being changed) and `config_gates`; `external_io` and
+`paired_state`, mixed across studies, show as notes, as do a few places in a narrowed part.
+`--why` shows each finding's research strength. `--where` gives the lines behind each reason, `--why` every finding about the
 file with its evidence and suggested action, `--json` the same for programs. It is advice and
 always exits 0.
 
@@ -74,6 +79,16 @@ for the issue's family (the id before its first `.`) changed most. Pre-commit: `
 --staged --hint`. Each runs under a `timeout` where there is one, says nothing when fp is
 missing or fails, and leaves the hook's exit status as the lines before it set it, so it never
 decides whether git's command succeeds.
+
+**`fp calibrate`** tunes those priors to the repository: it runs the research's study on the
+repository's own history (the most recent 1,000 changes on its default branch, each against its
+first parent, so a merged or squashed pull request is one change; the changed files measured at
+the parent; later fixes from `fp mine szz`; each finding's metric against being fixed later,
+beyond the change's code files, packages, lines and date) and writes
+`footprint.calibration.json` at the repository's root, to be committed so everyone working on
+it shares it. `fp plan` and `fp review` combine it with the research, each weighted by its
+certainty: a repository with little history follows the research, one with much follows
+itself; `fp plan --why` shows both. `--dry-run` prints the table without writing.
 
 **`fp show <file>`** measures the repository around the file (the nearest
 directory with `.git`, or `--root`) and prints the overview's findings about
@@ -186,10 +201,10 @@ on agent sessions and git histories (`fp mine reads`, `fp mine agents`,
 | `churn` | rework | observed | This repository's history. |
 | `untested` | rework | weak | Files with more test code were fixed later less often (wicket). |
 | `complex_function` | reading | weak | A function with many branches for its length: branches (cyclomatic) in the repository's top 1% (at least 10), and more branches per line than the repository's median. Tasks changing such functions took more turns and tokens beyond the functions' length and the task's and repository's size (SWE-rebench, 243 tasks, +0.17; +0.28 outside Python, within noise in Python; `fp mine tokens`, research note 08). On wicket, changes touching such functions were also more often fixed later by a bug fix (+0.21 beyond the change's size; not shown on microforge, with few fixes; `fp mine waste`, research note 10). Cognitive complexity and exit points predicted nothing once length was held, and complexity didn't predict reading or rework, except in Beads, where the changed functions' cognitive complexity predicted later fixes (+0.14 beyond the change's size and date; research note 20; barely in the craft workspaces, note 19). |
-| `paired_state` | rework | moderate | Paired operations (open and close, lock and unlock, begin and end on one object) in the repository's top 5% (at least 2). In five agent-built Rust workspaces, changes to such files were fixed later more often (+0.12 beyond the change's code files, lines and date; 2,220 merged pull requests, research note 19) and closed unmerged more often (+0.06); on SWE-bench guarded pairs went with agents failing (note 14); not among the leaders in Beads (note 20). Keep each pair in one function or behind a guard. |
+| `paired_state` | rework | moderate | Paired operations (open and close, lock and unlock, begin and end on one object) in the repository's top 5% (at least 2). In five agent-built Rust workspaces, changes to such files were fixed later more often (+0.12 beyond the change's code files, lines and date; 2,220 merged pull requests, research note 19) and closed unmerged more often (+0.06); on SWE-bench guarded pairs went with agents failing (note 14); +0.04 in Beads and −0.04 in bun (notes 20, 21): pooled, too mixed to decide verdicts (`priors.toml`). Keep each pair in one function or behind a guard. |
 | `swallowed_errors` | rework | moderate | Errors discarded unhandled (Rust `let _ =` other than `write!`/`writeln!`, `.ok();`; Python `except: pass`; empty TS/JS `catch`; Go `_ =`) in the repository's top 5% (at least 3). Changes to such files were fixed later more often: Beads +0.16 beyond the change's size and date (835 merged pull requests, note 20), the craft workspaces +0.06 (note 19); in bun they drew more review-bot findings (+0.10, note 21). |
 | `config_gates` | rework | moderate | Configuration or feature gates in the repository's top 5% (at least 3): a change has to hold under each. Beads +0.18 for later fixes beyond the change's size and date (note 20), the craft workspaces +0.05 (note 19); bun +0.07 for review-bot findings (note 21). |
-| `external_io` | rework | moderate | Calls to databases, processes, the network or files in the repository's top 5% (at least 5). Database calls in Beads +0.15 for later fixes beyond the change's size and date (note 20), process calls in the craft workspaces +0.08 (note 19); which kind leads differs by project. Keep the I/O at the edges, apart from the logic. |
+| `external_io` | rework | moderate | Calls to databases, processes, the network or files in the repository's top 5% (at least 5). Changes to such files were fixed later more often in Beads (+0.14 beyond the change's size and date; note 20) but not in the craft workspaces or bun (+0.01 each; notes 19, 21). Pooled, the research is too mixed for it to decide `fp plan`'s or `fp review`'s verdicts (`priors.toml`); it shows as a note. Keep the I/O at the edges, apart from the logic. |
 | `wide_change` | rework | strong | A change (not a file; for `fp review`) touching more code files fails and is fixed more often: SWE-bench agents fail 42% of one-file fixes, 72% of two-file and 85% of three-or-more, also with lines held (note 18); later fixes and review findings follow code files in the craft workspaces, Beads and bun, and review rounds in AIDev (notes 18–21). The packages a change spans add nothing once its files are held. Per line, larger changes cost less (note 18): know the files a change needs before starting rather than splitting it. |
 | `undeclared` | health | fact | A fact about the code. |
 

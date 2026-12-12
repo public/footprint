@@ -449,3 +449,93 @@ fn a_new_branch_for_an_issue_gets_the_plan_hint_once() {
     ]);
     assert!(added.contains("fp: starting fp-zz9.3"), "{added}");
 }
+
+#[test]
+fn fp_calibrate_writes_a_calibration_that_plan_reads() {
+    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("calibrate");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(&root)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "core.hooksPath", ".git/hooks"]);
+    // Ten files to change (a change is measured at its parent, so it has to change files that
+    // exist there).
+    let mut text: Vec<String> = (0..10)
+        .map(|m| format!("def base{m}():\n    return {m}\n"))
+        .collect();
+    for (m, t) in text.iter().enumerate() {
+        std::fs::write(root.join(format!("m{m}.py")), t).unwrap();
+    }
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "feat: the files"]);
+    for i in 0..40 {
+        // Every fourth change discards an error; a later fix rewrites those lines.
+        let body = if i % 4 == 0 {
+            "    try:\n        g()\n    except Exception:\n        pass\n".to_owned()
+        } else {
+            format!("    return {i}\n")
+        };
+        text[i % 10].push_str(&format!("\n\ndef f{i}():\n{body}"));
+        std::fs::write(root.join(format!("m{}.py", i % 10)), &text[i % 10]).unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", &format!("feat: f{i}")]);
+    }
+    for i in (0..40).step_by(8) {
+        let m = i % 10;
+        text[m] = text[m].replace(
+            &format!("def f{i}():\n    try:\n        g()\n    except Exception:\n        pass\n"),
+            &format!("def f{i}():\n    g()\n"),
+        );
+        std::fs::write(root.join(format!("m{m}.py")), &text[m]).unwrap();
+        git(&["add", "."]);
+        git(&[
+            "commit",
+            "-q",
+            "-m",
+            &format!("fix: f{i} lets g's errors through"),
+        ]);
+    }
+    let fp = env!("CARGO_BIN_EXE_fp");
+    let out = Command::new(fp)
+        .env("XDG_DATA_HOME", env!("CARGO_TARGET_TMPDIR"))
+        .current_dir(&root)
+        .arg("calibrate")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("swallowed_errors"), "{said}");
+    let cal: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(root.join("footprint.calibration.json")).unwrap(),
+    )
+    .unwrap();
+    assert!(cal["changes"].as_u64().unwrap() >= 30, "{cal}");
+    assert!(cal["later_fixed"].as_u64().unwrap() >= 1, "{cal}");
+    // fp plan reads it: --why shows this repository's number beside the research's.
+    let plan = Command::new(fp)
+        .env("XDG_DATA_HOME", env!("CARGO_TARGET_TMPDIR"))
+        .current_dir(&root)
+        .args(["plan", "m4.py", "--why"])
+        .output()
+        .unwrap();
+    assert!(plan.status.success());
+}
