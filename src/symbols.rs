@@ -97,122 +97,164 @@ fn keywords(language: Language) -> &'static [&'static str] {
 /// quoted strings, Python's triple-quoted ones, and template literals, whose `${…}` expressions
 /// are code again (nested templates included); `//`, `/* */`, and `#` in Python.
 pub fn identifiers(language: Language, text: &str) -> Vec<String> {
-    let kw = keywords(language);
-    let python = language.family() == Language::Python;
-    let rust = language.family() == Language::Rust;
-    let mut out = Vec::new();
-    let mut word = String::new();
-    let flush = |word: &mut String, out: &mut Vec<String>| {
-        if !word.is_empty() {
-            let w = std::mem::take(word);
-            if !w.starts_with(|c: char| c.is_ascii_digit())
-                && !kw.contains(&w.as_str())
-                && !COMMON.contains(&w.as_str())
-            {
-                out.push(w);
-            }
-        }
+    let mut s = Scan {
+        chars: text.chars().collect(),
+        i: 0,
+        python: language.family() == Language::Python,
+        rust: language.family() == Language::Rust,
+        keywords: keywords(language),
+        word: String::new(),
+        out: Vec::new(),
+        stack: Vec::new(),
     };
-    // Where the scan is: code (the bottom), inside a template literal, or in a template's
-    // `${…}` expression, which is code holding its own brace depth.
-    enum At {
-        Template,
-        Expr(u32),
-    }
-    let chars: Vec<char> = text.chars().collect();
-    let mut stack: Vec<At> = Vec::new();
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        let next = chars.get(i + 1).copied();
-        if let Some(At::Template) = stack.last() {
-            match c {
-                '\\' => i += 2,
-                '`' => {
-                    stack.pop();
-                    i += 1;
-                }
-                '$' if next == Some('{') => {
-                    stack.push(At::Expr(0));
-                    i += 2;
-                }
-                _ => i += 1,
-            }
-            continue;
-        }
-        // In code.
-        if (python && c == '#') || (!python && c == '/' && next == Some('/')) {
-            flush(&mut word, &mut out);
-            while i < chars.len() && chars[i] != '\n' {
-                i += 1;
-            }
-            continue;
-        }
-        if !python && c == '/' && next == Some('*') {
-            flush(&mut word, &mut out);
-            i += 2;
-            while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
-                i += 1;
-            }
-            i += 2;
-            continue;
-        }
-        if c == '`' && !python && !rust {
-            flush(&mut word, &mut out);
-            stack.push(At::Template);
-            i += 1;
-            continue;
-        }
-        if let Some(At::Expr(depth)) = stack.last_mut() {
-            if c == '{' {
-                *depth += 1;
-            } else if c == '}' {
-                if *depth == 0 {
-                    flush(&mut word, &mut out);
-                    stack.pop();
-                    i += 1;
-                    continue;
-                }
-                *depth -= 1;
-            }
-        }
-        if c == '"' || c == '\'' {
-            flush(&mut word, &mut out);
-            // A Rust lifetime ('a) isn't a string: no closing quote right after one char.
-            if rust && c == '\'' && chars.get(i + 2) != Some(&'\'') && next != Some('\\') {
-                i += 1;
-                continue;
-            }
-            let triple = python && next == Some(c) && chars.get(i + 2) == Some(&c);
-            i += if triple { 3 } else { 1 };
-            while i < chars.len() {
-                let d = chars[i];
-                if d == '\\' {
-                    i += 2;
-                    continue;
-                }
-                if triple {
-                    if d == c && chars.get(i + 1) == Some(&c) && chars.get(i + 2) == Some(&c) {
-                        i += 3;
-                        break;
-                    }
-                } else if d == c || d == '\n' {
-                    i += 1;
-                    break;
-                }
-                i += 1;
-            }
-            continue;
-        }
-        if c.is_alphanumeric() || c == '_' {
-            word.push(c);
+    while s.i < s.chars.len() {
+        if matches!(s.stack.last(), Some(At::Template)) {
+            s.template();
         } else {
-            flush(&mut word, &mut out);
+            s.code();
         }
-        i += 1;
     }
-    flush(&mut word, &mut out);
-    out
+    s.flush();
+    s.out
+}
+
+/// Where a scan is besides code: inside a template literal, or in a template's `${…}`
+/// expression, which is code holding its own brace depth.
+enum At {
+    Template,
+    Expr(u32),
+}
+
+struct Scan {
+    chars: Vec<char>,
+    i: usize,
+    python: bool,
+    rust: bool,
+    keywords: &'static [&'static str],
+    word: String,
+    out: Vec<String>,
+    stack: Vec<At>,
+}
+
+impl Scan {
+    fn at(&self, k: usize) -> Option<char> {
+        self.chars.get(self.i + k).copied()
+    }
+
+    /// End the word being read, keeping it if it is a name.
+    fn flush(&mut self) {
+        let w = std::mem::take(&mut self.word);
+        let name = !w.is_empty()
+            && !w.starts_with(|c: char| c.is_ascii_digit())
+            && !self.keywords.contains(&w.as_str())
+            && !COMMON.contains(&w.as_str());
+        if name {
+            self.out.push(w);
+        }
+    }
+
+    /// One step inside a template literal: its text is skipped, `${` opens code.
+    fn template(&mut self) {
+        match (self.at(0), self.at(1)) {
+            (Some('\\'), _) => self.i += 2,
+            (Some('`'), _) => {
+                self.stack.pop();
+                self.i += 1;
+            }
+            (Some('$'), Some('{')) => {
+                self.stack.push(At::Expr(0));
+                self.i += 2;
+            }
+            _ => self.i += 1,
+        }
+    }
+
+    /// One step in code.
+    fn code(&mut self) {
+        let (c, next) = (self.chars[self.i], self.at(1));
+        if self.comment(c, next) || self.brace(c) {
+            return;
+        }
+        if c == '`' && !self.python && !self.rust {
+            self.flush();
+            self.stack.push(At::Template);
+            self.i += 1;
+        } else if c == '"' || c == '\'' {
+            self.flush();
+            self.quoted(c, next);
+        } else if c.is_alphanumeric() || c == '_' {
+            self.word.push(c);
+            self.i += 1;
+        } else {
+            self.flush();
+            self.i += 1;
+        }
+    }
+
+    /// Skip a comment starting here, if one does.
+    fn comment(&mut self, c: char, next: Option<char>) -> bool {
+        let line = (self.python && c == '#') || (!self.python && c == '/' && next == Some('/'));
+        let block = !self.python && c == '/' && next == Some('*');
+        if !line && !block {
+            return false;
+        }
+        self.flush();
+        if line {
+            while self.at(0).is_some_and(|d| d != '\n') {
+                self.i += 1;
+            }
+        } else {
+            self.i += 2;
+            while self.at(1).is_some() && !(self.at(0) == Some('*') && self.at(1) == Some('/')) {
+                self.i += 1;
+            }
+            self.i += 2;
+        }
+        true
+    }
+
+    /// Track braces in a template's `${…}`: its closing brace returns to the template.
+    fn brace(&mut self, c: char) -> bool {
+        let Some(At::Expr(depth)) = self.stack.last_mut() else {
+            return false;
+        };
+        match c {
+            '{' => *depth += 1,
+            '}' if *depth == 0 => {
+                self.stack.pop();
+                self.flush();
+                self.i += 1;
+                return true;
+            }
+            '}' => *depth -= 1,
+            _ => {}
+        }
+        false
+    }
+
+    /// Skip a quoted string starting here (Python's triple quotes may span lines; others end at
+    /// the line). A Rust lifetime ('a) isn't a string.
+    fn quoted(&mut self, c: char, next: Option<char>) {
+        if self.rust && c == '\'' && self.at(2) != Some('\'') && next != Some('\\') {
+            self.i += 1;
+            return;
+        }
+        let triple = self.python && next == Some(c) && self.at(2) == Some(c);
+        self.i += if triple { 3 } else { 1 };
+        while let Some(d) = self.at(0) {
+            if d == '\\' {
+                self.i += 2;
+            } else if triple && d == c && self.at(1) == Some(c) && self.at(2) == Some(c) {
+                self.i += 3;
+                return;
+            } else if !triple && (d == c || d == '\n') {
+                self.i += 1;
+                return;
+            } else {
+                self.i += 1;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
