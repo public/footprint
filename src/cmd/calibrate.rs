@@ -20,6 +20,10 @@ pub struct CalibrateArgs {
     /// Print what it found without writing the file.
     #[arg(long)]
     dry_run: bool,
+    /// Also write every change's measures, date and whether it was fixed later to this file,
+    /// one JSON line each: for studying metrics the priors don't cover.
+    #[arg(long)]
+    dump: Option<PathBuf>,
 }
 
 pub fn run(args: CalibrateArgs, out: &mut impl Write) -> Result<()> {
@@ -33,6 +37,7 @@ pub fn run(args: CalibrateArgs, out: &mut impl Write) -> Result<()> {
     let repo = PathBuf::from(String::from_utf8_lossy(&top.stdout).trim());
     let options = Options {
         max_changes: args.max_changes,
+        dump: args.dump.clone(),
         ..Options::default()
     };
     let c = calibrate::calibrate(&repo, &options, |what, done, of| {

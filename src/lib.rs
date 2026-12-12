@@ -29,5 +29,6 @@ pub mod selection;
 pub mod show;
 pub mod splits;
 pub mod stats;
+pub mod symbols;
 pub mod testcode;
 pub mod walk;

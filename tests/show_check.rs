@@ -287,6 +287,20 @@ fn fp_review_reports_what_a_staged_change_added_and_never_fails() {
     let said = review(&root, &["--staged"]);
     assert!(said.contains("CONSIDER REFACTORING FIRST"), "{said}");
     assert!(said.contains("a.py:8  discards an error"), "{said}");
+    // A small change bringing in many names the file didn't use gets a note; it doesn't decide.
+    git(&["commit", "-q", "-m", "swallow"]);
+    std::fs::write(
+        root.join("a.py"),
+        "def g():\n    return 2\n\n\ndef h():\n    try:\n        g()\n    except Exception:\n        pass\n\n\ndef k(alpha, beta, gamma):\n    return delta(alpha) + epsilon(beta, gamma, zeta)\n",
+    )
+    .unwrap();
+    git(&["add", "a.py"]);
+    let names = review(&root, &["--staged"]);
+    assert!(
+        names.contains("brings in 7 names its files didn't use (alpha, beta, delta"),
+        "{names}"
+    );
+    assert!(names.contains("COMMIT AS IS"), "{names}");
     // Outside a repository, the hint is silent and still exits 0.
     // (The temporary directory, not the target directory, which sits inside this repository.)
     let outside = std::env::temp_dir().join(format!("fp-not-a-repo-{}", std::process::id()));

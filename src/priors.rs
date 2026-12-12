@@ -203,6 +203,7 @@ mod tests {
             to: String::new(),
             changes: changes as usize,
             later_fixed: 0,
+            new_names_per_line_p75: None,
             findings: vec![crate::calibrate::Local {
                 kind: kind.into(),
                 metric: String::new(),

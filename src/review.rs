@@ -269,6 +269,82 @@ fn grown_functions(c: &Changed, complex: u64, out: &mut Vec<Added>) {
     }
 }
 
+/// Lines the change adds and removes, in every file (git's numstat; binary files count 0).
+fn changed_lines(repo: &Path, against: &Against) -> usize {
+    let out = match against {
+        Against::Staged => git(repo, &["diff", "--cached", "--numstat", "HEAD"]),
+        Against::WorkingTree(base) => git(repo, &["diff", "--numstat", base]),
+    };
+    String::from_utf8_lossy(&out.unwrap_or_default())
+        .lines()
+        .map(|l| {
+            let mut f = l.split('\t');
+            let a: usize = f.next().and_then(|n| n.parse().ok()).unwrap_or(0);
+            let d: usize = f.next().and_then(|n| n.parse().ok()).unwrap_or(0);
+            a + d
+        })
+        .sum()
+}
+
+/// The names a change brings into its files (identifiers each file didn't use before), and
+/// how many lines it changed, for a note when it brings in more than this repository's changes
+/// usually do for their size (research note 22: such changes go wrong more often).
+#[derive(Default)]
+struct NewNames {
+    names: BTreeMap<String, String>,
+    changed_lines: usize,
+}
+
+/// New names per changed line past which a change is noted, when the repository has no
+/// calibration: wicket's 75th percentile (791 changes, note 22).
+const NEW_NAMES_PER_LINE: f64 = 0.13;
+
+impl NewNames {
+    fn add(&mut self, c: &Changed, before: &[u8], after: &[u8]) {
+        // Names its version before the change didn't use; changed lines are counted for the
+        // whole change, after (`changed_lines`).
+        let (before, after) = (
+            String::from_utf8_lossy(before),
+            String::from_utf8_lossy(after),
+        );
+        let language = c.now.language;
+        let known: BTreeSet<String> = crate::symbols::identifiers(language, &before)
+            .into_iter()
+            .collect();
+        for w in crate::symbols::identifiers(language, &after) {
+            if !known.contains(&w) {
+                self.names.entry(w).or_insert_with(|| c.shown.clone());
+            }
+        }
+    }
+
+    fn note(&self, p75: Option<f64>, out: &mut Vec<Added>) {
+        let bar = p75.unwrap_or(NEW_NAMES_PER_LINE);
+        let n = self.names.len();
+        if n < 5 || self.changed_lines == 0 || (n as f64 / self.changed_lines as f64) <= bar {
+            return;
+        }
+        let shown: Vec<&str> = self.names.keys().take(5).map(String::as_str).collect();
+        let more = if n > 5 { ", …" } else { "" };
+        let whose = if p75.is_some() {
+            "this repository's"
+        } else {
+            "wicket's"
+        };
+        out.push(Added {
+            kind: "new_symbols",
+            file: self.names.values().next().cloned().unwrap_or_default(),
+            line: None,
+            text: format!(
+                "brings in {n} names its files didn't use ({}{more}): {:.2} per changed line, past {whose} usual {bar:.2}; changes bringing in many new names go wrong more often (note 22)",
+                shown.join(", "),
+                n as f64 / self.changed_lines as f64
+            ),
+            decides: false,
+        });
+    }
+}
+
 /// Partners that change with a changed code file in at least half its changes, left out.
 fn missing_partners(
     project: &Project,
@@ -305,6 +381,7 @@ pub fn review(
     let config = crate::config::Config::load(repo, None)?;
     let tests = crate::testcode::TestRules::new(&config.tests)?;
     let complex = complex_threshold(project);
+    let mut names = NewNames::default();
     let (mut added, mut files, mut code_ids, mut code_files) =
         (Vec::new(), Vec::new(), BTreeSet::new(), 0);
     for (name, before, after) in changes(repo, against)? {
@@ -330,7 +407,16 @@ pub fn review(
         new_gates(&c, &mut added);
         new_pairs(&c, &mut added);
         grown_functions(&c, complex, &mut added);
+        if let Some(before) = before.as_deref() {
+            names.add(&c, before, &after);
+        }
     }
+    // Per changed line of the whole change, every file included, as the research measured it.
+    names.changed_lines = changed_lines(repo, against);
+    names.note(
+        crate::calibrate::load(repo).and_then(|c| c.new_names_per_line_p75),
+        &mut added,
+    );
     // The research decides which additions may call for a refactor (priors.toml).
     let cal = crate::calibrate::load(repo);
     for a in &mut added {

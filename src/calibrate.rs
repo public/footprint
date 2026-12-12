@@ -44,6 +44,10 @@ pub struct Calibration {
     pub changes: usize,
     pub later_fixed: usize,
     pub findings: Vec<Local>,
+    /// The 75th percentile of new names (identifiers a change's files didn't use) per changed
+    /// line, over its changes: what fp review compares a change with (research note 22).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_names_per_line_p75: Option<f64>,
 }
 
 impl Calibration {
@@ -106,6 +110,9 @@ pub struct Options {
     pub max_changes: usize,
     /// Changes touching more files than this are left out (sweeping changes).
     pub max_files: usize,
+    /// Also write every change's measures, date and outcome here, one JSON line each, for
+    /// research on metrics the priors don't cover.
+    pub dump: Option<PathBuf>,
 }
 
 impl Default for Options {
@@ -113,6 +120,7 @@ impl Default for Options {
         Options {
             max_changes: 1000,
             max_files: 300,
+            dump: None,
         }
     }
 }
@@ -272,6 +280,15 @@ pub fn calibrate(
             rows.len()
         );
     }
+    if let Some(path) = &options.dump {
+        use std::io::Write;
+        let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
+        for t in &rows {
+            let c = by_id[t.instance_id.as_str()];
+            let row = serde_json::json!({"change": t.instance_id, "fixed_later": c.fixed, "time": c.time, "values": t.values});
+            writeln!(f, "{row}")?;
+        }
+    }
     let y: Vec<f64> = rows
         .iter()
         .map(|t| f64::from(u8::from(by_id[t.instance_id.as_str()].fixed)))
@@ -291,7 +308,21 @@ pub fn calibrate(
         changes: rows.len(),
         later_fixed: y.iter().filter(|&&v| v > 0.0).count(),
         findings: strengths(&rows, &y, &when),
+        new_names_per_line_p75: new_names_p75(&rows),
     })
+}
+
+/// The 75th percentile of new names per changed line over `rows`.
+fn new_names_p75(rows: &[&TaskCode]) -> Option<f64> {
+    let mut r: Vec<f64> = rows
+        .iter()
+        .filter_map(|t| {
+            let lines = t.values.get("patch_lines").copied().filter(|&l| l > 0.0)?;
+            Some(t.values.get("new_symbols").copied().unwrap_or(0.0) / lines)
+        })
+        .collect();
+    r.sort_by(f64::total_cmp);
+    r.get(r.len() * 3 / 4).copied()
 }
 
 /// A Unix time as a UTC date, `YYYY-MM-DD`.

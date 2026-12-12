@@ -65,7 +65,9 @@ after and says *consider refactoring first* or *commit as is*, from what the cha
 Discarded errors (with their line and code), functions taken past the repository's top 1% of
 branches or grown by 5 or more past it, and new paired operations decide it; new I/O calls,
 new configuration gates, files that usually change with a changed file but aren't in this
-change, and how many code files it spans are notes. `--staged` reviews what `git commit`
+change, how many code files it spans, and a change bringing in more names its files didn't use
+than the repository's changes usually do for their size (the 75th percentile per changed line
+from `fp calibrate`, else wicket's; research note 22) are notes. `--staged` reviews what `git commit`
 would record; otherwise the working tree, new files included, against `--base` (default
 `HEAD`; `origin/main` for a whole branch). `--hint` is for a git hook: nothing when there is
 nothing to say, and no errors. It is advice and always exits 0.

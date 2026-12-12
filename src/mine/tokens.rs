@@ -117,6 +117,111 @@ impl Run {
 }
 
 /// What the reference patch changes: per file, the lines it changes; and the files and lines in
+/// Each changed file's hunks, as (first, last) lines of the old file, from a unified diff.
+pub fn patch_hunks(patch: &str) -> BTreeMap<String, Vec<(usize, usize)>> {
+    let mut out: BTreeMap<String, Vec<(usize, usize)>> = BTreeMap::new();
+    let mut current: Option<String> = None;
+    for l in patch.lines() {
+        if let Some(rest) = l.strip_prefix("diff --git ") {
+            current = rest.split(" b/").nth(1).map(|p| p.trim().to_owned());
+        } else if let Some(h) = l.strip_prefix("@@ -")
+            && let Some(p) = &current
+        {
+            let old = h.split(' ').next().unwrap_or("");
+            let (start, len) = old.split_once(',').map_or((old, "1"), |(a, b)| (a, b));
+            let (start, len): (usize, usize) =
+                (start.parse().unwrap_or(0), len.parse().unwrap_or(1));
+            out.entry(p.clone())
+                .or_default()
+                .push((start, start + len.max(1) - 1));
+        }
+    }
+    out
+}
+
+/// The changed and the added lines of each file in a unified diff.
+fn patch_lines_by_file(patch: &str) -> BTreeMap<String, (String, String)> {
+    let mut out: BTreeMap<String, (String, String)> = BTreeMap::new();
+    let mut current: Option<String> = None;
+    for l in patch.lines() {
+        if let Some(rest) = l.strip_prefix("diff --git ") {
+            current = rest.split(" b/").nth(1).map(|p| p.trim().to_owned());
+        } else if l.starts_with("+++") || l.starts_with("---") {
+        } else if let Some(p) = &current
+            && let Some(first) = l.chars().next()
+            && (first == '+' || first == '-')
+        {
+            let e = out.entry(p.clone()).or_default();
+            e.0.push_str(&l[1..]);
+            e.0.push('\n');
+            if first == '+' {
+                e.1.push_str(&l[1..]);
+                e.1.push('\n');
+            }
+        }
+    }
+    out
+}
+
+/// Where a change's edits fall in its code files (hunks, the span from the first to the last,
+/// the largest gap between two, and the span against the file's lines) and how many names it
+/// involves: distinct identifiers in its changed lines, and those it adds that the file didn't
+/// use before.
+fn placement_and_symbols(
+    p: &Project,
+    repo_dir: &Path,
+    task: &Task,
+    code: &[usize],
+    relative: &dyn Fn(&str) -> Option<String>,
+    v: &mut BTreeMap<&'static str, f64>,
+) {
+    let hunks = patch_hunks(&task.patch);
+    let lines = patch_lines_by_file(&task.patch);
+    let (mut n, mut span, mut gap, mut rel) = (0usize, 0usize, 0usize, 0.0f64);
+    let mut changed = BTreeSet::new();
+    let mut new = BTreeSet::new();
+    for &i in code {
+        let f = &p.files[i];
+        let Some(path) = relative(&f.path) else {
+            continue;
+        };
+        if let Some(hs) = hunks.get(&path) {
+            let mut hs = hs.clone();
+            hs.sort_unstable();
+            n += hs.len();
+            if let (Some(first), Some(last)) = (hs.first(), hs.last()) {
+                let s = last.1.saturating_sub(first.0);
+                span = span.max(s);
+                rel = rel.max(s as f64 / f.sloc.max(1) as f64);
+            }
+            for w in hs.windows(2) {
+                gap = gap.max(w[1].0.saturating_sub(w[0].1));
+            }
+        }
+        if let Some((all, added)) = lines.get(&path) {
+            changed.extend(crate::symbols::identifiers(f.language, all));
+            let known: BTreeSet<String> = std::fs::read_to_string(repo_dir.join(&path))
+                .map(|t| {
+                    crate::symbols::identifiers(f.language, &t)
+                        .into_iter()
+                        .collect()
+                })
+                .unwrap_or_default();
+            new.extend(
+                crate::symbols::identifiers(f.language, added)
+                    .into_iter()
+                    .filter(|w| !known.contains(w)),
+            );
+        }
+    }
+    v.insert("hunks", n as f64);
+    v.insert("hunk_span_max", span as f64);
+    v.insert("hunk_gap_max", gap as f64);
+    v.insert("hunk_span_rel_max", rel);
+    v.insert("symbols_changed", changed.len() as f64);
+    v.insert("new_symbols", new.len() as f64);
+}
+
 /// all.
 pub fn patch_changes(patch: &str) -> BTreeMap<String, usize> {
     let mut out: BTreeMap<String, usize> = BTreeMap::new();
@@ -201,6 +306,13 @@ pub const PREDICTORS: &[&str] = &[
     "affected_tests_max",
     "dirs_spanned",
     "modules_spanned",
+    // Where in its files a change's edits fall, and how many names it involves.
+    "hunks",
+    "hunk_span_max",
+    "hunk_gap_max",
+    "hunk_span_rel_max",
+    "symbols_changed",
+    "new_symbols",
 ];
 pub const CONTROLS: &[&str] = &["patch_lines", "patch_files"];
 /// Harder controls: the repository's size in code tokens, and the size of what the predictor
@@ -313,6 +425,7 @@ fn measure(p: &Project, repo_dir: &Path, task: &Task) -> TaskCode {
         .map(|path| modules.of(path))
         .collect();
     v.insert("modules_spanned", mods.len() as f64);
+    placement_and_symbols(p, repo_dir, task, &code, &relative, &mut v);
     TaskCode {
         instance_id: task.instance_id.clone(),
         values: v,
@@ -612,6 +725,16 @@ pub fn text(r: &TokensReport) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hunks_are_old_line_ranges_per_file() {
+        let patch = "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n@@ -3,2 +3,3 @@\n a\n-b\n+c\n+d\n@@ -40 +41 @@\n-e\n+f\n";
+        let h = patch_hunks(patch);
+        assert_eq!(h["x.py"], vec![(3, 4), (40, 40)]);
+        let lines = patch_lines_by_file(patch);
+        assert_eq!(lines["x.py"].0, "b\nc\nd\ne\nf\n");
+        assert_eq!(lines["x.py"].1, "c\nd\nf\n");
+    }
 
     #[test]
     fn patch_lines_per_file() {

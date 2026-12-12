@@ -28,6 +28,13 @@ pub struct FileMetrics {
     /// Of those, the tokens of tests: all of them for a test file, else its inline tests
     /// (Rust's `#[cfg(test)]` and `#[test]` items).
     pub test_tokens: u64,
+    /// Distinct names its code uses (identifiers that name something defined elsewhere or here,
+    /// outside its inline tests), and how many uses there are: their ratio is how diverse its
+    /// names are.
+    #[serde(default)]
+    pub vocabulary: usize,
+    #[serde(default)]
+    pub name_uses: usize,
     /// Whether it is a test file by its language's conventions.
     pub is_test: bool,
     /// The lines its inline tests span (1-based, inclusive), for a file that isn't a test file.
@@ -190,6 +197,17 @@ pub fn measure_file(
         &facts,
         &inline.regions,
     );
+    let in_inline = |line: &usize| inline.regions.iter().any(|&(a, b)| (a..=b).contains(line));
+    let outside: Vec<&str> = uses
+        .iter()
+        .filter(|(l, _)| !in_inline(l))
+        .map(|(_, n)| n.as_str())
+        .collect();
+    let name_uses = outside.len();
+    let vocabulary = outside
+        .iter()
+        .collect::<std::collections::HashSet<_>>()
+        .len();
     Ok(FileMetrics {
         hazards,
         path: display,
@@ -199,6 +217,8 @@ pub fn measure_file(
         lexical_tokens: total,
         code_tokens: total - test_tokens,
         test_tokens,
+        vocabulary,
+        name_uses,
         is_test,
         test_regions: inline.regions,
         max_cognitive: worst(false),

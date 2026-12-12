@@ -226,6 +226,8 @@ mod tests {
             lexical_tokens: 0,
             code_tokens: 0,
             test_tokens: 0,
+            vocabulary: 0,
+            name_uses: 0,
             is_test: false,
             test_regions: Vec::new(),
             max_cognitive: 0,

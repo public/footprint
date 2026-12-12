@@ -82,6 +82,10 @@ const METRICS: &[(&str, Extract)] = &[
     ("uses_generated", |f| {
         Some(f64::from(u8::from(f.m.hazards.uses_generated)))
     }),
+    ("vocabulary", |f| Some(f.m.vocabulary as f64)),
+    ("name_diversity", |f| {
+        (f.m.name_uses > 0).then(|| 100.0 * f.m.vocabulary as f64 / f.m.name_uses as f64)
+    }),
     ("shared_literals", |f| Some(f.g.shared_literals as f64)),
     ("shared_numbers", |f| Some(f.g.shared_numbers as f64)),
     ("ambiguous_names", |f| Some(f.g.ambiguous_names as f64)),
