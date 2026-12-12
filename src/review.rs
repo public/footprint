@@ -44,6 +44,9 @@ pub struct Review {
     pub added: Vec<Added>,
     /// Files that changed with a changed file in at least half its changes, left out here.
     pub missing_partners: Vec<(String, String, f64)>,
+    /// Why the repository's committed calibration may no longer describe it, if so.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stale_calibration: Option<String>,
 }
 
 fn git(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
@@ -348,6 +351,7 @@ pub fn review(
         verdict,
         added,
         missing_partners: missing_partners(project, &code_ids, show),
+        stale_calibration: cal.as_ref().and_then(|c| crate::calibrate::stale(repo, c)),
     })
 }
 
@@ -405,6 +409,12 @@ pub fn text(r: &Review, hint: bool) -> String {
             "  change   {}: agents fail and are fixed later more as a change spans more code files; check each is needed",
             count(r.code_files, "code file")
         );
+    }
+    // Said once, and only beside other advice: a hint isn't the place to start with it.
+    if let Some(why) = &r.stale_calibration
+        && !out.is_empty()
+    {
+        let _ = writeln!(out, "  calibration  {why}");
     }
     out
 }

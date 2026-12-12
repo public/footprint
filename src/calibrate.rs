@@ -408,6 +408,27 @@ pub fn write(repo: &Path, c: &Calibration) -> Result<PathBuf> {
     Ok(file)
 }
 
+/// Why `c` no longer describes `repo`, if it doesn't: its commit isn't in HEAD's history any
+/// more, or enough changes have landed since (100, or 30% as many as it measured, whichever is
+/// more) that its numbers may have moved.
+pub fn stale(repo: &Path, c: &Calibration) -> Option<String> {
+    let since = git(
+        repo,
+        &[
+            "rev-list",
+            "--count",
+            "--first-parent",
+            &format!("{}..HEAD", c.head),
+        ],
+    );
+    let Ok(since) = since else {
+        return Some("its commit isn't in this history; run fp calibrate".into());
+    };
+    let since: usize = since.trim().parse().ok()?;
+    let enough = (c.changes * 3 / 10).max(100);
+    (since >= enough).then(|| format!("{since} changes since it was made; run fp calibrate"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

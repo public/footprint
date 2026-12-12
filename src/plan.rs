@@ -118,6 +118,9 @@ pub struct Plan {
     /// Code files the change names, and with their likely partners.
     pub code_files: usize,
     pub with_partners: usize,
+    /// Why the repository's committed calibration may no longer describe it, if so.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stale_calibration: Option<String>,
 }
 
 /// Plan a change to `targets` in `project`, showing paths through `show`.
@@ -313,10 +316,16 @@ pub fn plan(
     let code = |i: &usize| !project.files[*i].is_test;
     let code_files = named.iter().filter(|i| code(i)).count();
     let with_partners = named.union(&partners_all).filter(|i| code(i)).count();
+    let stale_calibration = project
+        .repo
+        .as_deref()
+        .zip(cal.as_ref())
+        .and_then(|(r, c)| crate::calibrate::stale(r, c));
     Ok(Plan {
         files,
         code_files,
         with_partners,
+        stale_calibration,
     })
 }
 
@@ -483,6 +492,9 @@ pub fn text(p: &Plan, detail: Detail) -> String {
         "change    {}{wider}. Agents fail and are fixed later more as a change spans more code files\n          (SWE-bench: 42% at one, 72% at two): settle the list before starting.",
         count(p.code_files, "code file")
     );
+    if let Some(why) = &p.stale_calibration {
+        let _ = writeln!(out, "calibration  {why}");
+    }
     if !detail.locations && !detail.why {
         let _ = writeln!(
             out,

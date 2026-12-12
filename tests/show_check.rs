@@ -531,11 +531,24 @@ fn fp_calibrate_writes_a_calibration_that_plan_reads() {
     assert!(cal["changes"].as_u64().unwrap() >= 30, "{cal}");
     assert!(cal["later_fixed"].as_u64().unwrap() >= 1, "{cal}");
     // fp plan reads it: --why shows this repository's number beside the research's.
-    let plan = Command::new(fp)
-        .env("XDG_DATA_HOME", env!("CARGO_TARGET_TMPDIR"))
-        .current_dir(&root)
-        .args(["plan", "m4.py", "--why"])
-        .output()
-        .unwrap();
-    assert!(plan.status.success());
+    let plan = |args: &[&str]| {
+        let out = Command::new(fp)
+            .env("XDG_DATA_HOME", env!("CARGO_TARGET_TMPDIR"))
+            .current_dir(&root)
+            .arg("plan")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let fresh = plan(&["m4.py", "--why"]);
+    assert!(!fresh.contains("calibration"), "{fresh}");
+    // A calibration whose commit is gone from the history says so, once.
+    let file = root.join("footprint.calibration.json");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let head = cal["head"].as_str().unwrap();
+    std::fs::write(&file, text.replace(head, &"0".repeat(40))).unwrap();
+    let stale = plan(&["m4.py"]);
+    assert_eq!(stale.matches("run fp calibrate").count(), 1, "{stale}");
 }

@@ -88,7 +88,9 @@ beyond the change's code files, packages, lines and date) and writes
 `footprint.calibration.json` at the repository's root, to be committed so everyone working on
 it shares it. `fp plan` and `fp review` combine it with the research, each weighted by its
 certainty: a repository with little history follows the research, one with much follows
-itself; `fp plan --why` shows both. `--dry-run` prints the table without writing.
+itself; `fp plan --why` shows both. `--dry-run` prints the table without writing. When the
+calibration's commit is gone from the history, or 100 changes (or 30% as many as it measured)
+have landed since, `fp plan` and `fp review` say once to run `fp calibrate` again.
 
 **`fp show <file>`** measures the repository around the file (the nearest
 directory with `.git`, or `--root`) and prints the overview's findings about
