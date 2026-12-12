@@ -18,6 +18,18 @@ const PRIORS: &str = include_str!("../priors.toml");
 /// is above zero at this many standard errors (1.28: 90% one-sided).
 const CONFIDENT: f64 = 1.28;
 
+/// The outcomes priors.toml may record, as docs/decision-model.md names them.
+pub const OUTCOMES: &[&str] = &[
+    "tokens",
+    "turns",
+    "failed",
+    "later_fixed",
+    "sent_back",
+    "changes_requested",
+    "review_findings",
+    "ci_failed",
+];
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Evidence {
     pub source: String,
@@ -77,6 +89,21 @@ pub fn pool(evidence: &[(f64, u32)]) -> (f64, f64) {
     (mean, (1.0 / sum_ws).sqrt())
 }
 
+/// Pool a finding's evidence, leaving out entries with n = 0: those mark a README finding
+/// whose note reports no number, not a study with a measured estimate.
+fn pooled(evidence: &[Evidence]) -> (f64, f64) {
+    let pairs: Vec<(f64, u32)> = evidence
+        .iter()
+        .filter(|e| e.n > 0)
+        .map(|e| (e.estimate, e.n))
+        .collect();
+    if pairs.is_empty() {
+        (0.0, 1.0)
+    } else {
+        pool(&pairs)
+    }
+}
+
 /// Every finding's pooled strength, by (kind, outcome).
 pub fn all() -> &'static BTreeMap<(String, String), Strength> {
     static ALL: OnceLock<BTreeMap<(String, String), Strength>> = OnceLock::new();
@@ -85,8 +112,7 @@ pub fn all() -> &'static BTreeMap<(String, String), Strength> {
         file.finding
             .into_iter()
             .map(|e| {
-                let pairs: Vec<(f64, u32)> = e.evidence.iter().map(|x| (x.estimate, x.n)).collect();
-                let (mean, sd) = pool(&pairs);
+                let (mean, sd) = pooled(&e.evidence);
                 (
                     (e.kind.clone(), e.outcome.clone()),
                     Strength {
@@ -172,6 +198,82 @@ mod tests {
         }
     }
 
+    /// The findings table in README.md, each row's backticked kinds (a row may name two).
+    fn readme_findings() -> Vec<&'static str> {
+        let readme = include_str!("../README.md");
+        let mut kinds = Vec::new();
+        let mut in_table = false;
+        for line in readme.lines() {
+            if line.starts_with("| Finding | Purpose | Support | Why |") {
+                in_table = true;
+                continue;
+            }
+            if !in_table {
+                continue;
+            }
+            if line.starts_with("|---") {
+                continue;
+            }
+            if !line.starts_with("| `") {
+                break;
+            }
+            let first = line.split('|').nth(1).unwrap_or_default();
+            kinds.extend(first.split('`').skip(1).step_by(2));
+        }
+        kinds
+    }
+
+    #[test]
+    fn every_readme_finding_has_a_prior_for_a_known_outcome() {
+        let findings = readme_findings();
+        assert_eq!(findings.len(), 23, "{findings:?}");
+        for kind in findings {
+            assert!(
+                all().keys().any(|(k, _)| k == kind),
+                "no prior for README finding {kind}"
+            );
+        }
+        for ((kind, outcome), strength) in all() {
+            assert!(
+                OUTCOMES.contains(&outcome.as_str()),
+                "{kind}: unknown outcome {outcome}"
+            );
+            assert!(!strength.evidence.is_empty(), "{kind}/{outcome}");
+            for e in &strength.evidence {
+                assert!(!e.source.trim().is_empty(), "{kind}/{outcome}");
+            }
+        }
+    }
+
+    /// An n = 0 entry is a README finding whose note reports no number, and says so in words.
+    #[test]
+    fn a_placeholder_says_no_number_was_reported() {
+        for ((kind, outcome), strength) in all() {
+            for e in strength.evidence.iter().filter(|e| e.n == 0) {
+                assert!(
+                    e.source.starts_with("no number reported in"),
+                    "{kind}/{outcome} reads as measured: {}",
+                    e.source
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_placeholder_with_no_measured_evidence_does_not_pool() {
+        let placeholder = |estimate, n| Evidence {
+            source: "no number reported in note NN".into(),
+            estimate,
+            n,
+        };
+        let (mean, sd) = pooled(&[placeholder(0.7, 0)]);
+        assert_eq!((mean, sd), (0.0, 1.0));
+        let measured = [(0.1, 1000)];
+        let with_placeholder = pooled(&[placeholder(0.1, 1000), placeholder(-0.9, 0)]);
+        let without = pool(&measured);
+        assert_eq!(with_placeholder, without);
+    }
+
     #[test]
     fn agreeing_sources_pool_tight_and_disagreeing_ones_wide() {
         let (m, sd) = pool(&[(0.1, 1000), (0.1, 1000)]);
@@ -190,8 +292,9 @@ mod tests {
         // Held in one project only: too uncertain to decide.
         assert!(!decides("external_io"));
         assert!(!decides("paired_state"));
-        // Not measured: never decides.
-        assert!(!decides("large"));
+        // Measured in one repository (note 10): its later-fix strength is confidently above
+        // zero, though `large` is a reading finding and never decides a plan or review verdict.
+        assert!(decides("large"));
     }
 
     #[test]

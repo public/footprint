@@ -96,7 +96,7 @@ pub fn basis(kind: &str) -> (Purpose, Support, &'static str) {
         "wide_reach" => (
             Purpose::Reading,
             Support::Strong,
-            "agents read within a change's dependencies and dependents, fp's reading list (44-92% of code reads per SWE-Gym repository, 95% on wicket); reach also predicts how far changes spread; on wicket a change cost more tokens the more dependencies and dependents its files had (+0.29, +0.26, beyond its size)",
+            "agents read within a change's dependencies and dependents, fp's reading list (44-92% of code reads per SWE-Gym repository, 95% on wicket); reach also predicts how far changes spread; on wicket a change cost more tokens the more dependencies its files had (+0.19, beyond its size)",
         ),
         "unfocused_reads" => (
             Purpose::Reading,

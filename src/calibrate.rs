@@ -214,7 +214,12 @@ fn change(
 /// `when`.
 fn strengths(rows: &[&TaskCode], y: &[f64], when: &[f64]) -> Vec<Local> {
     let mut out = Vec::new();
-    for (kind, prior) in crate::priors::all().iter().map(|((k, _), p)| (k, p)) {
+    // Calibration measures this repository against later fixes only. priors.toml also holds
+    // tokens, turns and review outcomes, which must not add duplicate rows here.
+    for ((kind, outcome), prior) in crate::priors::all() {
+        if outcome != "later_fixed" {
+            continue;
+        }
         let Some((get, controls)) = metric_of(kind) else {
             continue;
         };
@@ -482,5 +487,57 @@ mod tests {
     fn dates_are_utc_days() {
         assert_eq!(chrono_free_date(0), "1970-01-01");
         assert_eq!(chrono_free_date(1_796_947_200), "2026-12-11");
+    }
+
+    #[test]
+    fn calibration_uses_later_fixed_priors_only() {
+        // Every metric metric_of knows, varying a little, so strengths() can measure each kind.
+        let metrics = [
+            "code_files_changed",
+            "modules_spanned",
+            "patch_lines",
+            "swallowed",
+            "fn_cyclomatic_max",
+            "config_gates",
+            "paired_operations",
+            "io_database",
+            "io_process",
+            "io_network",
+            "io_files",
+        ];
+        let rows: Vec<TaskCode> = (0..40)
+            .map(|i| {
+                let values = metrics
+                    .iter()
+                    .map(|&m| (m, ((i * 7 + m.len()) % 13) as f64))
+                    .collect();
+                TaskCode {
+                    instance_id: i.to_string(),
+                    values,
+                }
+            })
+            .collect();
+        let refs: Vec<&TaskCode> = rows.iter().collect();
+        let y: Vec<f64> = (0..40).map(|i| f64::from(i % 2)).collect();
+        let when: Vec<f64> = (0..40).map(|i| i as f64).collect();
+        let out = strengths(&refs, &y, &when);
+
+        let mut kinds: Vec<&str> = out.iter().map(|l| l.kind.as_str()).collect();
+        let returned = kinds.len();
+        kinds.sort_unstable();
+        kinds.dedup();
+        assert_eq!(returned, kinds.len(), "duplicate finding rows: {kinds:?}");
+        let measured = crate::priors::all()
+            .keys()
+            .filter(|(kind, outcome)| outcome == "later_fixed" && metric_of(kind).is_some())
+            .count();
+        assert_eq!(returned, measured, "{kinds:?}");
+        for local in &out {
+            assert!(
+                crate::priors::later_fixed(&local.kind).is_some(),
+                "{} came from a non-later_fixed prior",
+                local.kind
+            );
+        }
     }
 }

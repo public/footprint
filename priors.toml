@@ -4,12 +4,27 @@
 # what each study measured.
 #
 # estimate: the partial correlation between the finding's metric on the files a change touched
-# and the outcome, beyond the change's code files, lines and date, in within-repository
-# percentiles (docs/research/). n: the changes it rests on.
+# and the outcome, beyond the study's controls (the change's code files, lines and date unless
+# the source says otherwise), in within-repository percentiles (docs/research/). n: the changes
+# or tasks it rests on.
 #
-# outcome later_fixed: a later fix commit blames one of the change's commits (fp mine szz).
-# A finding decides fp plan's and fp review's verdicts when its pooled strength for
-# later_fixed is confidently above zero (see src/priors.rs).
+# outcome: one of tokens, turns, failed (a benchmark task's tests didn't pass), later_fixed (a
+# later fix commit blames one of the change's commits, fp mine szz), sent_back,
+# changes_requested, review_findings (bot or people review comments) and ci_failed. A finding
+# decides fp plan's and fp review's verdicts only from its later_fixed strength, confidently above
+# zero (see src/priors.rs); other outcomes are evidence for the model in docs/decision-model.md
+# and don't decide verdicts yet.
+#
+# One entry per study, finding and outcome: the same evidence is never counted twice, so a
+# source appears once however many ways it reports the same data (a subset of its tasks beside
+# the whole, one study under two control sets, or a rerun of data another note already reported).
+# Where a study reports both, the entry kept is the one with the harder controls, and of a rerun
+# the later one.
+#
+# Null results are records too: a number reported as "within noise" or "not shown" narrows a
+# prior as much as an effect does. An entry with n = 0 marks a README finding whose note reports
+# no number: its source says so in words ("no number reported in note NN"), it records that
+# absence, and it is not pooled as a study.
 
 [[finding]]
 kind = "swallowed_errors"
@@ -69,4 +84,502 @@ evidence = [
   { source = "note 19: five agent-built Rust workspaces", estimate = 0.06, n = 2220 },
   { source = "note 20: Beads (Go)", estimate = 0.17, n = 835 },
   { source = "note 21: bun (Rust)", estimate = 0.05, n = 379 },
+]
+
+# --- tokens and turns: what a change costs an agent ---
+
+[[finding]]
+kind = "wide_reach"
+metric = "code reach (dependencies and dependents within two hops)"
+outcome = "tokens"
+evidence = [
+  { source = "note 08: mini-swe-agent SWE-bench Verified", estimate = 0.19, n = 44 },
+  { source = "note 13: token study, all tasks", estimate = 0.12, n = 243 },
+  { source = "note 13: wicket, tokens per change (80 of 175 with cost)", estimate = 0.19, n = 80 },
+]
+
+[[finding]]
+kind = "wide_reach"
+metric = "code reach (dependencies and dependents within two hops)"
+outcome = "turns"
+evidence = [
+  { source = "note 08: mini-swe-agent SWE-bench Verified", estimate = 0.22, n = 44 },
+  { source = "note 13: token study, all tasks", estimate = 0.17, n = 243 },
+]
+
+[[finding]]
+kind = "wide_reach"
+metric = "code reach (dependencies and dependents within two hops)"
+outcome = "later_fixed"
+evidence = [
+  { source = "note 13: wicket, merged changes", estimate = 0.12, n = 175 },
+  { source = "note 13: microforge, merged changes", estimate = -0.05, n = 151 },
+]
+
+[[finding]]
+kind = "wide_reach"
+metric = "code reach (dependencies and dependents within two hops)"
+outcome = "sent_back"
+evidence = [
+  { source = "note 10: wicket, merged changes", estimate = 0.0, n = 157 },
+]
+
+[[finding]]
+kind = "wide_reach"
+metric = "code reach (dependencies and dependents within two hops)"
+outcome = "changes_requested"
+evidence = [
+  { source = "note 20: Beads changes requested", estimate = 0.08, n = 1129 },
+]
+
+[[finding]]
+kind = "wide_reach"
+metric = "code reach (dependencies and dependents within two hops)"
+outcome = "ci_failed"
+evidence = [
+  { source = "note 10: wicket, merged changes", estimate = 0.0, n = 157 },
+]
+
+[[finding]]
+kind = "large"
+metric = "changed files' size (code tokens)"
+outcome = "tokens"
+evidence = [
+  { source = "note 08: SWE-rebench, all languages, repository and file size held", estimate = 0.18, n = 243 },
+  { source = "note 08: mini-swe-agent SWE-bench Verified", estimate = 0.10, n = 44 },
+]
+
+[[finding]]
+kind = "large"
+metric = "changed files' size (code tokens)"
+outcome = "turns"
+evidence = [
+  { source = "note 08: SWE-rebench, all languages, repository and file size held", estimate = 0.22, n = 243 },
+  { source = "note 15: SWE-bench Verified", estimate = 0.34, n = 500 },
+]
+
+[[finding]]
+kind = "large"
+metric = "changed files' size (code tokens)"
+outcome = "failed"
+evidence = [
+  { source = "note 15: SWE-bench Verified", estimate = 0.11, n = 500 },
+  { source = "note 15: SWE-rebench", estimate = 0.05, n = 243 },
+]
+
+[[finding]]
+kind = "large"
+metric = "changed files' size (code tokens)"
+outcome = "later_fixed"
+evidence = [
+  { source = "note 10: wicket, merged changes", estimate = 0.15, n = 157 },
+  { source = "note 10: microforge, merged changes", estimate = 0.09, n = 129 },
+]
+
+[[finding]]
+kind = "large"
+metric = "changed files' size (code tokens)"
+outcome = "sent_back"
+evidence = [
+  { source = "note 10: wicket, merged changes", estimate = 0.17, n = 157 },
+]
+
+[[finding]]
+kind = "large"
+metric = "changed files' size (code tokens)"
+outcome = "ci_failed"
+evidence = [
+  { source = "note 10: wicket, merged changes", estimate = 0.07, n = 157 },
+  { source = "note 10: microforge, merged changes", estimate = -0.04, n = 129 },
+]
+
+[[finding]]
+kind = "two_way"
+metric = "two-way neighbours (depends on and depended on)"
+outcome = "tokens"
+evidence = [
+  { source = "note 08: SWE-rebench, all languages", estimate = 0.01, n = 243 },
+  { source = "note 10: wicket, changes with cost", estimate = 0.28, n = 80 },
+]
+
+[[finding]]
+kind = "two_way"
+metric = "two-way neighbours (depends on and depended on)"
+outcome = "turns"
+evidence = [
+  { source = "note 08: SWE-rebench, all languages", estimate = 0.06, n = 243 },
+  { source = "note 10: wicket, changes with cost (model calls)", estimate = 0.21, n = 80 },
+]
+
+[[finding]]
+kind = "two_way"
+metric = "two-way neighbours (depends on and depended on)"
+outcome = "later_fixed"
+evidence = [
+  { source = "note 10: wicket, merged changes", estimate = 0.0, n = 157 },
+]
+
+[[finding]]
+kind = "two_way"
+metric = "two-way neighbours (depends on and depended on)"
+outcome = "sent_back"
+evidence = [
+  { source = "note 10: wicket, merged changes", estimate = 0.0, n = 157 },
+]
+
+[[finding]]
+kind = "two_way"
+metric = "two-way neighbours (depends on and depended on)"
+outcome = "ci_failed"
+evidence = [
+  { source = "note 10: wicket, merged changes", estimate = 0.0, n = 157 },
+]
+
+[[finding]]
+kind = "hub"
+metric = "dependents (files that import or call it)"
+outcome = "tokens"
+evidence = [
+  { source = "note 08: mini-swe-agent SWE-bench Verified", estimate = -0.32, n = 44 },
+  { source = "note 13: token study, all tasks", estimate = -0.16, n = 243 },
+  { source = "note 13: wicket, tokens per change (80 of 175 with cost)", estimate = 0.26, n = 80 },
+]
+
+[[finding]]
+kind = "hub"
+metric = "dependents (files that import or call it)"
+outcome = "turns"
+evidence = [
+  { source = "note 08: mini-swe-agent SWE-bench Verified", estimate = -0.33, n = 44 },
+  { source = "note 10: wicket, changes with cost (model calls)", estimate = 0.22, n = 80 },
+  { source = "note 13: token study, all tasks", estimate = -0.13, n = 243 },
+]
+
+[[finding]]
+kind = "hub"
+metric = "dependents (files that import or call it)"
+outcome = "later_fixed"
+evidence = [
+  { source = "note 13: wicket, merged changes", estimate = 0.03, n = 175 },
+  { source = "note 13: microforge, merged changes", estimate = -0.02, n = 151 },
+]
+
+[[finding]]
+kind = "hub"
+metric = "dependents (files that import or call it)"
+outcome = "sent_back"
+evidence = [
+  { source = "note 10: wicket, merged changes", estimate = 0.0, n = 157 },
+]
+
+[[finding]]
+kind = "hub"
+metric = "dependents (files that import or call it)"
+outcome = "ci_failed"
+evidence = [
+  { source = "note 10: wicket, merged changes", estimate = 0.0, n = 157 },
+]
+
+[[finding]]
+kind = "cycle"
+metric = "largest dependency cycle"
+outcome = "tokens"
+evidence = [
+  { source = "note 08: SWE-rebench, all languages", estimate = 0.04, n = 243 },
+  { source = "note 10: wicket, changes with cost", estimate = 0.13, n = 80 },
+]
+
+[[finding]]
+kind = "cycle"
+metric = "largest dependency cycle"
+outcome = "turns"
+evidence = [
+  { source = "note 08: SWE-rebench, all languages", estimate = 0.08, n = 243 },
+]
+
+[[finding]]
+kind = "cycle"
+metric = "largest dependency cycle"
+outcome = "later_fixed"
+evidence = [
+  { source = "note 10: wicket, merged changes", estimate = 0.14, n = 157 },
+  { source = "note 10: microforge, merged changes", estimate = 0.11, n = 129 },
+]
+
+[[finding]]
+kind = "cycle"
+metric = "largest dependency cycle"
+outcome = "sent_back"
+evidence = [
+  { source = "note 10: wicket, merged changes", estimate = 0.02, n = 157 },
+]
+
+[[finding]]
+kind = "cycle"
+metric = "largest dependency cycle"
+outcome = "ci_failed"
+evidence = [
+  { source = "note 10: wicket, merged changes", estimate = -0.14, n = 157 },
+  { source = "note 10: microforge, merged changes", estimate = 0.01, n = 129 },
+]
+
+[[finding]]
+kind = "cycle"
+metric = "largest dependency cycle"
+outcome = "review_findings"
+evidence = [
+  { source = "note 21: bun, bot findings", estimate = 0.08, n = 1273 },
+]
+
+[[finding]]
+kind = "complex_function"
+metric = "branches (cyclomatic) in the changed function"
+outcome = "tokens"
+evidence = [
+  { source = "note 13: token study, all tasks", estimate = 0.17, n = 243 },
+]
+
+[[finding]]
+kind = "complex_function"
+metric = "branches (cyclomatic) in the changed function"
+outcome = "turns"
+evidence = [
+  { source = "note 13: token study, all tasks", estimate = 0.13, n = 243 },
+  { source = "note 15: SWE-bench Verified", estimate = -0.09, n = 500 },
+]
+
+[[finding]]
+kind = "complex_function"
+metric = "branches (cyclomatic) in the changed function"
+outcome = "sent_back"
+evidence = [
+  { source = "note 10: wicket, merged changes", estimate = 0.16, n = 157 },
+]
+
+[[finding]]
+kind = "complex_function"
+metric = "branches (cyclomatic) in the changed function"
+outcome = "ci_failed"
+evidence = [
+  { source = "note 10: wicket, merged changes", estimate = -0.01, n = 157 },
+  { source = "note 10: microforge, merged changes", estimate = -0.12, n = 129 },
+]
+
+[[finding]]
+kind = "paired_state"
+metric = "paired operations (open/close, lock/unlock, begin/end)"
+outcome = "failed"
+evidence = [
+  { source = "note 15: SWE-bench Verified, guarded state pairs", estimate = 0.11, n = 500 },
+  { source = "note 15: SWE-rebench, guarded state pairs", estimate = -0.06, n = 243 },
+]
+
+[[finding]]
+kind = "paired_state"
+metric = "paired operations (open/close, lock/unlock, begin/end)"
+outcome = "turns"
+evidence = [
+  { source = "note 15: SWE-bench Verified, guarded state pairs", estimate = 0.16, n = 500 },
+  { source = "note 15: SWE-rebench, guarded state pairs", estimate = 0.05, n = 243 },
+]
+
+[[finding]]
+kind = "swallowed_errors"
+metric = "swallowed"
+outcome = "review_findings"
+evidence = [
+  { source = "note 21: bun, bot findings", estimate = 0.10, n = 1273 },
+]
+
+[[finding]]
+kind = "config_gates"
+metric = "config_gates"
+outcome = "review_findings"
+evidence = [
+  { source = "note 21: bun, bot findings", estimate = 0.07, n = 1273 },
+]
+
+[[finding]]
+kind = "external_io"
+metric = "io calls (database, process, network, files)"
+outcome = "review_findings"
+evidence = [
+  { source = "no number reported in notes 19 and 21: each measured one kind of I/O (note 19 file I/O +0.08, n = 938; note 21 process I/O -0.10, n = 1273), and this finding counts all I/O together", estimate = 0.0, n = 0 },
+]
+
+[[finding]]
+kind = "wide_change"
+metric = "code files a change touches (beyond its packages and lines)"
+outcome = "sent_back"
+evidence = [
+  { source = "note 18: wicket, changes touching code (files, packages held)", estimate = 0.03, n = 181 },
+]
+
+[[finding]]
+kind = "wide_change"
+metric = "code files a change touches (beyond its packages and lines)"
+outcome = "changes_requested"
+evidence = [
+  { source = "note 18: AIDev agent pull requests (review rounds, repository and size held)", estimate = 0.13, n = 368 },
+  { source = "note 20: Beads changes requested (files held)", estimate = -0.02, n = 1129 },
+]
+
+[[finding]]
+kind = "wide_change"
+metric = "code files a change touches (beyond its packages and lines)"
+outcome = "review_findings"
+evidence = [
+  { source = "note 19: five agent-built Rust workspaces, bot findings", estimate = 0.18, n = 938 },
+  { source = "note 21: bun, bot findings", estimate = 0.25, n = 1273 },
+]
+
+[[finding]]
+kind = "wide_change"
+metric = "code files a change touches (beyond its packages and lines)"
+outcome = "ci_failed"
+evidence = [
+  { source = "note 18: wicket, merged changes (CI failures flat across breadth)", estimate = 0.0, n = 233 },
+]
+
+[[finding]]
+kind = "over_selection"
+metric = "affected or selected tests a change makes CI run"
+outcome = "tokens"
+evidence = [
+  { source = "note 13: token study, all tasks", estimate = -0.08, n = 243 },
+  { source = "note 13: wicket, tokens per change (80 of 175 with cost)", estimate = 0.28, n = 80 },
+]
+
+[[finding]]
+kind = "over_selection"
+metric = "affected or selected tests a change makes CI run"
+outcome = "turns"
+evidence = [
+  { source = "note 10: wicket, changes with cost (model calls)", estimate = 0.28, n = 80 },
+  { source = "note 13: token study, all tasks", estimate = -0.05, n = 243 },
+]
+
+[[finding]]
+kind = "over_selection"
+metric = "affected or selected tests a change makes CI run"
+outcome = "later_fixed"
+evidence = [
+  { source = "note 13: wicket, merged changes", estimate = 0.02, n = 175 },
+  { source = "note 13: microforge, merged changes", estimate = 0.14, n = 151 },
+]
+
+[[finding]]
+kind = "over_selection"
+metric = "affected or selected tests a change makes CI run"
+outcome = "sent_back"
+evidence = [
+  { source = "note 10: wicket, merged changes", estimate = 0.0, n = 157 },
+]
+
+[[finding]]
+kind = "over_selection"
+metric = "affected or selected tests a change makes CI run"
+outcome = "changes_requested"
+evidence = [
+  { source = "note 20: Beads changes requested (affected tests)", estimate = 0.12, n = 1129 },
+]
+
+[[finding]]
+kind = "over_selection"
+metric = "affected or selected tests a change makes CI run"
+outcome = "ci_failed"
+evidence = [
+  { source = "note 10: wicket, merged changes", estimate = 0.0, n = 157 },
+  { source = "note 10: microforge, merged changes (affected tests and dependencies)", estimate = -0.22, n = 129 },
+]
+
+[[finding]]
+kind = "co_change"
+metric = "modules a change spans (code files that change together)"
+outcome = "turns"
+evidence = [
+  { source = "note 09: wicket, 94 agent tasks (beyond files and edits)", estimate = 0.26, n = 94 },
+]
+
+[[finding]]
+kind = "module_co_change"
+metric = "modules that change together (manifest directories)"
+outcome = "turns"
+evidence = [
+  { source = "note 09: wicket, 94 agent tasks (beyond files and edits)", estimate = 0.26, n = 94 },
+]
+
+[[finding]]
+kind = "ripple"
+metric = "share of changes whose dependents change too"
+outcome = "turns"
+evidence = [
+  { source = "note 09: wicket, 94 agent tasks (modules edited, beyond files and edits)", estimate = 0.26, n = 94 },
+]
+
+# --- findings whose notes report no predictive number ---
+
+[[finding]]
+kind = "read_heavy"
+metric = "bytes agents read in the file"
+outcome = "tokens"
+evidence = [
+  { source = "no number reported in note 09, which observes wicket agent sessions: it describes reading, not what predicts it", estimate = 0.0, n = 0 },
+]
+
+[[finding]]
+kind = "unfocused_reads"
+metric = "share of lines agents read outside the changed code"
+outcome = "tokens"
+evidence = [
+  { source = "no number reported in note 09: shares for 3 tasks with recorded lines, with no correlation reported", estimate = 0.0, n = 0 },
+]
+
+[[finding]]
+kind = "inline_tests"
+metric = "inline test code (tokens)"
+outcome = "tokens"
+evidence = [
+  { source = "no number reported in any note for inline test size", estimate = 0.0, n = 0 },
+]
+
+[[finding]]
+kind = "split_point"
+metric = "groups of functions that never change in the same commit"
+outcome = "tokens"
+evidence = [
+  { source = "no number reported in any note for split points", estimate = 0.0, n = 0 },
+]
+
+[[finding]]
+kind = "churn"
+metric = "commits that changed the file"
+outcome = "later_fixed"
+evidence = [
+  { source = "no number reported in note 05 (wicket): churn is risk-increasing, with no effect size", estimate = 0.0, n = 0 },
+]
+
+[[finding]]
+kind = "untested"
+metric = "test code (tokens) in the file"
+outcome = "later_fixed"
+evidence = [
+  { source = "no number reported in any note (README cites wicket)", estimate = 0.0, n = 0 },
+]
+
+[[finding]]
+kind = "undeclared"
+metric = "file not declared by its module"
+outcome = "later_fixed"
+evidence = [
+  { source = "no number reported in any note: a fact about the code, with nothing to predict", estimate = 0.0, n = 0 },
+]
+
+[[finding]]
+kind = "imports_function"
+metric = "imported names a function uses"
+outcome = "failed"
+evidence = [
+  { source = "note 15: SWE-bench Verified", estimate = 0.05, n = 500 },
+  { source = "note 15: SWE-rebench", estimate = 0.14, n = 243 },
 ]
