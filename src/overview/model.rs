@@ -1,6 +1,6 @@
 //! What the overview holds: findings, what was measured, and the totals.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::lang::Language;
 
@@ -14,7 +14,10 @@ pub enum Source {
 }
 
 /// What a finding is for: the question about agents' work it answers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+///
+/// The names are footprint.toml's `[decide] purposes`: a purpose fp doesn't know is an error,
+/// which lists the ones it does.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Purpose {
     /// How much code an agent reads to change it.
@@ -28,6 +31,15 @@ pub enum Purpose {
     /// Whether it is hard to work on, whatever agents do: not shown to affect agents' cost.
     Health,
 }
+
+/// Every purpose, in the order fp considers them when a non-deciding one advises.
+pub const PURPOSES: &[Purpose] = &[
+    Purpose::Reading,
+    Purpose::Spread,
+    Purpose::Rework,
+    Purpose::Testing,
+    Purpose::Health,
+];
 
 impl Purpose {
     pub fn name(self) -> &'static str {

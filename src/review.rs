@@ -2,7 +2,9 @@
 //! each changed file before and after and reports what the change added: discarded errors,
 //! functions pushed among the repository's most branching, paired operations (these decide the
 //! verdict), and new I/O and configuration gates, how many code files it spans and the usual
-//! partners it leaves out (notes). Advice only: it never fails.
+//! partners it leaves out (notes). A finding whose confident strength is for a purpose
+//! `[decide]` doesn't list costs one line, as in `fp plan`, and never the verdict. Advice
+//! only: it never fails.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -42,6 +44,10 @@ pub struct Review {
     pub code_files: usize,
     pub verdict: &'static str,
     pub added: Vec<Added>,
+    /// What the findings the change brings whose strength only advises cost here, strongest
+    /// first (`fp plan`'s cost line, for the same reason).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cost: Vec<crate::plan::Cost>,
     /// Files that changed with a changed file in at least half its changes, left out here.
     pub missing_partners: Vec<(String, String, f64)>,
     /// Why the repository's committed calibration may no longer describe it, if so.
@@ -417,13 +423,31 @@ pub fn review(
         crate::calibrate::load(repo).and_then(|c| c.new_names_per_line_p75),
         &mut added,
     );
-    // The research decides which additions may call for a refactor (priors.toml).
+    // The research decides which additions may call for a refactor (priors.toml, and
+    // footprint.toml's `[decide]` says for which purposes).
     let cal = crate::calibrate::load(repo);
+    let purposes = &config.decide.purposes;
     for a in &mut added {
-        if a.decides && !crate::priors::decides_in(a.kind, cal.as_ref()) {
+        if a.decides && !crate::priors::decides_in(a.kind, purposes, cal.as_ref()) {
             a.decides = false;
         }
     }
+    // What the notes cost, where the research is confident about a purpose that doesn't decide.
+    let mut cost: Vec<crate::plan::Cost> = Vec::new();
+    for a in &added {
+        if cost.iter().any(|c| c.kind == a.kind) {
+            continue;
+        }
+        if let Some((purpose, strength)) = crate::priors::advises_in(a.kind, purposes, cal.as_ref())
+        {
+            cost.push(crate::plan::Cost {
+                kind: a.kind,
+                purpose,
+                mean: strength.mean,
+            });
+        }
+    }
+    cost.sort_by(|a, b| b.mean.total_cmp(&a.mean));
     let verdict = if added.iter().any(|a| a.decides) {
         "consider_refactoring"
     } else {
@@ -434,6 +458,7 @@ pub fn review(
         code_files,
         verdict,
         added,
+        cost,
         missing_partners: missing_partners(project, &code_ids, show),
         stale_calibration: cal.as_ref().and_then(|c| crate::calibrate::stale(repo, c)),
     })
@@ -478,6 +503,19 @@ pub fn text(r: &Review, hint: bool) -> String {
                 "  {label:<8} and {} more (fp review --json lists them)",
                 these.len() - max
             );
+        }
+    }
+    for purpose in crate::overview::PURPOSES {
+        let these: Vec<String> = r
+            .cost
+            .iter()
+            .filter(|c| c.purpose == *purpose)
+            .map(|c| format!("{} {:+.2}", c.kind, c.mean))
+            .collect();
+        if let Some(what) = crate::plan::cost_text(*purpose)
+            && !these.is_empty()
+        {
+            let _ = writeln!(out, "  cost     {what} ({}, research)", these.join(", "));
         }
     }
     for (p, of, share) in r.missing_partners.iter().take(3) {

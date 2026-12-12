@@ -43,18 +43,19 @@ Three layers, built at different times, turn strengths into what fp says:
    plain fact, the purposes no outcome measures yet, and kinds whose notes give no number keep a
    written label, and a test names them.
 2. **Priors** (`priors.toml`) hold each study's strength and sample size for every finding and
-   outcome the notes measured. fp pools them (random effects), and a finding decides `fp plan`'s
-   and `fp review`'s verdicts when its pooled strength for later fixes is above zero with 90%
-   confidence.
+   outcome the notes measured. fp pools them (random effects) per purpose, and a finding decides
+   `fp plan`'s and `fp review`'s verdicts when its pooled strength for a deciding purpose is
+   above zero with 90% confidence (`[decide] purposes`, rework by default).
 3. **Calibration** (`fp calibrate`, `footprint.calibration.json`) measures the same strengths on
    the repository's own history, for later fixes, and combines them with the priors by
    certainty.
 
 What falls short:
 
-- **One outcome decides.** Only later fixes reach the verdicts. A finding that costs agents
-  turns and tokens but never leads to a fix can't decide anything, though tokens and turns are
-  most of what the research measured (notes 08-10, 13).
+- **The outcomes of a purpose, not all of them.** A rework verdict pools later fixes,
+  send-backs, changes requested, CI failures, review findings and failures, but a finding that
+  costs agents turns and tokens without ever being redone still can't decide anything; it
+  advises instead, and tokens and turns are most of what the research measured (notes 08-10, 13).
 - **Support by purpose only in part.** A reading or rework finding's label is its pooled
   strength, but nothing in fp's studies measures a *spread* or *testing* finding's claim, so
   those (`hub`, `cycle`, `over_selection`) still carry a written label.
@@ -90,11 +91,18 @@ a purpose pools its outcomes for that purpose.
 The evidence text stays hand-written: it says what the numbers mean. The label and the verdict
 follow from the numbers.
 
-**Verdicts by purpose.** A finding whose rework strength is confident decides `fp plan`'s and
-`fp review`'s verdict (*consider refactoring first*), as now. A finding whose cost strength is
-confident doesn't decide, but `fp plan` says what it costs here ("changes here took more turns:
-+0.2"), so the agent can weigh it. Which purposes decide is configuration, not code, with rework
-as the default.
+**Verdicts by purpose.** A finding whose strength for a deciding purpose is confident decides
+`fp plan`'s and `fp review`'s verdict (*consider refactoring first*). A finding whose strength
+is confident for a purpose that doesn't decide says what it costs instead ("changes here took
+more turns and tokens: +0.24"), as one line, so the agent can weigh it; that line never changes
+the verdict. Which purposes decide is configuration, not code: `[decide] purposes` in
+`footprint.toml`, rework by default (later fixes, send-backs, changes requested, CI failures,
+review findings, failures), and an unknown purpose is an error naming the ones fp knows.
+
+A purpose with no measured outcome (`spread`, `testing` for now) can't decide or advise; a
+finding whose own purpose doesn't decide is the one that advises, so `large` or `two_way` say
+what the code costs while `swallowed_errors` decides. The repository's own history is folded in
+where fp calibrates that outcome (later fixes only, step 4 below); the rest is the research.
 
 **Thresholds from where the strength starts** (later): for each finding, strength by percentile
 band, and the threshold at the band where it becomes confident. Until then, top 5%.
@@ -109,7 +117,9 @@ comparable (what a later fix costs in turns); kept per outcome until the data ca
 2. (fp-7ow.6) Support labels derived from the table; `src/overview/model.rs` keeps only purposes and
    evidence text. Done: `overview::support` pools a finding's outcomes for its purpose and
    labels it, and README's findings table is tested against it.
-3. (fp-7ow.7) Verdicts by purpose: rework decides, cost advises; configurable.
+3. (fp-7ow.7) Verdicts by purpose: rework decides, cost advises; configurable. Done:
+   `[decide] purposes` in `footprint.toml`, and `fp plan` and `fp review` add a confident
+   non-deciding purpose's cost as one line.
 4. (fp-7ow.3) Calibration for more outcomes (parked until the priors and calibration have been
    used for a while).
 5. (fp-7ow.8) Thresholds from where each strength starts.

@@ -227,6 +227,14 @@ fn fp_plan_says_whether_to_refactor_the_part_being_changed() {
     // --where names the lines.
     let lines = plan(&["risky.py", "--where"]);
     assert!(lines.contains("swallowed_errors line 4"), "{lines}");
+    // --why shows the strength of the purpose that decided it: swallowed_errors decides on
+    // rework, in four studies of two outcomes (its later-fix split follows when this temporary
+    // directory is inside a repository whose calibration fp can read).
+    let why = plan(&["risky.py", "--why"]);
+    assert!(
+        why.contains("swallowed_errors [strong; rework +0.09 ±0.02, 4 studies of 2 outcomes"),
+        "{why}"
+    );
 }
 
 #[test]
@@ -307,6 +315,75 @@ fn fp_review_reports_what_a_staged_change_added_and_never_fails() {
     std::fs::create_dir_all(&outside).unwrap();
     assert_eq!(review(&outside, &["--hint"]), "");
     let _ = std::fs::remove_dir_all(&outside);
+}
+
+/// Which purposes decide a verdict is configuration: with no deciding purpose, a rework
+/// finding says what the code costs instead, and the verdict never moves.
+#[test]
+fn fp_review_advises_on_what_a_note_costs_when_its_purpose_doesnt_decide() {
+    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("review-cost");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let git = |args: &[&str]| {
+        let ok = Command::new("git")
+            .current_dir(&root)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap()
+            .status
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    std::fs::write(root.join("footprint.toml"), "[decide]\npurposes = []\n").unwrap();
+    std::fs::write(root.join("a.py"), "def g():\n    return 1\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "base"]);
+    let fp = env!("CARGO_BIN_EXE_fp");
+    let review = |args: &[&str]| {
+        let out = Command::new(fp)
+            .env("XDG_DATA_HOME", env!("CARGO_TARGET_TMPDIR"))
+            .current_dir(&root)
+            .arg("review")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    // The same change that decides by default (rework) now only advises.
+    std::fs::write(
+        root.join("a.py"),
+        "def g():\n    return 2\n\n\ndef h():\n    try:\n        g()\n    except Exception:\n        pass\n",
+    )
+    .unwrap();
+    git(&["add", "a.py"]);
+    let said = review(&["--staged"]);
+    assert!(said.contains("COMMIT AS IS"), "{said}");
+    assert!(
+        said.contains(
+            "cost     changes here were redone more often (swallowed_errors +0.09, research)"
+        ),
+        "{said}"
+    );
+    // And with rework deciding again, the line is gone: it decides the verdict instead.
+    std::fs::write(root.join("footprint.toml"), "").unwrap();
+    let said = review(&["--staged"]);
+    assert!(said.contains("CONSIDER REFACTORING FIRST"), "{said}");
+    assert!(!said.contains("cost     "), "{said}");
 }
 
 #[test]

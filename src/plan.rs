@@ -3,9 +3,11 @@
 //! `--where` (the lines behind each reason), `--why` (every finding, with its evidence) or
 //! `fp show`.
 //!
-//! The verdict comes from the rework findings with support (research notes 19-21): discarded
-//! errors, paired operations, configuration gates and I/O calls in the part being changed, and
-//! a complex function the change edits. Reading and spread findings don't decide it.
+//! The verdict comes from the findings whose strength for a deciding purpose (footprint.toml's
+//! `[decide]`, rework by default) is confidently above zero: discarded errors, paired
+//! operations, configuration gates and I/O calls in the part being changed, and a complex
+//! function the change edits. A finding whose confident strength is for a purpose that only
+//! advises costs one line (`cost`), never the verdict.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -13,7 +15,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::hazards::Spot;
-use crate::overview::{Finding, Support};
+use crate::overview::{Finding, Purpose, Support};
 use crate::project::Project;
 
 /// The rework findings that decide a verdict, located in the file, with how many places a
@@ -73,6 +75,17 @@ pub enum Verdict {
     FineToChange,
 }
 
+/// A finding whose confident strength only advises: what the code costs, in one line, and
+/// never the verdict (footprint.toml's `[decide]` says which purposes decide).
+#[derive(Clone, Debug, Serialize)]
+pub struct Cost {
+    pub kind: &'static str,
+    pub purpose: Purpose,
+    /// Its pooled strength here: the research, with this repository's own later fixes folded
+    /// in where the purpose includes them and it is calibrated.
+    pub mean: f64,
+}
+
 /// One reason for the verdict, in a few words.
 #[derive(Clone, Debug, Serialize)]
 pub struct Reason {
@@ -97,6 +110,9 @@ pub struct Planned {
     pub lines: Option<(usize, usize)>,
     pub verdict: Verdict,
     pub reasons: Vec<Reason>,
+    /// What the findings whose strength only advises cost here, strongest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cost: Vec<Cost>,
     /// The files that changed with it most often, with the share of its changes.
     pub partners: Vec<(String, f64)>,
     /// Inline tests, and the smallest test file that tests it.
@@ -105,10 +121,10 @@ pub struct Planned {
     /// Every finding about the file, for `--why`.
     #[serde(skip)]
     pub findings: Vec<Finding>,
-    /// Each of its findings' strength here: the research, and this repository's history when
-    /// it is calibrated.
+    /// Each of its findings' strength for the purpose that decided or advised it here, for
+    /// `--why`.
     #[serde(skip)]
-    pub strengths: BTreeMap<String, crate::priors::Combined>,
+    pub strengths: BTreeMap<String, crate::priors::Shown>,
 }
 
 /// What `fp plan` says about a change to `targets`.
@@ -131,6 +147,7 @@ pub fn plan(
 ) -> Result<Plan, String> {
     let overview = project.overview();
     let cal = project.repo.as_deref().and_then(crate::calibrate::load);
+    let purposes = &project.config.decide.purposes;
     let mut files = Vec::new();
     let mut named = std::collections::BTreeSet::new();
     let mut partners_all = std::collections::BTreeSet::new();
@@ -257,11 +274,28 @@ pub fn plan(
         for r in &mut reasons {
             if !r.decides {
                 r.held_back = Some("few");
-            } else if !crate::priors::decides_in(r.kind, cal.as_ref()) {
+            } else if !crate::priors::decides_in(r.kind, purposes, cal.as_ref()) {
                 r.decides = false;
                 r.held_back = Some("mixed");
             }
         }
+        // A finding whose purpose only advises says what the code costs, and never the verdict.
+        let mut cost: Vec<Cost> = Vec::new();
+        for x in &findings {
+            if cost.iter().any(|c| c.kind == x.kind) {
+                continue;
+            }
+            if let Some((purpose, strength)) =
+                crate::priors::advises_in(x.kind, purposes, cal.as_ref())
+            {
+                cost.push(Cost {
+                    kind: x.kind,
+                    purpose,
+                    mean: strength.mean,
+                });
+            }
+        }
+        cost.sort_by(|a, b| b.mean.total_cmp(&a.mean));
         let verdict = if !reasons.iter().any(|r| r.decides) {
             Verdict::FineToChange
         } else {
@@ -290,6 +324,7 @@ pub fn plan(
             lines,
             verdict,
             reasons,
+            cost,
             partners,
             inline_tests: g.inline_tests,
             test_file,
@@ -298,7 +333,7 @@ pub fn plan(
                 .filter_map(|x| {
                     Some((
                         x.kind.to_owned(),
-                        crate::priors::combined(x.kind, cal.as_ref())?,
+                        crate::priors::shown(x.kind, purposes, cal.as_ref())?,
                     ))
                 })
                 .collect(),
@@ -389,6 +424,14 @@ fn count(n: usize, noun: &str) -> String {
     }
 }
 
+fn plural(n: usize, one: &str, many: &str) -> String {
+    if n == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{n} {many}")
+    }
+}
+
 /// How the text reads, short by default.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Detail {
@@ -435,6 +478,19 @@ pub fn text(p: &Plan, detail: Detail) -> String {
                 let _ = writeln!(out, "  {label:<9} {}{why}", reasons.join("; "));
             }
         }
+        for purpose in crate::overview::PURPOSES {
+            let these: Vec<String> = f
+                .cost
+                .iter()
+                .filter(|c| c.purpose == *purpose)
+                .map(|c| format!("{} {:+.2}", c.kind, c.mean))
+                .collect();
+            if let Some(what) = cost_text(*purpose)
+                && !these.is_empty()
+            {
+                let _ = writeln!(out, "  cost      {what} ({}, research)", these.join(", "));
+            }
+        }
         if detail.locations {
             for r in &f.reasons {
                 where_text(&mut out, r);
@@ -467,17 +523,7 @@ pub fn text(p: &Plan, detail: Detail) -> String {
                 let prior = f
                     .strengths
                     .get(x.kind)
-                    .map(|c| {
-                        let here = c
-                            .here
-                            .as_ref()
-                            .map(|l| format!(", here {:+.2} ±{:.2}", l.estimate, l.se))
-                            .unwrap_or_default();
-                        format!(
-                            "; later fixes: research {:+.2} ±{:.2}{here}",
-                            c.research.mean, c.research.sd
-                        )
-                    })
+                    .map(|shown| format!("; {}", strength_text(shown)))
                     .unwrap_or_default();
                 let _ = writeln!(
                     out,
@@ -559,6 +605,37 @@ fn where_text(out: &mut String, r: &Reason) {
 
 fn support_name(s: Support) -> &'static str {
     s.name()
+}
+
+/// The strength `--why` shows beside a finding: the purpose that decided or advised it, its
+/// pooled strength, how many studies and outcomes it pools, and the later fixes' research and
+/// here parts where the repository's calibration entered them.
+fn strength_text(shown: &crate::priors::Shown) -> String {
+    let strength = &shown.strength;
+    let mut text = format!(
+        "{} {:+.2} ±{:.2}, {} of {}",
+        shown.purpose.name(),
+        strength.mean,
+        strength.sd,
+        plural(strength.sources.len(), "study", "studies"),
+        plural(strength.outcomes.len(), "outcome", "outcomes"),
+    );
+    if let Some(later) = &shown.later_fixes {
+        text.push_str(&format!(
+            "; later fixes: research {:+.2} ±{:.2}, here {:+.2} ±{:.2}",
+            later.research_mean, later.research_sd, later.here_mean, later.here_se
+        ));
+    }
+    text
+}
+
+/// What a purpose's confident strength says a finding costs.
+pub(crate) fn cost_text(p: Purpose) -> Option<&'static str> {
+    match p {
+        Purpose::Reading => Some("changes here took more turns and tokens"),
+        Purpose::Rework => Some("changes here were redone more often"),
+        Purpose::Spread | Purpose::Testing | Purpose::Health => None,
+    }
 }
 
 /// What a hook says when an agent starts a branch for an issue: `None` unless the current
@@ -672,6 +749,79 @@ mod tests {
         let named: Vec<(usize, f64)> =
             partners_of(&h(10, vec![(1, 6, false), (2, 2, false)])).collect();
         assert_eq!(named, vec![(1, 0.6)]);
+    }
+
+    #[test]
+    fn a_purpose_that_only_advises_costs_one_line_and_never_decides() {
+        let p = Plan {
+            files: vec![Planned {
+                file: "a.rs".into(),
+                lines: None,
+                verdict: Verdict::FineToChange,
+                reasons: Vec::new(),
+                cost: vec![
+                    Cost {
+                        kind: "large",
+                        purpose: Purpose::Reading,
+                        mean: 0.241,
+                    },
+                    Cost {
+                        kind: "two_way",
+                        purpose: Purpose::Reading,
+                        mean: 0.110,
+                    },
+                ],
+                partners: Vec::new(),
+                inline_tests: false,
+                test_file: None,
+                findings: Vec::new(),
+                strengths: BTreeMap::new(),
+            }],
+            code_files: 1,
+            with_partners: 1,
+            stale_calibration: None,
+        };
+        let said = text(&p, Detail::default());
+        assert!(
+            said.contains(
+                "  cost      changes here took more turns and tokens (large +0.24, two_way +0.11, research)"
+            ),
+            "{said}"
+        );
+        assert!(said.contains("FINE TO CHANGE"), "{said}");
+    }
+
+    /// `config_gates` decides in footprint on its rework strength, though its later fixes here
+    /// are against it: `--why` shows the number that decided, and the later-fix split.
+    #[test]
+    fn why_shows_the_purpose_that_decided_and_its_later_fixes_split() {
+        let cal = crate::calibrate::Calibration {
+            fp: String::new(),
+            head: String::new(),
+            from: String::new(),
+            to: String::new(),
+            changes: 110,
+            later_fixed: 20,
+            new_names_per_line_p75: None,
+            findings: vec![crate::calibrate::Local {
+                kind: "config_gates".into(),
+                metric: "config_gates".into(),
+                estimate: -0.022,
+                se: 0.095,
+            }],
+        };
+        let shown = crate::priors::shown("config_gates", &[Purpose::Rework], Some(&cal)).unwrap();
+        assert_eq!(shown.purpose, Purpose::Rework);
+        assert!(shown.strength.confident(), "{shown:?}");
+        let said = strength_text(&shown);
+        assert!(
+            said.starts_with("rework +0.07 ±0.02, 4 studies of 2 outcomes"),
+            "{said}"
+        );
+        assert!(
+            said.ends_with("; later fixes: research +0.08 ±0.05, here -0.02 ±0.10"),
+            "{said}"
+        );
     }
 
     #[test]

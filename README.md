@@ -49,15 +49,23 @@ unless given `--include-vendored`.
 *consider refactoring first* or *fine to change*, the reasons in a few words, the files that
 changed with it most often (its likely partners, with their share of its changes) and its
 narrowest test, then how many code files the change spans. `FILE:START-END` or
-`FILE#function` judges only the part being changed. The verdict comes from the rework
-findings fp's research supports: `priors.toml` holds what each study measured for each finding
-(its strength for later fixes beyond a change's size and date, and how many changes it rests
-on), fp pools them (sources that disagree widen the uncertainty), and a finding decides when
-its pooled strength is above zero with 90% confidence. Today that is `swallowed_errors`,
-`complex_function` (in the part being changed) and `config_gates`; `external_io` and
-`paired_state`, mixed across studies, show as notes, as do a few places in a narrowed part.
-`--why` shows each finding's research strength. `--where` gives the lines behind each reason, `--why` every finding about the
-file with its evidence and suggested action, `--json` the same for programs. It is advice and
+`FILE#function` judges only the part being changed. The verdict comes from the findings fp's
+research supports: `priors.toml` holds what each study measured for each finding and outcome
+(its strength beyond a change's size and date, and how many changes it rests on), fp pools them
+(sources that disagree widen the uncertainty), a finding's strength for a purpose pools that
+purpose's outcomes, and it decides when that strength is above zero with 90% confidence.
+Which purposes decide is configuration (`[decide] purposes` below), rework by default: later
+fixes, send-backs, changes requested, CI failures, review findings and agents' failures. With
+that default only `swallowed_errors`, `complex_function` (in the part being changed) and
+`config_gates` decide here; `external_io` and `paired_state`, mixed across studies, show as
+notes, as do a few places in a narrowed part. A finding whose purpose doesn't decide still says
+what the code costs when its strength is confident — `cost  changes here took more turns and
+tokens (large +0.24, research)` — and that line never changes the verdict.
+`--why` shows each finding's strength for the purpose that decided or advised it — the studies
+and outcomes it pools, and the research and here parts of later fixes where this repository's
+calibration entered them (`rework +0.07 ±0.02, 4 studies of 2 outcomes; later fixes: research
++0.08 ±0.05, here -0.02 ±0.10`). `--where` gives the lines behind each reason, `--why` every
+finding about the file with its evidence and suggested action, `--json` the same for programs. It is advice and
 always exits 0.
 
 **`fp review`** is for an agent about to commit: it measures each changed file before and
@@ -136,6 +144,10 @@ ci = [".mf/workflows", "ci"]           # more files or directories CI's commands
 
 [beads]
 branch = "agent/{id}-"   # where a branch names its issue; {id} is a Beads id (wk-6ynry.12)
+
+[decide]
+purposes = ["rework"]    # what decides fp plan's and fp review's verdicts: reading, spread,
+                         # rework, testing or health; a purpose not listed only advises
 ```
 
 Without `[selection]`, fp finds a determinator rules file by what it holds (`[[path-rule]]`

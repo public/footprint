@@ -28,7 +28,8 @@ use crate::measure::FileMetrics;
 use findings::Thresholds;
 pub use history::{History, Hot};
 pub use model::{
-    Finding, KINDS, Measured, Overall, Overview, Purpose, Source, Support, basis, support,
+    Finding, KINDS, Measured, Overall, Overview, PURPOSES, Purpose, Source, Support, basis,
+    outcomes, support,
 };
 pub use text::{finding_text, text};
 

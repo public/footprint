@@ -12,6 +12,8 @@ use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
+use crate::overview::{PURPOSES, Purpose, outcomes};
+
 const PRIORS: &str = include_str!("../priors.toml");
 
 /// How far below the pooled strength the verdict looks: a finding decides when its strength
@@ -150,6 +152,8 @@ pub struct PurposeStrength {
     pub sd: f64,
     /// The studies pooled: one entry per source and outcome.
     pub sources: Vec<Evidence>,
+    /// The outcomes that had measured evidence, and so were pooled.
+    pub outcomes: Vec<&'static str>,
 }
 
 impl PurposeStrength {
@@ -160,11 +164,21 @@ impl PurposeStrength {
 }
 
 /// A finding's pooled strength for a purpose over `outcomes`, if a study measured one of them.
-pub fn purpose_strength(kind: &str, outcomes: &[&str]) -> Option<PurposeStrength> {
+pub fn purpose_strength(kind: &str, outcomes: &[&'static str]) -> Option<PurposeStrength> {
     let mut sources = Vec::new();
+    let mut measured = Vec::new();
     for outcome in outcomes {
         if let Some(strength) = all().get(&(kind.to_owned(), (*outcome).to_owned())) {
-            sources.extend(strength.evidence.iter().filter(|e| e.n > 0).cloned());
+            let studies: Vec<Evidence> = strength
+                .evidence
+                .iter()
+                .filter(|e| e.n > 0)
+                .cloned()
+                .collect();
+            if !studies.is_empty() {
+                measured.push(*outcome);
+                sources.extend(studies);
+            }
         }
     }
     if sources.is_empty() {
@@ -172,7 +186,169 @@ pub fn purpose_strength(kind: &str, outcomes: &[&str]) -> Option<PurposeStrength
     }
     let pairs: Vec<(f64, u32)> = sources.iter().map(|e| (e.estimate, e.n)).collect();
     let (mean, sd) = pool(&pairs);
-    Some(PurposeStrength { mean, sd, sources })
+    Some(PurposeStrength {
+        mean,
+        sd,
+        sources,
+        outcomes: measured,
+    })
+}
+
+/// Pool summary estimates `(mean, sd)` by inverse variance: (mean, sd), or `None` for none.
+fn pool_summaries(parts: &[(f64, f64)]) -> Option<(f64, f64)> {
+    let parts: Vec<&(f64, f64)> = parts.iter().filter(|(_, sd)| *sd > 0.0).collect();
+    if parts.is_empty() {
+        return None;
+    }
+    let w = |sd: f64| 1.0 / (sd * sd);
+    let sum_w: f64 = parts.iter().map(|(_, sd)| w(*sd)).sum();
+    let mean = parts.iter().map(|(m, sd)| w(*sd) * m).sum::<f64>() / sum_w;
+    Some((mean, (1.0 / sum_w).sqrt()))
+}
+
+/// A finding's strength for a purpose here: its research for the purpose's outcomes, and, where
+/// the purpose includes later fixes and this repository is calibrated, its own later fixes
+/// combined into that part by precision (`combined`). Later fixes are the only outcome fp
+/// calibrates (fp-7ow.3), so the rest is the research alone.
+pub fn purpose_in(
+    kind: &str,
+    purpose: Purpose,
+    cal: Option<&crate::calibrate::Calibration>,
+) -> Option<PurposeStrength> {
+    let outcomes = outcomes(purpose);
+    let calibrated = cal.is_some_and(|c| c.get(kind).is_some());
+    if !calibrated || !outcomes.contains(&"later_fixed") {
+        return purpose_strength(kind, outcomes);
+    }
+    let mut parts: Vec<(f64, f64)> = Vec::new();
+    let mut sources = Vec::new();
+    let mut measured = Vec::new();
+    if let Some(c) = combined(kind, cal) {
+        parts.push((c.mean, c.sd));
+        let later: Vec<Evidence> = c
+            .research
+            .evidence
+            .iter()
+            .filter(|e| e.n > 0)
+            .cloned()
+            .collect();
+        if !later.is_empty() {
+            measured.push("later_fixed");
+            sources.extend(later);
+        }
+    }
+    let rest: Vec<&'static str> = outcomes
+        .iter()
+        .copied()
+        .filter(|o| *o != "later_fixed")
+        .collect();
+    if let Some(s) = purpose_strength(kind, &rest) {
+        parts.push((s.mean, s.sd));
+        measured.extend(s.outcomes);
+        sources.extend(s.sources);
+    }
+    let (mean, sd) = pool_summaries(&parts)?;
+    measured.sort_unstable();
+    Some(PurposeStrength {
+        mean,
+        sd,
+        sources,
+        outcomes: measured,
+    })
+}
+
+/// Whether a finding decides `fp plan`'s and `fp review`'s verdicts: its strength here for one
+/// of `deciding` (configuration: rework by default) is confidently above zero.
+pub fn decides_in(
+    kind: &str,
+    deciding: &[Purpose],
+    cal: Option<&crate::calibrate::Calibration>,
+) -> bool {
+    deciding
+        .iter()
+        .any(|&purpose| purpose_in(kind, purpose, cal).is_some_and(|strength| strength.confident()))
+}
+
+/// A finding's confident strength for its own purpose (`overview::basis`), where that purpose
+/// advises rather than decides. `fp plan` and `fp review` say what it costs as one line; it
+/// never changes the verdict.
+pub fn advises_in(
+    kind: &str,
+    deciding: &[Purpose],
+    cal: Option<&crate::calibrate::Calibration>,
+) -> Option<(Purpose, PurposeStrength)> {
+    let purpose = crate::overview::basis(kind).0;
+    if deciding.contains(&purpose) {
+        return None;
+    }
+    purpose_in(kind, purpose, cal)
+        .filter(PurposeStrength::confident)
+        .map(|strength| (purpose, strength))
+}
+
+/// The later-fix part of a purpose's strength as `--why` shows it when this repository's own
+/// history entered it: the research's part, and here.
+#[derive(Clone, Copy, Debug)]
+pub struct LaterFixes {
+    pub research_mean: f64,
+    pub research_sd: f64,
+    pub here_mean: f64,
+    pub here_se: f64,
+}
+
+/// What `--why` shows for one finding: the strength of the purpose that decided it, or of the
+/// purpose that advised it, with the later-fix part's research and here split where the
+/// repository's calibration entered it.
+#[derive(Clone, Debug)]
+pub struct Shown {
+    pub purpose: Purpose,
+    pub strength: PurposeStrength,
+    #[allow(clippy::struct_field_names)]
+    pub later_fixes: Option<LaterFixes>,
+}
+
+/// The strength `--why` shows for a finding: for the purpose that decided it here (one of
+/// `deciding` whose strength is confident), else for the purpose that advised it, else for its
+/// own purpose, else for the first purpose the research measured for it.
+pub fn shown(
+    kind: &str,
+    deciding: &[Purpose],
+    cal: Option<&crate::calibrate::Calibration>,
+) -> Option<Shown> {
+    let confident = |purpose: Purpose| {
+        purpose_in(kind, purpose, cal).is_some_and(|strength| strength.confident())
+    };
+    let own = crate::overview::basis(kind).0;
+    let purpose = PURPOSES
+        .iter()
+        .copied()
+        .find(|&purpose| deciding.contains(&purpose) && confident(purpose))
+        .or_else(|| advises_in(kind, deciding, cal).map(|(purpose, _)| purpose))
+        .or_else(|| purpose_in(kind, own, cal).map(|_| own))
+        .or_else(|| {
+            PURPOSES
+                .iter()
+                .copied()
+                .find(|&purpose| purpose_in(kind, purpose, cal).is_some())
+        })?;
+    let strength = purpose_in(kind, purpose, cal)?;
+    let later_fixes = (outcomes(purpose).contains(&"later_fixed")
+        && cal.is_some_and(|c| c.get(kind).is_some()))
+    .then(|| combined(kind, cal))
+    .flatten()
+    .and_then(|c| {
+        c.here.map(|here| LaterFixes {
+            research_mean: c.research.mean,
+            research_sd: c.research.sd,
+            here_mean: here.estimate,
+            here_se: here.se,
+        })
+    });
+    Some(Shown {
+        purpose,
+        strength,
+        later_fixes,
+    })
 }
 
 /// A finding's strength in one repository: the research, its own history, and the two
@@ -214,11 +390,6 @@ pub fn combined(kind: &str, cal: Option<&crate::calibrate::Calibration>) -> Opti
         mean,
         sd,
     })
-}
-
-/// Whether a finding decides verdicts in a repository with calibration `cal`.
-pub fn decides_in(kind: &str, cal: Option<&crate::calibrate::Calibration>) -> bool {
-    combined(kind, cal).is_some_and(|c| c.confident())
 }
 
 #[cfg(test)]
@@ -375,19 +546,76 @@ mod tests {
             }],
         };
         // Mixed in the research: no verdict, unless this repository's history says so.
-        assert!(!decides_in("external_io", None));
+        assert!(!decides_in("external_io", REWORK, None));
         assert!(decides_in(
             "external_io",
+            REWORK,
             Some(&cal("external_io", 0.15, 2000.0))
         ));
         // A little history moves it only a little.
         let few = combined("external_io", Some(&cal("external_io", 0.3, 20.0))).unwrap();
         assert!(few.mean < 0.15, "{}", few.mean);
-        // And a repository where it predicts nothing takes it down.
-        assert!(decides_in("swallowed_errors", None));
-        assert!(!decides_in(
-            "swallowed_errors",
-            Some(&cal("swallowed_errors", 0.0, 4000.0))
-        ));
+        // A repository where later fixes follow nothing pulls the later-fix part down; the review
+        // findings fp doesn't calibrate still count, so it decides, more weakly.
+        assert!(decides_in("swallowed_errors", REWORK, None));
+        let down = cal("swallowed_errors", 0.0, 4000.0);
+        let research = purpose_in("swallowed_errors", Purpose::Rework, None).unwrap();
+        let here = purpose_in("swallowed_errors", Purpose::Rework, Some(&down)).unwrap();
+        assert!(
+            here.mean < research.mean,
+            "{} vs {}",
+            here.mean,
+            research.mean
+        );
+        assert!(here.confident(), "{here:?}");
+    }
+
+    /// `[decide] purposes`' default: rework, the outcomes of docs/decision-model.md.
+    const REWORK: &[Purpose] = &[Purpose::Rework];
+
+    #[test]
+    fn a_deciding_purpose_decides_and_another_advises() {
+        // wide_change's rework strength is confidently above zero: it decides, and says nothing
+        // about cost.
+        assert!(decides_in("wide_change", REWORK, None));
+        assert!(advises_in("wide_change", REWORK, None).is_none());
+        // two_way's confidence is for reading only (tokens and turns): it doesn't decide, and
+        // its cost is what fp plan says instead.
+        assert!(!decides_in("two_way", REWORK, None));
+        let (purpose, strength) = advises_in("two_way", REWORK, None).unwrap();
+        assert_eq!(purpose, Purpose::Reading);
+        assert!(strength.confident(), "{strength:?}");
+        assert!(strength.mean > 0.1, "{strength:?}");
+        // Reading among the deciding purposes makes it decide, and it advises no more.
+        let both = &[Purpose::Rework, Purpose::Reading];
+        assert!(decides_in("two_way", both, None));
+        assert!(advises_in("two_way", both, None).is_none());
+        // A finding whose own purpose decides never advises, confident elsewhere or not.
+        assert!(advises_in("swallowed_errors", REWORK, None).is_none());
+        // With rework out of the deciding set, a rework finding advises instead of deciding.
+        let reading = &[Purpose::Reading];
+        assert!(!decides_in("swallowed_errors", reading, None));
+        let (purpose, _) = advises_in("swallowed_errors", reading, None).unwrap();
+        assert_eq!(purpose, Purpose::Rework);
+        // Every rework outcome counts, not only later fixes: wide_reach's later fixes, send-backs
+        // and CI failures are all near zero, but note 20's changes requested (+0.08 over 1,129)
+        // makes its rework strength confident, so under the default purposes it decides.
+        assert!(
+            purpose_in("wide_reach", Purpose::Rework, None)
+                .unwrap()
+                .confident()
+        );
+    }
+
+    #[test]
+    fn a_purpose_pools_every_outcome_that_measures_it() {
+        // wide_change's rework evidence is nine studies of six outcomes, all of them pooled:
+        // later fixes, send-backs, changes requested, CI failures and review findings.
+        let rework = purpose_in("wide_change", Purpose::Rework, None).unwrap();
+        assert_eq!(rework.sources.len(), 9, "{:?}", rework.sources);
+        assert!(rework.confident(), "{rework:?}");
+        // A purpose no outcome measures has no strength at all.
+        assert!(purpose_in("hub", Purpose::Spread, None).is_none());
+        assert!(purpose_in("wide_change", Purpose::Testing, None).is_none());
     }
 }

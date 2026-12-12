@@ -25,12 +25,18 @@
 //!
 //! [beads]
 //! branch = "agent/{id}-"   # where a branch names its issue; {id} is a Beads id (wk-6ynry.12)
+//!
+//! [decide]
+//! purposes = ["rework"]    # what decides fp plan's and fp review's verdicts: reading, spread,
+//!                          # rework, testing or health
 //! ```
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
+
+use crate::overview::Purpose;
 
 /// The file fp looks for at the root of what it measures.
 pub const FILE: &str = "footprint.toml";
@@ -42,6 +48,7 @@ pub struct Config {
     pub tests: Tests,
     pub selection: Selection,
     pub beads: Beads,
+    pub decide: Decide,
 }
 
 /// What to measure.
@@ -102,6 +109,26 @@ pub struct Selection {
     pub rules: Option<String>,
     /// More files or directories holding CI's commands, from the root.
     pub ci: Vec<String>,
+}
+
+/// Which purposes decide `fp plan`'s and `fp review`'s verdicts (docs/decision-model.md): a
+/// finding whose strength for one of them is confidently above zero calls for a refactor first.
+/// A purpose that isn't here only advises: its confident strength shows as a line of what the
+/// code costs, and never changes the verdict.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Decide {
+    /// `reading`, `spread`, `rework`, `testing` or `health`; anything else is an error naming
+    /// the ones fp knows.
+    pub purposes: Vec<Purpose>,
+}
+
+impl Default for Decide {
+    fn default() -> Self {
+        Decide {
+            purposes: vec![Purpose::Rework],
+        }
+    }
 }
 
 /// How branch names name the issue they're for.
@@ -200,6 +227,24 @@ mod tests {
         assert_eq!(
             c.selection.rules.as_deref(),
             Some("ci/determinator/rules.toml")
+        );
+    }
+
+    #[test]
+    fn a_purpose_fp_does_not_know_is_an_error_naming_the_ones_it_does() {
+        let err = toml::from_str::<Config>("[decide]\npurposes = [\"read\"]\n")
+            .unwrap_err()
+            .to_string();
+        for purpose in ["reading", "spread", "rework", "testing", "health"] {
+            assert!(err.contains(purpose), "{err}");
+        }
+        let c: Config = toml::from_str("[decide]\npurposes = [\"rework\", \"reading\"]\n").unwrap();
+        assert_eq!(c.decide.purposes, vec![Purpose::Rework, Purpose::Reading]);
+        // Absent, rework decides.
+        assert_eq!(Config::default().decide.purposes, vec![Purpose::Rework]);
+        assert_eq!(
+            toml::from_str::<Config>("").unwrap().decide.purposes,
+            vec![Purpose::Rework]
         );
     }
 

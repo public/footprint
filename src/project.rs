@@ -83,6 +83,8 @@ pub struct Project {
     pub splits: Option<Vec<Option<crate::splits::Split>>>,
     /// The tests a change to each file makes the repository's test selection run.
     pub selection: Option<crate::selection::Selection>,
+    /// The repository's `footprint.toml`, as defaults where it omits a key.
+    pub config: crate::config::Config,
 }
 
 impl Project {
@@ -172,6 +174,7 @@ impl Project {
             timings.as_ref(),
         );
         Ok(Project {
+            config,
             module_pairs,
             splits,
             selection,
