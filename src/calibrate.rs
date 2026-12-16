@@ -28,7 +28,7 @@ use crate::mine::tokens::{self, Task, TaskCode};
 pub const FILE: &str = "footprint.calibration.json";
 
 /// One finding's strength in this repository.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Local {
     pub kind: String,
     /// What was measured, as `priors.toml` names it.
@@ -116,7 +116,7 @@ impl Window {
 }
 
 /// A repository's calibration, as committed.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct Calibration {
     /// The fp that measured it.
     pub fp: String,
@@ -254,11 +254,11 @@ fn first_parent_changes(repo: &Path) -> Result<Vec<(String, String, i64)>> {
 
 /// One (inducing change, fix) pair SZZ found, with when each landed (Unix seconds).
 #[derive(Clone, Debug)]
-struct FixPair {
-    inducing: String,
-    inducing_time: i64,
-    fix: String,
-    fix_time: i64,
+pub struct FixPair {
+    pub inducing: String,
+    pub inducing_time: i64,
+    pub fix: String,
+    pub fix_time: i64,
 }
 
 impl FixPair {
@@ -327,49 +327,241 @@ fn percentile(v: &[f64], p: f64) -> f64 {
     v[i]
 }
 
-/// One change to measure: its task (diff at its parent), whether a later fix blamed it, and when.
-struct Change {
-    task: Task,
-    fixed: bool,
-    time: f64,
+/// Fewer changes with code than this and a calibration has too little to say anything.
+pub const MIN_CHANGES: usize = 30;
+
+/// One first-parent change, measuring at its parent (see `Measured`).
+#[derive(Clone, Debug)]
+pub struct MeasuredChange {
+    pub commit: String,
+    pub parent: String,
+    /// Author time, Unix seconds.
+    pub time: i64,
+    /// Its own commits: itself, or a merged branch's.
+    pub own: Vec<String>,
+    /// What fp measured of it at its parent.
+    pub values: TaskCode,
 }
 
-/// The change `commit` against `parent`, unless it touches no file fp reads or too many.
-fn change(
+/// A repository's first-parent changes, measured once, and the (inducing change, fix) pairs SZZ
+/// found: what a calibration as of any date needs, so `fp validate` measures each change once
+/// and reuses it for every month and mode.
+#[derive(Clone, Debug)]
+pub struct Measured {
+    pub head: String,
+    pub head_time: i64,
+    /// Oldest first; only changes touching code that fp reads.
+    pub changes: Vec<MeasuredChange>,
+    pub pairs: Vec<FixPair>,
+}
+
+/// A calibration as of a date, with the changes it rested on.
+pub struct AsOf<'a> {
+    pub calibration: Option<Calibration>,
+    /// Oldest first, each with whether a fix before the cutoff blamed it.
+    pub rows: Vec<(&'a MeasuredChange, bool)>,
+    /// Changes the window left out.
+    pub unobserved: usize,
+}
+
+/// Index fix pairs by the commit they blame.
+fn index<'a>(pairs: &[&'a FixPair]) -> BTreeMap<&'a str, Vec<&'a FixPair>> {
+    let mut by_inducing: BTreeMap<&str, Vec<&FixPair>> = BTreeMap::new();
+    for pair in pairs {
+        by_inducing
+            .entry(pair.inducing.as_str())
+            .or_default()
+            .push(pair);
+    }
+    by_inducing
+}
+
+/// The change `commit` against `parent` as a task to measure at `parent`, unless it touches no
+/// file fp reads or too many; and its own commits.
+fn change_task(
     repo: &Path,
     (commit, parent, time): &(String, String, i64),
-    fixes: &BTreeMap<&str, Vec<&FixPair>>,
     max_files: usize,
-    window_days: Option<f64>,
-) -> Result<Option<Change>> {
+) -> Result<Option<(Task, Vec<String>, i64)>> {
     let files = git(repo, &["diff", "--name-only", parent, commit])?;
     let n = files.lines().count();
     let reads = |f: &str| crate::lang::Language::of(Path::new(f)).is_some();
     if n == 0 || n > max_files || !files.lines().any(reads) {
         return Ok(None);
     }
-    // The change's own commits (one, or a merged branch's): fixed later if a fix outside them
-    // blamed one, within the window the change had to be fixed.
-    let own: HashSet<String> = git(repo, &["rev-list", &format!("{parent}..{commit}")])?
+    let own: Vec<String> = git(repo, &["rev-list", &format!("{parent}..{commit}")])?
         .lines()
         .map(str::to_owned)
         .collect();
-    let fixed = own.iter().any(|c| {
-        fixes.get(c.as_str()).is_some_and(|fs| {
-            fs.iter()
-                .any(|f| !own.contains(&f.fix) && f.within(window_days))
-        })
-    });
-    Ok(Some(Change {
-        task: Task {
+    Ok(Some((
+        Task {
             instance_id: commit.clone(),
             repo: "this".into(),
             base_commit: parent.clone(),
             patch: git(repo, &["diff", parent, commit])?,
         },
-        fixed,
-        time: *time as f64,
-    }))
+        own,
+        *time,
+    )))
+}
+
+impl Measured {
+    /// Measure `repo`'s first-parent changes touching code (the newest `max_changes` of them,
+    /// skipping changes touching more than `max_files`) at their parents, and SZZ's fix pairs.
+    pub fn load(
+        repo: &Path,
+        max_changes: usize,
+        max_files: usize,
+        progress: &mut impl FnMut(&str, usize, usize),
+    ) -> Result<Measured> {
+        let head = git(repo, &["rev-parse", "HEAD"])?.trim().to_owned();
+        let head_time: i64 = git(repo, &["log", "-1", "--format=%at", "HEAD"])?
+            .trim()
+            .parse()
+            .context("reading HEAD's date")?;
+        let pairs = fix_pairs(repo, progress)?;
+        let mut tasks: Vec<(Task, Vec<String>, i64)> = Vec::new();
+        for c in first_parent_changes(repo)? {
+            if tasks.len() >= max_changes {
+                break;
+            }
+            if let Some(t) = change_task(repo, &c, max_files)? {
+                tasks.push(t);
+            }
+        }
+        let mut by_commit: BTreeMap<&str, (&[String], i64, &str)> = BTreeMap::new();
+        let mut by_snapshot: BTreeMap<(String, String), Vec<&Task>> = BTreeMap::new();
+        for (task, own, time) in &tasks {
+            by_commit.insert(
+                task.instance_id.as_str(),
+                (own, *time, task.base_commit.as_str()),
+            );
+            by_snapshot
+                .entry((task.repo.clone(), task.base_commit.clone()))
+                .or_default()
+                .push(task);
+        }
+        let here = repo.to_path_buf();
+        let (measured, _) = tokens::measure_snapshots(
+            &by_snapshot,
+            |_| Ok::<PathBuf, anyhow::Error>(here.clone()),
+            &mut |d, of| progress("measuring", d, of),
+        );
+        let mut changes: Vec<MeasuredChange> = measured
+            .into_iter()
+            .filter_map(|values| {
+                let (own, time, parent) = by_commit.get(values.instance_id.as_str())?;
+                Some(MeasuredChange {
+                    commit: values.instance_id.clone(),
+                    parent: (*parent).to_owned(),
+                    time: *time,
+                    own: (*own).to_vec(),
+                    values,
+                })
+            })
+            .collect();
+        changes.sort_by(|a, b| a.time.cmp(&b.time).then(a.commit.cmp(&b.commit)));
+        Ok(Measured {
+            head,
+            head_time,
+            changes,
+            pairs,
+        })
+    }
+
+    /// Whether a fix in `by_inducing` blamed one of `change`'s own commits, within `window_days`.
+    fn fixed(
+        change: &MeasuredChange,
+        by_inducing: &BTreeMap<&str, Vec<&FixPair>>,
+        window_days: Option<f64>,
+    ) -> bool {
+        change.own.iter().any(|c| {
+            by_inducing.get(c.as_str()).is_some_and(|fs| {
+                fs.iter()
+                    .any(|f| !change.own.contains(&f.fix) && f.within(window_days))
+            })
+        })
+    }
+
+    /// The calibration as of `cutoff` (Unix seconds), with the rows it rested on: only changes
+    /// made before `cutoff` and only fixes committed before it, so a fix made at or after
+    /// `cutoff` can never reach it. `None` is as of HEAD: every change and every fix. The
+    /// window is chosen from the pairs before `cutoff` too, and changes younger than it
+    /// (relative to `cutoff`) are left out rather than counted as unfixed.
+    pub fn as_of<'a>(&'a self, cutoff: Option<i64>, options: &Options) -> AsOf<'a> {
+        let head_time = cutoff.unwrap_or(self.head_time);
+        let pairs: Vec<&FixPair> = self
+            .pairs
+            .iter()
+            .filter(|p| cutoff.is_none_or(|c| p.fix_time < c))
+            .collect();
+        let delays: Vec<f64> = pairs.iter().map(|p| p.delay_days()).collect();
+        let fix_delays = FixDelays::of(&delays);
+        let (window_days, window) = choose_window(options.window, &fix_delays);
+        let date_control = options.date_control.unwrap_or(window.is_none());
+        let by_inducing = index(&pairs);
+        let mut rows: Vec<(&MeasuredChange, bool)> = Vec::new();
+        let mut unobserved = 0;
+        for c in &self.changes {
+            if cutoff.is_some_and(|t| c.time >= t) {
+                continue;
+            }
+            if c.values
+                .values
+                .get("code_files_changed")
+                .copied()
+                .unwrap_or(0.0)
+                <= 0.0
+            {
+                continue;
+            }
+            if !observed(c.time, head_time, window_days) {
+                unobserved += 1;
+                continue;
+            }
+            rows.push((c, Self::fixed(c, &by_inducing, window_days)));
+        }
+        let calibration = (rows.len() >= MIN_CHANGES).then(|| {
+            let values: Vec<&TaskCode> = rows.iter().map(|(c, _)| &c.values).collect();
+            let y: Vec<f64> = rows.iter().map(|(_, f)| f64::from(u8::from(*f))).collect();
+            let when: Vec<f64> = rows.iter().map(|(c, _)| c.time as f64).collect();
+            let (lo, hi) = when
+                .iter()
+                .fold((f64::MAX, f64::MIN), |(a, b), &t| (a.min(t), b.max(t)));
+            Calibration {
+                fp: env!("CARGO_PKG_VERSION").to_owned(),
+                head: self.head.clone(),
+                from: chrono_free_date(lo as i64),
+                to: chrono_free_date(hi as i64),
+                changes: rows.len(),
+                later_fixed: y.iter().filter(|&&v| v > 0.0).count(),
+                findings: strengths(&values, &y, &when, date_control),
+                new_names_per_line_p75: new_names_p75(&values),
+                window_days,
+                window,
+                fix_delays: Some(fix_delays),
+                unobserved,
+                date_control,
+            }
+        });
+        AsOf {
+            calibration,
+            rows,
+            unobserved,
+        }
+    }
+
+    /// The calibration as of `cutoff`, or `None` with fewer than `MIN_CHANGES` changes.
+    pub fn calibration_as_of(&self, cutoff: Option<i64>, options: &Options) -> Option<Calibration> {
+        self.as_of(cutoff, options).calibration
+    }
+
+    /// Whether a later fix blamed one of `change`'s commits within `window_days`, judged with
+    /// every fix in the history: the outcome `fp validate` predicts, never an input to it.
+    pub fn fixed_within(&self, change: &MeasuredChange, window_days: Option<f64>) -> bool {
+        let by_inducing = index(&self.pairs.iter().collect::<Vec<_>>());
+        Self::fixed(change, &by_inducing, window_days)
+    }
 }
 
 /// Each finding's partial correlation with being fixed later (`y`), over changes `rows` made at
@@ -413,103 +605,23 @@ pub fn calibrate(
     options: &Options,
     mut progress: impl FnMut(&str, usize, usize),
 ) -> Result<Calibration> {
-    let head = git(repo, &["rev-parse", "HEAD"])?.trim().to_owned();
-    let head_time: i64 = git(repo, &["log", "-1", "--format=%at", "HEAD"])?
-        .trim()
-        .parse()
-        .context("reading HEAD's date")?;
-    let pairs = fix_pairs(repo, &mut progress)?;
-    let delays: Vec<f64> = pairs.iter().map(FixPair::delay_days).collect();
-    let fix_delays = FixDelays::of(&delays);
-    let (window_days, window) = choose_window(options.window, &fix_delays);
-    let date_control = options.date_control.unwrap_or(window.is_none());
-    let mut by_inducing: BTreeMap<&str, Vec<&FixPair>> = BTreeMap::new();
-    for pair in &pairs {
-        by_inducing
-            .entry(pair.inducing.as_str())
-            .or_default()
-            .push(pair);
-    }
-    let mut changes = Vec::new();
-    for c in first_parent_changes(repo)? {
-        if changes.len() >= options.max_changes {
-            break;
-        }
-        changes.extend(change(
-            repo,
-            &c,
-            &by_inducing,
-            options.max_files,
-            window_days,
-        )?);
-    }
-    // A change younger than the window hasn't had its chance to be fixed: left out, not
-    // counted as unfixed.
-    let before = changes.len();
-    changes.retain(|c| observed(c.time as i64, head_time, window_days));
-    let unobserved = before - changes.len();
-    let mut by_snapshot: BTreeMap<(String, String), Vec<&Task>> = BTreeMap::new();
-    for c in &changes {
-        by_snapshot
-            .entry((c.task.repo.clone(), c.task.base_commit.clone()))
-            .or_default()
-            .push(&c.task);
-    }
-    let here = repo.to_path_buf();
-    let (measured, _) = tokens::measure_snapshots(
-        &by_snapshot,
-        |_| Ok::<PathBuf, anyhow::Error>(here.clone()),
-        &mut |d, of| progress("measuring", d, of),
-    );
-    let by_id: BTreeMap<&str, &Change> = changes
-        .iter()
-        .map(|c| (c.task.instance_id.as_str(), c))
-        .collect();
-    let rows: Vec<&TaskCode> = measured
-        .iter()
-        .filter(|t| t.values.get("code_files_changed").copied().unwrap_or(0.0) > 0.0)
-        .collect();
-    if rows.len() < 30 {
+    let measured = Measured::load(repo, options.max_changes, options.max_files, &mut progress)?;
+    let as_of = measured.as_of(None, options);
+    if as_of.rows.len() < MIN_CHANGES {
         bail!(
             "only {} changes with code to calibrate from: too few",
-            rows.len()
+            as_of.rows.len()
         );
     }
     if let Some(path) = &options.dump {
         use std::io::Write;
         let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
-        for t in &rows {
-            let c = by_id[t.instance_id.as_str()];
-            let row = serde_json::json!({"change": t.instance_id, "fixed_later": c.fixed, "time": c.time, "values": t.values});
+        for (c, fixed) in &as_of.rows {
+            let row = serde_json::json!({"change": c.commit, "fixed_later": fixed, "time": c.time, "values": c.values.values});
             writeln!(f, "{row}")?;
         }
     }
-    let y: Vec<f64> = rows
-        .iter()
-        .map(|t| f64::from(u8::from(by_id[t.instance_id.as_str()].fixed)))
-        .collect();
-    let when: Vec<f64> = rows
-        .iter()
-        .map(|t| by_id[t.instance_id.as_str()].time)
-        .collect();
-    let (lo, hi) = when
-        .iter()
-        .fold((f64::MAX, f64::MIN), |(a, b), &t| (a.min(t), b.max(t)));
-    Ok(Calibration {
-        fp: env!("CARGO_PKG_VERSION").to_owned(),
-        head,
-        from: chrono_free_date(lo as i64),
-        to: chrono_free_date(hi as i64),
-        changes: rows.len(),
-        later_fixed: y.iter().filter(|&&v| v > 0.0).count(),
-        findings: strengths(&rows, &y, &when, date_control),
-        new_names_per_line_p75: new_names_p75(&rows),
-        window_days,
-        window,
-        fix_delays: Some(fix_delays),
-        unobserved,
-        date_control,
-    })
+    Ok(as_of.calibration.expect("enough rows checked"))
 }
 
 /// The 75th percentile of new names per changed line over `rows`.

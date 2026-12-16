@@ -13,6 +13,7 @@ fp plan src/store.rs src/api.rs:120-180   # before changing them: refactor first
 fp review --staged       # before committing: does the change want refactoring first?
 fp install-hooks         # both, as advice in this repository's git hooks
 fp calibrate             # tune fp's research priors to this repository's history
+fp validate              # walk history month by month: do the verdicts predict later fixes?
 fp show src/store.rs     # one file: what it depends on, what uses it, its reach
 fp check --max-cognitive 50 --findings cycle   # exit 1 past limits or on findings
 fp --json > overview.json # the same overview, and every metric, for programs
@@ -114,6 +115,27 @@ research, one with much follows itself; `fp plan --why` shows both. `--dry-run` 
 table without writing. When the calibration's commit is gone from the history, or 100 changes
 (or 30% as many as it measured) have landed since, `fp plan` and `fp review` say once to run
 `fp calibrate` again.
+
+**`fp validate`** asks whether the verdicts predict outcomes: on changes fp hasn't seen, do
+the ones it says *consider refactoring first* get fixed later more often than the ones it says
+are fine? It walks the default branch's first-parent history month by month (`--from YYYY-MM`,
+`--to YYYY-MM`; `--max-changes N`, default 1000, newest first). For each month M it calibrates
+on what was known before M started — only changes made before it and only fixes committed
+before it, the window chosen as `fp calibrate` chooses it (`auto`) — so a fix made in or after
+M never reaches the calibration that predicts M; every change in M gets the verdict `fp review
+--base <parent>` would give it with that calibration and the default `[decide]` purposes; and
+its outcome is whether a fix within M's window blamed one of its commits, judged with the
+whole history (the fixes after M are the label, never an input). A change younger than the
+window is left out, as in `fp calibrate`. Each month runs three ways: the research priors
+alone, the calibration alone, and the two combined (the verdict fp gives today). The report
+gives, per month and in total and for each mode, the change count, CONSIDER's and FINE's
+later-fix rates with Wilson 95% intervals and their ratio, and per finding its later-fix rate
+with and without it and the AUC of its strength as a score (a change scores that month's
+strength where the finding fired and 0 where it didn't). Months with fewer than 20 changes are
+pooled into the total and flagged. `--json FILE` writes every validated change: its month, its
+verdict in each mode, the findings that fired with their strengths, and whether it was fixed
+later. It is slow on big histories: each change is checked out and measured once (one
+measurement serves every month and mode), so a thousand changes take a while.
 
 **`fp show <file>`** measures the repository around the file (the nearest
 directory with `.git`, or `--root`) and prints the overview's findings about

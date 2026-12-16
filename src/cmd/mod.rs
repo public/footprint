@@ -10,6 +10,7 @@ pub mod overview;
 pub mod plan;
 pub mod review;
 pub mod show;
+pub mod validate;
 
 use clap::Args;
 use footprint::project::Options;

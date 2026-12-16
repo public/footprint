@@ -269,6 +269,13 @@ pub fn decides_in(
         .any(|&purpose| purpose_in(kind, purpose, cal).is_some_and(|strength| strength.confident()))
 }
 
+/// Whether a finding's own history alone (the calibration's estimate for it, with no research)
+/// is confidently above zero: what `fp validate`'s calibration-only mode asks.
+pub fn here_confident(kind: &str, cal: Option<&crate::calibrate::Calibration>) -> bool {
+    cal.and_then(|c| c.get(kind))
+        .is_some_and(|l| l.estimate - CONFIDENT * l.se > 0.0)
+}
+
 /// A finding's confident strength for its own purpose (`overview::basis`), where that purpose
 /// advises rather than decides. `fp plan` and `fp review` say what it costs as one line; it
 /// never changes the verdict.

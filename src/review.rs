@@ -16,6 +16,7 @@ use serde::Serialize;
 use crate::hazards::Spot;
 use crate::measure::{FileMetrics, operation_pairs};
 use crate::project::Project;
+use crate::testcode::TestRules;
 
 /// What to compare.
 #[derive(Clone, Debug)]
@@ -126,7 +127,7 @@ fn measured(
 
 /// The branches past which a function stands out: the repository's top 1% (at least 10), as
 /// the overview's complex_function has it.
-fn complex_threshold(project: &Project) -> u64 {
+pub fn complex_threshold(project: &Project) -> u64 {
     let mut v: Vec<u64> = project
         .files
         .iter()
@@ -275,6 +276,52 @@ fn grown_functions(c: &Changed, complex: u64, out: &mut Vec<Added>) {
     }
 }
 
+/// What the findings of one changed code file add: its hazards, gates, pairs and grown
+/// functions.
+fn added_for(c: &Changed, complex: u64, out: &mut Vec<Added>) {
+    new_hazards(c, out);
+    new_gates(c, out);
+    new_pairs(c, out);
+    grown_functions(c, complex, out);
+}
+
+/// One changed file: its name, its contents before and after the change (`None` where the file
+/// isn't there).
+pub type ChangedFile = (String, Option<Vec<u8>>, Option<Vec<u8>>);
+
+/// What a change adds, from its changed files' contents before and after (`None`: the file
+/// didn't exist then), as `fp review --base` would report them before the research decides
+/// which may call for a refactor: `decides` is what the rules allow (true for the discarded
+/// errors, paired operations and grown functions). `base` is the root the names are under (for
+/// the display path and test conventions); `complex` the repository's top-1% branches
+/// (`complex_threshold`). Files fp doesn't read, test files and deletions are skipped.
+pub fn added_of(
+    base: &Path,
+    tests: &TestRules,
+    complex: u64,
+    changed: &[ChangedFile],
+) -> Vec<Added> {
+    let mut added = Vec::new();
+    for (name, before, after) in changed {
+        let Some(after) = after else { continue };
+        let Some(now) = measured(base, name, after, tests).filter(|m| !m.is_test) else {
+            continue;
+        };
+        let spots = |code: &[u8]| crate::plan::spots_in(Path::new(name), code).unwrap_or_default();
+        let c = Changed {
+            shown: name.clone(),
+            was: before
+                .as_deref()
+                .and_then(|b| measured(base, name, b, tests)),
+            spots_was: before.as_deref().map(spots).unwrap_or_default(),
+            spots_now: spots(after),
+            now,
+        };
+        added_for(&c, complex, &mut added);
+    }
+    added
+}
+
 /// Lines the change adds and removes, in every file (git's numstat; binary files count 0).
 fn changed_lines(repo: &Path, against: &Against) -> usize {
     let out = match against {
@@ -409,10 +456,7 @@ pub fn review(
             spots_now: spots(&after),
             now,
         };
-        new_hazards(&c, &mut added);
-        new_gates(&c, &mut added);
-        new_pairs(&c, &mut added);
-        grown_functions(&c, complex, &mut added);
+        added_for(&c, complex, &mut added);
         if let Some(before) = before.as_deref() {
             names.add(&c, before, &after);
         }
