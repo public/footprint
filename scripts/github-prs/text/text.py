@@ -1,6 +1,6 @@
 """Pull requests, issues, comments and reviews of GitHub repositories, with their text.
 
-    text.py REPOS_FILE [reviews | reviews=N] [only=FILE,...] [MAX_PAGES]
+    text.py REPOS_FILE [reviews | reviews=N | reviews_since=YYYY-MM-DD] [only=FILE,...] [MAX_PAGES]
 
 Run in the wicket box of ../text.yaml: it reaches only GET api.github.com/repos/**, whose egress
 adds the read-only token. REPOS_FILE lists owner/name per line. For each repository it writes,
@@ -16,7 +16,9 @@ text goes to files; copy them out of the run's workspace before wicket removes i
                             it sits on, the comment it replies to, its review, body
   reviews.jsonl.gz          with `reviews`: each pull request's reviews (author, state, time,
                             body); `reviews=N` fetches them for N pull requests at random (seed
-                            20261211), for a repository too big for one request per pull request
+                            20261211), for a repository too big for one request per pull request;
+                            `reviews_since=DATE` fetches every review of the pull requests
+                            created on or after DATE
 
 `only=issues,comments` writes only those files (names without .jsonl.gz), to redo some of a
 repository. Issues and issue comments are read in windows by update time: GitHub stops paging
@@ -163,10 +165,11 @@ def write(path, rows):
     print(json.dumps({"wrote": path, "rows": n}), flush=True)
 
 
-def collect(repo, reviews, max_pages, only):
+def collect(repo, reviews, max_pages, only, since=None):
     out = os.path.join(OUT, repo.replace("/", "__"))
     os.makedirs(out, exist_ok=True)
     numbers = []
+    created = {}
 
     def prs():
         for p in pages(f"/repos/{repo}/pulls?state=all&sort=created&direction=asc", max_pages):
@@ -174,6 +177,7 @@ def collect(repo, reviews, max_pages, only):
                 yield p
                 continue
             numbers.append(p["number"])
+            created[p["number"]] = p["created_at"]
             yield {"number": p["number"], "title": p["title"], "body": p.get("body"),
                    "state": p["state"], "draft": p.get("draft"), "created": p["created_at"],
                    "closed": p["closed_at"], "merged_at": p["merged_at"],
@@ -249,7 +253,9 @@ def collect(repo, reviews, max_pages, only):
         write(os.path.join(out, "review_comments.jsonl.gz"), review_comments())
     if reviews and wanted("reviews"):
         chosen = sorted(numbers)
-        if 0 < reviews < len(chosen):
+        if since:
+            chosen = [n for n in chosen if created[n] >= since]
+        elif 0 < reviews < len(chosen):
             chosen = sorted(random.Random(20261211).sample(chosen, reviews))
         write(os.path.join(out, "reviews.jsonl.gz"), reviews_of(chosen))
 
@@ -257,12 +263,14 @@ def collect(repo, reviews, max_pages, only):
 def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
-    reviews, max_pages, only = 0, None, set()
+    reviews, max_pages, only, since = 0, None, set(), None
     for arg in sys.argv[2:]:
         if arg.startswith("only="):
             only = set(arg.split("=", 1)[1].split(","))
         elif arg == "reviews":
             reviews = -1
+        elif arg.startswith("reviews_since="):
+            reviews, since = -1, arg.split("=", 1)[1]
         elif arg.startswith("reviews="):
             reviews = int(arg.split("=", 1)[1])
         else:
@@ -270,7 +278,7 @@ def main():
     for line in open(sys.argv[1]):
         repo = line.split("#")[0].strip()
         if repo:
-            collect(repo, reviews, max_pages, only)
+            collect(repo, reviews, max_pages, only, since)
             print(json.dumps({"done": repo}), flush=True)
     print(json.dumps({"end": True}), flush=True)
 
