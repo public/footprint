@@ -362,6 +362,8 @@ pub struct AsOf<'a> {
     pub rows: Vec<(&'a MeasuredChange, bool)>,
     /// Changes the window left out.
     pub unobserved: usize,
+    /// The window this cutoff's pairs chose, in days.
+    pub window_days: Option<f64>,
 }
 
 /// Index fix pairs by the commit they blame.
@@ -548,6 +550,7 @@ impl Measured {
             calibration,
             rows,
             unobserved,
+            window_days,
         }
     }
 

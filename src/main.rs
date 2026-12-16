@@ -33,10 +33,11 @@ enum Command {
     /// Measure each finding's strength in this repository from its history (later fixes), to
     /// tune the research priors; writes footprint.calibration.json at its root, to commit.
     Calibrate(cmd::calibrate::CalibrateArgs),
-    /// Walk the history month by month and check that fp review's verdicts predict outcomes:
-    /// do the changes it says to consider refactoring first get fixed later more often than
-    /// the ones it says are fine? Slow on big histories: each change is checked out and
-    /// measured once, and a thousand of them takes a while.
+    /// Walk the history a week at a time (--period month for months) and check that fp
+    /// review's verdicts predict outcomes: do the changes it says to consider refactoring
+    /// first get fixed later more often than the ones it says are fine? Slow on big
+    /// histories: each change is checked out and measured once, and a thousand of them takes
+    /// a while.
     Validate(cmd::validate::ValidateArgs),
     /// One file's footprint: what the overview says about it, its size and complexity, the
     /// files it depends on and that depend on it, everything within reach, and its functions.

@@ -5,7 +5,7 @@ use std::process::Command;
 use std::sync::OnceLock;
 
 use footprint::calibrate::{Measured, Options as CalOptions};
-use footprint::validate::{self, Options, Report};
+use footprint::validate::{self, Options, Period, Report};
 
 /// 2026-01-01 00:00 UTC; months: Jan days 0..30, Feb 31..58, Mar 59..89, Apr 90..119, May
 /// 120..150, Jun 151..180.
@@ -216,6 +216,291 @@ fn fixture() -> &'static Path {
     })
 }
 
+fn head(root: &Path) -> String {
+    let out = Command::new("git")
+        .current_dir(root)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+struct WeekRepo {
+    path: PathBuf,
+    /// The change at Monday 2026-01-05 00:00, fixed on Sunday 2026-01-11 at 22:00.
+    w0: String,
+    /// The change on Sunday 2026-01-11 at 23:59.
+    w1: String,
+    /// The change at Monday 2026-01-12 00:00, fixed an hour later.
+    w2: String,
+}
+
+/// A small history for weekly periods (`BASE` is Thursday 2026-01-01 00:00 UTC):
+///
+/// - 32 changes on 2025-12-26/27 in `m.py`, 22 of them fixed: by 11 at a delay of a day and by
+///   11 at a delay of 7 days, so the window auto reads is 7 days;
+/// - `w0` at Monday 2026-01-05 00:00, fixed on Sunday 2026-01-11 at 22:00;
+/// - `w1` on Sunday 2026-01-11 at 23:59 and `w2` at Monday 2026-01-12 00:00 (fixed at 01:00);
+/// - HEAD's docs commit on 2026-01-20 12:00.
+fn week_fixture() -> &'static WeekRepo {
+    static REPO: OnceLock<WeekRepo> = OnceLock::new();
+    REPO.get_or_init(|| {
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("validate-week-fixture");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        git(&root, &["init", "-q", "-b", "main"], at(-8, 0));
+        std::fs::write(root.join("m.py"), "def base():\n    return 0\n").unwrap();
+        std::fs::write(root.join("README.md"), "# week fixture\n").unwrap();
+        git(&root, &["add", "."], at(-8, 0));
+        git(
+            &root,
+            &["commit", "-q", "-m", "feat: base files"],
+            at(-8, 0),
+        );
+        let mut ops: Vec<(i64, u8, usize, String, String, String)> = Vec::new();
+        // (time, kind: 0 add / 1 replace, index, old, new, message)
+        let append = |ops: &mut Vec<(i64, u8, usize, String, String, String)>,
+                      time: i64,
+                      old: String,
+                      text: String,
+                      message: String| {
+            ops.push((time, 0, 0, old, text, message));
+        };
+        let replace = |ops: &mut Vec<(i64, u8, usize, String, String, String)>,
+                       time: i64,
+                       old: String,
+                       new: String,
+                       message: String| {
+            ops.push((time, 1, 0, old, new, message));
+        };
+        let cal_start = at(-6, 0);
+        for k in 0..32usize {
+            let time = cal_start + (k as i64 + 1) * 3_600;
+            let added = format!("def f{k}():\n    return {k}\n");
+            append(
+                &mut ops,
+                time,
+                String::new(),
+                added.clone(),
+                format!("feat: f{k}"),
+            );
+            if k < 22 {
+                let delay = if k < 11 { DAY } else { 7 * DAY };
+                replace(
+                    &mut ops,
+                    time + delay,
+                    added,
+                    format!("def f{k}():\n    return {k}1\n"),
+                    format!("fix: f{k} returns the right number"),
+                );
+            }
+        }
+        let w = |name: &str, body: &str| format!("def {name}():\n    return {body}\n");
+        append(
+            &mut ops,
+            at(4, 0),
+            String::new(),
+            w("w0", "0"),
+            "feat: w0".to_owned(),
+        );
+        replace(
+            &mut ops,
+            at(10, 22),
+            w("w0", "0"),
+            w("w0", "1"),
+            "fix: w0 returns the right number".to_owned(),
+        );
+        let sun_2359 = at(10, 23) + 59 * 60;
+        append(
+            &mut ops,
+            sun_2359,
+            String::new(),
+            w("w1", "0"),
+            "feat: w1".to_owned(),
+        );
+        append(
+            &mut ops,
+            at(11, 0),
+            String::new(),
+            w("w2", "0"),
+            "feat: w2".to_owned(),
+        );
+        replace(
+            &mut ops,
+            at(11, 1),
+            w("w2", "0"),
+            w("w2", "1"),
+            "fix: w2 returns the right number".to_owned(),
+        );
+        ops.sort_by_key(|op| op.0);
+        let mut hashes = Vec::new();
+        for (time, kind, _, old, new, message) in ops {
+            let mut text = std::fs::read_to_string(root.join("m.py")).unwrap();
+            if kind == 0 {
+                text.push('\n');
+                text.push_str(&new);
+            } else {
+                assert!(text.contains(&old), "m.py should contain {old:?}");
+                text = text.replace(&old, &new);
+            }
+            std::fs::write(root.join("m.py"), text).unwrap();
+            git(&root, &["add", "."], time);
+            git(&root, &["commit", "-q", "-m", &message], time);
+            hashes.push((message, head(&root)));
+        }
+        let hash_of = |prefix: &str| -> String {
+            hashes
+                .iter()
+                .find(|(m, _)| m == prefix)
+                .unwrap_or_else(|| panic!("no commit {prefix}"))
+                .1
+                .clone()
+        };
+        std::fs::write(root.join("README.md"), "# week fixture\n\nmore\n").unwrap();
+        git(&root, &["add", "."], at(19, 12));
+        git(&root, &["commit", "-q", "-m", "docs: a note"], at(19, 12));
+        WeekRepo {
+            path: root,
+            w0: hash_of("feat: w0"),
+            w1: hash_of("feat: w1"),
+            w2: hash_of("feat: w2"),
+        }
+    })
+}
+
+/// Weekly periods: a change on Sunday 23:59 and one on Monday 00:00 fall in different weeks,
+/// each labelled by its Monday, and the Monday one is judged with a calibration that takes in
+/// fixes up to Sunday 23:59 but nothing later.
+#[test]
+fn weeks_run_monday_to_monday_and_the_monday_is_judged_as_of_its_start() {
+    let repo = week_fixture();
+    let measured =
+        Measured::load(&repo.path, 1000, 300, &mut |_: &str, _: usize, _: usize| {}).unwrap();
+    let cal_options = CalOptions::default();
+    let jan12 = Period::Week.start_of(at(11, 0));
+    assert_eq!(jan12, at(11, 0), "2026-01-12 is a Monday");
+    // The week containing Sunday 23:59 starts on Monday the 5th.
+    let sun_2359 = at(10, 23) + 59 * 60;
+    let monday = at(11, 0);
+    assert_ne!(
+        Period::Week.start_of(sun_2359),
+        Period::Week.start_of(monday)
+    );
+    assert_eq!(
+        Period::Week.label(Period::Week.start_of(sun_2359)),
+        "2026-01-05"
+    );
+    assert_eq!(
+        Period::Week.label(Period::Week.start_of(monday)),
+        "2026-01-12"
+    );
+
+    // The Monday's calibration: 32 changes, 22 fixes of them and w0, and the 22 fixes' own
+    // commits: 7 days of window, and w0 was fixed on Sunday at 22:00, within it.
+    let as_of = measured.as_of(Some(jan12), &cal_options);
+    // The Sunday change and w0's Sunday fix are before Jan 12 but too young for its window.
+    assert_eq!(as_of.unobserved, 2);
+    let cal = as_of.calibration.as_ref().expect("changes before Jan 12");
+    assert_eq!(cal.window_days, Some(7.0));
+    assert_eq!((cal.changes, cal.later_fixed), (55, 23));
+    let w0_row = as_of
+        .rows
+        .iter()
+        .find(|(c, _)| c.commit == repo.w0)
+        .expect("w0 is a row before Jan 12");
+    assert!(
+        w0_row.1,
+        "w0 was fixed on Sunday at 22:00, within the window"
+    );
+    // Truncating the history at Monday 00:00 gives the same calibration: w2's fix at 01:00 and
+    // everything after never reaches it.
+    let mut early = measured.clone();
+    early.changes.retain(|c| c.time < jan12);
+    early.pairs.retain(|p| p.fix_time < jan12);
+    assert!(early.pairs.iter().any(|p| p.fix_time == at(10, 22)));
+    assert!(!early.pairs.iter().any(|p| p.fix_time >= jan12));
+    assert_eq!(
+        &early.as_of(Some(jan12), &cal_options).calibration,
+        &Some(cal.clone())
+    );
+    // Take out the Sunday fix and w0 is no longer fixed later in that calibration: a fix up to
+    // Sunday 23:59 counts, and this is the one that does.
+    let mut no_sunday = early.clone();
+    no_sunday.pairs.retain(|p| p.fix_time != at(10, 22));
+    let without = no_sunday
+        .as_of(Some(jan12), &cal_options)
+        .calibration
+        .expect("changes before Jan 12");
+    assert_eq!(without.later_fixed, 22);
+    assert!(
+        !no_sunday
+            .as_of(Some(jan12), &cal_options)
+            .rows
+            .iter()
+            .find(|(c, _)| c.commit == repo.w0)
+            .unwrap()
+            .1
+    );
+    assert!(
+        measured.fixed_within(
+            measured
+                .changes
+                .iter()
+                .find(|c| c.commit == repo.w2)
+                .unwrap(),
+            cal.window_days
+        )
+    );
+
+    let report: Report = validate::validate(
+        &repo.path,
+        &Options {
+            period: Period::Week,
+            from: Some("2026-01-05".into()),
+            to: Some("2026-01-12".into()),
+            max_changes: 1000,
+        },
+        &mut |_: &str, _: usize, _: usize| {},
+    )
+    .unwrap();
+    assert_eq!(report.period_kind, Period::Week);
+    let labels: Vec<&str> = report.periods.iter().map(|p| p.period.as_str()).collect();
+    assert_eq!(labels, ["2026-01-05", "2026-01-12"]);
+    assert!(report.periods.iter().all(|p| p.flagged));
+    assert_eq!(
+        report.total.flagged_periods,
+        vec!["2026-01-05".to_owned(), "2026-01-12".to_owned()]
+    );
+    assert_eq!(report.periods[0].calibration_changes, 43);
+    assert_eq!(report.periods[0].calibration_fixed, 22);
+    assert_eq!(report.periods[1].calibration_changes, 55);
+    assert_eq!(report.periods[1].calibration_fixed, 23);
+    assert_eq!(report.periods[1].window_days, Some(7.0));
+    // The Sunday 23:59 change is judged in the week of Monday the 5th, the Monday 00:00 change
+    // in the week of Monday the 12th, and the fix at Monday 01:00 is what labels w2.
+    let row = |hash: &str| {
+        report
+            .changes
+            .iter()
+            .find(|c| c.change == hash)
+            .unwrap_or_else(|| panic!("{hash} was validated"))
+    };
+    assert_eq!(row(&repo.w1).period, "2026-01-05");
+    assert!(!row(&repo.w1).fixed_later);
+    assert_eq!(row(&repo.w2).period, "2026-01-12");
+    assert!(row(&repo.w2).fixed_later);
+    assert_eq!(row(&repo.w0).period, "2026-01-05");
+    assert!(row(&repo.w0).fixed_later);
+    assert_eq!(report.changes.len(), 5, "w0, its fix, w1, w2 and its fix");
+    assert_eq!(report.total.changes, 5);
+    let said = validate::text(&report);
+    let total_at = said.find("total ").expect("the total comes first");
+    let first_period = said.find("2026-01-05").expect("then the periods");
+    assert!(total_at < first_period, "{said}");
+    assert!(said.contains("2 weeks validated"), "{said}");
+}
+
 /// A month is judged with only what was known before it started: a fix made after the month
 /// began never changes its calibration, though it is what labels the change it blames. And the
 /// month's verdicts do separate changes that were fixed later: 14 of 14 CONSIDER changes, 1 of
@@ -277,6 +562,7 @@ fn a_month_is_judged_with_only_what_was_known_before_it() {
     let report: Report = validate::validate(
         repo,
         &Options {
+            period: Period::Month,
             from: Some("2026-04".into()),
             to: Some("2026-04".into()),
             max_changes: 1000,
@@ -284,9 +570,9 @@ fn a_month_is_judged_with_only_what_was_known_before_it() {
         &mut |_: &str, _: usize, _: usize| {},
     )
     .unwrap();
-    assert_eq!(report.months.len(), 1);
-    let apr = &report.months[0];
-    assert_eq!(apr.month, "2026-04");
+    assert_eq!(report.periods.len(), 1);
+    let apr = &report.periods[0];
+    assert_eq!(apr.period, "2026-04");
     assert_eq!(apr.window_days, Some(60.0));
     assert_eq!((apr.calibration_changes, apr.calibration_fixed), (30, 16));
     assert!(!apr.flagged, "26 changes is enough");
@@ -331,7 +617,7 @@ fn a_month_is_judged_with_only_what_was_known_before_it() {
     assert!(!report.changes.iter().any(|c| c.change == young));
     assert_eq!(report.changes.len(), 26);
     assert_eq!(report.total.changes, 26);
-    assert!(report.total.flagged_months.is_empty());
+    assert!(report.total.flagged_periods.is_empty());
     assert!(report.total.stats.modes.combined.consider.rate > 0.99);
     assert!(report.total.stats.modes.combined.fine.rate < 0.1);
 }
@@ -347,6 +633,8 @@ fn fp_validate_writes_a_json_report_that_round_trips() {
             "validate",
             "--root",
             repo.to_str().unwrap(),
+            "--period",
+            "month",
             "--from",
             "2026-04",
             "--to",
@@ -367,11 +655,11 @@ fn fp_validate_writes_a_json_report_that_round_trips() {
     let value: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     let report: Report = serde_json::from_value(value.clone()).unwrap();
-    assert_eq!(report.months.len(), 1);
+    assert_eq!(report.periods.len(), 1);
     assert_eq!(report.total.changes, 26);
     assert!(report.total.stats.modes.combined.consider.rate > 0.99);
     let first = &report.changes[0];
-    assert_eq!(first.month, "2026-04");
+    assert_eq!(first.period, "2026-04");
     assert!(first.findings.iter().any(|f| f.kind == "swallowed_errors"));
     assert!(first.strengths.combined.contains_key("swallowed_errors"));
     assert_eq!(serde_json::to_value(&report).unwrap(), value);

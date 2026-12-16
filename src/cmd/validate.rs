@@ -1,31 +1,37 @@
-//! `fp validate`: walk the first-parent history month by month and check that `fp review`'s
-//! verdicts predict later fixes, with the calibration as of each month's start.
+//! `fp validate`: walk the first-parent history a week (or a month) at a time and check that
+//! `fp review`'s verdicts predict later fixes, with the calibration as of each period's start.
 
 use std::io::Write;
 use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::Args;
-use footprint::validate::{self, Options};
+use footprint::validate::{self, Options, Period};
 
 #[derive(Args)]
 pub struct ValidateArgs {
     /// The repository (default: the one the current directory is in).
     #[arg(long)]
     root: Option<PathBuf>,
-    /// The first month to validate, as YYYY-MM (default: the oldest month of the changes
-    /// measured).
+    /// How wide each step of the walk is: "week" (Monday 00:00 UTC to the next Monday,
+    /// labelled by its Monday, YYYY-MM-DD) or "month" (labelled YYYY-MM).
+    #[arg(long, default_value = "week")]
+    period: String,
+    /// The first period to validate, as YYYY-MM-DD or YYYY-MM (that month's first day);
+    /// default: the period the oldest change measured falls in.
     #[arg(long)]
     from: Option<String>,
-    /// The last month to validate, as YYYY-MM (default: HEAD's month).
+    /// The last period to validate, as YYYY-MM-DD or YYYY-MM (that month's first day);
+    /// default: the period HEAD falls in.
     #[arg(long)]
     to: Option<String>,
-    /// How many changes on the default branch to walk, newest first, and the most a month's
+    /// How many changes on the default branch to walk, newest first, and the most a period's
     /// calibration may rest on.
     #[arg(long, default_value_t = 1000)]
     max_changes: usize,
-    /// Write the whole report to this file as JSON: every validated change, its month, its
-    /// verdict under each mode, its findings and whether it was fixed later.
+    /// Write the whole report to this file as JSON: every validated change, its period, its
+    /// verdict under each mode, its findings and whether it was fixed later, and every
+    /// period's statistics under each mode.
     #[arg(long, value_name = "FILE")]
     json: Option<PathBuf>,
 }
@@ -39,7 +45,9 @@ pub fn run(args: ValidateArgs, out: &mut impl Write) -> Result<()> {
         .output()?;
     anyhow::ensure!(top.status.success(), "not in a git repository");
     let repo = PathBuf::from(String::from_utf8_lossy(&top.stdout).trim());
+    let period = Period::parse(&args.period).map_err(anyhow::Error::msg)?;
     let options = Options {
+        period,
         from: args.from.clone(),
         to: args.to.clone(),
         max_changes: args.max_changes,

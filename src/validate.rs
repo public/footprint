@@ -1,15 +1,16 @@
 //! `fp validate`: a walk-forward check that fp's verdicts predict outcomes (fp-7ow.10).
 //!
 //! The question: on changes fp has not seen, do the ones it says *consider refactoring first*
-//! get fixed later more often than the ones it says are *fine*? Each month of the repository's
-//! first-parent history is judged with a calibration as of the month's start — only changes
-//! before it, and only fixes committed before it, so a fix made in or after the month can never
-//! reach the calibration that predicts that month. Every change in the month gets the verdict
+//! get fixed later more often than the ones it says are *fine*? The repository's first-parent
+//! history is walked a period at a time (a week, Monday 00:00 UTC to the next Monday, or a
+//! calendar month), and each period is judged with a calibration as of its start — only changes
+//! before it, and only fixes committed before it, so a fix made in or after the period can never
+//! reach the calibration that predicts that period. Every change in the period gets the verdict
 //! `fp review --base <parent>` would give it with that calibration (and the default `[decide]`
 //! purposes), and its outcome is whether a later fix within the window blamed it, judged with
-//! the whole history: the fixes after the month are the label, not an input.
+//! the whole history: the fixes after the period are the label, not an input.
 //!
-//! Each month is run three ways: the research priors alone, the repository's own history
+//! Each period is run three ways: the research priors alone, the repository's own history
 //! (calibration) alone, and the two combined (today's verdict).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -32,8 +33,8 @@ pub const KINDS: &[&str] = &[
     "complex_function",
 ];
 
-/// Fewer changes than this in a month and the report flags it (pooled into the total).
-pub const MIN_MONTH_CHANGES: usize = 20;
+/// Fewer changes than this in a period and the report flags it (pooled into the total).
+pub const MIN_PERIOD_CHANGES: usize = 20;
 
 /// The verdict `fp review` gives a change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,6 +63,91 @@ pub enum Mode {
     Calibration,
     /// The two combined: fp's verdict today.
     Combined,
+}
+
+/// How wide each step of the walk is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Period {
+    /// Monday 00:00 UTC to the next Monday; labelled by its Monday, `YYYY-MM-DD`.
+    Week,
+    /// A calendar month; labelled `YYYY-MM`.
+    Month,
+}
+
+impl Period {
+    pub fn parse(text: &str) -> Result<Period, String> {
+        match text.trim() {
+            "week" | "weeks" | "w" => Ok(Period::Week),
+            "month" | "months" | "m" => Ok(Period::Month),
+            other => Err(format!("{other}: a period is week or month")),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Period::Week => "week",
+            Period::Month => "month",
+        }
+    }
+
+    /// The start (Unix seconds) of the period `time` falls in.
+    pub fn start_of(self, time: i64) -> i64 {
+        match self {
+            Period::Week => {
+                let days = time.div_euclid(86_400);
+                // 1970-01-01 was a Thursday: three days after a Monday.
+                (days - (days + 3).rem_euclid(7)) * 86_400
+            }
+            Period::Month => {
+                let (y, m, _) = civil(time);
+                days_from_civil(y, m, 1) * 86_400
+            }
+        }
+    }
+
+    /// The start of the period after the one that starts at `start`.
+    pub fn next(self, start: i64) -> i64 {
+        match self {
+            Period::Week => start + 7 * 86_400,
+            Period::Month => {
+                let (y, m, _) = civil(start);
+                let (y, m) = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
+                days_from_civil(y, m, 1) * 86_400
+            }
+        }
+    }
+
+    /// The period's label: its start's date (`YYYY-MM-DD`) for a week, `YYYY-MM` for a month.
+    pub fn label(self, start: i64) -> String {
+        let (y, m, d) = civil(start);
+        match self {
+            Period::Week => format!("{y:04}-{m:02}-{d:02}"),
+            Period::Month => format!("{y:04}-{m:02}"),
+        }
+    }
+
+    /// The start of the period a `--from` or `--to` value names: `YYYY-MM-DD`, or `YYYY-MM`
+    /// for that month's first day, taken to the start of the period it falls in.
+    pub fn bound(self, text: &str) -> Result<i64, String> {
+        let text = text.trim();
+        let bad = || format!("{text}: not a date (YYYY-MM-DD, or YYYY-MM for a month)");
+        let parts: Vec<&str> = text.split('-').collect();
+        let num = |s: &str| s.parse::<i64>().map_err(|_| bad());
+        let (y, m, d) = match parts.as_slice() {
+            [y, m, d] => (num(y)?, num(m)?, num(d)?),
+            [y, m] => (num(y)?, num(m)?, 1),
+            _ => return Err(bad()),
+        };
+        if !(1..=12).contains(&m) || !(1..=31).contains(&d) || y < 1970 {
+            return Err(bad());
+        }
+        let time = days_from_civil(y, m, d) * 86_400;
+        if civil(time) != (y, m, d) {
+            return Err(format!("{text}: no such date"));
+        }
+        Ok(self.start_of(time))
+    }
 }
 
 /// A value per mode, in JSON `{"research": …, "calibration": …, "combined": …}`.
@@ -93,11 +179,15 @@ impl<T> PerMode<T> {
 /// What to validate.
 #[derive(Clone, Debug)]
 pub struct Options {
-    /// The first month (`YYYY-MM`) to validate; `None`: the oldest month of the history measured.
+    /// How wide each step of the walk is.
+    pub period: Period,
+    /// The first period to validate, as `YYYY-MM-DD` or `YYYY-MM`; `None`: the period the
+    /// oldest change measured falls in.
     pub from: Option<String>,
-    /// The last month (`YYYY-MM`) to validate; `None`: HEAD's month.
+    /// The last period to validate, as `YYYY-MM-DD` or `YYYY-MM`; `None`: the period HEAD
+    /// falls in.
     pub to: Option<String>,
-    /// How many changes on the default branch to walk (newest first), and the most a month's
+    /// How many changes on the default branch to walk (newest first), and the most a period's
     /// calibration may rest on.
     pub max_changes: usize,
 }
@@ -105,6 +195,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Options {
+            period: Period::Week,
             from: None,
             to: None,
             max_changes: 1000,
@@ -118,7 +209,7 @@ pub struct FindingRow {
     pub kind: String,
     /// Whether it decided the verdict in each mode.
     pub decides: PerMode<bool>,
-    /// The strength each mode gave it that month (`None` where that mode had no number).
+    /// The strength each mode gave it that period (`None` where that mode had no number).
     pub strength: PerMode<Option<f64>>,
 }
 
@@ -126,16 +217,18 @@ pub struct FindingRow {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ChangeRow {
     pub change: String,
-    pub month: String,
+    /// The period's label: a week's Monday (`YYYY-MM-DD`) or a month (`YYYY-MM`).
+    pub period: String,
     /// Author time, Unix seconds.
     pub time: i64,
-    /// A fix within the month's window blamed one of its commits, judged with the whole history.
+    /// A fix within the period's window blamed one of its commits, judged with the whole
+    /// history.
     pub fixed_later: bool,
     pub verdict: PerMode<Verdict>,
     /// The findings `fp review` reported for it.
     pub findings: Vec<FindingRow>,
-    /// The strength each mode gave each finding kind that month (whether it fired or not): the
-    /// score whose AUC the report gives.
+    /// The strength each mode gave each finding kind that period (whether it fired or not):
+    /// the score whose AUC the report gives.
     pub strengths: PerMode<BTreeMap<String, Option<f64>>>,
 }
 
@@ -180,7 +273,7 @@ pub struct FindingStats {
     /// Changes it didn't fire on.
     pub without: Rate,
     /// The probability that a fixed change scored higher than an unfixed one (ties count half),
-    /// a change scoring the finding's strength that month where it fired and 0 where it
+    /// a change scoring the finding's strength that period where it fired and 0 where it
     /// didn't; `None` without both kinds of change or with no score.
     pub auc: Option<f64>,
 }
@@ -202,15 +295,15 @@ pub struct Stats {
     pub modes: PerMode<ModeStats>,
 }
 
-/// One month validated.
+/// One period validated.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Month {
-    /// `YYYY-MM`.
-    pub month: String,
+pub struct PeriodRow {
+    /// A week's Monday (`YYYY-MM-DD`) or a month (`YYYY-MM`).
+    pub period: String,
     /// The window its calibration chose, in days.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub window_days: Option<f64>,
-    /// Changes and later fixes the month's calibration (before the month started) rested on.
+    /// Changes and later fixes the period's calibration (before the period started) rested on.
     pub calibration_changes: usize,
     pub calibration_fixed: usize,
     /// Fewer than 20 changes: pooled into the total, flagged here.
@@ -218,10 +311,10 @@ pub struct Month {
     pub stats: Stats,
 }
 
-/// A month that couldn't be validated.
+/// A period that couldn't be validated.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Skipped {
-    pub month: String,
+    pub period: String,
     pub why: String,
 }
 
@@ -229,8 +322,8 @@ pub struct Skipped {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Total {
     pub changes: usize,
-    /// The months under 20 changes, pooled in here and flagged.
-    pub flagged_months: Vec<String>,
+    /// The periods under 20 changes, pooled in here and flagged.
+    pub flagged_periods: Vec<String>,
     pub stats: Stats,
 }
 
@@ -239,15 +332,17 @@ pub struct Total {
 pub struct Report {
     /// The commit the repository's history ended at.
     pub head: String,
-    pub months: Vec<Month>,
+    /// The step of the walk.
+    pub period_kind: Period,
+    pub periods: Vec<PeriodRow>,
     pub skipped: Vec<Skipped>,
     pub total: Total,
     /// Every validated change, for redoing the statistics.
     pub changes: Vec<ChangeRow>,
 }
 
-/// Walk the repository's first-parent history month by month and validate `fp review`'s
-/// verdicts against later fixes, as docs/validate.md (README) says.
+/// Walk the repository's first-parent history a period at a time (weeks or months) and
+/// validate `fp review`'s verdicts against later fixes, as README says.
 pub fn validate(
     repo: &Path,
     options: &Options,
@@ -280,43 +375,59 @@ pub fn validate(
         review::complex_threshold(&project)
     };
 
-    let head_month = month_of(measured.head_time);
-    let from = options
-        .from
-        .clone()
-        .or_else(|| measured.changes.first().map(|c| month_of(c.time)))
-        .unwrap_or_else(|| head_month.clone());
-    let to = options.to.clone().unwrap_or_else(|| head_month.clone());
-    for month in [&from, &to] {
-        ensure_month(month)?;
+    let period = options.period;
+    let head_start = period.start_of(measured.head_time);
+    let from = match &options.from {
+        Some(text) => period.bound(text).map_err(anyhow::Error::msg)?,
+        None => measured
+            .changes
+            .first()
+            .map(|c| period.start_of(c.time))
+            .unwrap_or(head_start),
+    };
+    let to = match &options.to {
+        Some(text) => period.bound(text).map_err(anyhow::Error::msg)?,
+        None => head_start,
+    };
+    if from > to {
+        anyhow::bail!(
+            "--from {} is after --to {}",
+            options.from.as_deref().unwrap_or_default(),
+            options.to.as_deref().unwrap_or_default()
+        );
     }
-    if month_start(&from) > month_start(&to) {
-        anyhow::bail!("--from {from} is after --to {to}");
+    let mut starts = Vec::new();
+    let mut start = from;
+    while start <= to {
+        starts.push(start);
+        start = period.next(start);
     }
 
-    let mut months = Vec::new();
+    let mut periods = Vec::new();
     let mut skipped = Vec::new();
     let mut changes: Vec<ChangeRow> = Vec::new();
-    let mut month_names = Vec::new();
-    let mut m = from.clone();
-    while month_start(&m) <= month_start(&to) {
-        month_names.push(m.clone());
-        m = next_month(&m);
-    }
-    for (i, month) in month_names.iter().enumerate() {
-        progress("validating", i + 1, month_names.len());
-        let start = month_start(month);
-        let end = next_month(month);
-        let end = month_start(&end);
+    for (i, &start) in starts.iter().enumerate() {
+        progress("validating", i + 1, starts.len());
+        let end = period.next(start);
+        let label = period.label(start);
         let as_of = measured.as_of(Some(start), &cal_options);
         let Some(cal) = as_of.calibration else {
-            skipped.push(Skipped {
-                month: month.clone(),
-                why: format!(
+            let why = if as_of.unobserved > 0 {
+                let window = as_of
+                    .window_days
+                    .map_or("-".to_owned(), |w| format!("{w:.1}-day"));
+                format!(
+                    "only {} changes old enough before it (needs {MIN_CHANGES}; {} younger than its {window} window)",
+                    as_of.rows.len(),
+                    as_of.unobserved
+                )
+            } else {
+                format!(
                     "only {} changes before it to calibrate from (needs {MIN_CHANGES})",
                     as_of.rows.len()
-                ),
-            });
+                )
+            };
+            skipped.push(Skipped { period: label, why });
             continue;
         };
         let window = cal.window_days;
@@ -334,7 +445,7 @@ pub fn validate(
             let fixed_later = measured.fixed_within(change, window);
             rows.push(change_row(
                 change,
-                month,
+                &label,
                 &added,
                 &cal,
                 purposes,
@@ -343,9 +454,9 @@ pub fn validate(
         }
         let row_refs: Vec<&ChangeRow> = rows.iter().collect();
         let stats = stats(&row_refs, KINDS);
-        let flagged = rows.len() < MIN_MONTH_CHANGES;
-        months.push(Month {
-            month: month.clone(),
+        let flagged = rows.len() < MIN_PERIOD_CHANGES;
+        periods.push(PeriodRow {
+            period: label,
             window_days: window,
             calibration_changes: cal.changes,
             calibration_fixed: cal.later_fixed,
@@ -357,16 +468,17 @@ pub fn validate(
     let refs: Vec<&ChangeRow> = changes.iter().collect();
     let total = Total {
         changes: refs.len(),
-        flagged_months: months
+        flagged_periods: periods
             .iter()
-            .filter(|m| m.flagged)
-            .map(|m| m.month.clone())
+            .filter(|p| p.flagged)
+            .map(|p| p.period.clone())
             .collect(),
         stats: stats(&refs, KINDS),
     };
     Ok(Report {
         head: measured.head,
-        months,
+        period_kind: period,
+        periods,
         skipped,
         total,
         changes,
@@ -376,7 +488,7 @@ pub fn validate(
 /// One change's verdict under each mode, and the findings `fp review` reported for it.
 fn change_row(
     change: &crate::calibrate::MeasuredChange,
-    month: &str,
+    period: &str,
     added: &[review::Added],
     cal: &crate::calibrate::Calibration,
     purposes: &[Purpose],
@@ -427,7 +539,7 @@ fn change_row(
         .collect();
     ChangeRow {
         change: change.commit.clone(),
-        month: month.to_owned(),
+        period: period.to_owned(),
         time: change.time,
         fixed_later,
         verdict: PerMode {
@@ -583,37 +695,12 @@ fn observed(time: i64, head_time: i64, window_days: Option<f64>) -> bool {
 
 /// `YYYY-MM` for a Unix time.
 pub fn month_of(t: i64) -> String {
-    let (y, m, _) = civil(t);
-    format!("{y:04}-{m:02}")
+    Period::Month.label(Period::Month.start_of(t))
 }
 
 /// Unix seconds at the start of `month` (`YYYY-MM`).
 pub fn month_start(month: &str) -> i64 {
-    let (y, m) = parse_month(month).unwrap_or((1970, 1));
-    days_from_civil(y, m, 1) * 86_400
-}
-
-fn next_month(month: &str) -> String {
-    let (y, m) = parse_month(month).unwrap_or((1970, 1));
-    if m == 12 {
-        format!("{:04}-01", y + 1)
-    } else {
-        format!("{y:04}-{:02}", m + 1)
-    }
-}
-
-fn parse_month(month: &str) -> Option<(i64, i64)> {
-    let (y, m) = month.split_once('-')?;
-    let y: i64 = y.parse().ok()?;
-    let m: i64 = m.parse().ok()?;
-    ((1..=12).contains(&m) && y >= 1970).then_some((y, m))
-}
-
-fn ensure_month(month: &str) -> Result<()> {
-    if parse_month(month).is_none() {
-        anyhow::bail!("{month}: not a month, YYYY-MM");
-    }
-    Ok(())
+    Period::Month.bound(month).unwrap_or(0)
 }
 
 /// Days from 1970-01-01 to a civil date (Howard Hinnant's algorithm).
@@ -642,93 +729,104 @@ fn civil(t: i64) -> (i64, i64, i64) {
     (y + i64::from(m <= 2), m, d)
 }
 
-/// The report as text: a short table per month and for the total, then the findings.
+/// The report as text: the total first (all three modes), then a line per period for the
+/// combined verdict, then the findings over the total.
 pub fn text(r: &Report) -> String {
     use std::fmt::Write;
     let mut out = String::new();
+    let many = if r.periods.len() == 1 {
+        r.period_kind.name().to_owned()
+    } else {
+        format!("{}s", r.period_kind.name())
+    };
     let _ = writeln!(
         out,
-        "fp validate: {} months validated, {} changes, {} flagged (*), head {}",
-        r.months.len(),
+        "fp validate: {} {} validated, {} changes, {} flagged (*), head {}",
+        r.periods.len(),
+        many,
         r.total.changes,
-        r.total.flagged_months.len(),
+        r.total.flagged_periods.len(),
         &r.head[..r.head.len().min(7)]
     );
-    if r.total.flagged_months.is_empty() {
+    if r.total.flagged_periods.is_empty() {
         let _ = writeln!(out);
     } else {
         let _ = writeln!(
             out,
-            "* fewer than {MIN_MONTH_CHANGES} changes: pooled into the total\n"
+            "* fewer than {MIN_PERIOD_CHANGES} changes: pooled into the total\n"
         );
     }
     let _ = writeln!(
         out,
-        "{:<9} {:>7} {:<12} {:>7} {:>12} {:>12}  {:>10} {:>10}  {:>5}",
-        "month", "window", "mode", "changes", "consider", "fine", "consider %", "fine %", "ratio"
+        "{:<10} {:>7} {:<12} {:>7} {:>12} {:>12}  {:>10} {:>10}  {:>5}",
+        "period", "window", "mode", "changes", "consider", "fine", "consider %", "fine %", "ratio"
     );
-    let row =
-        |out: &mut String, label: &str, window: &str, stars: &str, changes: usize, s: &Stats| {
-            let pct = |r: &Rate| {
-                format!(
-                    "{:.0}% [{:.0}, {:.0}]",
-                    100.0 * r.rate,
-                    100.0 * r.ci[0],
-                    100.0 * r.ci[1]
-                )
-            };
-            for (i, (name, m)) in [
-                ("research", &s.modes.research),
-                ("calibration", &s.modes.calibration),
-                ("combined", &s.modes.combined),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let _ = writeln!(
-                    out,
-                    "{:<9} {:>7} {:<12} {:>7} {:>12} {:>12}  {:>10} {:>10}  {:>5}",
-                    if i == 0 {
-                        format!("{label}{stars}")
-                    } else {
-                        String::new()
-                    },
-                    if i == 0 {
-                        window.to_owned()
-                    } else {
-                        String::new()
-                    },
-                    name,
-                    if i == 0 {
-                        changes.to_string()
-                    } else {
-                        String::new()
-                    },
-                    format!("{}/{}", m.consider.fixed, m.consider.changes),
-                    format!("{}/{}", m.fine.fixed, m.fine.changes),
-                    pct(&m.consider),
-                    pct(&m.fine),
-                    m.ratio.map_or("-".to_owned(), |x| format!("{x:.2}")),
-                );
-            }
+    let pct = |r: &Rate| {
+        format!(
+            "{:.0}% [{:.0}, {:.0}]",
+            100.0 * r.rate,
+            100.0 * r.ci[0],
+            100.0 * r.ci[1]
+        )
+    };
+    let line =
+        |out: &mut String, label: &str, window: &str, name: &str, changes: &str, m: &ModeStats| {
+            let _ = writeln!(
+                out,
+                "{:<10} {:>7} {:<12} {:>7} {:>12} {:>12}  {:>10} {:>10}  {:>5}",
+                label,
+                window,
+                name,
+                changes,
+                format!("{}/{}", m.consider.fixed, m.consider.changes),
+                format!("{}/{}", m.fine.fixed, m.fine.changes),
+                pct(&m.consider),
+                pct(&m.fine),
+                m.ratio.map_or("-".to_owned(), |x| format!("{x:.2}")),
+            );
         };
-    for m in &r.months {
-        let window = m.window_days.map_or("-".to_owned(), |w| format!("{w:.1}d"));
-        let n: usize =
-            m.stats.modes.combined.consider.changes + m.stats.modes.combined.fine.changes;
-        row(
+    let total_changes = r.total.changes.to_string();
+    for (i, (name, m)) in [
+        ("research", &r.total.stats.modes.research),
+        ("calibration", &r.total.stats.modes.calibration),
+        ("combined", &r.total.stats.modes.combined),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        line(
             &mut out,
-            &m.month,
-            &window,
-            if m.flagged { "*" } else { "" },
-            n,
-            &m.stats,
+            if i == 0 { "total" } else { "" },
+            "",
+            name,
+            if i == 0 { &total_changes } else { "" },
+            m,
         );
     }
-    let _ = writeln!(out);
-    row(&mut out, "total", "", "", r.total.changes, &r.total.stats);
+    let _ = writeln!(
+        out,
+        "\nper period: combined (the verdict fp gives today); research and calibration per period are in --json"
+    );
+    let _ = writeln!(
+        out,
+        "{:<10} {:>7} {:<12} {:>7} {:>12} {:>12}  {:>10} {:>10}  {:>5}",
+        "period", "window", "mode", "changes", "consider", "fine", "consider %", "fine %", "ratio"
+    );
+    for p in &r.periods {
+        let window = p.window_days.map_or("-".to_owned(), |w| format!("{w:.1}d"));
+        let m = &p.stats.modes.combined;
+        let n = m.consider.changes + m.fine.changes;
+        line(
+            &mut out,
+            &format!("{}{}", p.period, if p.flagged { "*" } else { "" }),
+            &window,
+            "combined",
+            &n.to_string(),
+            m,
+        );
+    }
     for s in &r.skipped {
-        let _ = writeln!(out, "skipped {}: {}", s.month, s.why);
+        let _ = writeln!(out, "skipped {}: {}", s.period, s.why);
     }
     // Per finding, over the whole total.
     let _ = writeln!(
@@ -772,17 +870,48 @@ mod tests {
     use super::*;
 
     #[test]
-    fn months_and_times_round_trip() {
+    fn months_weeks_and_bounds_round_trip() {
         assert_eq!(month_of(0), "1970-01");
         assert_eq!(month_of(1_767_225_600), "2026-01");
         assert_eq!(month_start("1970-01"), 0);
         assert_eq!(month_start("2026-01"), 1_767_225_600);
         assert_eq!(month_start("2026-12"), 1_767_225_600 + 334 * 86_400);
-        assert_eq!(next_month("2026-12"), "2027-01");
-        assert_eq!(next_month("2026-01"), "2026-02");
         assert_eq!(month_of(month_start("2024-02")), "2024-02");
-        assert!(parse_month("2026-13").is_none());
-        assert!(parse_month("soon").is_none());
+        assert!(Period::Month.bound("2026-13").is_err());
+        assert!(Period::Month.bound("soon").is_err());
+        assert!(Period::Month.bound("2026-02-31").is_err());
+
+        let week = Period::Week;
+        // 1970-01-01 was a Thursday: its week starts on Monday 1969-12-29.
+        assert_eq!(week.start_of(0), -3 * 86_400);
+        assert_eq!(week.label(week.start_of(0)), "1969-12-29");
+        // 2026-01-01 is a Thursday too: its week starts on Monday 2025-12-29.
+        let jan1 = 1_767_225_600;
+        assert_eq!(week.label(week.start_of(jan1)), "2025-12-29");
+        // 2026-01-05 is a Monday: its week starts that day.
+        assert_eq!(week.start_of(jan1 + 4 * 86_400), jan1 + 4 * 86_400);
+        assert_eq!(week.label(jan1 + 4 * 86_400), "2026-01-05");
+        // Sunday 23:59 and the Monday 00:00 after it are a week apart.
+        let sunday = jan1 + 3 * 86_400 + 86_400 - 60;
+        let monday = sunday + 60;
+        assert_ne!(week.start_of(sunday), week.start_of(monday));
+        assert_eq!(monday, week.next(week.start_of(sunday)));
+        assert_eq!(week.label(week.start_of(monday)), "2026-01-05");
+        assert_eq!(week.label(week.next(week.start_of(monday))), "2026-01-12");
+        // A YYYY-MM-DD bound is the start of the week it falls in; YYYY-MM is its first day.
+        assert_eq!(
+            week.bound("2026-01-07"),
+            Ok(week.start_of(jan1 + 5 * 86_400 + 3_600))
+        );
+        assert_eq!(week.bound("2026-01-05"), week.bound("2026-01-11"));
+        assert_eq!(week.bound("2026-01"), week.bound("2025-12-29"));
+        assert_eq!(
+            Period::Month.bound("2026-01-15"),
+            Ok(month_start("2026-01"))
+        );
+        assert_eq!(Period::parse("week").unwrap(), Period::Week);
+        assert_eq!(Period::parse("month").unwrap(), Period::Month);
+        assert!(Period::parse("year").is_err());
     }
 
     #[test]

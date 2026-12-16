@@ -520,7 +520,14 @@ pub fn measure_snapshots(
     dir_of: impl Fn(&str) -> Result<std::path::PathBuf>,
     progress: &mut impl FnMut(usize, usize),
 ) -> (Vec<TaskCode>, usize) {
-    let scratch = std::env::temp_dir().join(format!("fp-tokens-{}", std::process::id()));
+    // One scratch directory per call: two measurements in one process (tests, say) must not
+    // export and remove each other's trees.
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let scratch = std::env::temp_dir().join(format!(
+        "fp-tokens-{}-{}",
+        std::process::id(),
+        CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     let (mut measured, mut skipped) = (Vec::new(), 0);
     let total = by_snapshot.len();
     // One repository's snapshots share most of their files: measure each version of a file once.
