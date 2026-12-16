@@ -14,6 +14,7 @@ inline review comments by author. `reviews` writes a "reviews" line per pull req
 review's author, whether a bot, and state. Lines carry no text beyond titles.
 """
 
+import http.client
 import json
 import re
 import sys
@@ -44,7 +45,8 @@ def get(path):
             if e.code in (404, 410, 422):
                 return None
             raise
-        except OSError:
+        except (OSError, http.client.HTTPException, ValueError):
+            # A dropped connection, a response cut short (IncompleteRead) or truncated JSON.
             time.sleep(10 * (attempt + 1))
     raise RuntimeError(f"gave up on {path}")
 

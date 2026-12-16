@@ -1,0 +1,21 @@
+# Fetch every pull request, issue, comment and review of the repositories in text/repos.txt,
+# with their text, through GitHub's REST API (fp-2bz). A program, no model: it may reach only
+# GET api.github.com/repos/**, and wicket's egress adds the read-only token, so the box never
+# holds it. Output: gzipped JSON lines under the run's workspace/out/ (text/text.py says which);
+# copy them out before wicket removes the run's files (files_retention, 2 h after it ends):
+#   sg wicket-operators -c 'wicket run scripts/github-prs/text.yaml'
+#   sudo cp -r /var/lib/wicket/runs/RUN/workspace/out/. DEST/
+# For a repository too big for one request per pull request, use reviews=N in the command.
+task: Fetch pull requests, issues, comments and reviews, with their text, for footprint's research.
+program:
+  name: fp-github-text
+  source: text
+  command: [python3, /workspace/text.py, /workspace/repos.txt, reviews]
+zone:
+  name: fp-github-text
+  isolation: gvisor
+  reach:
+    - { host: api.github.com, methods: [GET], paths: ["/repos/**"] }
+  inject:
+    - { host: api.github.com, header: Authorization, format: "Bearer {secret}", secret: github-readonly-pat }
+  limits: { memory: 1g, cpus: 1, timeout: 24h }

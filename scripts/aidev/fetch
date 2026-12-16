@@ -19,7 +19,10 @@ with over 100 stars, with their reviews and commits. This:
    resolved = merged, turns = review rounds asking for something: human reviews that request
    changes or comment).
 
-Pull requests whose head can't be fetched, with an empty patch or over 50 files are skipped.
+A pull request merged with a merge commit (or fast-forwarded) has its head on the default
+branch; its base is then the fork point below the merge that brought it in, or the head less
+its own commits (pr_commits). Pull requests whose head can't be fetched, with an empty patch or
+over 50 files are skipped.
 """
 
 import json
@@ -63,6 +66,9 @@ def main() -> None:
              if r["language"] in LANGUAGES and str(r["is_forked"]) == "False"}
     prs = [p for p in read("pull_request", ["id", "number", "agent", "state", "merged_at", "repo_id"])
            if p["repo_id"] in repos and p["state"] == "closed"]
+    commits: dict[str, int] = {}
+    for c in read("pr_commits", ["pr_id"]):
+        commits[c["pr_id"]] = commits.get(c["pr_id"], 0) + 1
     rounds: dict[str, int] = {}
     for r in read("pr_reviews", ["pr_id", "user_type", "state"]):
         if r["user_type"] == "User" and r["state"] in ("CHANGES_REQUESTED", "COMMENTED"):
@@ -95,6 +101,15 @@ def main() -> None:
             head = f"refs/aidev/{p['number']}"
             default = git(dest, "symbolic-ref", "refs/remotes/origin/HEAD").strip()
             base = git(dest, "merge-base", head, default).strip()
+            if base == git(dest, "rev-parse", head).strip():
+                # Merged with a merge commit, or fast-forwarded: the head is on the default
+                # branch, so its merge base is itself. Take the fork point below the merge
+                # that brought it in, else the head less its own commits.
+                merges = git(dest, "rev-list", "--merges", "--ancestry-path", f"{head}..{default}").split()
+                if merges:
+                    base = git(dest, "merge-base", f"{merges[-1]}^1", head).strip()
+                elif commits.get(p["id"]):
+                    base = git(dest, "rev-parse", f"{head}~{commits[p['id']]}").strip()
             files = [f for f in git(dest, "diff", "--name-only", base, head).splitlines() if f]
             if not files or len(files) > 50:
                 continue
