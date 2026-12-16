@@ -6,6 +6,14 @@
 //!
 //! The result is committed to the repository (`footprint.calibration.json` at its root), so
 //! everyone working on it shares it; fp combines it with the priors when it reads it.
+//!
+//! A change needs time to be fixed: counting one merged last week as "not fixed later" would
+//! say a finding predicts nothing where it simply hasn't been observed yet. So each change gets
+//! the same window of `window_days` to be fixed, read from the history's own fix delays (the
+//! 75th percentile by default): a change younger than the window is left out of the outcome,
+//! and a fix only counts if it came within the window of the change it blamed. That replaces
+//! the date control (the change's date held as a covariate), which stays behind
+//! `--date-control` for histories where the window doesn't apply.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -31,8 +39,84 @@ pub struct Local {
     pub se: f64,
 }
 
+/// How a change's window was chosen: recorded in the calibration file so a reader knows what
+/// `window_days` means.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WindowChoice {
+    /// The 75th percentile of the history's fix delays.
+    Auto,
+    /// Auto with fewer than `MIN_FIX_PAIRS` fix pairs: `AUTO_FALLBACK_DAYS`.
+    Fallback,
+    /// `--window DAYS`.
+    Given,
+}
+
+/// The delays between an inducing change and the fix that blamed it, in days.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub struct FixDelays {
+    /// (inducing change, fix) pairs.
+    pub count: usize,
+    pub median_days: f64,
+    pub p75_days: f64,
+    pub p90_days: f64,
+}
+
+impl FixDelays {
+    /// The distribution of `delays`, in days.
+    pub fn of(delays: &[f64]) -> FixDelays {
+        let mut d = delays.to_vec();
+        d.sort_by(f64::total_cmp);
+        if d.is_empty() {
+            return FixDelays::default();
+        }
+        FixDelays {
+            count: d.len(),
+            median_days: percentile(&d, 0.5),
+            p75_days: percentile(&d, 0.75),
+            p90_days: percentile(&d, 0.9),
+        }
+    }
+}
+
+/// Fewer fix pairs than this and `--window auto` falls back to `AUTO_FALLBACK_DAYS`: too few to
+/// read a percentile from.
+pub const MIN_FIX_PAIRS: usize = 20;
+/// What `--window auto` uses with fewer than `MIN_FIX_PAIRS` fix pairs.
+pub const AUTO_FALLBACK_DAYS: f64 = 60.0;
+/// Fewer changes than this after the window and fp says so: the research weighs more here.
+pub const MIN_LOCAL_CHANGES: usize = 100;
+
+/// How long a change has to be fixed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Window {
+    /// The 75th percentile of the fix delays, or `AUTO_FALLBACK_DAYS` with fewer than
+    /// `MIN_FIX_PAIRS` pairs. A median window would drop half of all fixes as too late.
+    Auto,
+    /// A given number of days.
+    Days(f64),
+    /// No window: every change counts, and the date control holds by default.
+    None,
+}
+
+impl Window {
+    /// `"auto"` (the default), `"none"`, or a number of days.
+    pub fn parse(s: &str) -> Result<Window, String> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "auto" => Ok(Window::Auto),
+            "none" | "off" => Ok(Window::None),
+            other => other
+                .parse::<f64>()
+                .ok()
+                .filter(|d| d.is_finite() && *d >= 0.0)
+                .map(Window::Days)
+                .ok_or_else(|| format!("{s}: not \"auto\", \"none\" or a number of days")),
+        }
+    }
+}
+
 /// A repository's calibration, as committed.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Calibration {
     /// The fp that measured it.
     pub fp: String,
@@ -48,6 +132,21 @@ pub struct Calibration {
     /// line, over its changes: what fp review compares a change with (research note 22).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_names_per_line_p75: Option<f64>,
+    /// Days each change had to be fixed; `None` when no window was applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_days: Option<f64>,
+    /// How `window_days` was chosen; `None` with no window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<WindowChoice>,
+    /// The history's fix delays, when calibration saw any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix_delays: Option<FixDelays>,
+    /// Changes the window left out because they were younger than it: not counted as unfixed.
+    #[serde(default)]
+    pub unobserved: usize,
+    /// Whether the change's date was held as a control.
+    #[serde(default)]
+    pub date_control: bool,
 }
 
 impl Calibration {
@@ -113,6 +212,11 @@ pub struct Options {
     /// Also write every change's measures, date and outcome here, one JSON line each, for
     /// research on metrics the priors don't cover.
     pub dump: Option<PathBuf>,
+    /// How long a change has to be fixed (`--window`).
+    pub window: Window,
+    /// Hold the change's date as a control; `None` holds it only when no window applies (the
+    /// window replaces it).
+    pub date_control: Option<bool>,
 }
 
 impl Default for Options {
@@ -121,6 +225,8 @@ impl Default for Options {
             max_changes: 1000,
             max_files: 300,
             dump: None,
+            window: Window::Auto,
+            date_control: None,
         }
     }
 }
@@ -146,11 +252,31 @@ fn first_parent_changes(repo: &Path) -> Result<Vec<(String, String, i64)>> {
         .collect())
 }
 
-/// For each commit a fix blamed (SZZ's most recent inducing commit per fix and file), the fixes.
-fn fixes_by_inducing(
-    repo: &Path,
-    progress: &mut impl FnMut(&str, usize, usize),
-) -> Result<BTreeMap<String, HashSet<String>>> {
+/// One (inducing change, fix) pair SZZ found, with when each landed (Unix seconds).
+#[derive(Clone, Debug)]
+struct FixPair {
+    inducing: String,
+    inducing_time: i64,
+    fix: String,
+    fix_time: i64,
+}
+
+impl FixPair {
+    /// Days from the inducing change to the fix (never negative: clock skew).
+    fn delay_days(&self) -> f64 {
+        (self.fix_time - self.inducing_time).max(0) as f64 / 86_400.0
+    }
+
+    /// Whether the fix came within `window_days` of the change it blamed (`None`: no window,
+    /// every fix counts).
+    fn within(&self, window_days: Option<f64>) -> bool {
+        window_days.is_none_or(|w| self.delay_days() <= w)
+    }
+}
+
+/// Every (inducing change, fix) pair a fix blamed (SZZ's most recent inducing commit per fix
+/// and file), once per pair.
+fn fix_pairs(repo: &Path, progress: &mut impl FnMut(&str, usize, usize)) -> Result<Vec<FixPair>> {
     progress("reading history", 0, 0);
     let options = crate::mine::git::Options {
         max_files: 50,
@@ -160,11 +286,45 @@ fn fixes_by_inducing(
     let commits = crate::mine::git::mine(repo, &options)?;
     let inducing =
         crate::mine::szz::mine(repo, &commits, |d, of| progress("blaming fixes", d, of))?;
-    let mut out: BTreeMap<String, HashSet<String>> = BTreeMap::new();
+    let mut seen: HashSet<(String, String)> = HashSet::new();
+    let mut out = Vec::new();
     for i in inducing.into_iter().filter(|i| i.most_recent) {
-        out.entry(i.inducing).or_default().insert(i.fix);
+        if seen.insert((i.inducing.clone(), i.fix.clone())) {
+            out.push(FixPair {
+                inducing: i.inducing,
+                inducing_time: i.inducing_time,
+                fix: i.fix,
+                fix_time: i.fix_time,
+            });
+        }
     }
     Ok(out)
+}
+
+/// The window to apply and how it was chosen, from the history's fix delays: `Auto` takes the
+/// 75th percentile, falling back to `AUTO_FALLBACK_DAYS` with fewer than `MIN_FIX_PAIRS` pairs.
+fn choose_window(window: Window, delays: &FixDelays) -> (Option<f64>, Option<WindowChoice>) {
+    match window {
+        Window::None => (None, None),
+        Window::Days(days) => (Some(days), Some(WindowChoice::Given)),
+        Window::Auto if delays.count < MIN_FIX_PAIRS => {
+            (Some(AUTO_FALLBACK_DAYS), Some(WindowChoice::Fallback))
+        }
+        Window::Auto => (Some(delays.p75_days), Some(WindowChoice::Auto)),
+    }
+}
+
+/// Whether a change made at `time` had the whole window to be fixed by `head_time`: a change
+/// younger than `window_days` hasn't, so it is left out of the later-fix outcome rather than
+/// counted as unfixed.
+fn observed(time: i64, head_time: i64, window_days: Option<f64>) -> bool {
+    window_days.is_none_or(|w| (head_time - time) as f64 / 86_400.0 >= w)
+}
+
+/// The `p`-quantile of sorted `v` (nearest rank).
+fn percentile(v: &[f64], p: f64) -> f64 {
+    let i = ((v.len() - 1) as f64 * p).round() as usize;
+    v[i]
 }
 
 /// One change to measure: its task (diff at its parent), whether a later fix blamed it, and when.
@@ -178,8 +338,9 @@ struct Change {
 fn change(
     repo: &Path,
     (commit, parent, time): &(String, String, i64),
-    fixes: &BTreeMap<String, HashSet<String>>,
+    fixes: &BTreeMap<&str, Vec<&FixPair>>,
     max_files: usize,
+    window_days: Option<f64>,
 ) -> Result<Option<Change>> {
     let files = git(repo, &["diff", "--name-only", parent, commit])?;
     let n = files.lines().count();
@@ -188,15 +349,16 @@ fn change(
         return Ok(None);
     }
     // The change's own commits (one, or a merged branch's): fixed later if a fix outside them
-    // blamed one.
+    // blamed one, within the window the change had to be fixed.
     let own: HashSet<String> = git(repo, &["rev-list", &format!("{parent}..{commit}")])?
         .lines()
         .map(str::to_owned)
         .collect();
     let fixed = own.iter().any(|c| {
-        fixes
-            .get(c)
-            .is_some_and(|fs| fs.iter().any(|f| !own.contains(f)))
+        fixes.get(c.as_str()).is_some_and(|fs| {
+            fs.iter()
+                .any(|f| !own.contains(&f.fix) && f.within(window_days))
+        })
     });
     Ok(Some(Change {
         task: Task {
@@ -211,8 +373,8 @@ fn change(
 }
 
 /// Each finding's partial correlation with being fixed later (`y`), over changes `rows` made at
-/// `when`.
-fn strengths(rows: &[&TaskCode], y: &[f64], when: &[f64]) -> Vec<Local> {
+/// `when`; `when` is held as a control only when `date_control` says so (a window replaces it).
+fn strengths(rows: &[&TaskCode], y: &[f64], when: &[f64], date_control: bool) -> Vec<Local> {
     let mut out = Vec::new();
     // Calibration measures this repository against later fixes only. priors.toml also holds
     // tokens, turns and review outcomes, which must not add duplicate rows here.
@@ -232,7 +394,9 @@ fn strengths(rows: &[&TaskCode], y: &[f64], when: &[f64]) -> Vec<Local> {
                     .collect()
             })
             .collect();
-        held.push(when.to_vec());
+        if date_control {
+            held.push(when.to_vec());
+        }
         out.push(Local {
             kind: kind.clone(),
             metric: prior.metric.clone(),
@@ -250,14 +414,40 @@ pub fn calibrate(
     mut progress: impl FnMut(&str, usize, usize),
 ) -> Result<Calibration> {
     let head = git(repo, &["rev-parse", "HEAD"])?.trim().to_owned();
-    let fixes = fixes_by_inducing(repo, &mut progress)?;
+    let head_time: i64 = git(repo, &["log", "-1", "--format=%at", "HEAD"])?
+        .trim()
+        .parse()
+        .context("reading HEAD's date")?;
+    let pairs = fix_pairs(repo, &mut progress)?;
+    let delays: Vec<f64> = pairs.iter().map(FixPair::delay_days).collect();
+    let fix_delays = FixDelays::of(&delays);
+    let (window_days, window) = choose_window(options.window, &fix_delays);
+    let date_control = options.date_control.unwrap_or(window.is_none());
+    let mut by_inducing: BTreeMap<&str, Vec<&FixPair>> = BTreeMap::new();
+    for pair in &pairs {
+        by_inducing
+            .entry(pair.inducing.as_str())
+            .or_default()
+            .push(pair);
+    }
     let mut changes = Vec::new();
     for c in first_parent_changes(repo)? {
         if changes.len() >= options.max_changes {
             break;
         }
-        changes.extend(change(repo, &c, &fixes, options.max_files)?);
+        changes.extend(change(
+            repo,
+            &c,
+            &by_inducing,
+            options.max_files,
+            window_days,
+        )?);
     }
+    // A change younger than the window hasn't had its chance to be fixed: left out, not
+    // counted as unfixed.
+    let before = changes.len();
+    changes.retain(|c| observed(c.time as i64, head_time, window_days));
+    let unobserved = before - changes.len();
     let mut by_snapshot: BTreeMap<(String, String), Vec<&Task>> = BTreeMap::new();
     for c in &changes {
         by_snapshot
@@ -312,8 +502,13 @@ pub fn calibrate(
         to: chrono_free_date(hi as i64),
         changes: rows.len(),
         later_fixed: y.iter().filter(|&&v| v > 0.0).count(),
-        findings: strengths(&rows, &y, &when),
+        findings: strengths(&rows, &y, &when, date_control),
         new_names_per_line_p75: new_names_p75(&rows),
+        window_days,
+        window,
+        fix_delays: Some(fix_delays),
+        unobserved,
+        date_control,
     })
 }
 
@@ -490,6 +685,131 @@ mod tests {
     }
 
     #[test]
+    fn a_change_younger_than_the_window_is_left_out() {
+        let day = 86_400;
+        let head = 100 * day;
+        // 30 days old, with a 30-day window: it has had its time.
+        assert!(observed(head - 30 * day, head, Some(30.0)));
+        // 29 days old: not yet.
+        assert!(!observed(head - 29 * day, head, Some(30.0)));
+        // HEAD itself is never observed without a window...
+        assert!(!observed(head, head, Some(60.0)));
+        // ...but with no window every change counts.
+        assert!(observed(head, head, None));
+    }
+
+    #[test]
+    fn a_fix_after_the_window_does_not_count() {
+        let day = 86_400;
+        let pair = |days: i64| FixPair {
+            inducing: "a".into(),
+            inducing_time: 0,
+            fix: "b".into(),
+            fix_time: days * day,
+        };
+        assert!(pair(30).within(Some(30.0)));
+        assert!(!pair(31).within(Some(30.0)));
+        assert!(!pair(1).within(Some(0.0)));
+        // With no window, any fix counts.
+        assert!(pair(1000).within(None));
+        // A fix before its inducing change (clock skew) counts as no delay.
+        assert_eq!(pair(-5).delay_days(), 0.0);
+    }
+
+    #[test]
+    fn auto_takes_the_75th_percentile_and_falls_back_under_20_pairs() {
+        // 21 pairs, 1..=21 days: the 75th percentile is 16 (index 15 of 0..20).
+        let delays: Vec<f64> = (1..=21).map(f64::from).collect();
+        let d = FixDelays::of(&delays);
+        assert_eq!(d.count, 21);
+        assert_eq!(d.median_days, 11.0);
+        assert_eq!(d.p75_days, 16.0);
+        assert_eq!(d.p90_days, 19.0);
+        let (days, choice) = choose_window(Window::Auto, &d);
+        assert_eq!(days, Some(16.0));
+        assert_eq!(choice, Some(WindowChoice::Auto));
+        // 19 pairs: too few to read a percentile, so 60 days and it says why.
+        let few = FixDelays::of(&delays[..19]);
+        let (days, choice) = choose_window(Window::Auto, &few);
+        assert_eq!(days, Some(AUTO_FALLBACK_DAYS));
+        assert_eq!(choice, Some(WindowChoice::Fallback));
+        // A given window is used as given; none applies no window.
+        assert_eq!(
+            choose_window(Window::Days(14.0), &d),
+            (Some(14.0), Some(WindowChoice::Given))
+        );
+        assert_eq!(choose_window(Window::None, &d), (None, None));
+        assert_eq!(Window::parse("auto").unwrap(), Window::Auto);
+        assert_eq!(Window::parse(" none ").unwrap(), Window::None);
+        assert_eq!(Window::parse("14").unwrap(), Window::Days(14.0));
+        assert!(Window::parse("-1").is_err());
+        assert!(Window::parse("soon").is_err());
+    }
+
+    #[test]
+    fn the_calibration_file_round_trips_the_window_fields() {
+        let c = Calibration {
+            fp: "0.1.0".into(),
+            head: "abc".into(),
+            from: "2026-01-01".into(),
+            to: "2026-12-01".into(),
+            changes: 80,
+            later_fixed: 10,
+            findings: vec![Local {
+                kind: "swallowed_errors".into(),
+                metric: "swallowed".into(),
+                estimate: 0.1,
+                se: 0.1,
+            }],
+            new_names_per_line_p75: Some(0.5),
+            window_days: Some(16.0),
+            window: Some(WindowChoice::Auto),
+            fix_delays: Some(FixDelays {
+                count: 21,
+                median_days: 11.0,
+                p75_days: 16.0,
+                p90_days: 19.0,
+            }),
+            unobserved: 12,
+            date_control: false,
+        };
+        let text = serde_json::to_string(&c).unwrap();
+        let back: Calibration = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.window_days, Some(16.0));
+        assert_eq!(back.window, Some(WindowChoice::Auto));
+        let d = back.fix_delays.unwrap();
+        assert_eq!(
+            (d.count, d.median_days, d.p75_days, d.p90_days),
+            (21, 11.0, 16.0, 19.0)
+        );
+        assert_eq!(back.unobserved, 12);
+        assert!(!back.date_control);
+        assert_eq!(back.changes, 80);
+    }
+
+    #[test]
+    fn an_old_calibration_file_without_the_window_fields_still_loads() {
+        // As committed before fp-7ow.9: no window, no delays, no unobserved count.
+        let old = r#"{
+            "fp": "0.1.0",
+            "head": "31a3cc25943c3dce2795fb00d82fbe314f842193",
+            "from": "2026-12-05",
+            "to": "2026-12-12",
+            "changes": 110,
+            "later_fixed": 20,
+            "findings": [{"kind": "config_gates", "metric": "config_gates", "estimate": -0.02, "se": 0.095}]
+        }"#;
+        let c: Calibration = serde_json::from_str(old).unwrap();
+        assert_eq!(c.changes, 110);
+        assert_eq!(c.findings.len(), 1);
+        assert_eq!(c.window_days, None);
+        assert_eq!(c.window, None);
+        assert!(c.fix_delays.is_none());
+        assert_eq!(c.unobserved, 0);
+        assert!(!c.date_control);
+    }
+
+    #[test]
     fn calibration_uses_later_fixed_priors_only() {
         // Every metric metric_of knows, varying a little, so strengths() can measure each kind.
         let metrics = [
@@ -520,7 +840,7 @@ mod tests {
         let refs: Vec<&TaskCode> = rows.iter().collect();
         let y: Vec<f64> = (0..40).map(|i| f64::from(i % 2)).collect();
         let when: Vec<f64> = (0..40).map(|i| i as f64).collect();
-        let out = strengths(&refs, &y, &when);
+        let out = strengths(&refs, &y, &when, true);
 
         let mut kinds: Vec<&str> = out.iter().map(|l| l.kind.as_str()).collect();
         let returned = kinds.len();

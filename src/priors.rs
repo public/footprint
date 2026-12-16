@@ -294,6 +294,9 @@ pub struct LaterFixes {
     pub research_sd: f64,
     pub here_mean: f64,
     pub here_se: f64,
+    /// Changes this repository's calibration measured; fewer than
+    /// `calibrate::MIN_LOCAL_CHANGES` and `--why` says the research weighs more.
+    pub here_changes: usize,
 }
 
 /// What `--why` shows for one finding: the strength of the purpose that decided it, or of the
@@ -337,11 +340,13 @@ pub fn shown(
     .then(|| combined(kind, cal))
     .flatten()
     .and_then(|c| {
+        let changes = cal.map_or(0, |cal| cal.changes);
         c.here.map(|here| LaterFixes {
             research_mean: c.research.mean,
             research_sd: c.research.sd,
             here_mean: here.estimate,
             here_se: here.se,
+            here_changes: changes,
         })
     });
     Some(Shown {
@@ -531,19 +536,14 @@ mod tests {
     #[test]
     fn a_repository_with_much_history_follows_itself() {
         let cal = |kind: &str, estimate: f64, changes: f64| crate::calibrate::Calibration {
-            fp: String::new(),
-            head: String::new(),
-            from: String::new(),
-            to: String::new(),
             changes: changes as usize,
-            later_fixed: 0,
-            new_names_per_line_p75: None,
             findings: vec![crate::calibrate::Local {
                 kind: kind.into(),
                 metric: String::new(),
                 estimate,
                 se: 1.0 / changes.sqrt(),
             }],
+            ..crate::calibrate::Calibration::default()
         };
         // Mixed in the research: no verdict, unless this repository's history says so.
         assert!(!decides_in("external_io", REWORK, None));

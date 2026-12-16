@@ -94,13 +94,26 @@ decides whether git's command succeeds.
 repository's own history (the most recent 1,000 changes on its default branch, each against its
 first parent, so a merged or squashed pull request is one change; the changed files measured at
 the parent; later fixes from `fp mine szz`; each finding's metric against being fixed later,
-beyond the change's code files, packages, lines and date) and writes
-`footprint.calibration.json` at the repository's root, to be committed so everyone working on
-it shares it. `fp plan` and `fp review` combine it with the research, each weighted by its
-certainty: a repository with little history follows the research, one with much follows
-itself; `fp plan --why` shows both. `--dry-run` prints the table without writing. When the
-calibration's commit is gone from the history, or 100 changes (or 30% as many as it measured)
-have landed since, `fp plan` and `fp review` say once to run `fp calibrate` again.
+beyond the change's code files, packages and lines) and writes `footprint.calibration.json` at
+the repository's root, to be committed so everyone working on it shares it.
+
+A change needs time to be fixed, so each gets the same window of it: `--window` (default
+`auto`) is the 75th percentile of the history's own fix delays in days (the median would drop
+half of all fixes as too late), or 60 days with fewer than 20 fix pairs (and it says so).
+A change younger than the window is left out of the outcome rather than counted as unfixed, and
+a fix counts only if it came within the window of the change it blamed. The window replaces the
+date control, which stays behind `--date-control` (on by default with `--window none`). Fewer
+than 100 changes left after the window and fp says so, in `fp calibrate` and in `fp plan
+--why`; the precision weighting already leans on the research then. The calibration file
+records `window_days`, how it was chosen (`auto`, `given` or `fallback`), the fix delays (count,
+median, 75th and 90th percentile in days) and how many changes the window left out.
+
+`fp plan` and `fp review` combine the calibration with the research, each weighted by its
+certainty for the later-fix part of a purpose: a repository with little history follows the
+research, one with much follows itself; `fp plan --why` shows both. `--dry-run` prints the
+table without writing. When the calibration's commit is gone from the history, or 100 changes
+(or 30% as many as it measured) have landed since, `fp plan` and `fp review` say once to run
+`fp calibrate` again.
 
 **`fp show <file>`** measures the repository around the file (the nearest
 directory with `.git`, or `--root`) and prints the overview's findings about

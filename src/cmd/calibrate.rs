@@ -6,7 +6,9 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::Args;
-use footprint::calibrate::{self, Options};
+use footprint::calibrate::{
+    self, AUTO_FALLBACK_DAYS, MIN_FIX_PAIRS, MIN_LOCAL_CHANGES, Options, Window, WindowChoice,
+};
 use footprint::priors;
 
 #[derive(Args)]
@@ -24,6 +26,15 @@ pub struct CalibrateArgs {
     /// one JSON line each: for studying metrics the priors don't cover.
     #[arg(long)]
     dump: Option<PathBuf>,
+    /// How long a change has to be fixed, in days: "auto" (the 75th percentile of the
+    /// history's fix delays, 60 days with fewer than 20 fix pairs), "none" (no window), or a
+    /// number of days.
+    #[arg(long, default_value = "auto")]
+    window: String,
+    /// Hold each change's date as a control: on by default only when no window applies, since
+    /// the window replaces it.
+    #[arg(long)]
+    date_control: bool,
 }
 
 pub fn run(args: CalibrateArgs, out: &mut impl Write) -> Result<()> {
@@ -35,9 +46,12 @@ pub fn run(args: CalibrateArgs, out: &mut impl Write) -> Result<()> {
         .output()?;
     anyhow::ensure!(top.status.success(), "not in a git repository");
     let repo = PathBuf::from(String::from_utf8_lossy(&top.stdout).trim());
+    let window = Window::parse(&args.window).map_err(anyhow::Error::msg)?;
     let options = Options {
         max_changes: args.max_changes,
         dump: args.dump.clone(),
+        window,
+        date_control: args.date_control.then_some(true),
         ..Options::default()
     };
     let c = calibrate::calibrate(&repo, &options, |what, done, of| {
@@ -53,11 +67,55 @@ pub fn run(args: CalibrateArgs, out: &mut impl Write) -> Result<()> {
         "{} changes from {} to {}, {} fixed later",
         c.changes, c.from, c.to, c.later_fixed
     )?;
+    if let Some(days) = c.window_days {
+        let why = match c.window {
+            Some(WindowChoice::Auto) => "auto, the 75th percentile of the fix delays",
+            Some(WindowChoice::Fallback) => {
+                "fallback: fewer than 20 fix pairs, so no percentile to trust"
+            }
+            Some(WindowChoice::Given) => "given",
+            None => "",
+        };
+        writeln!(out, "window {days:.1} days ({why})")?;
+    }
+    if matches!(c.window, Some(WindowChoice::Fallback)) {
+        writeln!(
+            out,
+            "fewer than {MIN_FIX_PAIRS} fix pairs: using a {AUTO_FALLBACK_DAYS}-day window"
+        )?;
+    }
+    if let Some(d) = &c.fix_delays {
+        writeln!(
+            out,
+            "fix delays: {} pairs, median {:.1} days, 75th {:.1}, 90th {:.1}",
+            d.count, d.median_days, d.p75_days, d.p90_days
+        )?;
+    }
+    if c.unobserved > 0 {
+        writeln!(
+            out,
+            "{} changes younger than the window left out (not counted as unfixed)",
+            c.unobserved
+        )?;
+    }
+    if c.date_control {
+        writeln!(out, "date held as a control")?;
+    }
+    if c.changes < MIN_LOCAL_CHANGES {
+        writeln!(
+            out,
+            "only {} changes remain after the window: the research weighs more than here",
+            c.changes
+        )?;
+    }
     writeln!(
         out,
         "{:<18} {:>14} {:>14} {:>14}  decides",
         "finding", "research", "here", "combined"
     )?;
+    let purposes = footprint::config::Config::load(&repo, None)?
+        .decide
+        .purposes;
     for l in &c.findings {
         let Some(k) = priors::combined(&l.kind, Some(&c)) else {
             continue;
@@ -72,7 +130,11 @@ pub fn run(args: CalibrateArgs, out: &mut impl Write) -> Result<()> {
             l.se,
             k.mean,
             k.sd,
-            if k.confident() { "yes" } else { "no" }
+            if priors::decides_in(&l.kind, &purposes, Some(&c)) {
+                "yes"
+            } else {
+                "no"
+            }
         )?;
     }
     if !args.dry_run {

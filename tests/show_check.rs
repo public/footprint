@@ -386,6 +386,150 @@ fn fp_review_advises_on_what_a_note_costs_when_its_purpose_doesnt_decide() {
     assert!(!said.contains("cost     "), "{said}");
 }
 
+/// A change only counts as observed once the window has passed, and a fix only counts if it
+/// came within the window: the same repository gives different outcomes with a 30-day and a
+/// 40-day window, and auto falls back to 60 days with too few fix pairs to read.
+#[test]
+fn fp_calibrate_leaves_recent_changes_out_and_counts_fixes_within_the_window() {
+    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("calibrate-window");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let git = |args: &[&str], day: i64| {
+        let date = format!("@{}", 1_767_225_600 + day * 86_400);
+        let out = Command::new("git")
+            .current_dir(&root)
+            .env("GIT_AUTHOR_DATE", &date)
+            .env("GIT_COMMITTER_DATE", &date)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    // Ten files to change (a change is measured at its parent, so it has to change files that
+    // exist there).
+    let mut text: Vec<String> = (0..10)
+        .map(|m| format!("def base{m}():\n    return {m}\n"))
+        .collect();
+    for (m, t) in text.iter().enumerate() {
+        std::fs::write(root.join(format!("m{m}.py")), t).unwrap();
+    }
+    git(&["init", "-q", "-b", "main"], 0);
+    git(&["add", "."], 0);
+    git(&["commit", "-q", "-m", "feat: the files"], 0);
+    // 60 changes, one every two days (days 2..120); five fixes at days 40..72, each 38 days
+    // after the change it blames (days 2, 10, 18, 26, 34).
+    let fixes: Vec<(i64, usize)> = (0..5usize).map(|j| (40 + 8 * j as i64, 4 * j)).collect();
+    let mut events: Vec<(i64, bool, usize)> = (0..60usize)
+        .map(|i| (2 * (i as i64 + 1), false, i))
+        .chain(fixes.iter().map(|&(day, i)| (day, true, i)))
+        .collect();
+    events.sort_by_key(|&(day, fix, _)| (day, fix));
+    for (day, is_fix, i) in events {
+        let m = i % 10;
+        if is_fix {
+            text[m] = text[m].replace(
+                &format!(
+                    "def f{i}():\n    try:\n        g()\n    except Exception:\n        pass\n"
+                ),
+                &format!("def f{i}():\n    g()\n"),
+            );
+            std::fs::write(root.join(format!("m{m}.py")), &text[m]).unwrap();
+            git(&["add", "."], day);
+            git(
+                &[
+                    "commit",
+                    "-q",
+                    "-m",
+                    &format!("fix: f{i} lets g's errors through"),
+                ],
+                day,
+            );
+        } else {
+            let body = if i % 4 == 0 {
+                "    try:\n        g()\n    except Exception:\n        pass\n".to_owned()
+            } else {
+                format!("    return {i}\n")
+            };
+            text[m].push_str(&format!("\n\ndef f{i}():\n{body}"));
+            std::fs::write(root.join(format!("m{m}.py")), &text[m]).unwrap();
+            git(&["add", "."], day);
+            git(&["commit", "-q", "-m", &format!("feat: f{i}")], day);
+        }
+    }
+    let fp = env!("CARGO_BIN_EXE_fp");
+    let calibrate = |args: &[&str]| {
+        let out = Command::new(fp)
+            .env("XDG_DATA_HOME", env!("CARGO_TARGET_TMPDIR"))
+            .current_dir(&root)
+            .arg("calibrate")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        let cal: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(root.join("footprint.calibration.json")).unwrap(),
+        )
+        .unwrap();
+        (said, cal)
+    };
+    // A 30-day window: HEAD is at day 120, so only changes made by day 90 are observed (50 of
+    // the 65), and the fixes at 38 days are too late to count.
+    let (said, cal) = calibrate(&["--window", "30"]);
+    assert_eq!(cal["window_days"], 30.0, "{cal}");
+    assert_eq!(cal["window"], "given", "{cal}");
+    assert_eq!(cal["changes"], 50, "{cal}");
+    assert_eq!(cal["unobserved"], 15, "{cal}");
+    assert_eq!(cal["later_fixed"], 0, "{cal}");
+    assert_eq!(cal["date_control"], false, "{cal}");
+    assert_eq!(cal["fix_delays"]["count"], 5, "{cal}");
+    assert_eq!(cal["fix_delays"]["median_days"], 38.0, "{cal}");
+    assert!(said.contains("window 30.0 days (given)"), "{said}");
+    assert!(
+        said.contains("15 changes younger than the window left out"),
+        "{said}"
+    );
+    assert!(
+        said.contains("only 50 changes remain after the window"),
+        "{said}"
+    );
+    // A 40-day window: the fixes at 38 days count, and the five changes they blame are fixed
+    // later.
+    let (_said, cal) = calibrate(&["--window", "40"]);
+    assert_eq!(cal["changes"], 45, "{cal}");
+    assert_eq!(cal["unobserved"], 20, "{cal}");
+    assert_eq!(cal["later_fixed"], 5, "{cal}");
+    // Auto with only five fix pairs falls back to 60 days and says so.
+    let (said, cal) = calibrate(&["--window", "auto"]);
+    assert_eq!(cal["window_days"], 60.0, "{cal}");
+    assert_eq!(cal["window"], "fallback", "{cal}");
+    assert_eq!(cal["changes"], 33, "{cal}");
+    assert_eq!(cal["later_fixed"], 5, "{cal}");
+    assert!(
+        said.contains("fewer than 20 fix pairs: using a 60-day window"),
+        "{said}"
+    );
+    // And the date control can still be held with a window.
+    let (_said, cal) = calibrate(&["--window", "30", "--date-control"]);
+    assert_eq!(cal["date_control"], true, "{cal}");
+}
+
 #[test]
 fn the_pre_commit_hint_advises_and_never_changes_whether_a_commit_goes_through() {
     let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("hint");
@@ -606,6 +750,9 @@ fn fp_calibrate_writes_a_calibration_that_plan_reads() {
         .env("XDG_DATA_HOME", env!("CARGO_TARGET_TMPDIR"))
         .current_dir(&root)
         .arg("calibrate")
+        // No window: this fixture's 45 commits share one timestamp, so its fix delays are zero
+        // and the date control holds every change.
+        .args(["--window", "none"])
         .output()
         .unwrap();
     assert!(

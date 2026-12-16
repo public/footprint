@@ -625,6 +625,12 @@ fn strength_text(shown: &crate::priors::Shown) -> String {
             "; later fixes: research {:+.2} ±{:.2}, here {:+.2} ±{:.2}",
             later.research_mean, later.research_sd, later.here_mean, later.here_se
         ));
+        if later.here_changes < crate::calibrate::MIN_LOCAL_CHANGES {
+            text.push_str(&format!(
+                " (only {} changes: the research weighs more)",
+                later.here_changes
+            ));
+        }
     }
     text
 }
@@ -796,19 +802,15 @@ mod tests {
     #[test]
     fn why_shows_the_purpose_that_decided_and_its_later_fixes_split() {
         let cal = crate::calibrate::Calibration {
-            fp: String::new(),
-            head: String::new(),
-            from: String::new(),
-            to: String::new(),
             changes: 110,
             later_fixed: 20,
-            new_names_per_line_p75: None,
             findings: vec![crate::calibrate::Local {
                 kind: "config_gates".into(),
                 metric: "config_gates".into(),
                 estimate: -0.022,
                 se: 0.095,
             }],
+            ..crate::calibrate::Calibration::default()
         };
         let shown = crate::priors::shown("config_gates", &[Purpose::Rework], Some(&cal)).unwrap();
         assert_eq!(shown.purpose, Purpose::Rework);
@@ -820,6 +822,14 @@ mod tests {
         );
         assert!(
             said.ends_with("; later fixes: research +0.08 ±0.05, here -0.02 ±0.10"),
+            "{said}"
+        );
+        // Fewer than 100 changes here and --why says the research weighs more.
+        let few = crate::calibrate::Calibration { changes: 45, ..cal };
+        let shown = crate::priors::shown("config_gates", &[Purpose::Rework], Some(&few)).unwrap();
+        let said = strength_text(&shown);
+        assert!(
+            said.ends_with("here -0.02 ±0.10 (only 45 changes: the research weighs more)"),
             "{said}"
         );
     }
