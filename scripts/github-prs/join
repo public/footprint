@@ -1,0 +1,833 @@
+#!/usr/bin/env python3
+"""Join a calibrate dump with a GitHub text package, and test fp's metrics against review
+outcomes (fp-2bz.13).
+
+    join DUMP.jsonl TEXT_DIR CLONE [--out ROWS.jsonl] [--json]
+    join --self-test
+
+DUMP.jsonl is `fp calibrate --dump` of CLONE (one JSON line per change on main: change, time,
+fixed_later, values). TEXT_DIR is an unpacked *-text package (prs.jsonl.gz, reviews.jsonl.gz,
+review_comments.jsonl.gz; skip-marker rows ignored), flat or with one OWNER__NAME directory per
+repository. CLONE is a git clone of the project, read with `git log`/cat-file for commit
+messages and authors.
+
+Each change joins its pull request: the change's commit is the PR's merge_commit (squash and
+rebase merges), or the change is a merge commit whose second parent is the PR's head. Changes
+that match no PR are dropped from the review outcomes and kept for fixed_later. An agent change
+is one where a rule fires: a co-author trailer or commit author naming an agent (agent_rules.py,
+shared with scripts/screen-repos), the PR's author is a bot or an agent account, its head branch
+starts claude/, codex/, copilot/, cursor/ or devin/, or its body says "Generated with"; a row
+carries the rule that fired.
+
+Per change, outcomes: fixed_later (the dump's), changes_requested (a non-bot review asked for
+changes), review_rounds (non-bot reviews submitted before merge), human_review_comments and
+bot_findings (inline review comments by non-bots and bots), hours_to_merge. Correlations are
+written for every metric in the dump except the two size controls (patch_lines,
+code_files_changed) against every outcome, for all changes, agent changes only and human
+changes only: a rank correlation on within-repository percentiles, then the partial correlation
+beyond size and repository (both controls plus repository dummies held). Each cell has n and
+its noise line 1.96/sqrt(n). --out writes the joined per-change rows; --json writes the full
+table; text lists the comment metrics first, then any metric past noise in both agent and
+human changes. Self-tests live in --self-test.
+"""
+
+import datetime
+import gzip
+import json
+import math
+import os
+import re
+import subprocess
+import sys
+from collections import Counter, defaultdict
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.normpath(os.path.join(HERE, "..", "screen-repos", "program")))
+from agent_rules import TRAILER, agentish  # noqa: E402
+
+OUTCOMES = ("fixed_later", "changes_requested", "review_rounds", "human_review_comments",
+            "hours_to_merge", "bot_findings")
+SUBSETS = ("all", "agent", "human")
+CONTROL_METRICS = ("patch_lines", "code_files_changed")
+HEAD_PREFIXES = ("claude/", "codex/", "copilot/", "cursor/", "devin/")
+BODY_MARK = "generated with"
+NOISE_Z = 1.96
+COMMENT_ORDER = ("comment_density", "doc_comment_lines", "doc_comment_density",
+                 "restating_comments", "stale_comments", "comments_added",
+                 "comment_share_added")
+
+
+# --- git ---
+
+def git(clone, *args):
+    return subprocess.run(["git", "-C", clone, *args], capture_output=True, text=True)
+
+
+def parse_commit(text):
+    head, _, message = text.partition("\n\n")
+    parents, name, email = [], "", ""
+    for line in head.splitlines():
+        if line.startswith("parent "):
+            parents.append(line[7:].strip())
+        elif line.startswith("author "):
+            a = line[7:]
+            if " <" in a:
+                name, _, rest = a.partition(" <")
+                email = rest.split(">", 1)[0]
+    return {"parents": parents, "author": name, "email": email, "message": message}
+
+
+def commit_info(clone, shas):
+    """Commit metadata (parents, author name and email, message) by oid, one cat-file batch."""
+    wanted = [s for s in dict.fromkeys(shas) if s]
+    if not wanted:
+        return {}
+    p = subprocess.run(["git", "-C", clone, "cat-file", "--batch"],
+                       input="".join(s + "\n" for s in wanted).encode(),
+                       capture_output=True)
+    data, pos, out = p.stdout, 0, {}
+    while pos < len(data):
+        nl = data.find(b"\n", pos)
+        if nl < 0:
+            break
+        header = data[pos:nl].decode("utf-8", "replace").split()
+        pos = nl + 1
+        if len(header) < 3 or header[1] == "missing":
+            continue
+        try:
+            size = int(header[2])
+        except ValueError:
+            continue
+        body = data[pos:pos + size]
+        pos += size + 1
+        out[header[0]] = parse_commit(body.decode("utf-8", "replace"))
+    return out
+
+
+def branch_commits(clone, sha):
+    """The commits a merge commit `sha` brought in from its second parent (its PR's head)."""
+    r = git(clone, "rev-list", f"{sha}^1..{sha}^2")
+    return r.stdout.split() if r.returncode == 0 else []
+
+
+def repo_from_clone(clone):
+    url = git(clone, "remote", "get-url", "origin").stdout.strip()
+    m = re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?/?$", url)
+    if m:
+        return m.group(1)
+    base = os.path.basename(os.path.abspath(clone)).rstrip("/")
+    return base.replace("__", "/") if "__" in base else base
+
+
+# --- text package ---
+
+def gz_rows(path):
+    with gzip.open(path, "rt", encoding="utf-8", errors="replace") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if row.get("skipped"):
+                continue
+            yield row
+
+
+def find_sources(text_dir):
+    """(repository name or None, directory) for each text package directory under text_dir."""
+    if os.path.isfile(os.path.join(text_dir, "prs.jsonl.gz")):
+        return [(None, text_dir)]
+    out = []
+    for dirpath, dirnames, filenames in os.walk(text_dir):
+        if dirpath != text_dir and "prs.jsonl.gz" in filenames:
+            rel = os.path.relpath(dirpath, text_dir)
+            name = os.path.basename(dirpath)
+            name = name.replace("__", "/") if "__" in name else rel.replace(os.sep, "/")
+            out.append((name, dirpath))
+            dirnames[:] = []
+    return sorted(out, key=lambda s: s[1])
+
+
+def is_bot(author):
+    author = author or {}
+    return bool(author.get("bot")) or str(author.get("login") or "").endswith("[bot]")
+
+
+def when(text):
+    if not text:
+        return None
+    try:
+        t = datetime.datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=datetime.timezone.utc)
+    return t
+
+
+def best_pr(prs):
+    """The merged PR if any, else the newest, for a commit two PRs claim."""
+    return max(prs, key=lambda p: (p.get("merged_at") is not None, p.get("number") or 0))
+
+
+def pr_rule(pr):
+    author = pr.get("author") or {}
+    if is_bot(author):
+        return "pr-author-bot"
+    if agentish(author.get("login")):
+        return "pr-author-agent"
+    branch = str(pr.get("head_ref") or "").lower()
+    if branch.startswith(HEAD_PREFIXES):
+        return "head-branch"
+    if BODY_MARK in str(pr.get("body") or "").lower():
+        return "pr-body"
+    return None
+
+
+# --- join ---
+
+def read_dump(path):
+    rows = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if line:
+                rows.append(json.loads(line))
+    return rows
+
+
+def join_data(dump_path, text_dir, clone):
+    dump = read_dump(dump_path)
+    shas = [str(r["change"]).strip().lower() for r in dump]
+    info = commit_info(clone, shas)
+    merge_of = {}
+    for sha in shas:
+        c = info.get(sha)
+        if c and len(c["parents"]) >= 2:
+            merge_of[sha] = c["parents"][1]
+    branch = {}
+    extra = []
+    for sha, second in merge_of.items():
+        cs = branch_commits(clone, sha) if second else []
+        branch[sha] = cs
+        extra.extend(cs)
+    extra_info = commit_info(clone, extra)
+    clone_repo = repo_from_clone(clone)
+
+    matched = {}   # change sha -> {"pr", "join", "repo"}
+    for name, directory in find_sources(text_dir):
+        repo = name or clone_repo
+        prs = os.path.join(directory, "prs.jsonl.gz")
+        by_merge, by_head = defaultdict(list), defaultdict(list)
+        wanted_merge = set(shas)
+        wanted_head = set(merge_of.values())
+        for p in gz_rows(prs):
+            num = p.get("number")
+            if num is None:
+                continue
+            mc = str(p.get("merge_commit") or "").strip().lower()
+            head = str(p.get("head") or "").strip().lower()
+            compact = {k: p.get(k) for k in ("number", "author", "head_ref", "head",
+                                             "merge_commit", "body", "created", "merged_at",
+                                             "state")}
+            if mc and mc in wanted_merge:
+                by_merge[mc].append(compact)
+            if head and head in wanted_head:
+                by_head[head].append(compact)
+        fresh = {}
+        for sha in shas:
+            if sha in matched:
+                continue
+            if sha in by_merge:
+                fresh[sha] = (best_pr(by_merge[sha]), "merge_commit")
+            elif sha in merge_of and merge_of[sha] in by_head:
+                fresh[sha] = (best_pr(by_head[merge_of[sha]]), "second_parent")
+        if not fresh:
+            continue
+        for sha, (pr, how) in fresh.items():
+            matched[sha] = {"pr": pr, "join": how, "repo": repo}
+        numbers = {pr["number"] for pr, _ in fresh.values()}
+        pr_by_number = {pr["number"]: pr for pr, _ in fresh.values()}
+        rounds, asked = Counter(), Counter()
+        reviews_path = os.path.join(directory, "reviews.jsonl.gz")
+        has_reviews = os.path.isfile(reviews_path)
+        if has_reviews:
+            for r in gz_rows(reviews_path):
+                n = r.get("number")
+                if n not in numbers or is_bot(r.get("author")):
+                    continue
+                submitted = when(r.get("submitted"))
+                if submitted is None:
+                    continue
+                if r.get("state") == "CHANGES_REQUESTED":
+                    asked[n] += 1
+                merged_at = when(pr_by_number[n].get("merged_at"))
+                if merged_at is None or submitted <= merged_at:
+                    rounds[n] += 1
+        human_comments, bot_comments = Counter(), Counter()
+        comments_path = os.path.join(directory, "review_comments.jsonl.gz")
+        has_comments = os.path.isfile(comments_path)
+        if has_comments:
+            for c in gz_rows(comments_path):
+                n = c.get("number")
+                if n not in numbers:
+                    continue
+                if is_bot(c.get("author")):
+                    bot_comments[n] += 1
+                else:
+                    human_comments[n] += 1
+        for sha, slot in matched.items():
+            if slot["repo"] != repo or slot["pr"]["number"] not in numbers:
+                continue
+            pr = slot["pr"]
+            n = pr["number"]
+            created, merged_at = when(pr.get("created")), when(pr.get("merged_at"))
+            slot["outcomes"] = {
+                "changes_requested": asked[n] > 0 if has_reviews else None,
+                "review_rounds": rounds[n] if has_reviews else None,
+                "human_review_comments": human_comments[n] if has_comments else None,
+                "bot_findings": bot_comments[n] if has_comments else None,
+                "hours_to_merge": ((merged_at - created).total_seconds() / 3600
+                                   if created and merged_at else None),
+            }
+
+    rows = []
+    for raw in dump:
+        sha = str(raw["change"]).strip().lower()
+        slot = matched.get(sha)
+        pr = slot["pr"] if slot else None
+        commits = []
+        if sha in info:
+            commits.append(info[sha])
+        for b in branch.get(sha, []):
+            c = info.get(b) or extra_info.get(b)
+            if c:
+                commits.append(c)
+        rule = None
+        for c in commits:
+            if any(agentish(t) for t in TRAILER.findall(c["message"])):
+                rule = "co-author"
+                break
+        if rule is None:
+            for c in commits:
+                if agentish(c["author"]) or agentish(c["email"]):
+                    rule = "commit-author"
+                    break
+        if rule is None and pr:
+            rule = pr_rule(pr)
+        outcomes = slot.get("outcomes", {}) if slot else {}
+        rows.append({
+            "repo": slot["repo"] if slot else clone_repo,
+            "change": sha,
+            "time": raw.get("time"),
+            "pr": pr["number"] if pr else None,
+            "join": slot["join"] if slot else None,
+            "author": "agent" if rule else "human",
+            "rule": rule,
+            "fixed_later": bool(raw.get("fixed_later")),
+            "changes_requested": outcomes.get("changes_requested"),
+            "review_rounds": outcomes.get("review_rounds"),
+            "human_review_comments": outcomes.get("human_review_comments"),
+            "hours_to_merge": outcomes.get("hours_to_merge"),
+            "bot_findings": outcomes.get("bot_findings"),
+            "values": raw.get("values") or {},
+        })
+    by_repo = {}
+    for r in rows:
+        d = by_repo.setdefault(r["repo"], {"repo": r["repo"], "changes": 0, "matched": 0})
+        d["changes"] += 1
+        d["matched"] += r["pr"] is not None
+    return {"rows": rows, "by_repo": [by_repo[k] for k in sorted(by_repo)]}
+
+
+# --- correlations ---
+
+def metric_value(row, metric):
+    v = (row.get("values") or {}).get(metric)
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    return float(v)
+
+
+def outcome_value(row, outcome):
+    v = row.get(outcome)
+    if isinstance(v, bool):
+        return 1.0 if v else 0.0
+    if isinstance(v, (int, float)):
+        return float(v)
+    return None
+
+
+def within_repo_pct(values, repos):
+    """Average-rank percentiles within each repository, in (0, 1], as analyse ranks."""
+    out = [0.0] * len(values)
+    by = defaultdict(list)
+    for i, repo in enumerate(repos):
+        by[repo].append(i)
+    for idxs in by.values():
+        order = sorted(idxs, key=lambda i: values[i])
+        n = len(order)
+        p = 0
+        while p < n:
+            q = p
+            while q + 1 < n and values[order[q + 1]] == values[order[p]]:
+                q += 1
+            rank = ((p + q) / 2 + 0.5) / n
+            for t in range(p, q + 1):
+                out[order[t]] = rank
+            p = q + 1
+    return out
+
+
+def repo_dummies(repos):
+    names = sorted(set(repos))
+    return [[1.0 if r == name else 0.0 for r in repos] for name in names[1:]]
+
+
+def residuals(y, cols):
+    """y minus its projection on an intercept and cols (Gram-Schmidt; collinear columns drop)."""
+    n = len(y)
+    basis = []
+
+    def add(v):
+        v = list(v)
+        for b in basis:
+            d = sum(x * w for x, w in zip(v, b))
+            v = [x - d * w for x, w in zip(v, b)]
+        length = math.sqrt(sum(x * x for x in v))
+        if length > 1e-9:
+            basis.append([x / length for x in v])
+
+    add([1.0] * n)
+    for c in cols:
+        add(c)
+    r = list(y)
+    for b in basis:
+        d = sum(x * w for x, w in zip(r, b))
+        r = [x - d * w for x, w in zip(r, b)]
+    return r
+
+
+def norm(v):
+    return math.sqrt(sum(x * x for x in v))
+
+
+def pearson(a, b):
+    if len(a) < 2:
+        return None
+    ma, mb = sum(a) / len(a), sum(b) / len(b)
+    sa = math.sqrt(sum((x - ma) ** 2 for x in a))
+    sb = math.sqrt(sum((x - mb) ** 2 for x in b))
+    if sa == 0 or sb == 0:
+        return None
+    return sum((x - ma) * (y - mb) for x, y in zip(a, b)) / (sa * sb)
+
+
+def correlate(rows, metrics, outcomes=OUTCOMES, subsets=SUBSETS):
+    cells = []
+    for subset in subsets:
+        if subset == "agent":
+            sub = [r for r in rows if r.get("author") == "agent"]
+        elif subset == "human":
+            sub = [r for r in rows if r.get("author") == "human"]
+        else:
+            sub = list(rows)
+        for outcome in outcomes:
+            ys = [outcome_value(r, outcome) for r in sub]
+            cache = {}
+            for metric in metrics:
+                xs = [metric_value(r, metric) for r in sub]
+                idx = [i for i in range(len(sub))
+                       if ys[i] is not None and xs[i] is not None
+                       and metric_value(sub[i], "patch_lines") is not None
+                       and metric_value(sub[i], "code_files_changed") is not None]
+                n = len(idx)
+                cell = {"metric": metric, "outcome": outcome, "subset": subset, "n": n,
+                        "raw": None, "beyond_size": None,
+                        "noise": NOISE_Z / math.sqrt(n) if n else None}
+                if n >= 3:
+                    key = tuple(idx)
+                    prep = cache.get(key)
+                    if prep is None:
+                        rs = [sub[i]["repo"] for i in idx]
+                        y = [ys[i] for i in idx]
+                        lines = [metric_value(sub[i], "patch_lines") for i in idx]
+                        files = [metric_value(sub[i], "code_files_changed") for i in idx]
+                        yp = within_repo_pct(y, rs)
+                        lp = within_repo_pct(lines, rs)
+                        fp = within_repo_pct(files, rs)
+                        cols = [lp, fp] + repo_dummies(rs)
+                        prep = (rs, yp, cols)
+                        cache[key] = prep
+                    rs, yp, cols = prep
+                    xp = within_repo_pct([xs[i] for i in idx], rs)
+                    cell["raw"] = pearson(xp, yp)
+                    rx, ry = residuals(xp, cols), residuals(yp, cols)
+                    if norm(rx) > 1e-9 and norm(ry) > 1e-9:
+                        cell["beyond_size"] = pearson(rx, ry)
+                cells.append(cell)
+    return cells
+
+
+def comment_metric_names(metrics):
+    known = [m for m in COMMENT_ORDER if m in metrics]
+    rest = sorted(m for m in metrics if "comment" in m.lower() and m not in known)
+    return known + rest
+
+
+def analyse(result):
+    rows = result["rows"]
+    metrics = sorted({k for r in rows for k in r["values"]} - set(CONTROL_METRICS))
+    comments = comment_metric_names(metrics)
+    cells = correlate(rows, metrics)
+    return {
+        "dump_rows": len(rows),
+        "by_repository": result["by_repo"],
+        "unmatched": sum(1 for r in rows if r["pr"] is None),
+        "subsets": {s: sum(1 for r in rows if s == "all" or r["author"] == s) for s in SUBSETS},
+        "outcomes": list(OUTCOMES),
+        "metrics": metrics,
+        "comment_metrics": comments,
+        "correlations": cells,
+    }
+
+
+# --- output ---
+
+def write_rows(path, rows):
+    with open(path, "w", encoding="utf-8") as f:
+        for r in rows:
+            f.write(json.dumps(r) + "\n")
+
+
+def fmt_cell(cell):
+    if cell is None or cell["n"] == 0:
+        return "-"
+    fmt = lambda v: "-" if v is None else f"{v:+.2f}"
+    b = fmt(cell["beyond_size"])
+    if (cell["beyond_size"] is not None and cell["noise"] is not None
+            and abs(cell["beyond_size"]) >= cell["noise"]):
+        b += "*"
+    return f"{fmt(cell['raw'])}/{b} (n={cell['n']}, ±{cell['noise']:.2f})"
+
+
+def text_report(report):
+    lines = []
+    matched = report["dump_rows"] - report["unmatched"]
+    lines.append(f"join: {report['dump_rows']} changes, {matched} matched a PR, "
+                 f"{report['unmatched']} unmatched (kept for fixed_later)")
+    for d in report["by_repository"]:
+        lines.append(f"  {d['repo']}: {d['matched']} of {d['changes']} changes matched a PR")
+    s = report["subsets"]
+    lines.append(f"changes: all {s['all']}, agent {s['agent']}, human {s['human']}")
+    cells = {(c["metric"], c["outcome"], c["subset"]): c for c in report["correlations"]}
+    header = f"  {'metric':<20} {'outcome':<22} {'all':<28} {'agent':<28} {'human':<28}"
+    lines.append("")
+    lines.append("Comment metrics (rank correlation within repository; beyond size holds "
+                 "patch_lines, code_files_changed and repository; noise 1.96/sqrt(n)):")
+    lines.append(header)
+    outcomes = report["outcomes"]
+    for metric in report["comment_metrics"]:
+        for i, outcome in enumerate(outcomes):
+            name = metric if i == 0 else ""
+            row = [fmt_cell(cells.get((metric, outcome, sub))) for sub in SUBSETS]
+            lines.append(f"  {name:<20} {outcome:<22} {row[0]:<28} {row[1]:<28} {row[2]:<28}")
+
+    both = []
+    for metric in report["metrics"]:
+        if metric in report["comment_metrics"]:
+            continue
+        for outcome in outcomes:
+            a = cells.get((metric, outcome, "agent"))
+            h = cells.get((metric, outcome, "human"))
+            if not a or not h:
+                continue
+            if (a["beyond_size"] is not None and h["beyond_size"] is not None
+                    and a["noise"] is not None and h["noise"] is not None
+                    and abs(a["beyond_size"]) >= a["noise"]
+                    and abs(h["beyond_size"]) >= h["noise"]):
+                both.append((metric, outcome, a, h))
+    lines.append("")
+    lines.append("Other metrics past noise in both agent and human changes (beyond size):")
+    if not both:
+        lines.append("  (none)")
+    else:
+        lines.append(f"  {'metric':<20} {'outcome':<22} {'agent':<28} {'human':<28}")
+        for metric, outcome, a, h in both:
+            lines.append(f"  {metric:<20} {outcome:<22} {fmt_cell(a):<28} {fmt_cell(h):<28}")
+    return "\n".join(lines) + "\n"
+
+
+# --- self-test ---
+
+def selftest():
+    import tempfile
+    checks = 0
+
+    def check(cond, what):
+        nonlocal checks
+        if not cond:
+            raise AssertionError(what)
+        checks += 1
+
+    with tempfile.TemporaryDirectory() as tmp:
+        clone = os.path.join(tmp, "owner__repo")
+        text = os.path.join(tmp, "text")
+        os.makedirs(clone)
+        os.makedirs(text)
+        end = "\n"
+
+        def run(args, env=None):
+            e = dict(os.environ)
+            e.update({"GIT_AUTHOR_NAME": "Human Dev", "GIT_AUTHOR_EMAIL": "human@example.com",
+                      "GIT_COMMITTER_NAME": "Human Dev", "GIT_COMMITTER_EMAIL": "human@example.com"})
+            if env:
+                e.update(env)
+            r = subprocess.run(args, cwd=clone, env=e, capture_output=True, text=True)
+            if r.returncode != 0:
+                raise RuntimeError(f"{args}: {r.stderr}")
+            return r.stdout.strip()
+
+        run(["git", "init", "-q"])
+        branch_name = run(["git", "symbolic-ref", "--short", "HEAD"])
+        n = [0]
+
+        def commit(message, author=None, email=None):
+            n[0] += 1
+            with open(os.path.join(clone, "f.txt"), "a") as f:
+                f.write(f"{message}\n")
+            run(["git", "add", "f.txt"])
+            env = {}
+            if author:
+                env["GIT_AUTHOR_NAME"] = author
+            if email:
+                env["GIT_AUTHOR_EMAIL"] = email
+            run(["git", "commit", "-q", "-m", message], env)
+            return run(["git", "rev-parse", "HEAD"])
+
+        commit("base")
+        c_squash = commit("squash one")
+        c_co = commit("co author\n\nCo-authored-by: Claude <noreply@anthropic.com>")
+        c_au = commit("agent author", author="Claude", email="claude@example.com")
+        c_pb = commit("pr bot")
+        c_pa = commit("pr agent")
+        c_hb = commit("head branch")
+        c_body = commit("pr body")
+        run(["git", "checkout", "-q", "-b", "feature/merge"])
+        b_merge = commit("branch work")
+        run(["git", "checkout", "-q", branch_name])
+        run(["git", "merge", "-q", "--no-ff", "-m", "Merge pull request #8 from feature/merge",
+             "feature/merge"])
+        c_merge = run(["git", "rev-parse", "HEAD"])
+        c_unmatched = commit("unmatched work")
+
+        fake_head = "1" * 40
+        stamp = "2026-01-01T"
+
+        def pr(number, head, merge_commit, head_ref, author, body, created, merged):
+            return {"number": number, "title": f"PR {number}", "body": body, "state": "closed",
+                    "draft": False, "created": created, "merged_at": merged, "author": author,
+                    "head_ref": head_ref, "head": head, "merge_commit": merge_commit}
+
+        human = {"login": "alice", "bot": False}
+        prs = [
+            {"skipped": True, "listing": "/pulls", "position": 1},
+            pr(1, fake_head, c_squash, "feature/one", human, "a change",
+               stamp + "00:00:00Z", stamp + "03:30:00Z"),
+            pr(2, "2" * 40, c_co, "feature/two", human, "",
+               stamp + "04:00:00Z", stamp + "05:00:00Z"),
+            pr(3, "3" * 40, c_au, "feature/three", human, "",
+               stamp + "05:00:00Z", stamp + "06:00:00Z"),
+            pr(4, "4" * 40, c_pb, "feature/four", {"login": "dependabot[bot]", "bot": True}, "",
+               stamp + "06:00:00Z", stamp + "07:00:00Z"),
+            pr(5, "5" * 40, c_pa, "feature/five", {"login": "openhands-dev", "bot": False}, "",
+               stamp + "07:00:00Z", stamp + "08:00:00Z"),
+            pr(6, "6" * 40, c_hb, "claude/fix-one", human, "",
+               stamp + "08:00:00Z", stamp + "09:00:00Z"),
+            pr(7, "7" * 40, c_body, "feature/seven", human,
+               "Generated with [Claude Code](https://claude.com/claude-code)",
+               stamp + "09:00:00Z", stamp + "10:00:00Z"),
+            # No merge_commit: the merge-commit PR joins by its head being the second parent.
+            pr(8, b_merge, None, "feature/merge", human, "",
+               stamp + "10:00:00Z", stamp + "11:00:00Z"),
+        ]
+        with gzip.open(os.path.join(text, "prs.jsonl.gz"), "wt") as f:
+            for p in prs:
+                f.write(json.dumps(p) + "\n")
+        rev = lambda number, ident, login, bot, state, submitted: {
+            "number": number, "id": ident, "author": {"login": login, "bot": bot},
+            "state": state, "submitted": submitted, "commit": fake_head, "body": ""}
+        reviews = [
+            {"skipped": True, "listing": "/pulls/1/reviews", "position": 1},
+            rev(1, 101, "bob", False, "CHANGES_REQUESTED", stamp + "01:00:00Z"),
+            rev(1, 102, "bob", False, "COMMENTED", stamp + "02:00:00Z"),
+            rev(1, 103, "lint[bot]", True, "CHANGES_REQUESTED", stamp + "02:30:00Z"),
+            rev(1, 104, "carol", False, "APPROVED", stamp + "04:00:00Z"),
+            rev(2, 201, "lint[bot]", True, "CHANGES_REQUESTED", stamp + "04:30:00Z"),
+            rev(2, 202, "bob", False, "COMMENTED", stamp + "04:40:00Z"),
+        ]
+        with gzip.open(os.path.join(text, "reviews.jsonl.gz"), "wt") as f:
+            for r in reviews:
+                f.write(json.dumps(r) + "\n")
+        rc = lambda number, ident, login, bot: {
+            "number": number, "id": ident, "author": {"login": login, "bot": bot},
+            "created": stamp + "01:30:00Z", "body": "note", "path": "f.txt", "line": 1}
+        comments = [
+            rc(1, 1, "bob", False), rc(1, 2, "carol", False), rc(1, 3, "lint[bot]", True),
+            {"skipped": True, "listing": "/pulls/comments", "position": 2},
+        ]
+        with gzip.open(os.path.join(text, "review_comments.jsonl.gz"), "wt") as f:
+            for c in comments:
+                f.write(json.dumps(c) + "\n")
+
+        changes = [c_squash, c_co, c_au, c_pb, c_pa, c_hb, c_body, c_merge, c_unmatched]
+        metric_vals = {
+            c_squash: (10, 2, 0.30), c_co: (20, 1, 0.10), c_au: (30, 1, 0.20),
+            c_pb: (40, 3, 0.25), c_pa: (50, 1, 0.40), c_hb: (60, 2, 0.15),
+            c_body: (70, 1, 0.05), c_merge: (80, 4, 0.35), c_unmatched: (90, 2, 0.45),
+        }
+        dump_path = os.path.join(tmp, "dump.jsonl")
+        with open(dump_path, "w") as f:
+            for i, c in enumerate(changes):
+                lines, files, density = metric_vals[c]
+                f.write(json.dumps({
+                    "change": c, "fixed_later": i % 2 == 0, "time": 1767225600 + i,
+                    "values": {"patch_lines": float(lines),
+                               "code_files_changed": float(files),
+                               "comment_density": density,
+                               "comments_added": float(i % 3),
+                               "restating_comments": float(i % 2),
+                               "stale_comments": float(i % 4)}}) + "\n")
+
+        result = join_data(dump_path, text, clone)
+        rows = {r["change"]: r for r in result["rows"]}
+        check(len(result["rows"]) == 9, "one row per dump change")
+        check(result["by_repo"] == [{"repo": "owner/repo", "changes": 9, "matched": 8}],
+              "matched count by repository")
+        squash = rows[c_squash]
+        check(squash["pr"] == 1 and squash["join"] == "merge_commit", "squash merge joins")
+        check(squash["author"] == "human" and squash["rule"] is None, "human change matches none")
+        check(squash["changes_requested"] is True, "non-bot CHANGES_REQUESTED counts")
+        check(squash["review_rounds"] == 2, "non-bot reviews before merge: bot and late excluded")
+        check(squash["human_review_comments"] == 2 and squash["bot_findings"] == 1,
+              "inline review comments by non-bots and bots")
+        check(abs(squash["hours_to_merge"] - 3.5) < 1e-9, "hours to merge")
+        check(rows[c_co]["rule"] == "co-author", "co-author trailer rule")
+        check(rows[c_au]["rule"] == "commit-author", "commit author rule")
+        check(rows[c_pb]["rule"] == "pr-author-bot", "PR author bot rule")
+        check(rows[c_pa]["rule"] == "pr-author-agent", "PR author agent account rule")
+        check(rows[c_hb]["rule"] == "head-branch", "head branch rule")
+        check(rows[c_body]["rule"] == "pr-body", "PR body rule")
+        counts = Counter(r["rule"] for r in result["rows"] if r["author"] == "agent")
+        check(counts == {"co-author": 1, "commit-author": 1, "pr-author-bot": 1,
+                         "pr-author-agent": 1, "head-branch": 1, "pr-body": 1},
+              "each agent rule fires once")
+        merged = rows[c_merge]
+        check(merged["pr"] == 8 and merged["join"] == "second_parent",
+              "merge-commit PR joins by its second parent")
+        check(merged["author"] == "human" and merged["rule"] is None, "merge PR is human")
+        # Bot CHANGES_REQUESTED doesn't count; a human COMMENTED before merge is one round.
+        co = rows[c_co]
+        check(co["changes_requested"] is False and co["review_rounds"] == 1,
+              "bot CHANGES_REQUESTED doesn't count")
+        unmatched = rows[c_unmatched]
+        check(unmatched["pr"] is None and unmatched["join"] is None, "unmatched change")
+        check(unmatched["fixed_later"] is True and unmatched["changes_requested"] is None
+              and unmatched["review_rounds"] is None, "unmatched kept for fixed_later only")
+
+        table = analyse(result)
+        fixed = {(c["subset"]): c for c in table["correlations"]
+                 if c["metric"] == "comment_density" and c["outcome"] == "fixed_later"}
+        check(fixed["all"]["n"] == 9, "fixed_later keeps unmatched rows")
+        check(fixed["human"]["n"] == 3 and fixed["agent"]["n"] == 6,
+              "agent and human subsets")
+        shown = text_report(table)
+        check(shown.index("Comment metrics") < shown.index("Other metrics"),
+              "text lists comment metrics first")
+        check("fixed_later" in shown and "owner/repo" in shown,
+              "text reports matched changes by repository")
+        check("correlations" in json.loads(json.dumps(table)),
+              "json table has its correlations")
+
+        out_path = os.path.join(tmp, "rows.jsonl")
+        write_rows(out_path, result["rows"])
+        with open(out_path) as f:
+            check(sum(1 for _ in f) == 9, "--out writes one row per change")
+
+        # Partial correlation against a hand computation: one control, no ties, six rows.
+        lines = [10.0, 20.0, 30.0, 40.0, 50.0, 60.0]
+        dens = [0.5, 0.1, 0.4, 0.2, 0.6, 0.3]
+        hours = [1.0, 2.5, 2.0, 4.0, 5.5, 4.5]
+        tiny = [{"repo": "r", "author": "human", "change": str(i), "fixed_later": False,
+                 "changes_requested": None, "review_rounds": None,
+                 "human_review_comments": None, "hours_to_merge": hours[i],
+                 "bot_findings": None,
+                 "values": {"patch_lines": lines[i], "code_files_changed": 1.0,
+                            "comment_density": dens[i]}} for i in range(6)]
+        cell = correlate(tiny, ["comment_density"], outcomes=["hours_to_merge"],
+                         subsets=["all"])[0]
+
+        def hand_pct(seq):
+            order = sorted(range(len(seq)), key=lambda i: seq[i])
+            out = [0.0] * len(seq)
+            for pos, i in enumerate(order):
+                out[i] = (pos + 0.5) / len(seq)
+            return out
+
+        def hand_r(a, b):
+            ma, mb = sum(a) / len(a), sum(b) / len(b)
+            num = sum((x - ma) * (y - mb) for x, y in zip(a, b))
+            den = math.sqrt(sum((x - ma) ** 2 for x in a) * sum((y - mb) ** 2 for y in b))
+            return num / den
+
+        x, y, z = hand_pct(dens), hand_pct(hours), hand_pct(lines)
+        rxy, rxz, ryz = hand_r(x, y), hand_r(x, z), hand_r(y, z)
+        expect = (rxy - rxz * ryz) / math.sqrt((1 - rxz ** 2) * (1 - ryz ** 2))
+        check(cell["n"] == 6, "tiny table n")
+        check(abs(cell["raw"] - rxy) < 1e-12, "tiny table raw correlation")
+        check(abs(cell["beyond_size"] - expect) < 1e-12,
+              "tiny table partial correlation against hand computation")
+        check(abs(cell["noise"] - 1.96 / math.sqrt(6)) < 1e-12, "noise line")
+
+    print(f"self-test: ok ({checks} checks)")
+
+
+# --- command line ---
+
+def main(argv):
+    args = argv[1:]
+    if "--self-test" in args:
+        selftest()
+        return 0
+    out_path, json_mode, pos = None, False, []
+    i = 0
+    while i < len(args):
+        if args[i] == "--out" and i + 1 < len(args):
+            out_path = args[i + 1]
+            i += 2
+        elif args[i] == "--json":
+            json_mode = True
+            i += 1
+        else:
+            pos.append(args[i])
+            i += 1
+    if len(pos) != 3:
+        print(__doc__, file=sys.stderr)
+        return 2
+    dump_path, text_dir, clone = pos
+    result = join_data(dump_path, text_dir, clone)
+    if out_path:
+        write_rows(out_path, result["rows"])
+    report = analyse(result)
+    if json_mode:
+        print(json.dumps(report, indent=2))
+    else:
+        sys.stdout.write(text_report(report))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

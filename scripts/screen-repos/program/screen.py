@@ -12,11 +12,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from agent_rules import TRAILER, agentish
+
 API = "https://api.github.com"
 CODE = {"Rust", "Python", "TypeScript", "JavaScript", "Go"}
-TRAILER = re.compile(r"^co-authored-by:\s*(.+)$", re.I | re.M)
-AGENTS = ("claude", "copilot", "codex", "cursor", "devin", "jules", "openhands", "aider",
-          "gemini", "[bot]", "agent")
 
 
 def get(path, params=None):
@@ -87,7 +86,6 @@ def screen(repo):
             trailers[name] = trailers.get(name, 0) + 1
         login = ((c.get("author") or {}) or {}).get("login") or (c.get("commit") or {}).get("author", {}).get("name", "")
         authors[login] = authors.get(login, 0) + 1
-    agentish = lambda s: any(a in (s or "").lower() for a in AGENTS)
     out["sample_commits"] = len(commits)
     out["agent_trailer_commits"] = sum(1 for c in commits if any(agentish(t) for t in TRAILER.findall((c.get("commit") or {}).get("message", ""))))
     out["agent_author_commits"] = sum(n for a, n in authors.items() if agentish(a))
