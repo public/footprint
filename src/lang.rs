@@ -51,6 +51,24 @@ impl Language {
             Language::Go => "go",
         }
     }
+
+    /// Whether one line of source is comment-only: Python's `#`, or the others' `//`, `/*`,
+    /// a block comment's continuation line (` * ...`, `*/`). A line of code with a trailing
+    /// comment, or a Go/Rust dereference (`*ptr = 1`), isn't.
+    pub fn comment_only(self, line: &str) -> bool {
+        let t = line.trim();
+        match self.family() {
+            Language::Python => t.starts_with('#'),
+            _ => {
+                t.starts_with("//")
+                    || t.starts_with("/*")
+                    || t.starts_with("*/")
+                    || t == "*"
+                    || t.strip_prefix('*')
+                        .is_some_and(|r| r.starts_with(char::is_whitespace))
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -71,6 +89,29 @@ mod tests {
         assert_eq!(Language::JavaScript.family(), Language::TypeScript);
         assert_eq!(lang("x.json"), None);
         assert_eq!(lang("Makefile"), None);
+    }
+
+    #[test]
+    fn comment_only_lines() {
+        for l in [
+            "// a note",
+            "/// doc",
+            "/* block",
+            " * more",
+            "*/",
+            "  // x",
+        ] {
+            assert!(Language::Rust.comment_only(l), "{l}");
+            assert!(Language::Go.comment_only(l), "{l}");
+            assert!(Language::TypeScript.comment_only(l), "{l}");
+        }
+        for l in ["let x = 1; // not alone", "*ptr = 1;", "x", "", "http://x"] {
+            assert!(!Language::Rust.comment_only(l), "{l}");
+        }
+        assert!(Language::Python.comment_only("  # a note"));
+        assert!(Language::Python.comment_only("#!shebang"));
+        assert!(!Language::Python.comment_only("x = 1  # not alone"));
+        assert!(!Language::Python.comment_only("x = '# not a comment'"));
     }
 
     #[test]

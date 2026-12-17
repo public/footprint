@@ -183,6 +183,19 @@ const METRICS: &[(&str, Extract)] = &[
     ("time_random", |m, _| f64::from(m.hazards.time_random)),
     ("opaque_types", |m, _| f64::from(m.hazards.opaque_types)),
     ("rule_comments", |m, _| f64::from(m.hazards.rule_comments)),
+    ("comment_density", |m, _| {
+        m.hazards.comment_density.unwrap_or(0.0)
+    }),
+    ("doc_comment_lines", |m, _| {
+        f64::from(m.hazards.doc_comment_lines)
+    }),
+    ("doc_comment_density", |m, _| {
+        m.hazards.doc_comment_density.unwrap_or(0.0)
+    }),
+    ("restating_comments", |m, _| {
+        f64::from(m.hazards.restating_comments)
+    }),
+    ("stale_comments", |m, _| f64::from(m.hazards.stale_comments)),
     ("exported_items", |_, g| g.exported_items as f64),
     ("used_items", |_, g| g.used_items as f64),
     ("afferent", |_, g| g.afferent as f64),

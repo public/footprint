@@ -100,6 +100,10 @@ pub struct FunctionMetrics {
     pub external_ratio: Option<f64>,
     /// Mean lines from the function to the top-level definitions of the local names it uses.
     pub definition_span: Option<f64>,
+    /// Comment lines per code line in the function's span, as `Hazards::comment_density` has
+    /// it for the file (`None` without code lines in the span).
+    #[serde(default)]
+    pub comment_density: Option<f64>,
 }
 
 /// Measure one file's source.
@@ -176,6 +180,7 @@ pub fn measure_file(
             .max()
             .unwrap_or(0)
     };
+    let (max_cognitive, max_test_cognitive) = (worst(false), worst(true));
     facts.literals =
         crate::literals::literals(language, ast.as_tree_sitter(), code, &inline.regions);
     let own: std::collections::HashSet<&str> =
@@ -189,7 +194,7 @@ pub fn measure_file(
     facts.used = used.into_iter().collect();
     facts.globals =
         crate::hazards::global_names(language, ast.as_tree_sitter(), code, &inline.regions);
-    let hazards = crate::hazards::hazards(
+    let (hazards, lines) = crate::hazards::hazards_with_lines(
         language,
         ast.as_tree_sitter(),
         code,
@@ -197,6 +202,9 @@ pub fn measure_file(
         &facts,
         &inline.regions,
     );
+    for f in &mut functions {
+        f.comment_density = crate::hazards::comment_density(&lines, f.start_line, f.end_line);
+    }
     let in_inline = |line: &usize| inline.regions.iter().any(|&(a, b)| (a..=b).contains(line));
     let outside: Vec<&str> = uses
         .iter()
@@ -221,8 +229,8 @@ pub fn measure_file(
         name_uses,
         is_test,
         test_regions: inline.regions,
-        max_cognitive: worst(false),
-        max_test_cognitive: worst(true),
+        max_cognitive,
+        max_test_cognitive,
         max_branches: functions
             .iter()
             .filter(|f| !f.is_test)
@@ -345,6 +353,7 @@ fn collect_functions<'a>(
             local_names: 0,
             external_ratio: None,
             definition_span: None,
+            comment_density: None,
             is_test: false,
         });
     }
@@ -445,5 +454,18 @@ mod tests {
         assert_eq!(f.code_tokens, f.lexical_tokens);
         assert_eq!(f.sloc, 6);
         assert_eq!(f.bytes, 52);
+    }
+    #[test]
+    fn function_comment_density() {
+        let f = measure(
+            "a.rs",
+            "fn f() {\n    // count the items\n    let count = 1;\n    count\n}\n",
+        );
+        // The function's span is lines 1..=5: one comment line, four with code.
+        assert_eq!(f.functions[0].comment_density, Some(0.25));
+        assert_eq!(f.hazards.comment_density, Some(0.25));
+        // A function with no comment line has zero density, not none.
+        let f = measure("a.rs", "fn g() {\n    let x = 1;\n}\n");
+        assert_eq!(f.functions[0].comment_density, Some(0.0));
     }
 }

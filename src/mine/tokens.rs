@@ -140,7 +140,7 @@ pub fn patch_hunks(patch: &str) -> BTreeMap<String, Vec<(usize, usize)>> {
 }
 
 /// The changed and the added lines of each file in a unified diff.
-fn patch_lines_by_file(patch: &str) -> BTreeMap<String, (String, String)> {
+pub(crate) fn patch_lines_by_file(patch: &str) -> BTreeMap<String, (String, String)> {
     let mut out: BTreeMap<String, (String, String)> = BTreeMap::new();
     let mut current: Option<String> = None;
     for l in patch.lines() {
@@ -180,6 +180,8 @@ fn placement_and_symbols(
     let (mut n, mut span, mut gap, mut rel) = (0usize, 0usize, 0usize, 0.0f64);
     let mut changed = BTreeSet::new();
     let mut new = BTreeSet::new();
+    let mut comments = 0usize;
+    let mut added_total = 0usize;
     for &i in code {
         let f = &p.files[i];
         let Some(path) = relative(&f.path) else {
@@ -212,6 +214,8 @@ fn placement_and_symbols(
                     .into_iter()
                     .filter(|w| !known.contains(w)),
             );
+            comments += comments_added(f.language, added);
+            added_total += added.lines().count();
         }
     }
     v.insert("hunks", n as f64);
@@ -220,6 +224,25 @@ fn placement_and_symbols(
     v.insert("hunk_span_rel_max", rel);
     v.insert("symbols_changed", changed.len() as f64);
     v.insert("new_symbols", new.len() as f64);
+    v.insert("comments_added", comments as f64);
+    if let Some(share) = comment_share(comments, added_total) {
+        v.insert("comment_share_added", share);
+    }
+}
+
+/// The share of a change's added code lines that are comment-only: `None` when it adds no
+/// code lines.
+pub(crate) fn comment_share(comments: usize, added: usize) -> Option<f64> {
+    (added > 0).then(|| comments as f64 / added as f64)
+}
+
+/// Comment-only lines among a change's added lines in one file (`Language::comment_only`,
+/// the same test SZZ uses to leave comments out of the lines it blames).
+pub(crate) fn comments_added(language: crate::lang::Language, added: &str) -> usize {
+    added
+        .lines()
+        .filter(|l| !l.trim().is_empty() && language.comment_only(l))
+        .count()
 }
 
 /// all.
@@ -313,6 +336,10 @@ pub const PREDICTORS: &[&str] = &[
     "hunk_span_rel_max",
     "symbols_changed",
     "new_symbols",
+    // Comment-only lines the change adds to its code files, and their share of the lines it
+    // adds there (left out of a change that adds none of its code files' lines).
+    "comments_added",
+    "comment_share_added",
 ];
 pub const CONTROLS: &[&str] = &["patch_lines", "patch_files"];
 /// Harder controls: the repository's size in code tokens, and the size of what the predictor
@@ -391,6 +418,10 @@ fn measure(p: &Project, repo_dir: &Path, task: &Task) -> TaskCode {
     v.insert("fn_params_max", fmax(&|f| f.params as f64));
     v.insert("fn_lines_sum", fns.iter().map(|f| f.sloc as f64).sum());
     v.insert("fn_imported_names_max", fmax(&|f| f.imported_names as f64));
+    v.insert(
+        "fn_comment_density_max",
+        fmax(&|f| f.comment_density.unwrap_or(0.0)),
+    );
     v.insert(FN_SIZE, fns.iter().map(|f| f.lexical_tokens as f64).sum());
     v.insert(
         "file_cognitive_max",
@@ -611,27 +642,38 @@ pub fn analyse(
         let y: Vec<f64> = rows.iter().map(|t| s[&t.instance_id]).collect();
         let col = |name: &str| -> Vec<f64> { rows.iter().map(|t| t.values[name]).collect() };
         let controls: Vec<Vec<f64>> = CONTROLS.iter().map(|c| col(c)).collect();
-        let control_refs: Vec<&[f64]> = controls.iter().map(Vec::as_slice).collect();
         let repo = col(REPO_CONTROL);
         let size = col("size_sum");
         let fn_size = col(FN_SIZE);
         for &predictor in PREDICTORS.iter().chain(CONTROLS).chain([&REPO_CONTROL]) {
-            let x = col(predictor);
             let is_control = CONTROLS.contains(&predictor) || predictor == REPO_CONTROL;
-            let mut hard: Vec<&[f64]> = control_refs.clone();
-            hard.push(&repo);
+            // A predictor a task doesn't define (`comment_share_added` on a change adding no
+            // lines) leaves that task out of its row.
+            let have: Vec<usize> = (0..rows.len())
+                .filter(|&i| is_control || rows[i].values.contains_key(predictor))
+                .collect();
+            let pick = |v: &[f64]| have.iter().map(|&i| v[i]).collect::<Vec<f64>>();
+            let x = pick(&col(predictor));
+            let y = pick(&y);
+            let ctl: Vec<Vec<f64>> = controls.iter().map(|c| pick(c)).collect();
+            let ctl_refs: Vec<&[f64]> = ctl.iter().map(Vec::as_slice).collect();
+            let r = pick(&repo);
+            let sz = pick(&size);
+            let fsz = pick(&fn_size);
+            let mut hard: Vec<&[f64]> = ctl_refs.clone();
+            hard.push(&r);
             if predictor.starts_with("fn_") && predictor != "fn_lines_sum" {
-                hard.push(&fn_size);
+                hard.push(&fsz);
             } else if !predictor.starts_with("size") && !predictor.starts_with("fn_") {
-                hard.push(&size);
+                hard.push(&sz);
             }
             correlations.push(Correlation {
                 outcome,
                 predictor,
-                n: rows.len(),
+                n: have.len(),
                 raw: spearman(&x, &y),
                 beyond_task_size: (!is_control)
-                    .then(|| partial_spearman(&x, &y, &control_refs))
+                    .then(|| partial_spearman(&x, &y, &ctl_refs))
                     .flatten(),
                 beyond_repo_and_size: (!is_control)
                     .then(|| partial_spearman(&x, &y, &hard))
@@ -732,6 +774,23 @@ pub fn text(r: &TokensReport) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn comments_added_counts_only_comment_lines() {
+        let patch = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -0,0 +1,4 @@\n+x = 1  # not alone\n+# a note\n+\n+# another\n";
+        let lines = patch_lines_by_file(patch);
+        let added = &lines["a.py"].1;
+        // Two comment lines of four added: the trailing comment is code, the blank line none.
+        assert_eq!(added.lines().count(), 4);
+        assert_eq!(comments_added(crate::lang::Language::Python, added), 2);
+        let patch = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -0,0 +1,3 @@\n+/// doc\n+let x = 1;\n+/* block */\n";
+        let lines = patch_lines_by_file(patch);
+        let added = &lines["a.rs"].1;
+        assert_eq!(comments_added(crate::lang::Language::Rust, added), 2);
+        // The share of added lines that are comments; none for a change adding no lines.
+        assert_eq!(comment_share(2, 4), Some(0.5));
+        assert_eq!(comment_share(0, 0), None);
+    }
 
     #[test]
     fn hunks_are_old_line_ranges_per_file() {

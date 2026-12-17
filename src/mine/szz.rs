@@ -143,14 +143,7 @@ fn removed_from_diff(diff: &str, language: Language) -> Vec<usize> {
 
 /// A blank or comment-only line.
 fn cosmetic(text: &str, language: Language) -> bool {
-    let t = text.trim();
-    if t.is_empty() {
-        return true;
-    }
-    match language {
-        Language::Python => t.starts_with('#'),
-        _ => t.starts_with("//") || t.starts_with("/*") || t.starts_with('*'),
-    }
+    text.trim().is_empty() || language.comment_only(text)
 }
 
 /// The commits `lines` of `path` at `revision` blame, with how many lines each and its time.

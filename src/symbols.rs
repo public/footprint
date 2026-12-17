@@ -93,6 +93,34 @@ fn keywords(language: Language) -> &'static [&'static str] {
     }
 }
 
+/// The words of `text`, lowercased, in order: split at everything that isn't a letter or
+/// digit and at `camelCase` humps (`snake_case` and `camelCase` both give their words). Not
+/// `identifiers`: this reads prose, a comment or a line of code alike, with nothing skipped.
+pub fn words(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut word = String::new();
+    let mut prev_lower = false;
+    let flush = |word: &mut String, out: &mut Vec<String>| {
+        if !word.is_empty() {
+            out.push(std::mem::take(word).to_lowercase());
+        }
+    };
+    for c in text.chars() {
+        if c.is_alphanumeric() {
+            if c.is_uppercase() && prev_lower {
+                flush(&mut word, &mut out);
+            }
+            word.push(c);
+            prev_lower = c.is_lowercase();
+        } else {
+            flush(&mut word, &mut out);
+            prev_lower = false;
+        }
+    }
+    flush(&mut word, &mut out);
+    out
+}
+
 /// The identifiers in `text`, in order, repeats included. Strings and comments are left out:
 /// quoted strings, Python's triple-quoted ones, and template literals, whose `${…}` expressions
 /// are code again (nested templates included); `//`, `/* */`, and `#` in Python.
@@ -260,6 +288,17 @@ impl Scan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn words_split_snake_and_camel_case() {
+        assert_eq!(
+            words("read_file x y: countUsers() // not this"),
+            ["read", "file", "x", "y", "count", "users", "not", "this"]
+        );
+        assert_eq!(words("HTTPResponse"), ["httpresponse"]);
+        assert_eq!(words("MAX_RETRIES=3"), ["max", "retries", "3"]);
+        assert_eq!(words("  "), Vec::<String>::new());
+    }
 
     #[test]
     fn names_without_keywords_strings_or_comments() {

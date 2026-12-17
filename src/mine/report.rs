@@ -64,6 +64,19 @@ pub const METRICS: &[(&str, Extract)] = &[
     ("documented_exports", |r| {
         r.metrics.hazards.documented_exports
     }),
+    ("comment_density", |r| r.metrics.hazards.comment_density),
+    ("doc_comment_lines", |r| {
+        Some(f64::from(r.metrics.hazards.doc_comment_lines))
+    }),
+    ("doc_comment_density", |r| {
+        r.metrics.hazards.doc_comment_density
+    }),
+    ("restating_comments", |r| {
+        Some(f64::from(r.metrics.hazards.restating_comments))
+    }),
+    ("stale_comments", |r| {
+        Some(f64::from(r.metrics.hazards.stale_comments))
+    }),
     ("exported_items", |r| Some(r.metrics.exported_items as f64)),
     ("used_items", |r| Some(r.metrics.used_items as f64)),
     ("afferent", |r| Some(r.metrics.afferent as f64)),

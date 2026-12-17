@@ -404,6 +404,19 @@ it shares with code files no import path links it to (a config key, an event nam
 field both sides spell out), and particular numbers it shares with other files. Measured only, as candidates
 (research note 12).
 
+Comments too, measured only, inline tests left out: their lines per code line (`comment_density`,
+a trailing comment counting as code and a doc comment's lines here too, and per function in
+`fp --json`), doc-comment lines (`doc_comment_lines`: Rust `///`, `//!` and `/** */`, JSDoc, and
+Python docstrings) and their share of its non-blank lines (`doc_comment_density`), how many say
+the code they sit beside or below again — at least `RESTATING_MIN_WORDS` (2) content words, at
+least `RESTATING_SHARE` (60%) of them on that statement, doc comments directly above an exported
+item left out (`restating_comments`) — and how many name a code identifier (in backticks,
+`snake_case`, `camelCase`, or with a `(`) the file's code and imports don't mention
+(`stale_comments`). What a change adds in comment-only lines (`comments_added`, the same comment
+test SZZ leaves out of the lines it blames) and their share of the code lines it adds
+(`comment_share_added`, absent from a change adding none) are change-level measures like the
+names it brings in, scored by `fp mine tokens` and `fp mine waste` and in `fp calibrate --dump`.
+
 Statefulness (research note 14), per type and file: methods that change the instance outside
 its constructor; sequential coupling, the (writer, reader, member) pairs where one method writes
 a member outside the constructor and another reads it, and those whose reader branches on it

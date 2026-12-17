@@ -26,6 +26,7 @@ use anyhow::{Context, Result};
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::lang::Language;
 use crate::project::Project;
 use crate::stats::{partial_spearman, spearman};
 
@@ -631,6 +632,21 @@ const METRICS: &[(&str, Metric)] = &[
         p.graph.files[i].affected_tests as f64
     }),
     ("inline_test_tokens", |p, i| p.files[i].test_tokens as f64),
+    ("comment_density", |p, i| {
+        p.files[i].hazards.comment_density.unwrap_or(0.0)
+    }),
+    ("doc_comment_lines", |p, i| {
+        f64::from(p.files[i].hazards.doc_comment_lines)
+    }),
+    ("doc_comment_density", |p, i| {
+        p.files[i].hazards.doc_comment_density.unwrap_or(0.0)
+    }),
+    ("restating_comments", |p, i| {
+        f64::from(p.files[i].hazards.restating_comments)
+    }),
+    ("stale_comments", |p, i| {
+        f64::from(p.files[i].hazards.stale_comments)
+    }),
 ];
 
 #[derive(Clone, Debug, Serialize)]
@@ -660,8 +676,8 @@ pub struct WasteReport {
     pub files: Vec<FileWaste>,
     pub correlations: Vec<Correlation>,
     /// Per change (the sound unit: a change is one decision), each outcome against the
-    /// structure of the code files it touched, beyond the change's size (its code files and
-    /// lines).
+    /// structure of the code files it touched (and the comments it adds, `comments_added`
+    /// and `comment_share_added`), beyond the change's size (its code files and lines).
     pub change_correlations: Vec<Correlation>,
     pub changes_measured: usize,
     /// Changes with an agent cost recorded, and the median tokens and model calls of those that
@@ -687,6 +703,10 @@ pub struct CostByOutcome {
     pub others_median_calls: f64,
     pub tokens: f64,
 }
+
+/// Per change: the comment lines it adds in its code files and their share of the lines it
+/// adds there (`comment_share_added` only for a change adding some).
+const CHANGE_COMMENT_METRICS: &[&str] = &["comments_added", "comment_share_added"];
 
 /// Per change: the structure of the code files it touched.
 const CHANGE_METRICS: &[&str] = &[
@@ -818,6 +838,33 @@ pub fn analyse(project: &Project, changes: &[Change], min_changes: usize) -> Was
             v
         })
         .collect();
+    // Comment lines the change adds in its code files, and their share of the lines it adds
+    // there (`None` when it adds no code lines), from its diff against the previous main.
+    let comment_values: Vec<(usize, Option<f64>)> = measured
+        .iter()
+        .map(|(c, fs)| {
+            let Some(repo) = project.repo.as_deref() else {
+                return (0, None);
+            };
+            let paths: BTreeSet<String> = fs
+                .iter()
+                .filter_map(|&i| relative(&project.files[i].path))
+                .collect();
+            let diff = git(repo, &["diff", &c.previous_main, &c.merged]).unwrap_or_default();
+            let (mut added, mut comments) = (0usize, 0usize);
+            for (path, (_, plus)) in super::tokens::patch_lines_by_file(&diff) {
+                if !paths.contains(&path) {
+                    continue;
+                }
+                let Some((language, _)) = Language::of(Path::new(&path)) else {
+                    continue;
+                };
+                added += plus.lines().count();
+                comments += super::tokens::comments_added(language, &plus);
+            }
+            (comments, super::tokens::comment_share(comments, added))
+        })
+        .collect();
     let mut change_correlations = Vec::new();
     for &outcome in OUTCOMES {
         let y: Vec<f64> = measured
@@ -839,6 +886,30 @@ pub fn analyse(project: &Project, changes: &[Change], min_changes: usize) -> Was
                 n: measured.len(),
                 raw: spearman(&x, &y),
                 beyond_size: partial_spearman(&x, &y, &control_refs),
+            });
+        }
+        // The comment metrics on their own rows: `comment_share_added` only where it has a
+        // value (the change added code lines), its controls restricted to those changes.
+        for (metric, share) in [("comments_added", false), ("comment_share_added", true)] {
+            let rows: Vec<usize> = (0..measured.len())
+                .filter(|&i| !share || comment_values[i].1.is_some())
+                .collect();
+            let x: Vec<f64> = rows
+                .iter()
+                .map(|&i| match share {
+                    true => comment_values[i].1.unwrap_or(0.0),
+                    false => comment_values[i].0 as f64,
+                })
+                .collect();
+            let yy: Vec<f64> = rows.iter().map(|&i| y[i]).collect();
+            let nf: Vec<f64> = rows.iter().map(|&i| measured[i].1.len() as f64).collect();
+            let nl: Vec<f64> = rows.iter().map(|&i| measured[i].0.lines as f64).collect();
+            change_correlations.push(Correlation {
+                outcome,
+                metric,
+                n: rows.len(),
+                raw: spearman(&x, &yy),
+                beyond_size: partial_spearman(&x, &yy, &[&nf, &nl]),
             });
         }
     }
@@ -915,14 +986,15 @@ pub fn analyse(project: &Project, changes: &[Change], min_changes: usize) -> Was
         .collect();
     let mut cost_correlations = Vec::new();
     {
-        let rows: Vec<(&Change, Vec<f64>, f64)> = measured
+        let rows: Vec<(usize, &Change, Vec<f64>, f64)> = measured
             .iter()
+            .enumerate()
             .zip(&values)
-            .filter(|((c, _), _)| c.cost.is_some())
-            .map(|((c, fs), v)| (*c, v.clone(), fs.len() as f64))
+            .filter(|((_, (c, _)), _)| c.cost.is_some())
+            .map(|((i, (c, fs)), v)| (i, *c, v.clone(), fs.len() as f64))
             .collect();
-        let files_n: Vec<f64> = rows.iter().map(|r| r.2).collect();
-        let lines_n: Vec<f64> = rows.iter().map(|r| r.0.lines as f64).collect();
+        let files_n: Vec<f64> = rows.iter().map(|r| r.3).collect();
+        let lines_n: Vec<f64> = rows.iter().map(|r| r.1.lines as f64).collect();
         for (outcome, get) in [
             (
                 "tokens",
@@ -930,15 +1002,41 @@ pub fn analyse(project: &Project, changes: &[Change], min_changes: usize) -> Was
             ),
             ("calls", |c: &Change| c.cost.unwrap().calls),
         ] {
-            let y: Vec<f64> = rows.iter().map(|r| get(r.0)).collect();
+            let y: Vec<f64> = rows.iter().map(|r| get(r.1)).collect();
             for (k, &metric) in CHANGE_METRICS.iter().enumerate() {
-                let x: Vec<f64> = rows.iter().map(|r| r.1[k]).collect();
+                let x: Vec<f64> = rows.iter().map(|r| r.2[k]).collect();
                 cost_correlations.push(Correlation {
                     outcome,
                     metric,
                     n: rows.len(),
                     raw: spearman(&x, &y),
                     beyond_size: partial_spearman(&x, &y, &[&files_n, &lines_n]),
+                });
+            }
+            // The comment metrics too, `comment_share_added` only where it has a value.
+            for (metric, share) in [("comments_added", false), ("comment_share_added", true)] {
+                let picked: Vec<usize> = (0..rows.len())
+                    .filter(|&j| !share || comment_values[rows[j].0].1.is_some())
+                    .collect();
+                let x: Vec<f64> = picked
+                    .iter()
+                    .map(|&j| {
+                        let (comments, s) = comment_values[rows[j].0];
+                        match share {
+                            true => s.unwrap_or(0.0),
+                            false => comments as f64,
+                        }
+                    })
+                    .collect();
+                let yy: Vec<f64> = picked.iter().map(|&j| y[j]).collect();
+                let nf: Vec<f64> = picked.iter().map(|&j| files_n[j]).collect();
+                let nl: Vec<f64> = picked.iter().map(|&j| lines_n[j]).collect();
+                cost_correlations.push(Correlation {
+                    outcome,
+                    metric,
+                    n: picked.len(),
+                    raw: spearman(&x, &yy),
+                    beyond_size: partial_spearman(&x, &yy, &[&nf, &nl]),
                 });
             }
         }
@@ -1054,7 +1152,12 @@ pub fn text(r: &WasteReport, min_changes: usize) -> String {
         "\n  per change (the sound unit), whether it went each way, against the code files it touched, beyond the change's code files and lines (n={m}; |ρ| under {:.2} is noise):",
         2.0 / (m.max(1) as f64).sqrt()
     );
-    table(&mut out, &r.change_correlations, CHANGE_METRICS);
+    let rows: Vec<&str> = CHANGE_METRICS
+        .iter()
+        .chain(CHANGE_COMMENT_METRICS)
+        .copied()
+        .collect();
+    table(&mut out, &r.change_correlations, &rows);
     if r.with_cost > 0 {
         let _ = writeln!(
             out,
@@ -1081,7 +1184,7 @@ pub fn text(r: &WasteReport, min_changes: usize) -> String {
             2.0 / (m.max(1) as f64).sqrt()
         );
         let f = |v: Option<f64>| v.map_or_else(|| "    -".to_owned(), |v| format!("{v:+.2}"));
-        for &metric in CHANGE_METRICS {
+        for &metric in &rows {
             let get = |o: &str| {
                 r.cost_correlations
                     .iter()

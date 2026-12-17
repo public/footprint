@@ -76,6 +76,30 @@ pub struct Hazards {
     /// Its file name matches an item it declares (`store.rs` declaring `Store`); `None` for
     /// files named by convention (`mod.rs`, `lib.rs`, `__init__.py`, `index.ts`…).
     pub name_matches: Option<bool>,
+    /// Comment lines per code line (inline tests left out): lines that are comments only,
+    /// over lines that hold code (a line of code with a trailing comment counts as code). A
+    /// doc comment's lines count here too; `doc_comment_density` says how many are docs.
+    /// `None` for a file with no code lines.
+    pub comment_density: Option<f64>,
+    /// Doc-comment lines: Rust's `///`, `//!` and `/** ... */`, JSDoc `/** ... */`, and Python
+    /// docstrings (the first string statement of a module, class or function); inline tests
+    /// left out.
+    pub doc_comment_lines: u32,
+    /// Doc-comment lines as a share of its non-blank lines (inline tests left out): how much
+    /// of the file is documentation, against `comment_density`, chatty comments. `None` for a
+    /// file with no non-blank lines.
+    pub doc_comment_density: Option<f64>,
+    /// Comments whose words are mostly its next statement's identifiers: at least
+    /// `RESTATING_MIN_WORDS` content words, `RESTATING_SHARE` or more of them in the code
+    /// beside (a trailing comment) or directly after the comment (`// increment counter` over
+    /// `counter += 1`). Doc comments directly above an exported item are left out
+    /// (`documented_exports` covers them).
+    pub restating_comments: u32,
+    /// Comments naming a code-like identifier (in backticks, `snake_case`, `camelCase`, or
+    /// followed by `(`) that isn't anywhere in the file or its imports: a name that is gone or
+    /// was never here. A name of something in another file counts too, since this file doesn't
+    /// mention it; read it as a candidate.
+    pub stale_comments: u32,
 }
 
 /// The counts for one file's `tree`, leaving out lines in `test_regions` (1-based, inclusive).
@@ -154,6 +178,39 @@ pub fn spots(
     out
 }
 
+/// What one line of a file is for the comment measures (1-based line `n` is `lines[n - 1]`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LineKind {
+    /// Blank, or inside an inline test region: counted in neither comments nor code.
+    pub skip: bool,
+    /// Comment-only: its text outside comments and docstrings is whitespace (`#`, `//`, `/*`,
+    /// a block comment's ` * ...`, `*/`, or a line of a Python docstring). A line holding code
+    /// and a trailing comment is `code`, not `comment`.
+    pub comment: bool,
+    /// Doc-comment-only: a `///`, `//!`, `/** ... */` or JSDoc line, or a line of a Python
+    /// docstring. A doc comment is a `comment` as well.
+    pub doc: bool,
+    /// The line holds code outside comments and docstrings.
+    pub code: bool,
+}
+
+/// Comment lines per code line over the lines `start..=end` (1-based), for a function's own
+/// density: `None` without code lines there.
+pub fn comment_density(lines: &[LineKind], start: usize, end: usize) -> Option<f64> {
+    let (mut comments, mut code) = (0usize, 0usize);
+    for ln in start..=end {
+        let Some(l) = lines.get(ln.saturating_sub(1)) else {
+            break;
+        };
+        if l.skip {
+            continue;
+        }
+        comments += usize::from(l.comment);
+        code += usize::from(l.code);
+    }
+    (code > 0).then(|| comments as f64 / code as f64)
+}
+
 pub fn hazards(
     language: Language,
     tree: &Tree,
@@ -162,16 +219,63 @@ pub fn hazards(
     facts: &FileFacts,
     test_regions: &[(usize, usize)],
 ) -> Hazards {
+    hazards_with_lines(language, tree, code, path, facts, test_regions).0
+}
+
+/// `hazards`, and each line's kind (for a function's comment density as well as the file's).
+pub fn hazards_with_lines<'a>(
+    language: Language,
+    tree: &Tree,
+    code: &'a [u8],
+    path: &Path,
+    facts: &'a FileFacts,
+    test_regions: &[(usize, usize)],
+) -> (Hazards, Vec<LineKind>) {
     let in_tests = |n: Node<'_>| {
         let line = n.start_position().row + 1;
         test_regions.iter().any(|&(a, b)| (a..=b).contains(&line))
     };
     let mut h = Hazards::default();
     let mut gates = std::collections::BTreeSet::new();
+    let mut comments: Vec<Comment> = Vec::new();
+    let mut docstrings: Vec<(usize, usize)> = Vec::new();
+    let mut names: std::collections::HashSet<&'a str> = std::collections::HashSet::new();
+    // Names the file's imports bring in: a comment on one of them isn't stale.
+    for i in &facts.imports {
+        names.extend(string_words(&i.module));
+        if !i.name.is_empty() && i.name != "*" {
+            names.insert(i.name.as_str());
+        }
+        if let Some(b) = &i.binds {
+            names.insert(b.as_str());
+        }
+    }
+    names.extend(facts.reexports.iter().map(String::as_str));
     let mut stack = vec![(tree.root_node(), 0u32)];
     while let Some((n, depth)) = stack.pop() {
         if in_tests(n) {
             continue;
+        }
+        let kind = n.kind();
+        if kind.contains("comment") && n.is_named() {
+            comments.push(Comment {
+                start: n.start_byte(),
+                end: n.end_byte(),
+                text: text(n, code),
+            });
+        } else if kind.contains("identifier") {
+            names.insert(text(n, code));
+        } else if kind.contains("string") {
+            // Names the code spells only in strings (`"run_started"`, a config key or an env
+            // var) are mentioned here as much as in an identifier: a comment on them isn't stale.
+            names.extend(string_words(text(n, code)));
+        }
+        if language.family() == Language::Python
+            && kind == "expression_statement"
+            && is_docstring_stmt(n)
+            && let Some(child) = n.named_child(0)
+        {
+            docstrings.push((child.start_byte(), child.end_byte()));
         }
         count(language, n, depth == 1, code, &mut h);
         if let Some(g) = gate(language, n, code) {
@@ -180,6 +284,17 @@ pub fn hazards(
         let mut c = n.walk();
         stack.extend(n.children(&mut c).map(|c| (c, depth + 1)));
     }
+    comments.sort_by_key(|c| c.start);
+    let lines = comment_metrics(
+        language,
+        code,
+        test_regions,
+        &comments,
+        &docstrings,
+        facts,
+        &names,
+        &mut h,
+    );
     h.config_gates = gates.len() as u32;
     h.repeated_lines = std::str::from_utf8(code).ok().and_then(|t| {
         let lines: Vec<&str> = t.lines().map(str::trim).filter(|l| l.len() >= 8).collect();
@@ -220,7 +335,416 @@ pub fn hazards(
                 || m.contains("generated")
         });
     h.name_matches = name_matches(path, facts);
-    h
+    (h, lines)
+}
+
+/// One comment node: its byte range in the file and its text.
+struct Comment<'a> {
+    start: usize,
+    end: usize,
+    text: &'a str,
+}
+
+/// Function words left out when comparing a comment with the code it describes.
+const STOP: &[&str] = &[
+    "a", "an", "the", "and", "or", "but", "of", "to", "in", "on", "at", "for", "from", "with",
+    "by", "as", "is", "are", "was", "were", "be", "been", "being", "it", "its", "this", "that",
+    "these", "those", "if", "then", "else", "when", "while", "so", "not", "no", "do", "does",
+    "did", "has", "have", "had", "will", "would", "can", "could", "should", "may", "might", "we",
+    "you", "they", "he", "she", "i", "here", "there", "which", "who", "what", "how", "why",
+];
+
+/// A comment counts as restating the code when it has at least this many content words…
+pub const RESTATING_MIN_WORDS: usize = 2;
+/// …and at least this share of them appears in the code's identifiers.
+pub const RESTATING_SHARE: f64 = 0.6;
+
+/// A doc comment node: Rust's `///` or `//!`, or `/** ... */` (Rust, TS/JS JSDoc), not the
+/// empty `/**/`.
+fn is_doc_comment(text: &str) -> bool {
+    let t = text.trim_start();
+    t.starts_with("///") || t.starts_with("//!") || (t.starts_with("/**") && t.len() > 4)
+}
+
+/// Whether a Python statement is a docstring: a lone string as the first statement of a
+/// module, class or function body.
+fn is_docstring_stmt(stmt: Node<'_>) -> bool {
+    if stmt.named_child_count() != 1 {
+        return false;
+    }
+    let Some(child) = stmt.named_child(0) else {
+        return false;
+    };
+    if !matches!(child.kind(), "string" | "concatenated_string") {
+        return false;
+    }
+    let Some(body) = stmt.parent() else {
+        return false;
+    };
+    if !body.named_child(0).is_some_and(|c| c.id() == stmt.id()) {
+        return false;
+    }
+    match body.kind() {
+        "module" => true,
+        "block" => body
+            .parent()
+            .is_some_and(|p| matches!(p.kind(), "function_definition" | "class_definition")),
+        _ => false,
+    }
+}
+
+/// Comment metrics, from the comment nodes and docstrings the walk collected and the file's
+/// identifiers (`names`, plus its imports): one pass over the file's lines, no second walk.
+/// Returns each line's kind.
+#[allow(clippy::too_many_arguments)]
+fn comment_metrics(
+    language: Language,
+    code: &[u8],
+    test_regions: &[(usize, usize)],
+    comments: &[Comment],
+    docstrings: &[(usize, usize)],
+    facts: &FileFacts,
+    names: &std::collections::HashSet<&str>,
+    h: &mut Hazards,
+) -> Vec<LineKind> {
+    let Ok(text) = std::str::from_utf8(code) else {
+        return Vec::new();
+    };
+    struct Line<'a> {
+        start: usize,
+        end: usize,
+        text: &'a str,
+    }
+    let mut lines: Vec<Line> = Vec::new();
+    let mut off = 0;
+    for l in text.split_inclusive('\n') {
+        let body = l.strip_suffix('\n').unwrap_or(l);
+        let body = body.strip_suffix('\r').unwrap_or(body);
+        lines.push(Line {
+            start: off,
+            end: off + body.len(),
+            text: body,
+        });
+        off += l.len();
+    }
+    if lines.is_empty() {
+        return Vec::new();
+    }
+    let in_tests = |li: usize| -> bool {
+        let line = li + 1;
+        test_regions.iter().any(|&(a, b)| (a..=b).contains(&line))
+    };
+    let line_of = |byte: usize| -> usize {
+        lines
+            .partition_point(|l| l.start <= byte)
+            .saturating_sub(1)
+            .min(lines.len() - 1)
+    };
+    // Byte columns of comments (and docstrings, which mask code too) and of doc comments and
+    // docstrings (which mark a comment-only line as documentation), per line.
+    let mut spans: Vec<Vec<(usize, usize)>> = vec![Vec::new(); lines.len()];
+    let mut doc_spans: Vec<Vec<(usize, usize)>> = vec![Vec::new(); lines.len()];
+    let mut add_spans = |start: usize, end: usize, doc: bool| {
+        if end <= start {
+            return;
+        }
+        let first = line_of(start);
+        let last = line_of(end - 1);
+        for li in first..=last {
+            let l = &lines[li];
+            let a = start.max(l.start).min(l.end).saturating_sub(l.start);
+            let b = end.min(l.end).max(l.start).saturating_sub(l.start);
+            if b > a {
+                spans[li].push((a, b));
+                if doc {
+                    doc_spans[li].push((a, b));
+                }
+            }
+        }
+    };
+    for c in comments {
+        add_spans(c.start, c.end, is_doc_comment(c.text));
+    }
+    for &(start, end) in docstrings {
+        add_spans(start, end, true);
+    }
+    // The line's text outside comments and docstrings (those bytes become spaces).
+    let text_outside = |li: usize, mask: &dyn Fn(usize, usize) -> bool| -> String {
+        let l = &lines[li];
+        let mut out = String::with_capacity(l.text.len());
+        for (i, c) in l.text.char_indices() {
+            if mask(li, i) {
+                out.push(' ');
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    };
+    let code_text = |li: usize| -> String {
+        text_outside(li, &|li, col| {
+            spans[li].iter().any(|&(a, b)| a <= col && col < b)
+        })
+    };
+    let has_code = |li: usize| -> bool { !code_text(li).trim().is_empty() };
+
+    // Each line's kind; comment density (comment lines per code line) and doc comment lines.
+    let mut kinds = vec![LineKind::default(); lines.len()];
+    let (mut non_blank, mut comment_lines, mut doc_lines, mut code_lines) = (0usize, 0, 0, 0);
+    for (li, line) in lines.iter().enumerate() {
+        if line.text.trim().is_empty() {
+            continue;
+        }
+        if in_tests(li) {
+            kinds[li].skip = true;
+            continue;
+        }
+        non_blank += 1;
+        let code = has_code(li);
+        let comment = !code;
+        let doc = comment
+            && line.text.char_indices().any(|(i, c)| {
+                !c.is_whitespace() && doc_spans[li].iter().any(|&(a, b)| a <= i && i < b)
+            });
+        kinds[li] = LineKind {
+            skip: false,
+            comment,
+            doc,
+            code,
+        };
+        comment_lines += usize::from(comment);
+        doc_lines += usize::from(doc);
+        code_lines += usize::from(code);
+    }
+    h.comment_density = (code_lines > 0).then(|| comment_lines as f64 / code_lines as f64);
+    h.doc_comment_lines = doc_lines as u32;
+    h.doc_comment_density = (non_blank > 0).then(|| doc_lines as f64 / non_blank as f64);
+
+    // Doc comments directly above an exported item describe an interface: left out of
+    // restating. Attributes and decorators may sit between the comment and the item.
+    let exported: std::collections::HashSet<&str> =
+        facts.exported.iter().map(String::as_str).collect();
+    let exported_lines: std::collections::BTreeSet<usize> = facts
+        .declared
+        .iter()
+        .filter(|d| exported.contains(d.name.as_str()))
+        .map(|d| d.line)
+        .collect();
+    let above_exported = |last: usize| -> bool {
+        let mut li = last + 1;
+        while li < lines.len() {
+            if in_tests(li) || lines[li].text.trim().is_empty() {
+                return false;
+            }
+            let code = code_text(li);
+            let t = code.trim();
+            if t.is_empty() {
+                // Another comment line (a run of `///` lines, say): keep looking.
+                li += 1;
+                continue;
+            }
+            if t.starts_with("#[") || t.starts_with("#![") || t.starts_with('@') {
+                li += 1;
+                continue;
+            }
+            return exported_lines.contains(&(li + 1));
+        }
+        false
+    };
+    // The statement starting at line `li`: that line and the following ones while a
+    // parenthesis or bracket it opens is still open (up to 10 lines).
+    let statement = |li: usize| -> String {
+        let mut text = code_text(li);
+        let mut depth = bracket_depth(&text).max(0);
+        let mut j = li + 1;
+        while depth > 0 && j < lines.len() && j < li + 10 {
+            let more = code_text(j);
+            depth += bracket_depth(&more);
+            text.push(' ');
+            text.push_str(&more);
+            j += 1;
+        }
+        text
+    };
+    let mut restating = 0u32;
+    for c in comments {
+        if c.end <= c.start {
+            continue;
+        }
+        let first = line_of(c.start);
+        let last = line_of(c.end - 1);
+        let doc = is_doc_comment(c.text) || language.family() == Language::Go;
+        if doc && above_exported(last) {
+            continue;
+        }
+        // The code it sits beside (on the same line, before it) or the statement directly
+        // after it.
+        let beside = {
+            let l = &lines[first];
+            let col = (c.start - l.start).min(l.text.len());
+            l.text[..col].trim()
+        };
+        let code = if !beside.is_empty() {
+            code_text(first)
+        } else {
+            match ((last + 1)..lines.len()).find(|&li| !in_tests(li) && has_code(li)) {
+                Some(li) => statement(li),
+                None => continue,
+            }
+        };
+        let words: Vec<String> = crate::symbols::words(c.text)
+            .into_iter()
+            .filter(|w| !STOP.contains(&w.as_str()))
+            .collect();
+        if words.len() < RESTATING_MIN_WORDS {
+            continue;
+        }
+        let code_words: std::collections::HashSet<String> =
+            crate::symbols::identifiers(language, &code)
+                .iter()
+                .flat_map(|id| crate::symbols::words(id))
+                .collect();
+        let found = words.iter().filter(|w| code_words.contains(*w)).count();
+        if found as f64 / words.len() as f64 >= RESTATING_SHARE {
+            restating += 1;
+        }
+    }
+    h.restating_comments = restating;
+    h.stale_comments = comments
+        .iter()
+        .filter(|c| comment_is_stale(language, c.text, names))
+        .count() as u32;
+    kinds
+}
+
+/// Net count of `(` and `[` over `(` and `[` minus `)` and `]` in a piece of code.
+fn bracket_depth(text: &str) -> i32 {
+    text.chars().fold(0, |d, c| match c {
+        '(' | '[' => d + 1,
+        ')' | ']' => d - 1,
+        _ => d,
+    })
+}
+
+/// Whether a comment names a code-like identifier the file's code or imports don't mention.
+fn comment_is_stale(
+    language: Language,
+    text: &str,
+    names: &std::collections::HashSet<&str>,
+) -> bool {
+    comment_names(language, text)
+        .iter()
+        .any(|n| !names.contains(n.as_str()))
+}
+
+/// The code-like names a comment mentions: names in backticks (`extra_rows`, `readFile`, not
+/// a path, a qualified name or a plain word), and outside them `snake_case` names and names
+/// called with `(`. Capitalised prose words (`TypeScript`, `GitHub`, `kB`) aren't names.
+fn comment_names(language: Language, text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once('`') {
+        out.extend(plain_names(language, before));
+        let Some((inside, tail)) = after.split_once('`') else {
+            rest = after;
+            break;
+        };
+        let inside = inside.trim();
+        let inside = inside.strip_suffix("()").unwrap_or(inside).trim();
+        if is_name(inside) && (shaped(inside) || hump(inside)) && !reserved(language, inside) {
+            out.push(inside.to_owned());
+        }
+        rest = tail;
+    }
+    out.extend(plain_names(language, rest));
+    out
+}
+
+/// Names written plainly in prose: `snake_case`, or called with `(`. A token in a path
+/// (`app/__init__.py`, `models.py`, `a::b`, `x.y`) isn't one.
+fn plain_names(language: Language, text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut start: Option<usize> = None;
+    let mut prev: Option<char> = None;
+    for (i, c) in text.char_indices() {
+        if c.is_alphanumeric() || c == '_' {
+            if start.is_none() {
+                start = Some(i);
+            }
+        } else if let Some(st) = start.take() {
+            let pathy = matches!(prev, Some('/' | '.' | ':' | '-')) || matches!(c, '.' | '/');
+            if !pathy {
+                plain_name(language, &text[st..i], Some(c), &mut out);
+            }
+            prev = Some(c);
+        } else {
+            prev = Some(c);
+        }
+    }
+    if let Some(st) = start
+        && !matches!(prev, Some('/' | '.' | ':' | '-'))
+    {
+        plain_name(language, &text[st..], None, &mut out);
+    }
+    out
+}
+
+/// Keep `t` if it looks like code: two or more characters, not starting with a digit,
+/// `snake_case` or called with `(`, and not a keyword or common word.
+fn plain_name(language: Language, t: &str, after: Option<char>, out: &mut Vec<String>) {
+    if t.chars().count() < 2
+        || t.starts_with(|c: char| c.is_ascii_digit())
+        || !(shaped(t) || after == Some('('))
+        || reserved(language, t)
+    {
+        return;
+    }
+    out.push(t.to_owned());
+}
+
+/// `snake_case`: an underscore between word characters (not a lone `_` or a leading one).
+fn shaped(t: &str) -> bool {
+    t.split('_').filter(|p| !p.is_empty()).count() >= 2
+}
+
+/// `camelCase` (or `PascalCase`): a lower-case letter before an upper-case one.
+fn hump(t: &str) -> bool {
+    t.chars()
+        .zip(t.chars().skip(1))
+        .any(|(a, b)| a.is_lowercase() && b.is_uppercase())
+}
+
+/// The words in a string literal's text, as slices of it: names written only in strings.
+fn string_words(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start: Option<usize> = None;
+    for (i, c) in text.char_indices() {
+        if c.is_alphanumeric() || c == '_' {
+            if start.is_none() {
+                start = Some(i);
+            }
+        } else if let Some(st) = start.take() {
+            out.push(&text[st..i]);
+        }
+    }
+    if let Some(st) = start {
+        out.push(&text[st..]);
+    }
+    out
+}
+
+/// An identifier-shaped word: letters, digits or `_`, not starting with a digit.
+fn is_name(t: &str) -> bool {
+    !t.is_empty()
+        && t.chars()
+            .next()
+            .is_some_and(|c| c.is_alphabetic() || c == '_')
+        && t.chars().all(|c| c.is_alphanumeric() || c == '_')
+}
+
+/// A keyword or common word rather than a name: `symbols::identifiers` keeps names only.
+fn reserved(language: Language, word: &str) -> bool {
+    crate::symbols::identifiers(language, word).is_empty()
 }
 
 /// The configuration a node depends on, if it is a gate (see `Hazards::config_gates`),
@@ -1111,5 +1635,163 @@ mod tests {
             ),
             (1, 1, 3, 1, 1)
         );
+    }
+
+    fn with_regions(path: &str, code: &str, regions: &[(usize, usize)]) -> Hazards {
+        let (language, grammar) = Language::of(Path::new(path)).unwrap();
+        let mut parser = Parser::new();
+        parser
+            .set_language(&grammar.tree_sitter_language().unwrap())
+            .unwrap();
+        let tree = parser.parse(code, None).unwrap();
+        let facts = crate::imports::facts(language, &tree, code.as_bytes());
+        hazards(
+            language,
+            &tree,
+            code.as_bytes(),
+            Path::new(path),
+            &facts,
+            regions,
+        )
+    }
+
+    #[test]
+    fn comment_density_counts_trailing_comments_as_code() {
+        // Rust: six non-blank lines, two comment-only (a block comment's lines), four with
+        // code; the trailing comment on line 4 doesn't make a comment line.
+        let code =
+            "/* note\n * more */\nfn f() -> u8 {\n    let x = 1; // trailing\n    x + 1\n}\n";
+        let h = of("a.rs", code);
+        assert_eq!(h.comment_density, Some(2.0 / 4.0));
+        assert_eq!(h.doc_comment_lines, 0);
+        // TypeScript: a JSDoc line and a `//` line are comment-only, the trailing is code.
+        let code = "/** Docs. */\nexport function f() {\n  // a note\n  return 1; // trailing\n}\n";
+        let h = of("a.ts", code);
+        // Five non-blank lines, two comment-only, three with code; one is a doc comment.
+        assert_eq!(h.comment_density, Some(2.0 / 3.0));
+        assert_eq!(h.doc_comment_lines, 1);
+        // A file with no code lines or none at all has no density.
+        assert_eq!(of("a.rs", "// only a comment\n").comment_density, None);
+        let h = of("a.rs", "\n\n");
+        assert_eq!((h.comment_density, h.doc_comment_density), (None, None));
+    }
+
+    #[test]
+    fn doc_comments_are_counted_apart() {
+        // Rust: `//!`, `///` and a `/** ... */` block; the plain `//` line is a comment, not
+        // a doc comment.
+        let code = "//! Module docs.\n// just a note\n/// Docs for f.\n/// More.\npub fn f() {}\n/** Block */\nfn g() {}\n";
+        let h = of("a.rs", code);
+        assert_eq!(h.doc_comment_lines, 4);
+        // Seven non-blank lines, five comment-only (the four doc lines and the plain one).
+        assert_eq!(h.comment_density, Some(5.0 / 2.0));
+        assert_eq!(h.doc_comment_density, Some(4.0 / 7.0));
+        // Python: docstrings of the module, a class and a method count; a string later in a
+        // body is code, not a docstring.
+        let code = "\"\"\"Module.\"\"\"\n\nclass A:\n    \"\"\"Class.\"\"\"\n\n    def m(self):\n        \"\"\"Method.\"\"\"\n        \"not a docstring\"\n        return 1\n";
+        let h = of("a.py", code);
+        // Three doc lines (comment-only), four lines of code.
+        assert_eq!(h.doc_comment_lines, 3);
+        assert_eq!(h.comment_density, Some(3.0 / 4.0));
+        assert_eq!(h.doc_comment_density, Some(3.0 / 7.0));
+        // TS/JS: JSDoc `/** ... */` lines are doc comments, a `/* ... */` block is not.
+        let code = "/**\n * Docs.\n */\nexport const x = 1;\n/* block */\n";
+        let h = of("a.ts", code);
+        assert_eq!(h.doc_comment_lines, 3);
+        // Go has no doc-comment syntax of its own: comments above an item aren't docs here.
+        let h = of("a.go", "// Docs.\npackage a\n");
+        assert_eq!(h.doc_comment_lines, 0);
+        assert_eq!(h.doc_comment_density, Some(0.0));
+    }
+
+    #[test]
+    fn restating_comments_say_the_next_statement_again() {
+        // One content word is too few, though the code has `counter`.
+        let code = "fn f() {\n    // counter\n    counter += 1;\n}\n";
+        assert_eq!(of("a.rs", code).restating_comments, 0);
+        // Three content words, two of them in the code: 2/3 is at least 60%.
+        let code = "fn f() {\n    // load the config\n    load(config);\n}\n";
+        assert_eq!(of("a.rs", code).restating_comments, 1);
+        // One of three is below the share.
+        let code = "fn f() {\n    // load the config\n    prepare(other);\n}\n";
+        assert_eq!(of("a.rs", code).restating_comments, 0);
+        // A trailing comment is compared with the code beside it.
+        let code = "fn f() {\n    total += count; // add count to total\n}\n";
+        assert_eq!(of("a.rs", code).restating_comments, 1);
+        // Python, Go and TS/JS: the comment above the statement; camelCase splits into words.
+        let code =
+            "def f(items):\n    # count the items\n    count = len(items)\n    return count\n";
+        assert_eq!(of("a.py", code).restating_comments, 1);
+        let code = "package a\n\nfunc F() {\n\t// check the count\n\tcheck(count)\n}\n";
+        assert_eq!(of("a.go", code).restating_comments, 1);
+        let code = "function f(list) {\n  // read the file name\n  return readFileName(list);\n}\n";
+        assert_eq!(of("a.ts", code).restating_comments, 1);
+        let code = "const x = 1; // the unrelated note\n";
+        assert_eq!(of("a.js", code).restating_comments, 0);
+    }
+
+    #[test]
+    fn doc_comments_above_exports_are_left_out_of_restating() {
+        // A doc comment that repeats the item's own name describes the interface, not the
+        // code: left out above an exported item, counted above a private one.
+        let code = "/// Load the config file.\npub fn load_config_file() {}\n";
+        assert_eq!(of("a.rs", code).restating_comments, 0);
+        let code = "/// Load the config file.\nfn load_config_file() {}\n";
+        assert_eq!(of("a.rs", code).restating_comments, 1);
+        // An attribute between the doc comment and the item doesn't change that.
+        let code = "/// Load the config file.\n#[inline]\npub fn load_config_file() {}\n";
+        assert_eq!(of("a.rs", code).restating_comments, 0);
+        // A plain comment over an exported item still counts: it isn't a doc comment.
+        let code = "// load the config file\npub fn load_config_file() {}\n";
+        assert_eq!(of("a.rs", code).restating_comments, 1);
+        // TS/JS: JSDoc above an exported function and a plain `//` comment above one.
+        let code = "/** Load the config file. */\nexport function loadConfigFile() {}\n";
+        assert_eq!(of("a.ts", code).restating_comments, 0);
+        let code = "// load the config file\nexport function loadConfigFile() {}\n";
+        assert_eq!(of("a.ts", code).restating_comments, 1);
+        // Python docstrings of exported and private functions are documentation too.
+        let code = "def load_config_file():\n    \"\"\"Load the config file.\"\"\"\n    return 1\n";
+        assert_eq!(of("a.py", code).restating_comments, 0);
+    }
+
+    #[test]
+    fn stale_comments_name_identifiers_the_file_lacks() {
+        // Live: the name is an identifier in the file; plain prose isn't a name.
+        let code =
+            "// read_file reads it\nfn read_file() {}\n// the value, it is fine\nfn f() {}\n";
+        assert_eq!(of("a.rs", code).stale_comments, 0);
+        // Stale: the name is gone.
+        let code = "// read_file stops it\nfn f() {}\n";
+        assert_eq!(of("a.rs", code).stale_comments, 1);
+        // Backticks, camelCase and a call: each names an identifier the file lacks; one it has
+        // doesn't count, nor do a path or a keyword.
+        let code = "// calls `missing_one()`\nfn f() {}\n// oldName and gone()\n// `f`, `if`, `src/a.rs`\nfn g() {}\n";
+        assert_eq!(of("a.rs", code).stale_comments, 2);
+        // An import brings the name in: not stale.
+        let code = "use crate::x::old_name;\n// old_name is gone from here now\nfn f() {}\n";
+        assert_eq!(of("a.rs", code).stale_comments, 0);
+        let code = "import old_name\n# old_name was removed\n";
+        assert_eq!(of("a.py", code).stale_comments, 0);
+        // Go and TS/JS comment syntax.
+        let code = "package a\n\n// F calls `old_name`\nfunc F() {}\n";
+        assert_eq!(of("a.go", code).stale_comments, 1);
+        let code = "/** Calls `oldName`. */\nexport function f() {\n  const oldName = 1;\n  return oldName;\n}\n";
+        assert_eq!(of("a.ts", code).stale_comments, 0);
+        let code = "/** Calls `oldName`. */\nexport function f() {}\n";
+        assert_eq!(of("a.ts", code).stale_comments, 1);
+    }
+
+    #[test]
+    fn inline_tests_leave_restating_and_stale_out() {
+        // Lines 4..=7 are an inline test: the comment in it restates the next line and names a
+        // missing identifier, and both are left out, as its lines are from the density.
+        let code = "fn f() -> u8 { 1 }\n\nfn test_f() {\n    // return the count\n    // see `missing_name`\n    assert_eq!(return_the_count(1), 1);\n}\n";
+        let h = with_regions("a.rs", code, &[(4, 7)]);
+        assert_eq!(h.restating_comments, 0);
+        assert_eq!(h.stale_comments, 0);
+        // Without the region both count: `return` and `count` are words of `return_the_count`.
+        let h = with_regions("a.rs", code, &[]);
+        assert_eq!(h.restating_comments, 1);
+        assert_eq!(h.stale_comments, 1);
     }
 }
