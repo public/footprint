@@ -24,6 +24,10 @@ scripts/datasets/get bun-text 2026-12-13.3 data/bun-text
 scripts/github-prs/join DUMP.jsonl data/bun-text CLONE --out ROWS.jsonl
 scripts/github-prs/join DUMP.jsonl data/bun-text CLONE --json > correlations.json
 
+# 4. Pool the --out rows of several runs (each row carries its repo), repository as a control:
+#    prints one line per repository (changes, matched, agent share) and the same table.
+scripts/github-prs/join --pool runs/bun/ROWS.jsonl runs/prefect/ROWS.jsonl --json > pooled.json
+
 # Self-tests (Python 3 standard library only; no data needed):
 python3 scripts/github-prs/join --self-test
 ```
@@ -61,13 +65,18 @@ Bots are authors flagged `bot` or named `*[bot]`.
 size controls (`patch_lines`, `code_files_changed`) against every outcome, for all changes,
 agent changes only and human changes only:
 
-- ranks are average-rank percentiles within each repository (as `analyse` does);
+- ranks are average-rank percentiles within each repository (as `analyse` does), so a
+  repository's level doesn't count as a link; a single run and `--pool` share this code;
 - `raw` is the correlation of the within-repository percentiles, pooled over repositories;
 - `beyond_size` is the partial correlation holding the within-repository percentiles of
   `patch_lines` and `code_files_changed` and repository indicators (so repositories are pooled
   with repository as a control);
 - each cell carries `n` and its noise line `1.96/sqrt(n)`; cells with fewer than 3 rows or no
   variance are null.
+
+`--pool` reads the `--out` rows of one or more runs, pools them by the `repo` each row carries,
+and prints one line per repository (changes, matched, agent share) before the table. The JSON
+table adds `files` (the row files read) to the same fields a single run writes.
 
 ## Older pipeline
 
