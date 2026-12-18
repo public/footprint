@@ -20,7 +20,7 @@ use std::process::Command;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::calibrate::{MIN_CHANGES, Measured, Options as CalOptions, Window};
+use crate::calibrate::{DEFAULT_PER_WEEK, MIN_CHANGES, Measured, Options as CalOptions, Window};
 use crate::overview::Purpose;
 use crate::{priors, review};
 
@@ -187,9 +187,15 @@ pub struct Options {
     /// The last period to validate, as `YYYY-MM-DD` or `YYYY-MM`; `None`: the period HEAD
     /// falls in.
     pub to: Option<String>,
-    /// How many changes on the default branch to walk (newest first), and the most a period's
-    /// calibration may rest on.
-    pub max_changes: usize,
+    /// Measure only the newest N first-parent changes instead of sampling the span per week
+    /// (the old behaviour). `None`: sample `--since..HEAD` at `--per-week` changes a week.
+    pub max_changes: Option<usize>,
+    /// First day of the span to measure, `YYYY-MM-DD`; `None`: far enough back that the
+    /// earliest validated period has its window and calibration's `MIN_CHANGES` changes
+    /// behind it (all of history when `--from` is not given).
+    pub since: Option<String>,
+    /// At most this many changes measured per calendar week of the span.
+    pub per_week: usize,
 }
 
 impl Default for Options {
@@ -198,7 +204,9 @@ impl Default for Options {
             period: Period::Week,
             from: None,
             to: None,
-            max_changes: 1000,
+            max_changes: None,
+            since: None,
+            per_week: DEFAULT_PER_WEEK,
         }
     }
 }
@@ -327,6 +335,20 @@ pub struct Total {
     pub stats: Stats,
 }
 
+/// The history the walk read: its dates, how many first-parent changes touching code it had
+/// and how many of those were measured (at most `--per-week` in each calendar week).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Span {
+    /// First day covered, `YYYY-MM-DD`.
+    pub from: String,
+    /// Day of the commit HEAD was at, `YYYY-MM-DD`.
+    pub to: String,
+    /// First-parent changes touching code in the span.
+    pub changes: usize,
+    /// Of those, the ones measured.
+    pub measured: usize,
+}
+
 /// The whole walk-forward report.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Report {
@@ -334,6 +356,8 @@ pub struct Report {
     pub head: String,
     /// The step of the walk.
     pub period_kind: Period,
+    /// The span whose changes were measured.
+    pub span: Span,
     pub periods: Vec<PeriodRow>,
     pub skipped: Vec<Skipped>,
     pub total: Total,
@@ -351,14 +375,30 @@ pub fn validate(
     let config = crate::config::Config::load(repo, None)?;
     let tests = crate::testcode::TestRules::new(&config.tests)?;
     let purposes = &crate::config::Decide::default().purposes;
-    let measured = Measured::load(
-        repo,
-        options.max_changes,
-        CalOptions::default().max_files,
-        &mut progress,
-    )?;
+    let period = options.period;
+    let from_bound = match &options.from {
+        Some(text) => Some(period.bound(text).map_err(anyhow::Error::msg)?),
+        None => None,
+    };
+    let since_bound = match &options.since {
+        Some(text) => Some(parse_day(text).map_err(anyhow::Error::msg)?),
+        None => None,
+    };
+    if options.per_week == 0 {
+        anyhow::bail!("--per-week must be at least 1");
+    }
+    let measured = match options.max_changes {
+        Some(max) => Measured::load(repo, max, CalOptions::default().max_files, &mut progress)?,
+        None => Measured::load_span(
+            repo,
+            since_bound,
+            options.per_week,
+            from_bound,
+            CalOptions::default().max_files,
+            &mut progress,
+        )?,
+    };
     let cal_options = CalOptions {
-        max_changes: options.max_changes,
         window: Window::Auto,
         ..CalOptions::default()
     };
@@ -375,10 +415,9 @@ pub fn validate(
         review::complex_threshold(&project)
     };
 
-    let period = options.period;
     let head_start = period.start_of(measured.head_time);
-    let from = match &options.from {
-        Some(text) => period.bound(text).map_err(anyhow::Error::msg)?,
+    let from = match from_bound {
+        Some(start) => start,
         None => measured
             .changes
             .first()
@@ -412,7 +451,7 @@ pub fn validate(
         let label = period.label(start);
         let as_of = measured.as_of(Some(start), &cal_options);
         let Some(cal) = as_of.calibration else {
-            let why = if as_of.unobserved > 0 {
+            let base = if as_of.unobserved > 0 {
                 let window = as_of
                     .window_days
                     .map_or("-".to_owned(), |w| format!("{w:.1}-day"));
@@ -427,7 +466,10 @@ pub fn validate(
                     as_of.rows.len()
                 )
             };
-            skipped.push(Skipped { period: label, why });
+            skipped.push(Skipped {
+                period: label,
+                why: skip_why(base, start, &measured, &as_of, options),
+            });
             continue;
         };
         let window = cal.window_days;
@@ -478,11 +520,54 @@ pub fn validate(
     Ok(Report {
         head: measured.head,
         period_kind: period,
+        span: Span {
+            from: date_of(measured.span_from),
+            to: date_of(measured.head_time),
+            changes: measured.span_changes,
+            measured: measured.changes.len(),
+        },
         periods,
         skipped,
         total,
         changes,
     })
+}
+
+/// A skipped period's reason, with which flag would help: an earlier `--since` when the span
+/// is shorter than its window (as with `--max-changes` or a late `--since`), or a larger
+/// `--per-week` when the span reaches far enough back but the weekly cap left too few changes.
+fn skip_why(
+    base: String,
+    start: i64,
+    measured: &Measured,
+    as_of: &crate::calibrate::AsOf,
+    options: &Options,
+) -> String {
+    let Some(w) = as_of.window_days else {
+        return base;
+    };
+    let day = 86_400;
+    let days = ((measured.head_time - measured.span_from) as f64 / day as f64).max(0.0);
+    let window = (w * day as f64).round() as i64;
+    let cutoff = start - window;
+    let per_week = options.per_week.max(1);
+    let weeks = MIN_CHANGES.div_ceil(per_week) as i64;
+    let suggested = cutoff - weeks * 7 * day;
+    let sampling = options.max_changes.is_none();
+    let can_extend = measured.history_from < measured.span_from;
+    let mut why = base;
+    if !sampling || (can_extend && measured.span_from > suggested) {
+        why.push_str(&format!(
+            "; history covers {days:.0} days, window {w:.0}: use --since {}",
+            date_of(suggested)
+        ));
+    } else if sampling {
+        why.push_str(&format!(
+            "; history covers {days:.0} days, window {w:.0}: use a larger --per-week (now {per_week}) or an earlier --since {}",
+            date_of(suggested)
+        ));
+    }
+    why
 }
 
 /// One change's verdict under each mode, and the findings `fp review` reported for it.
@@ -703,6 +788,32 @@ pub fn month_start(month: &str) -> i64 {
     Period::Month.bound(month).unwrap_or(0)
 }
 
+/// The start of the UTC day `YYYY-MM-DD`, in Unix seconds.
+fn parse_day(text: &str) -> Result<i64, String> {
+    let text = text.trim();
+    let bad = || format!("{text}: not a date (YYYY-MM-DD)");
+    let parts: Vec<&str> = text.split('-').collect();
+    let [y, m, d] = parts.as_slice() else {
+        return Err(bad());
+    };
+    let num = |s: &str| s.parse::<i64>().map_err(|_| bad());
+    let (y, m, d) = (num(y)?, num(m)?, num(d)?);
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || y < 1970 {
+        return Err(bad());
+    }
+    let time = days_from_civil(y, m, d) * 86_400;
+    if civil(time) != (y, m, d) {
+        return Err(format!("{text}: no such date"));
+    }
+    Ok(time)
+}
+
+/// `YYYY-MM-DD` for a Unix time.
+fn date_of(t: i64) -> String {
+    let (y, m, d) = civil(t);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
 /// Days from 1970-01-01 to a civil date (Howard Hinnant's algorithm).
 fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
@@ -747,6 +858,11 @@ pub fn text(r: &Report) -> String {
         r.total.changes,
         r.total.flagged_periods.len(),
         &r.head[..r.head.len().min(7)]
+    );
+    let _ = writeln!(
+        out,
+        "span {} to {}: {} changes, {} measured",
+        r.span.from, r.span.to, r.span.changes, r.span.measured
     );
     if r.total.flagged_periods.is_empty() {
         let _ = writeln!(out);

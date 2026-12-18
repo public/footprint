@@ -459,7 +459,8 @@ fn weeks_run_monday_to_monday_and_the_monday_is_judged_as_of_its_start() {
             period: Period::Week,
             from: Some("2026-01-05".into()),
             to: Some("2026-01-12".into()),
-            max_changes: 1000,
+            max_changes: Some(1000),
+            ..Options::default()
         },
         &mut |_: &str, _: usize, _: usize| {},
     )
@@ -565,7 +566,8 @@ fn a_month_is_judged_with_only_what_was_known_before_it() {
             period: Period::Month,
             from: Some("2026-04".into()),
             to: Some("2026-04".into()),
-            max_changes: 1000,
+            max_changes: Some(1000),
+            ..Options::default()
         },
         &mut |_: &str, _: usize, _: usize| {},
     )
@@ -652,10 +654,15 @@ fn fp_validate_writes_a_json_report_that_round_trips() {
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(said.contains("2026-04"), "{said}");
     assert!(said.contains("consider"), "{said}");
+    assert!(said.contains("span "), "{said}");
     let value: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(value["span"]["from"], "2025-12-29");
+    assert_eq!(value["span"]["changes"], 88);
     let report: Report = serde_json::from_value(value.clone()).unwrap();
     assert_eq!(report.periods.len(), 1);
+    assert_eq!(report.span.changes, 88);
+    assert_eq!(report.span.measured, 88);
     assert_eq!(report.total.changes, 26);
     assert!(report.total.stats.modes.combined.consider.rate > 0.99);
     let first = &report.changes[0];
@@ -705,5 +712,133 @@ fn the_dump_keeps_changes_inside_the_window_unjudged() {
     assert!(
         rows.iter()
             .all(|r| r["observed"] == r["fixed_later"].is_boolean())
+    );
+}
+
+/// 400 changes over 40 weeks (2026-01-05, a Monday, to 2026-10-12), ten a week in `m.py`,
+/// with no fixes so `auto` falls back to its 60-day window. HEAD is Wednesday 2026-10-14.
+fn span_fixture() -> &'static PathBuf {
+    static REPO: OnceLock<PathBuf> = OnceLock::new();
+    REPO.get_or_init(|| {
+        use std::io::Write;
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("validate-span-fixture");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let start = BASE + 4 * DAY; // 2026-01-05 00:00 UTC, a Monday
+        git(&root, &["init", "-q", "-b", "main"], start - DAY);
+        let mut stream = String::new();
+        let mut commit = |time: i64, message: &str, files: &[(&str, &str)]| {
+            stream.push_str("commit refs/heads/main\n");
+            stream.push_str(&format!("author t <t@t> {time} +0000\n"));
+            stream.push_str(&format!("committer t <t@t> {time} +0000\n"));
+            stream.push_str(&format!("data {}\n{message}", message.len()));
+            for (name, text) in files {
+                stream.push_str(&format!("M 100644 inline {name}\n"));
+                stream.push_str(&format!("data {}\n{text}", text.len()));
+            }
+        };
+        commit(
+            start - DAY,
+            "feat: base files\n",
+            &[
+                ("m.py", "def f():\n    return 0\n"),
+                ("README.md", "# span fixture\n"),
+            ],
+        );
+        // A tiny file whose one function's return changes each time: 400 changes, ten a week.
+        for week in 0..40i64 {
+            for j in 0..10i64 {
+                let time = start + week * 7 * DAY + (j / 2) * DAY + (j % 2) * 12 * 3_600;
+                let m = format!("def f():\n    return {}\n", week * 10 + j + 1);
+                commit(time, &format!("feat: f{week}_{j}\n"), &[("m.py", &m)]);
+            }
+        }
+        // HEAD: Wednesday of week 40, two days after the last week's Monday.
+        let head_time = start + 40 * 7 * DAY + 2 * DAY;
+        commit(
+            head_time,
+            "docs: a note\n",
+            &[("README.md", "# span fixture\n\nmore\n")],
+        );
+        let mut child = Command::new("git")
+            .current_dir(&root)
+            .args(["fast-import", "--quiet"])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(stream.as_bytes())
+            .unwrap();
+        let status = child.wait().unwrap();
+        assert!(status.success(), "fast-import failed");
+        git(&root, &["checkout", "-q", "-f", "main"], head_time);
+        root
+    })
+}
+
+/// A long, busy history is sampled at most once per week's cap over the span, instead of
+/// measuring the newest 50 changes (five weeks, less than the 60-day window) and skipping every
+/// period. Two runs sample the same changes.
+#[test]
+fn a_span_is_sampled_per_week_and_validates_where_newest_changes_would_skip() {
+    let repo = span_fixture();
+    let options = Options {
+        period: Period::Week,
+        per_week: 5,
+        ..Options::default()
+    };
+    let report = validate::validate(repo, &options, |_: &str, _: usize, _: usize| {}).unwrap();
+    assert_eq!(report.span.from, "2026-01-05");
+    assert_eq!(report.span.to, "2026-10-14");
+    assert_eq!(report.span.changes, 400);
+    assert_eq!(report.span.measured, 200, "5 a week over 40 weeks");
+    assert!(!report.periods.is_empty(), "{:?}", report.skipped);
+    assert!(report.total.changes > 0);
+    // The earliest validated week is the first with a 30-change calibration old enough:
+    // 15 weeks in, 5 changes a week from week 15 to week 31 are observed at HEAD.
+    assert_eq!(report.total.changes, 85);
+    assert!(
+        report
+            .skipped
+            .iter()
+            .any(|s| s.why.contains("use a larger --per-week"))
+    );
+    let said = validate::text(&report);
+    assert!(
+        said.contains("span 2026-01-05 to 2026-10-14: 400 changes, 200 measured"),
+        "{said}"
+    );
+
+    // The same sampling on a second run.
+    let again = validate::validate(repo, &options, |_: &str, _: usize, _: usize| {}).unwrap();
+    assert_eq!(report, again);
+
+    // The old bound: the newest 50 changes cover five weeks, less than the 60-day window, so
+    // every period is skipped, and the report says which flag would help.
+    let old = validate::validate(
+        repo,
+        &Options {
+            max_changes: Some(50),
+            ..Options::default()
+        },
+        |_: &str, _: usize, _: usize| {},
+    )
+    .unwrap();
+    assert!(old.periods.is_empty());
+    assert!(!old.skipped.is_empty());
+    assert_eq!(old.span.changes, 50);
+    assert_eq!(old.span.measured, 50);
+    assert!(
+        old.skipped.iter().all(|s| s.why.contains("use --since")),
+        "{:?}",
+        old.skipped
+    );
+    assert!(
+        old.skipped.iter().any(|s| s.why.contains("history covers")),
+        "{:?}",
+        old.skipped
     );
 }

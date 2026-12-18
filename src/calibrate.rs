@@ -330,6 +330,9 @@ fn percentile(v: &[f64], p: f64) -> f64 {
 /// Fewer changes with code than this and a calibration has too little to say anything.
 pub const MIN_CHANGES: usize = 30;
 
+/// How many changes a calendar week may measure when `fp validate` samples a span.
+pub const DEFAULT_PER_WEEK: usize = 25;
+
 /// One first-parent change, measuring at its parent (see `Measured`).
 #[derive(Clone, Debug)]
 pub struct MeasuredChange {
@@ -350,6 +353,13 @@ pub struct MeasuredChange {
 pub struct Measured {
     pub head: String,
     pub head_time: i64,
+    /// The earliest first-parent change in the history, measured or not.
+    pub history_from: i64,
+    /// The start of the span the measured changes were drawn from: the `--since` bound when
+    /// sampling, or the oldest change measured by the newest-first load.
+    pub span_from: i64,
+    /// First-parent changes touching code in the span, before sampling (a week's cap).
+    pub span_changes: usize,
     /// Oldest first; only changes touching code that fp reads.
     pub changes: Vec<MeasuredChange>,
     pub pairs: Vec<FixPair>,
@@ -378,24 +388,29 @@ fn index<'a>(pairs: &[&'a FixPair]) -> BTreeMap<&'a str, Vec<&'a FixPair>> {
     by_inducing
 }
 
-/// The change `commit` against `parent` as a task to measure at `parent`, unless it touches no
-/// file fp reads or too many; and its own commits.
-fn change_task(
+/// Whether a change touches at least one file fp reads, and no more than `max_files`.
+fn reads_change(
     repo: &Path,
-    (commit, parent, time): &(String, String, i64),
+    (commit, parent, _): &(String, String, i64),
     max_files: usize,
-) -> Result<Option<(Task, Vec<String>, i64)>> {
+) -> Result<bool> {
     let files = git(repo, &["diff", "--name-only", parent, commit])?;
     let n = files.lines().count();
     let reads = |f: &str| crate::lang::Language::of(Path::new(f)).is_some();
-    if n == 0 || n > max_files || !files.lines().any(reads) {
-        return Ok(None);
-    }
+    Ok(n > 0 && n <= max_files && files.lines().any(reads))
+}
+
+/// The change `commit` against `parent` as a task to measure at `parent`, and its own commits;
+/// the caller already knows it touches code fp reads (`reads_change`).
+fn change_task_for_code(
+    repo: &Path,
+    (commit, parent, time): &(String, String, i64),
+) -> Result<(Task, Vec<String>, i64)> {
     let own: Vec<String> = git(repo, &["rev-list", &format!("{parent}..{commit}")])?
         .lines()
         .map(str::to_owned)
         .collect();
-    Ok(Some((
+    Ok((
         Task {
             instance_id: commit.clone(),
             repo: "this".into(),
@@ -404,7 +419,127 @@ fn change_task(
         },
         own,
         *time,
-    )))
+    ))
+}
+
+/// The change `commit` against `parent` as a task to measure at `parent`, unless it touches no
+/// file fp reads or too many; and its own commits.
+fn change_task(
+    repo: &Path,
+    change: &(String, String, i64),
+    max_files: usize,
+) -> Result<Option<(Task, Vec<String>, i64)>> {
+    if !reads_change(repo, change, max_files)? {
+        return Ok(None);
+    }
+    Ok(Some(change_task_for_code(repo, change)?))
+}
+
+/// The Monday 00:00 UTC of the week `time` falls in.
+fn week_start(time: i64) -> i64 {
+    let days = time.div_euclid(86_400);
+    (days - (days + 3).rem_euclid(7)) * 86_400
+}
+
+/// At most `per_week` indices out of `n`, evenly spaced through commit order (deterministic,
+/// no RNG).
+fn sample_indices(n: usize, per_week: usize) -> Vec<usize> {
+    if per_week == 0 || n <= per_week {
+        return (0..n).collect();
+    }
+    (0..per_week)
+        .map(|i| ((2 * i + 1) * n) / (2 * per_week))
+        .collect()
+}
+
+/// The week to start a span at so that the period starting at `anchor` has its window and
+/// `MIN_CHANGES` sampled changes behind it: the Monday of the earliest week that brings the
+/// sampled old-enough count to `MIN_CHANGES`; without enough old-enough changes in the history,
+/// the history's earliest change.
+fn default_since(
+    repo: &Path,
+    changes: &[(String, String, i64)],
+    anchor: i64,
+    window_days: f64,
+    per_week: usize,
+    max_files: usize,
+) -> Result<i64> {
+    let cutoff = anchor as f64 - window_days * 86_400.0;
+    let cutoff_week = week_start(cutoff.floor() as i64);
+    // Candidate changes by week, oldest first inside each week's list.
+    let mut weeks: BTreeMap<i64, Vec<(String, String, i64)>> = BTreeMap::new();
+    for c in changes.iter().rev() {
+        let w = week_start(c.2);
+        if w > cutoff_week {
+            continue;
+        }
+        // Only the cutoff's week can hold changes after the cutoff; earlier weeks are wholly
+        // old enough.
+        if reads_change(repo, c, max_files)? {
+            weeks.entry(w).or_default().push(c.clone());
+        }
+    }
+    let mut enough = 0usize;
+    let mut since = None;
+    for (&w, list) in weeks.iter().rev() {
+        let selected = sample_indices(list.len(), per_week);
+        let old_enough = selected
+            .iter()
+            .filter(|&&i| (anchor - list[i].2) as f64 / 86_400.0 >= window_days)
+            .count();
+        enough += old_enough;
+        since = Some(w);
+        if enough >= MIN_CHANGES {
+            break;
+        }
+    }
+    Ok(since.unwrap_or_else(|| {
+        changes
+            .last()
+            .map(|c| c.2)
+            .unwrap_or_else(|| week_start(anchor))
+    }))
+}
+
+/// Measure `tasks` at their parents, returning the changes oldest first.
+fn measure_tasks(
+    repo: &Path,
+    tasks: &[(Task, Vec<String>, i64)],
+    progress: &mut impl FnMut(&str, usize, usize),
+) -> Result<Vec<MeasuredChange>> {
+    let mut by_commit: BTreeMap<&str, (&[String], i64, &str)> = BTreeMap::new();
+    let mut by_snapshot: BTreeMap<(String, String), Vec<&Task>> = BTreeMap::new();
+    for (task, own, time) in tasks {
+        by_commit.insert(
+            task.instance_id.as_str(),
+            (own, *time, task.base_commit.as_str()),
+        );
+        by_snapshot
+            .entry((task.repo.clone(), task.base_commit.clone()))
+            .or_default()
+            .push(task);
+    }
+    let here = repo.to_path_buf();
+    let (measured, _) = tokens::measure_snapshots(
+        &by_snapshot,
+        |_| Ok::<PathBuf, anyhow::Error>(here.clone()),
+        &mut |d, of| progress("measuring", d, of),
+    );
+    let mut changes: Vec<MeasuredChange> = measured
+        .into_iter()
+        .filter_map(|values| {
+            let (own, time, parent) = by_commit.get(values.instance_id.as_str())?;
+            Some(MeasuredChange {
+                commit: values.instance_id.clone(),
+                parent: (*parent).to_owned(),
+                time: *time,
+                own: (*own).to_vec(),
+                values,
+            })
+        })
+        .collect();
+    changes.sort_by(|a, b| a.time.cmp(&b.time).then(a.commit.cmp(&b.commit)));
+    Ok(changes)
 }
 
 impl Measured {
@@ -422,50 +557,110 @@ impl Measured {
             .parse()
             .context("reading HEAD's date")?;
         let pairs = fix_pairs(repo, progress)?;
+        let all = first_parent_changes(repo)?;
+        let history_from = all.last().map_or(head_time, |c| c.2);
         let mut tasks: Vec<(Task, Vec<String>, i64)> = Vec::new();
-        for c in first_parent_changes(repo)? {
+        let mut span_from = head_time;
+        for c in &all {
             if tasks.len() >= max_changes {
                 break;
             }
-            if let Some(t) = change_task(repo, &c, max_files)? {
+            if let Some(t) = change_task(repo, c, max_files)? {
+                span_from = c.2;
                 tasks.push(t);
             }
         }
-        let mut by_commit: BTreeMap<&str, (&[String], i64, &str)> = BTreeMap::new();
-        let mut by_snapshot: BTreeMap<(String, String), Vec<&Task>> = BTreeMap::new();
-        for (task, own, time) in &tasks {
-            by_commit.insert(
-                task.instance_id.as_str(),
-                (own, *time, task.base_commit.as_str()),
-            );
-            by_snapshot
-                .entry((task.repo.clone(), task.base_commit.clone()))
-                .or_default()
-                .push(task);
-        }
-        let here = repo.to_path_buf();
-        let (measured, _) = tokens::measure_snapshots(
-            &by_snapshot,
-            |_| Ok::<PathBuf, anyhow::Error>(here.clone()),
-            &mut |d, of| progress("measuring", d, of),
-        );
-        let mut changes: Vec<MeasuredChange> = measured
-            .into_iter()
-            .filter_map(|values| {
-                let (own, time, parent) = by_commit.get(values.instance_id.as_str())?;
-                Some(MeasuredChange {
-                    commit: values.instance_id.clone(),
-                    parent: (*parent).to_owned(),
-                    time: *time,
-                    own: (*own).to_vec(),
-                    values,
-                })
-            })
-            .collect();
-        changes.sort_by(|a, b| a.time.cmp(&b.time).then(a.commit.cmp(&b.commit)));
+        let span_changes = tasks.len();
+        let changes = measure_tasks(repo, &tasks, progress)?;
         Ok(Measured {
             head,
             head_time,
+            history_from,
+            span_from: if span_changes > 0 {
+                span_from
+            } else {
+                head_time
+            },
+            span_changes,
+            changes,
+            pairs,
+        })
+    }
+
+    /// Measure a span of `repo`'s first-parent history, at most `per_week` changes per calendar
+    /// week, chosen evenly by commit order within the week (deterministic, no RNG). With
+    /// `since` None, the span starts far enough back for `anchor` (the earliest validated
+    /// period's start) to have its window and `MIN_CHANGES` sampled changes behind it — or at
+    /// the start of history when `anchor` is None. SZZ's fix pairs still come from every commit
+    /// in the history, so a sampled change's `fixed_later` is the same as without sampling.
+    pub fn load_span(
+        repo: &Path,
+        since: Option<i64>,
+        per_week: usize,
+        anchor: Option<i64>,
+        max_files: usize,
+        progress: &mut impl FnMut(&str, usize, usize),
+    ) -> Result<Measured> {
+        if per_week == 0 {
+            bail!("--per-week must be at least 1");
+        }
+        let head = git(repo, &["rev-parse", "HEAD"])?.trim().to_owned();
+        let head_time: i64 = git(repo, &["log", "-1", "--format=%at", "HEAD"])?
+            .trim()
+            .parse()
+            .context("reading HEAD's date")?;
+        let pairs = fix_pairs(repo, progress)?;
+        let all = first_parent_changes(repo)?;
+        let history_from = all.last().map_or(head_time, |c| c.2);
+        let since = match since {
+            Some(t) => t,
+            None => match anchor {
+                Some(anchor) => {
+                    // The window the calibration as of `anchor` will choose: only the fixes
+                    // committed before it.
+                    let delays: Vec<f64> = pairs
+                        .iter()
+                        .filter(|p| p.fix_time < anchor)
+                        .map(|p| p.delay_days())
+                        .collect();
+                    let fix_delays = FixDelays::of(&delays);
+                    let window = choose_window(Window::Auto, &fix_delays)
+                        .0
+                        .unwrap_or(AUTO_FALLBACK_DAYS);
+                    default_since(repo, &all, anchor, window, per_week, max_files)?
+                }
+                None => history_from,
+            },
+        };
+        // Candidate changes in the span, grouped by calendar week, commit order oldest first.
+        let mut weeks: BTreeMap<i64, Vec<(String, String, i64)>> = BTreeMap::new();
+        for c in all.iter().rev() {
+            if c.2 < since {
+                continue;
+            }
+            if reads_change(repo, c, max_files)? {
+                weeks.entry(week_start(c.2)).or_default().push(c.clone());
+            }
+        }
+        let mut span_changes = 0usize;
+        let mut selected: Vec<(String, String, i64)> = Vec::new();
+        for list in weeks.values() {
+            span_changes += list.len();
+            for i in sample_indices(list.len(), per_week) {
+                selected.push(list[i].clone());
+            }
+        }
+        let mut tasks = Vec::new();
+        for c in &selected {
+            tasks.push(change_task_for_code(repo, c)?);
+        }
+        let changes = measure_tasks(repo, &tasks, progress)?;
+        Ok(Measured {
+            head,
+            head_time,
+            history_from,
+            span_from: since,
+            span_changes,
             changes,
             pairs,
         })

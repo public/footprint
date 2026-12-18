@@ -25,10 +25,17 @@ pub struct ValidateArgs {
     /// default: the period HEAD falls in.
     #[arg(long)]
     to: Option<String>,
-    /// How many changes on the default branch to walk, newest first, and the most a period's
-    /// calibration may rest on.
-    #[arg(long, default_value_t = 1000)]
-    max_changes: usize,
+    /// First day of the span to measure (YYYY-MM-DD); default: far enough back that the
+    /// earliest validated period has its window and 30 calibration changes behind it, or all
+    /// of history when --from is not given.
+    #[arg(long)]
+    since: Option<String>,
+    /// At most this many changes measured per calendar week, chosen evenly by commit order.
+    #[arg(long, default_value_t = footprint::calibrate::DEFAULT_PER_WEEK)]
+    per_week: usize,
+    /// Measure only the newest N changes instead of sampling the span per week.
+    #[arg(long)]
+    max_changes: Option<usize>,
     /// Write the whole report to this file as JSON: every validated change, its period, its
     /// verdict under each mode, its findings and whether it was fixed later, and every
     /// period's statistics under each mode.
@@ -51,6 +58,8 @@ pub fn run(args: ValidateArgs, out: &mut impl Write) -> Result<()> {
         from: args.from.clone(),
         to: args.to.clone(),
         max_changes: args.max_changes,
+        since: args.since.clone(),
+        per_week: args.per_week,
     };
     let report = validate::validate(&repo, &options, |what, done, of| {
         if of > 0 {

@@ -122,15 +122,25 @@ are fine? It walks the default branch's first-parent history a period at a time:
 default (`--period week`, Monday 00:00 UTC to the next Monday, labelled by its Monday,
 `YYYY-MM-DD`), or a calendar month (`--period month`, labelled `YYYY-MM`). `--from` and `--to`
 give the first and last periods to validate as a date (`YYYY-MM-DD`, or `YYYY-MM` for that
-month's first day; the period that date falls in); `--max-changes N` (default 1000, newest
-first) bounds the changes walked and a period's calibration rows. For each period it calibrates
+month's first day; the period that date falls in). It samples the span from `--since YYYY-MM-DD`
+to HEAD, measuring at most `--per-week N` changes per calendar week (default 25), chosen evenly
+by commit order within the week, deterministically: a busy repository is covered by time instead
+of by its newest thousand changes. Without `--since`, the span starts far enough back that the
+earliest validated period has its window and its calibration's 30 changes behind it, estimated
+from the fix delays (for `--from` that period, and otherwise from the start of history).
+`--max-changes N` keeps the old bound: measure only the newest N changes, with no per-week
+sampling. SZZ's fix pairs still come from every commit, so sampling leaves each measured
+change's `fixed_later` unchanged. For each period it calibrates
 on what was known before the period started — only changes made before it and only fixes
 committed before it, the window chosen as `fp calibrate` chooses it (`auto`) — so a fix made in
-or after the period never reaches the calibration that predicts it; every change in the period
+or after the period never reaches the calibration that predicts it; every measured change in the period
 gets the verdict `fp review --base <parent>` would give it with that calibration and the default
 `[decide]` purposes; and its outcome is whether a fix within the period's window blamed one of
 its commits, judged with the whole history (the fixes after the period are the label, never an
-input). A change younger than the window is left out, as in `fp calibrate`. Each period runs
+input). A change younger than the window is left out, as in `fp calibrate`. The report gives the
+span's dates, how many changes it had and how many were measured, and a skipped period says
+which flag would help (for example `history covers 21 days, window 191: use --since 2026-01-01`).
+Each period runs
 three ways: the research priors alone, the calibration alone, and the two combined (the verdict
 fp gives today). The report gives the total first, for each mode: the
 change count, CONSIDER's and FINE's later-fix rates with Wilson 95% intervals and their ratio;
@@ -138,11 +148,12 @@ then one line per period for the combined verdict (research and calibration per 
 `--json`), and per finding over the total its later-fix rate with and without it and the AUC of
 its strength as a score (a change scores that period's strength where the finding fired and 0
 where it didn't). Periods with fewer than 20 changes are pooled into the total and flagged.
-`--json FILE` writes every validated change (its period, its verdict in each mode, the findings
-that fired with their strengths, whether it was fixed later) and every period's statistics
-under each mode. It is slow on big histories: each change is
-checked out and measured once, and SZZ runs once (both serve every period), so a thousand
-changes take a while; stepping by week only repeats the filtering and the correlations.
+`--json FILE` writes the span, every validated change (its period, its verdict in each mode, the
+findings that fired with their strengths, whether it was fixed later) and every period's
+statistics under each mode. It is slow on big histories: each measured change is
+checked out and measured once, and SZZ runs once (both serve every period); use `--per-week` and
+`--since` to bound a large repository, as stepping by week only repeats the filtering and the
+correlations.
 
 **`fp show <file>`** measures the repository around the file (the nearest
 directory with `.git`, or `--root`) and prints the overview's findings about
