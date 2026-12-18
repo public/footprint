@@ -33,19 +33,24 @@ Changes fixed later, by verdict, with 95% Wilson intervals:
   calibration alone flags few changes (20 on wicket, 88 on Beads) with wide intervals, and the
   combined verdict is the research verdict on wicket, Beads and Lightcraft. Per-project tuning
   needs longer histories than the ones measured here.
-- **By finding**, flagged against unflagged changes, research mode (AUC: how well the finding
-  alone ranks fixed changes above unfixed ones, 0.5 is chance):
+- **By finding**, changes with it against changes of the same size quartile in the same project
+  without it: how many times as often they were fixed later (Mantel-Haenszel risk ratio; 1.0 is
+  no difference; ∞ where no unflagged change was fixed):
 
-| Finding | wicket | Beads | Filmcraft | Lightcraft | PhotoCraft |
-|---|---|---|---|---|---|
-| complex_function | 35% vs 17%, 0.61 | 41% vs 13%, 0.64 | 9% vs 1%, 0.73 | 38% vs 0%, 0.85 | 41% vs 23%, 0.60 |
-| external_io | 30% vs 16%, 0.60 | 40% vs 13%, 0.64 | 10% vs 2%, 0.63 | 45% vs 0%, 0.88 | 67% vs 20%, 0.69 |
-| swallowed_errors | 37% vs 17%, 0.61 | 42% vs 14%, 0.61 | 19% vs 2%, 0.66 | 43% vs 2%, 0.83 | 54% vs 23%, 0.64 |
-| config_gates | 26% vs 22%, 0.51 | 41% vs 16%, 0.56 | 15% vs 3%, 0.59 | 31% vs 11%, 0.64 | – |
-| paired_state | 36% vs 22%, 0.51 (n 11) | 45% vs 18%, 0.51 (n 11) | – | – | – |
+| Finding | Pooled (flagged changes) | wicket | Beads | Filmcraft | Lightcraft | PhotoCraft |
+|---|---|---|---|---|---|---|
+| swallowed_errors | **1.79** (332) | 1.5 | 2.1 | 4.9 | 4.5 | 1.7 |
+| complex_function | **1.75** (474) | 1.4 | 2.3 | 4.3 | ∞ | 0.7 |
+| external_io | **1.64** (516) | 1.2 | 2.0 | 2.5 | ∞ | 2.3 |
+| paired_state | 1.43 (29) | 1.0 | 1.5 | 2.9 | – | 2.2 |
+| config_gates | 1.27 (140) | 0.8 | 2.0 | 2.8 | 0.7 | 0.6 |
 
-  Complex functions, external I/O and swallowed errors hold in all five. Configuration gates and
-  paired state are weak or too rare to say.
+  Swallowed errors, complex functions and external I/O hold beyond size, in four or five of the
+  projects each. Paired state is too rare to say; configuration gates are mixed (strong in Beads
+  and Filmcraft, none or reversed elsewhere). The findings come together in the same files, so
+  these are not independent effects. External I/O doesn't decide fp's verdicts today (mixed in
+  notes 19-21); this is the first out-of-sample support for it, to weigh once the six busy
+  projects are validated.
 
 ## Limits
 
@@ -53,7 +58,8 @@ Changes fixed later, by verdict, with 95% Wilson intervals:
   Their 1,000 most recent changes span weeks (VS Code: 3), while the fix window is months (VS Code
   191 days, Prefect 217, Bun 177), so no week had changes old enough to judge. fp-7ow.13 makes
   validate sample changes per week over a long enough span.
-- **The size control is lines changed only**, done outside fp (`git show --numstat` per change);
+- **The size control is lines changed only**, done outside fp (`git show --numstat` per change,
+  quartiles within each project);
   files touched and change kind are not held. Findings correlate with each other, so the per-
   finding rows are not independent effects.
 - **Later fixes are SZZ's**: a fix touching a change's lines within the window. It misses fixes
