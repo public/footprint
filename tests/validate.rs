@@ -664,3 +664,46 @@ fn fp_validate_writes_a_json_report_that_round_trips() {
     assert!(first.strengths.combined.contains_key("swallowed_errors"));
     assert_eq!(serde_json::to_value(&report).unwrap(), value);
 }
+
+/// `fp calibrate --dump` keeps the changes still inside the window, for studies of other
+/// outcomes such as reviews: their `fixed_later` is null and `observed` false, while
+/// `fixed_ever` says whether any fix so far touched them.
+#[test]
+fn the_dump_keeps_changes_inside_the_window_unjudged() {
+    let root = fixture();
+    let dir = std::env::temp_dir().join(format!("fp-dump-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("dump.jsonl");
+    let options = CalOptions {
+        dump: Some(path.clone()),
+        window: footprint::calibrate::Window::Days(60.0),
+        ..CalOptions::default()
+    };
+    let cal = footprint::calibrate::calibrate(root, &options, |_, _, _| {}).unwrap();
+    assert_eq!(cal.window_days, Some(60.0));
+    let rows: Vec<serde_json::Value> = std::fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    std::fs::remove_dir_all(&dir).ok();
+    let day = |r: &serde_json::Value| (r["time"].as_i64().unwrap() - BASE) / DAY;
+    // May's fixes (days 121..134) are under 60 days before HEAD (day 165): kept, not judged.
+    let may: Vec<_> = rows.iter().filter(|r| day(r) >= 121).collect();
+    assert!(!may.is_empty());
+    for r in &may {
+        assert_eq!(r["observed"], false, "{r}");
+        assert!(r["fixed_later"].is_null(), "{r}");
+        assert!(r["values"]["code_files_changed"].as_f64().unwrap() > 0.0);
+    }
+    // The calibration's first 16 changes (days 1..16) were fixed 50 days later: judged, fixed.
+    for r in rows.iter().filter(|r| (1..=16).contains(&day(r))) {
+        assert_eq!(r["observed"], true, "{r}");
+        assert_eq!(r["fixed_later"], true, "{r}");
+        assert_eq!(r["fixed_ever"], true, "{r}");
+    }
+    assert!(
+        rows.iter()
+            .all(|r| r["observed"] == r["fixed_later"].is_boolean())
+    );
+}

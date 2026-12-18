@@ -23,7 +23,9 @@ pub struct CalibrateArgs {
     #[arg(long)]
     dry_run: bool,
     /// Also write every change's measures, date and whether it was fixed later to this file,
-    /// one JSON line each: for studying metrics the priors don't cover.
+    /// one JSON line each: for studying metrics the priors don't cover. Changes still inside the
+    /// window are kept, with `fixed_later` null and `observed` false; `fixed_ever` says whether
+    /// any fix so far touched a change. Written even when too few changes to calibrate from.
     #[arg(long)]
     dump: Option<PathBuf>,
     /// How long a change has to be fixed, in days: "auto" (the 75th percentile of the

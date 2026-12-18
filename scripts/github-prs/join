@@ -7,7 +7,7 @@ outcomes (fp-2bz.13).
     join --self-test
 
 DUMP.jsonl is `fp calibrate --dump` of CLONE (one JSON line per change on main: change, time,
-fixed_later, values). TEXT_DIR is an unpacked *-text package (prs.jsonl.gz, reviews.jsonl.gz,
+fixed_later, null while inside calibrate's window, values). TEXT_DIR is an unpacked *-text package (prs.jsonl.gz, reviews.jsonl.gz,
 review_comments.jsonl.gz; skip-marker rows ignored), flat or with one OWNER__NAME directory per
 repository. CLONE is a git clone of the project, read with `git log`/cat-file for commit
 messages and authors.
@@ -334,7 +334,8 @@ def join_data(dump_path, text_dir, clone):
             "join": slot["join"] if slot else None,
             "author": "agent" if rule else "human",
             "rule": rule,
-            "fixed_later": bool(raw.get("fixed_later")),
+            # Null while the change is inside calibrate's window: not yet judged.
+            "fixed_later": None if raw.get("fixed_later") is None else bool(raw["fixed_later"]),
             "changes_requested": outcomes.get("changes_requested"),
             "review_rounds": outcomes.get("review_rounds"),
             "human_review_comments": outcomes.get("human_review_comments"),
@@ -792,6 +793,20 @@ def selftest():
         fixed = {(c["subset"]): c for c in table["correlations"]
                  if c["metric"] == "comment_density" and c["outcome"] == "fixed_later"}
         check(fixed["all"]["n"] == 9, "fixed_later keeps unmatched rows")
+        # A change still inside calibrate's window (fixed_later null) is not judged.
+        young_path = os.path.join(tmp, "dump-young.jsonl")
+        with open(dump_path) as src, open(young_path, "w") as f:
+            for i, line in enumerate(src):
+                r = json.loads(line)
+                if i == 0:
+                    r["fixed_later"] = None
+                f.write(json.dumps(r) + "\n")
+        young = join_data(young_path, text, clone)
+        yrow = next(r for r in young["rows"] if r["change"] == changes[0])
+        check(yrow["fixed_later"] is None, "a change inside the window stays unjudged")
+        yfixed = {c["subset"]: c for c in analyse(young)["correlations"]
+                  if c["metric"] == "comment_density" and c["outcome"] == "fixed_later"}
+        check(yfixed["all"]["n"] == 8, "unjudged changes leave fixed_later's n")
         check(fixed["human"]["n"] == 3 and fixed["agent"]["n"] == 6,
               "agent and human subsets")
         shown = text_report(table)

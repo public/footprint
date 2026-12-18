@@ -610,21 +610,51 @@ pub fn calibrate(
 ) -> Result<Calibration> {
     let measured = Measured::load(repo, options.max_changes, options.max_files, &mut progress)?;
     let as_of = measured.as_of(None, options);
+    if let Some(path) = &options.dump {
+        write_dump(path, &measured, &as_of, options)?;
+    }
     if as_of.rows.len() < MIN_CHANGES {
         bail!(
             "only {} changes with code to calibrate from: too few",
             as_of.rows.len()
         );
     }
-    if let Some(path) = &options.dump {
-        use std::io::Write;
-        let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
-        for (c, fixed) in &as_of.rows {
-            let row = serde_json::json!({"change": c.commit, "fixed_later": fixed, "time": c.time, "values": c.values.values});
-            writeln!(f, "{row}")?;
-        }
-    }
     Ok(as_of.calibration.expect("enough rows checked"))
+}
+
+/// Every change with code, for research: `fixed_later` under the window calibration uses (null
+/// while the change is still inside it, so not yet observed) and `fixed_ever`, whether any fix
+/// so far touched it. Studies of other outcomes, such as reviews, keep the recent changes
+/// calibration leaves out; the dump is written even when they are too few to calibrate from.
+fn write_dump(path: &Path, measured: &Measured, as_of: &AsOf, options: &Options) -> Result<()> {
+    use std::io::Write;
+    let ever = measured.as_of(
+        None,
+        &Options {
+            window: Window::None,
+            dump: None,
+            ..*options
+        },
+    );
+    let observed: BTreeMap<&str, bool> = as_of
+        .rows
+        .iter()
+        .map(|(c, fixed)| (c.commit.as_str(), *fixed))
+        .collect();
+    let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
+    for (c, fixed_ever) in &ever.rows {
+        let fixed_later = observed.get(c.commit.as_str()).copied();
+        let row = serde_json::json!({
+            "change": c.commit,
+            "fixed_later": fixed_later,
+            "fixed_ever": fixed_ever,
+            "observed": fixed_later.is_some(),
+            "time": c.time,
+            "values": c.values.values,
+        });
+        writeln!(f, "{row}")?;
+    }
+    Ok(())
 }
 
 /// The 75th percentile of new names per changed line over `rows`.
