@@ -25,7 +25,10 @@ fn show_lists_neighbours_and_reach() {
 
     let main = show::shown(&fx.files, &fx.graph, fx.id("app/src/main.rs"));
     assert_eq!(main.cycle.len(), 1);
-    assert!(show::text(&main).contains("in a dependency cycle with"));
+    let text = show::text(&main);
+    assert!(text.contains("in a dependency cycle with"));
+    // Every function row carries its degrees of freedom as an exported interface.
+    assert!(text.contains("  function") && text.contains(" dof"));
 }
 
 #[test]

@@ -183,6 +183,16 @@ const METRICS: &[(&str, Extract)] = &[
     ("time_random", |m, _| f64::from(m.hazards.time_random)),
     ("opaque_types", |m, _| f64::from(m.hazards.opaque_types)),
     ("rule_comments", |m, _| f64::from(m.hazards.rule_comments)),
+    ("interface_dof_sum", |m, _| {
+        f64::from(m.hazards.interface_dof_sum)
+    }),
+    ("interface_dof_max", |m, _| {
+        f64::from(m.hazards.interface_dof_max)
+    }),
+    ("bool_params", |m, _| f64::from(m.hazards.bool_params)),
+    ("dof_per_export", |m, _| {
+        m.hazards.dof_per_export.unwrap_or(0.0)
+    }),
     ("comment_density", |m, _| {
         m.hazards.comment_density.unwrap_or(0.0)
     }),

@@ -104,6 +104,10 @@ pub struct FunctionMetrics {
     /// it for the file (`None` without code lines in the span).
     #[serde(default)]
     pub comment_density: Option<f64>,
+    /// Its degrees of freedom as an exported interface when it is one (0 for a private or
+    /// unexported function, see `crate::interface`).
+    #[serde(default)]
+    pub interface_dof: u32,
 }
 
 /// Measure one file's source.
@@ -194,16 +198,33 @@ pub fn measure_file(
     facts.used = used.into_iter().collect();
     facts.globals =
         crate::hazards::global_names(language, ast.as_tree_sitter(), code, &inline.regions);
-    let (hazards, lines) = crate::hazards::hazards_with_lines(
+    let sequential: std::collections::BTreeSet<String> = types
+        .iter()
+        .flat_map(|t| t.sequential_methods.iter().cloned())
+        .collect();
+    let (hazards, lines, dofs) = crate::hazards::hazards_with_lines(
         language,
         ast.as_tree_sitter(),
         code,
         role_path,
         &facts,
         &inline.regions,
+        &sequential,
     );
     for f in &mut functions {
         f.comment_density = crate::hazards::comment_density(&lines, f.start_line, f.end_line);
+        if let Some(d) = dofs
+            .iter()
+            .filter(|d| d.start_line <= f.start_line && f.start_line <= d.end_line)
+            .filter(|d| {
+                f.name == d.name
+                    || f.name.ends_with(&format!(".{}", d.name))
+                    || f.name.ends_with(&format!("::{}", d.name))
+            })
+            .min_by_key(|d| d.end_line - d.start_line)
+        {
+            f.interface_dof = d.dof;
+        }
     }
     let in_inline = |line: &usize| inline.regions.iter().any(|&(a, b)| (a..=b).contains(line));
     let outside: Vec<&str> = uses
@@ -354,6 +375,7 @@ fn collect_functions<'a>(
             external_ratio: None,
             definition_span: None,
             comment_density: None,
+            interface_dof: 0,
             is_test: false,
         });
     }
@@ -467,5 +489,111 @@ mod tests {
         // A function with no comment line has zero density, not none.
         let f = measure("a.rs", "fn g() {\n    let x = 1;\n}\n");
         assert_eq!(f.functions[0].comment_density, Some(0.0));
+    }
+    fn dof_of(f: &FileMetrics, name: &str) -> u32 {
+        f.functions
+            .iter()
+            .find(|g| g.name == name)
+            .unwrap_or_else(|| panic!("no function {name} in {:?}", names(f)))
+            .interface_dof
+    }
+
+    #[test]
+    fn interface_dof_rust() {
+        let f = measure(
+            "m.rs",
+            "pub fn deep(cfg: &Config) -> u8 { 1 }\n\npub fn save(doc: &Document, path: &str, overwrite: bool, fsync: bool, format: &str, backup: Option<u32>) {}\n\nfn hidden(x: bool) {}\n\npub struct Config {\n    pub port: u16,\n    host: String,\n}\n\nimpl Config {\n    pub fn new(port: u16) -> Self { Config { port, host: String::new() } }\n    pub fn verbose(mut self, on: bool) -> Self { self }\n    pub fn host_name(mut self, host: String) -> Self { self }\n}\n\n/// Must call init_store before use.\npub fn boot(x: u8) {}\n\npub fn init_store() {}\n\npub fn open_db(port: u16) {}\n\npub fn close_db() {}\n",
+        );
+        assert_eq!(dof_of(&f, "deep"), 1);
+        assert_eq!(dof_of(&f, "save"), 11);
+        assert_eq!(dof_of(&f, "hidden"), 0);
+        assert_eq!(dof_of(&f, "Config.new"), 1);
+        assert_eq!(dof_of(&f, "Config.verbose"), 2);
+        assert_eq!(dof_of(&f, "Config.host_name"), 2);
+        assert_eq!(dof_of(&f, "boot"), 3);
+        assert_eq!(dof_of(&f, "init_store"), 0);
+        assert_eq!(dof_of(&f, "open_db"), 3);
+        assert_eq!(dof_of(&f, "close_db"), 2);
+        assert_eq!(f.hazards.interface_dof_sum, 26);
+        assert_eq!(f.hazards.interface_dof_max, 11);
+        assert_eq!(f.hazards.bool_params, 3);
+        assert!((f.hazards.dof_per_export.unwrap() - 2.6).abs() < 1e-12);
+    }
+
+    #[test]
+    fn interface_dof_sequential_pair_adds_an_order_rule() {
+        let f = measure(
+            "m.rs",
+            "pub struct Ready { flag: bool }\n\nimpl Ready {\n    pub fn set(&mut self, on: bool) { self.flag = on; }\n    pub fn check(&self) -> bool { if self.flag { true } else { false } }\n}\n",
+        );
+        assert_eq!(dof_of(&f, "Ready.set"), 4);
+        assert_eq!(dof_of(&f, "Ready.check"), 2);
+        // The exported struct's field is private: its own literal item is 0.
+        assert_eq!(f.hazards.interface_dof_sum, 6);
+        assert_eq!(f.hazards.interface_dof_max, 4);
+        assert_eq!(f.hazards.bool_params, 1);
+        assert!((f.hazards.dof_per_export.unwrap() - 2.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn interface_dof_python() {
+        let f = measure(
+            "m.py",
+            "def deep(cfg: Config):\n    pass\n\ndef save(doc, path: str, overwrite: bool, fsync: bool, format: str, backup: Optional[int] = None):\n    pass\n\ndef _hidden(x: bool):\n    pass\n\n# must call init_all before use\ndef boot(x: int):\n    pass\n\ndef init_all():\n    pass\n\nclass Options:\n    port: int = 80\n\n    def __init__(self, host: str = 'localhost', verbose: bool = False, *args, **kwargs):\n        self.other = 1\n\n    def run(self, doc: Doc):\n        pass\n\n    def mode(self, on: bool):\n        return self\n\n    def _private(self, x: bool):\n        pass\n",
+        );
+        assert_eq!(dof_of(&f, "deep"), 1);
+        assert_eq!(dof_of(&f, "save"), 13);
+        assert_eq!(dof_of(&f, "_hidden"), 0);
+        assert_eq!(dof_of(&f, "boot"), 3);
+        assert_eq!(dof_of(&f, "init_all"), 0);
+        assert_eq!(dof_of(&f, "Options.__init__"), 12);
+        assert_eq!(dof_of(&f, "Options.run"), 1);
+        assert_eq!(dof_of(&f, "Options.mode"), 2);
+        assert_eq!(dof_of(&f, "Options._private"), 0);
+        assert_eq!(f.hazards.interface_dof_sum, 34);
+        assert_eq!(f.hazards.interface_dof_max, 13);
+        assert_eq!(f.hazards.bool_params, 4);
+        assert!((f.hazards.dof_per_export.unwrap() - 4.25).abs() < 1e-12);
+    }
+
+    #[test]
+    fn interface_dof_go() {
+        let f = measure(
+            "m.go",
+            "package m\n\n// Must call Open before use.\nfunc Use(x int) {}\n\nfunc Open() {}\nfunc Close() {}\n\ntype Config struct {\n\tHost      string\n\tport      int\n\tOverwrite bool\n}\n\nfunc NewConfig(host string, overwrite bool) *Config { return nil }\n\nfunc deep(cfg *Config) {}\n\nfunc (c *Config) Save(doc *Document, path string, overwrite bool, backup ...uint32) error {\n\treturn nil\n}\n\nfunc (c *Config) Verbose(on bool) *Config { return c }\n",
+        );
+        assert_eq!(dof_of(&f, "Use"), 3);
+        assert_eq!(dof_of(&f, "Open"), 2);
+        assert_eq!(dof_of(&f, "Close"), 2);
+        assert_eq!(dof_of(&f, "NewConfig"), 4);
+        assert_eq!(dof_of(&f, "deep"), 0);
+        assert_eq!(dof_of(&f, "Save"), 8);
+        assert_eq!(dof_of(&f, "Verbose"), 2);
+        assert_eq!(f.hazards.interface_dof_sum, 25);
+        assert_eq!(f.hazards.interface_dof_max, 8);
+        assert_eq!(f.hazards.bool_params, 3);
+        assert!((f.hazards.dof_per_export.unwrap() - 25.0 / 7.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn interface_dof_typescript() {
+        let f = measure(
+            "m.ts",
+            "export function deep(cfg: Config): void {}\n\nexport function save(doc: Doc, path: string, overwrite: boolean, fsync: boolean, format: string, backup?: number): void {}\n\nfunction hidden(x: boolean) {}\n\n// must call initAll before use\nexport function boot(x: number): void {}\n\nexport function initAll(): void {}\n\nexport class Options {\n  port: number = 80;\n  private secret: string;\n  readonly mode?: number;\n  static count = 0;\n\n  constructor(host: string = 'localhost', private verbose: boolean = false) {\n    this.port = 80;\n  }\n\n  run(doc: Doc): void {}\n\n  setMode(mode: boolean): this { return this; }\n\n  private hiddenMethod(x: boolean) {}\n}\n\nexport const arrow = (a: number, b: boolean) => {};\n",
+        );
+        assert_eq!(dof_of(&f, "deep"), 1);
+        assert_eq!(dof_of(&f, "save"), 11);
+        assert_eq!(dof_of(&f, "hidden"), 0);
+        assert_eq!(dof_of(&f, "boot"), 3);
+        assert_eq!(dof_of(&f, "initAll"), 0);
+        assert_eq!(dof_of(&f, "Options.constructor"), 6);
+        assert_eq!(dof_of(&f, "Options.run"), 1);
+        assert_eq!(dof_of(&f, "Options.setMode"), 2);
+        assert_eq!(dof_of(&f, "Options.hiddenMethod"), 0);
+        assert_eq!(dof_of(&f, "arrow"), 3);
+        assert_eq!(f.hazards.interface_dof_sum, 31);
+        assert_eq!(f.hazards.interface_dof_max, 11);
+        assert_eq!(f.hazards.bool_params, 5);
+        assert!((f.hazards.dof_per_export.unwrap() - 31.0 / 9.0).abs() < 1e-12);
     }
 }

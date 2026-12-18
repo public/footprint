@@ -297,8 +297,8 @@ pub fn text(s: &Shown<'_>) -> String {
     if !f.functions.is_empty() {
         let _ = writeln!(
             out,
-            "\n{:>6} {:>6} {:>5} {:>7} {:>9} {:>6}  function",
-            "cog", "cyc", "nest", "tokens", "imp/loc", "span"
+            "\n{:>6} {:>6} {:>5} {:>7} {:>9} {:>6} {:>4}  function",
+            "cog", "cyc", "nest", "tokens", "imp/loc", "span", "dof"
         );
         let mut functions: Vec<_> = f.functions.iter().collect();
         functions.sort_by(|a, b| {
@@ -312,13 +312,14 @@ pub fn text(s: &Shown<'_>) -> String {
                 .map_or_else(|| "-".to_owned(), |s| format!("{s:.0}"));
             let _ = writeln!(
                 out,
-                "{:>6} {:>6} {:>5} {:>7} {:>9} {:>6}  {}:{} {}",
+                "{:>6} {:>6} {:>5} {:>7} {:>9} {:>6} {:>4}  {}:{} {}",
                 g.cognitive,
                 g.cyclomatic,
                 g.nesting,
                 g.lexical_tokens,
                 format!("{}/{}", g.imported_names, g.local_names),
                 span,
+                g.interface_dof,
                 display(&f.path),
                 g.start_line,
                 g.name

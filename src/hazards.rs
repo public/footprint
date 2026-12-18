@@ -73,6 +73,14 @@ pub struct Hazards {
     pub rule_comments: u32,
     /// Of the items it exports, the share with a doc comment (`None` without exports).
     pub documented_exports: Option<f64>,
+    /// Degrees of freedom in its exported interface (`crate::interface`): the sum over its
+    /// exported functions and methods and its exported types' construction surfaces (public
+    /// fields), the largest one, the boolean parameters among those functions, and the sum
+    /// per exported interface item (`None` without any).
+    pub interface_dof_sum: u32,
+    pub interface_dof_max: u32,
+    pub bool_params: u32,
+    pub dof_per_export: Option<f64>,
     /// Its file name matches an item it declares (`store.rs` declaring `Store`); `None` for
     /// files named by convention (`mod.rs`, `lib.rs`, `__init__.py`, `index.ts`…).
     pub name_matches: Option<bool>,
@@ -219,10 +227,13 @@ pub fn hazards(
     facts: &FileFacts,
     test_regions: &[(usize, usize)],
 ) -> Hazards {
-    hazards_with_lines(language, tree, code, path, facts, test_regions).0
+    let none = std::collections::BTreeSet::new();
+    hazards_with_lines(language, tree, code, path, facts, test_regions, &none).0
 }
 
-/// `hazards`, and each line's kind (for a function's comment density as well as the file's).
+/// `hazards`, each line's kind (for a function's comment density as well as the file's), and
+/// the exported functions' degrees of freedom (`crate::interface`). `sequential` is the
+/// qualified methods that belong to a sequential pair (`crate::cohesion`).
 pub fn hazards_with_lines<'a>(
     language: Language,
     tree: &Tree,
@@ -230,11 +241,15 @@ pub fn hazards_with_lines<'a>(
     path: &Path,
     facts: &'a FileFacts,
     test_regions: &[(usize, usize)],
-) -> (Hazards, Vec<LineKind>) {
+    sequential: &std::collections::BTreeSet<String>,
+) -> (Hazards, Vec<LineKind>, Vec<crate::interface::FunctionDof>) {
     let in_tests = |n: Node<'_>| {
         let line = n.start_position().row + 1;
         test_regions.iter().any(|&(a, b)| (a..=b).contains(&line))
     };
+    let exported_set: std::collections::HashSet<&str> =
+        facts.exported.iter().map(String::as_str).collect();
+    let mut interfaces = crate::interface::Collector::default();
     let mut h = Hazards::default();
     let mut gates = std::collections::BTreeSet::new();
     let mut comments: Vec<Comment> = Vec::new();
@@ -276,6 +291,9 @@ pub fn hazards_with_lines<'a>(
             && let Some(child) = n.named_child(0)
         {
             docstrings.push((child.start_byte(), child.end_byte()));
+        }
+        if n.is_named() {
+            crate::interface::visit(language, n, code, facts, &exported_set, &mut interfaces);
         }
         count(language, n, depth == 1, code, &mut h);
         if let Some(g) = gate(language, n, code) {
@@ -323,6 +341,7 @@ pub fn hazards_with_lines<'a>(
         MARKS.iter().map(|m| t.matches(m).count() as u32).sum()
     });
     h.documented_exports = documented(code, facts);
+    let dofs = crate::interface::finish(language, code, &mut h, interfaces, sequential);
     h.long_lines = std::str::from_utf8(code).map_or(0, |t| {
         t.lines().filter(|l| l.chars().count() > 200).count() as u32
     });
@@ -335,7 +354,7 @@ pub fn hazards_with_lines<'a>(
                 || m.contains("generated")
         });
     h.name_matches = name_matches(path, facts);
-    (h, lines)
+    (h, lines, dofs)
 }
 
 /// One comment node: its byte range in the file and its text.
@@ -831,6 +850,12 @@ const RULE_WORDS: &[&str] = &[
     "don't call",
 ];
 
+/// Whether a comment states a rule (`must`, `never`, `before calling`, `invariant`…).
+pub(crate) fn is_rule_comment(text: &str) -> bool {
+    let t = format!(" {} ", text.to_lowercase());
+    RULE_WORDS.iter().any(|w| t.contains(w))
+}
+
 /// `top`: `n` is a direct child of the file's root (passed down, as `Node::parent` searches
 /// from the root on every call).
 fn count(language: Language, n: Node<'_>, top: bool, code: &[u8], h: &mut Hazards) {
@@ -857,8 +882,7 @@ fn count(language: Language, n: Node<'_>, top: bool, code: &[u8], h: &mut Hazard
         }
     }
     if kind.contains("comment") {
-        let t = format!(" {} ", text(n, code).to_lowercase());
-        if RULE_WORDS.iter().any(|w| t.contains(w)) {
+        if is_rule_comment(text(n, code)) {
             h.rule_comments += 1;
         }
         return;

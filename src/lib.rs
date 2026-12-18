@@ -11,6 +11,7 @@ pub mod graph;
 pub mod hazards;
 pub mod history;
 pub mod imports;
+pub mod interface;
 pub mod lang;
 pub mod literals;
 pub mod locality;

@@ -42,6 +42,10 @@ pub struct TypeCohesion {
     /// The most state flowing through one method: members it reads times members it writes
     /// (Henry and Kafura's fan-in and fan-out, over the instance's members).
     pub max_state_flow: usize,
+    /// The qualified methods (`Type.method`) that are the writer or reader of a sequential
+    /// pair. Not part of the serialized file metrics.
+    #[serde(skip)]
+    pub sequential_methods: Vec<String>,
 }
 
 /// Methods per type: each method's name and the members it uses through the instance.
@@ -81,6 +85,7 @@ pub fn types(language: Language, tree: &Tree, code: &[u8]) -> Vec<TypeCohesion> 
                 .filter(|x| !x.constructor && (x.mut_self || !x.writes.is_empty()))
                 .count();
             let (mut sequential_pairs, mut guarded_pairs) = (0, 0);
+            let mut sequential_methods: BTreeSet<String> = BTreeSet::new();
             for w in m.iter().filter(|w| !w.constructor) {
                 for f in &w.writes {
                     // A constructor reads nothing set before it.
@@ -90,6 +95,8 @@ pub fn types(language: Language, tree: &Tree, code: &[u8]) -> Vec<TypeCohesion> 
                     {
                         sequential_pairs += 1;
                         guarded_pairs += usize::from(r.guards.contains(f));
+                        sequential_methods.insert(format!("{name}.{}", w.name));
+                        sequential_methods.insert(format!("{name}.{}", r.name));
                     }
                 }
             }
@@ -113,6 +120,7 @@ pub fn types(language: Language, tree: &Tree, code: &[u8]) -> Vec<TypeCohesion> 
                 sequential_pairs,
                 guarded_pairs,
                 max_state_flow,
+                sequential_methods: sequential_methods.into_iter().collect(),
             }
         })
         .collect();

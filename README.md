@@ -417,6 +417,26 @@ test SZZ leaves out of the lines it blames) and their share of the code lines it
 (`comment_share_added`, absent from a change adding none) are change-level measures like the
 names it brings in, scored by `fp mine tokens` and `fp mine waste` and in `fp calibrate --dump`.
 
+Interface degrees of freedom (fp-8sv.19), measured only: how many independent choices a caller
+must make, or can get wrong, to use an exported function or method, and to construct an exported
+struct or class. Per parameter, by looseness: a precise type (a domain type, an enum, a newtype)
+`DOF_PRECISE_PARAM` = 1; `bool` `DOF_BOOL_PARAM` = 2 (a hidden mode); a free string (`&str`,
+`str`, `string`), `any`, `interface{}`, `object` or an untyped Python/JavaScript parameter
+`DOF_LOOSE_PARAM` = 2; `Option`/`Optional`/`T | None`/`?` or a nullable TypeScript union adds
+`DOF_OPTIONAL_PARAM` = 1 and a default value adds `DOF_DEFAULTED_PARAM` = 1; `*args`,
+`**kwargs`, a rest or variadic parameter `DOF_REST_PARAM` = 3. An order rule adds
+`DOF_ORDER_RULE` = 2: the function is part of a paired operation (`paired_operations`), a
+sequential pair (`sequential_pairs`), or has a rule comment directly above it naming another
+of the file's functions. An exported type's construction surface is one more interface item:
+the public fields of a Rust struct or Go struct type (struct or composite literal), or the
+public fields of a Python or TypeScript class not already named by its constructor's
+parameters; constructors (`new`, `NewX`, `__init__`, `constructor`) and builder setters
+returning `Self`/`this` are exported methods too. Per file: `interface_dof_sum` (all exported
+interface items summed), `interface_dof_max` (the largest), `bool_params` (boolean parameters
+of exported functions and methods, counted apart) and `dof_per_export` (sum per exported
+interface item; `None` without one); per function its own `interface_dof` (0 when not
+exported), listed by `fp show FILE`.
+
 Statefulness (research note 14), per type and file: methods that change the instance outside
 its constructor; sequential coupling, the (writer, reader, member) pairs where one method writes
 a member outside the constructor and another reads it, and those whose reader branches on it

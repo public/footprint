@@ -632,6 +632,18 @@ const METRICS: &[(&str, Metric)] = &[
         p.graph.files[i].affected_tests as f64
     }),
     ("inline_test_tokens", |p, i| p.files[i].test_tokens as f64),
+    ("interface_dof_sum", |p, i| {
+        f64::from(p.files[i].hazards.interface_dof_sum)
+    }),
+    ("interface_dof_max", |p, i| {
+        f64::from(p.files[i].hazards.interface_dof_max)
+    }),
+    ("bool_params", |p, i| {
+        f64::from(p.files[i].hazards.bool_params)
+    }),
+    ("dof_per_export", |p, i| {
+        p.files[i].hazards.dof_per_export.unwrap_or(0.0)
+    }),
     ("comment_density", |p, i| {
         p.files[i].hazards.comment_density.unwrap_or(0.0)
     }),

@@ -99,6 +99,14 @@ const METRICS: &[(&str, Extract)] = &[
     ("foreign_globals", |f| Some(f.g.foreign_globals as f64)),
     ("common_coupled", |f| Some(f.g.common_coupled as f64)),
     ("documented_exports", |f| f.m.hazards.documented_exports),
+    ("interface_dof_sum", |f| {
+        Some(f64::from(f.m.hazards.interface_dof_sum))
+    }),
+    ("interface_dof_max", |f| {
+        Some(f64::from(f.m.hazards.interface_dof_max))
+    }),
+    ("bool_params", |f| Some(f64::from(f.m.hazards.bool_params))),
+    ("dof_per_export", |f| f.m.hazards.dof_per_export),
     ("comment_density", |f| f.m.hazards.comment_density),
     ("doc_comment_lines", |f| {
         Some(f64::from(f.m.hazards.doc_comment_lines))

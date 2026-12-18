@@ -64,6 +64,16 @@ pub const METRICS: &[(&str, Extract)] = &[
     ("documented_exports", |r| {
         r.metrics.hazards.documented_exports
     }),
+    ("interface_dof_sum", |r| {
+        Some(f64::from(r.metrics.hazards.interface_dof_sum))
+    }),
+    ("interface_dof_max", |r| {
+        Some(f64::from(r.metrics.hazards.interface_dof_max))
+    }),
+    ("bool_params", |r| {
+        Some(f64::from(r.metrics.hazards.bool_params))
+    }),
+    ("dof_per_export", |r| r.metrics.hazards.dof_per_export),
     ("comment_density", |r| r.metrics.hazards.comment_density),
     ("doc_comment_lines", |r| {
         Some(f64::from(r.metrics.hazards.doc_comment_lines))
