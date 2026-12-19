@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""Do the extra reviewer comments on changes that add comments land on comment lines (prose
+nitpicks) or on code? Per project: join rows (pr, author, values) + review comments; split each
+non-bot inline comment by its target line (last line of diff_hunk) and its text; then the
+correlation of comments_added with each count, beyond patch_lines and code_files_changed,
+within project ranks, pooled, agent and human apart.
+nit.py ROWS_DIR PARQUET_DIR"""
+import json, os, re, sys, glob
+import duckdb, numpy as np
+rows_dir, pq = sys.argv[1], sys.argv[2]
+COMMENT = re.compile(r'^\s*(//|#|/\*|\*|"""|\'\'\'|<!--|--\s)')
+NIT = re.compile(r'\b(nit|nitpick|typo|spelling|wording|grammar|rephrase|reword|phrasing|capitali[sz]|punctuation|comment (is|says|could|should)|docstring|doc comment)\b', re.I)
+def target_line(h):
+    lines = (h or "").rstrip("\n").split("\n")
+    return lines[-1][1:] if lines and lines[-1][:1] in "+- " else ""
+def ranks(x):
+    x = np.asarray(x, float); o = x.argsort(kind="stable"); r = np.empty(len(x)); r[o] = np.arange(len(x))
+    # average ties
+    _, inv, cnt = np.unique(x, return_inverse=True, return_counts=True)
+    sums = np.bincount(inv, r); return (sums / cnt)[inv] / max(len(x) - 1, 1)
+recs = []
+for f in sorted(glob.glob(f"{rows_dir}/*.rows.jsonl")):
+    rows = [json.loads(l) for l in open(f)]
+    rows = [r for r in rows if r.get("pr") is not None and r.get("values")]
+    if not rows: continue
+    repo = rows[0]["repo"]; d = f"{pq}/{repo.replace('/', '__')}/review_comments.parquet"
+    if not os.path.exists(d): continue
+    prs = f"{pq}/{repo.replace('/', '__')}/prs.parquet"
+    cs = duckdb.sql(f"""SELECT c.number, c.diff_hunk, c.body, c.in_reply_to IS NOT NULL, c.author.login = p.author.login
+        FROM read_parquet('{d}') c JOIN read_parquet('{prs}') p USING (number)
+        WHERE NOT coalesce(c.author.bot, false)""").fetchall()
+    by = {}
+    for n, h, b, reply, own in cs:
+        c = by.setdefault(n, [0, 0, 0, 0, 0])
+        if own: c[4] += 1; continue
+        if reply: c[3] += 1; continue
+        if COMMENT.match(target_line(h)): c[1] += 1
+        else: c[0] += 1
+        if NIT.search(b or ""): c[2] += 1
+    for r in rows:
+        v = r["values"]; c = by.get(r["pr"], [0, 0, 0, 0, 0])
+        recs.append((repo, r["author"], v.get("comments_added", 0) or 0, v.get("patch_lines", 0) or 0,
+                     v.get("code_files_changed", 0) or 0, *c))
+repos = sorted({r[0] for r in recs})
+cols = ["on code lines", "on comment lines", "prose-nit wording", "reviewer replies", "PR author replies"]
+tot = np.array([r[5:] for r in recs]).sum(0)
+print(f"{len(recs)} matched changes, {len(repos)} projects; non-bot inline review comments: "
+      f"{tot[0]} on code lines, {tot[1]} on comment lines ({100*tot[1]/(tot[0]+tot[1]):.1f}%), {tot[2]} worded as prose nits; {tot[3]} reviewer replies, {tot[4]} by the PR author")
+for who in ("agent", "human"):
+    sub = [r for r in recs if r[1] == who]
+    X = []; Y = {c: [] for c in cols}; A = []
+    for repo in repos:
+        s = [r for r in sub if r[0] == repo]
+        if len(s) < 30: continue
+        a = ranks([r[2] for r in s]); z = np.c_[ranks([r[3] for r in s]), ranks([r[4] for r in s]), np.ones(len(s))]
+        A.append(a); X.append(z)
+        for i, c in enumerate(cols): Y[c].append(ranks([r[5 + i] for r in s]))
+    a = np.concatenate(A); z = np.zeros((len(a), 2 + len(X)))  # size ranks + one intercept per project
+    o = 0
+    for k, x in enumerate(X):
+        z[o:o + len(x), :2] = x[:, :2]; z[o:o + len(x), 2 + k] = 1; o += len(x)
+    res = lambda y: y - z @ np.linalg.lstsq(z, y, rcond=None)[0]
+    ra = res(a); n = len(a)
+    out = []
+    for c in cols:
+        ry = res(np.concatenate(Y[c])); out.append(f"{c} {np.corrcoef(ra, ry)[0,1]:+.2f}")
+    print(f"{who} changes (n={n}, noise ±{1.96/np.sqrt(n):.2f}): comments_added vs review comments " + ", ".join(out))
+
+# Every top-level inline comment in the packages (matched to a change or not): how often bots and
+# reviewers (anyone but the PR's author) comment on a comment line.
+tot = {}
+for d in sorted(glob.glob(f"{pq}/*/review_comments.parquet")):
+    repo_dir = os.path.dirname(d)
+    for bot, h in duckdb.sql(f"""SELECT coalesce(c.author.bot, false), c.diff_hunk
+        FROM read_parquet('{d}') c JOIN read_parquet('{repo_dir}/prs.parquet') p USING (number)
+        WHERE c.in_reply_to IS NULL AND lower(c.author.login) <> lower(p.author.login)""").fetchall():
+        t = tot.setdefault("bots" if bot else "reviewers", [0, 0])
+        t[0] += 1; t[1] += bool(COMMENT.match(target_line(h)))
+for k, (n, c) in sorted(tot.items()):
+    print(f"{k}: {n} top-level inline comments, {100 * c / n:.1f}% on comment lines")
