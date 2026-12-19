@@ -137,11 +137,11 @@ which still matter. fp would give each one the same outcome test its own finding
    eleven projects (fp-2bz.14, sent to fpdev1). Rules that hold become candidate findings.
    Rules that don't stay as they are: lint for style, with no claim about defects.
 2. **Shape fp's advice as two tiers,** "act on this" and "for reference", with counts and a
-   drill-down command for the second tier. Also label a clean result fp can't vouch for. To be
-   filed under fp-4nl.
+   drill-down command for the second tier. Also label a clean result fp can't vouch for. This is
+   fp-4nl.10.
 3. **Triggered guidance from config.** Blocks with `paths` and `diff` triggers, delivered by
-   `fp plan`, `fp review` and the pickup hint, and calibrated like findings. To be filed under
-   fp-k19. pi-lens's own `defect-shapes.md` is a ready test case: 98 shapes over 20,000
+   `fp plan`, `fp review` and the pickup hint, and calibrated like findings. This is
+   fp-k19.1. pi-lens's own `defect-shapes.md` is a ready test case: 98 shapes over 20,000
    commits of history.
 4. **Dispositions as data:** later, and only if fp gets an interactive surface (an MCP tool or
    a hook) where an agent can answer back. Until then, review replies (`author_replies` in the
