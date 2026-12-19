@@ -1,0 +1,36 @@
+#!/usr/bin/env python3
+"""Per finding: fixed-later risk ratio of changes with vs without it, Mantel-Haenszel over
+project x size-quartile strata; also per project. scripts/validate/finding-size NAME=VALIDATE.json:CLONE ..."""
+import json, subprocess, sys
+from collections import defaultdict
+def size(clone, sha):
+    out = subprocess.run(["git", "-C", clone, "show", "--numstat", "--format=", "--first-parent", sha],
+                         capture_output=True, text=True).stdout
+    return sum(int(a) + int(d) for a, d, *_ in (l.split("\t") for l in out.splitlines()) if a != "-")
+KINDS = ["complex_function", "external_io", "swallowed_errors", "config_gates", "paired_state"]
+num = defaultdict(float); den = defaultdict(float); per = defaultdict(dict); cnt = defaultdict(int)
+for arg in sys.argv[1:]:
+    name, rest = arg.split("=", 1); path, clone = rest.split(":", 1)
+    rows = json.load(open(path))["changes"]
+    for r in rows:
+        r["size"] = size(clone, r["change"]); r["kinds"] = {f["kind"] for f in r["findings"]}
+    rows.sort(key=lambda r: r["size"])
+    q = len(rows) / 4
+    for k in KINDS:
+        pn = pd = 0.0
+        cells = defaultdict(lambda: [0, 0, 0, 0])
+        for i, r in enumerate(rows):
+            c = cells[min(3, int(i / q))]
+            has = k in r["kinds"]
+            c[0 if has else 2] += r["fixed_later"]; c[1 if has else 3] += 1
+        for a, n1, b, n0 in cells.values():
+            N = n1 + n0
+            if n1 and n0:
+                pn += a * n0 / N; pd += b * n1 / N
+                cnt[k] += n1
+        num[k] += pn; den[k] += pd
+        per[k][name] = f"{pn/pd:.1f}" if pd else ("inf" if pn else "-")
+names = [a.split("=")[0] for a in sys.argv[1:]]
+print("finding".ljust(18), "pooled", "flagged_n", *[n.ljust(10) for n in names])
+for k in KINDS:
+    print(k.ljust(18), f"{num[k]/den[k]:.2f}".ljust(6), str(cnt[k]).ljust(9), *[per[k][n].ljust(10) for n in names])

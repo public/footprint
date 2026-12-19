@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""Store research files as a pinned mf package of footprint, the shape scripts/datasets/get reads.
+
+    scripts/datasets/pin PACKAGE VERSION --what TEXT --source TEXT --used-by TEXT \
+        [--licence TEXT] [--dry-run] DIR FILE...
+
+FILEs are paths relative to DIR, kept as they are inside the archive. The package gets two files:
+PACKAGE.tar.zst (the FILEs, zstd level 19) and PACKAGE.manifest.json (what it is, where it came
+from, which notes use it, and each file's bytes, line count and sha256). Then the version is
+uploaded and pinned. Run inside a footprint clone with MF_TOKEN or MF_TOKEN_FILE set (and MF_CA_FILE
+for a forge with its own certificate). Add a row for it to docs/datasets.md.
+"""
+import argparse, hashlib, json, os, subprocess, sys, tarfile, tempfile
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+def lines(path):
+    with open(path, "rb") as f:
+        return sum(block.count(b"\n") for block in iter(lambda: f.read(1 << 20), b""))
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("package"); p.add_argument("version")
+    p.add_argument("--what", required=True); p.add_argument("--source", required=True)
+    p.add_argument("--used-by", required=True); p.add_argument("--licence", default="footprint's own results")
+    p.add_argument("--dry-run", action="store_true", help="build the two files and print the manifest; upload nothing")
+    p.add_argument("dir"); p.add_argument("files", nargs="+")
+    a = p.parse_args()
+    for f in a.files:
+        if os.path.isabs(f) or ".." in f.split("/") or not os.path.isfile(os.path.join(a.dir, f)):
+            sys.exit(f"pin: {f}: not a file under {a.dir}")
+    out = tempfile.mkdtemp(prefix=f"pin-{a.package}-", dir=os.environ.get("TMPDIR"))
+    tar_path = os.path.join(out, f"{a.package}.tar")
+    with tarfile.open(tar_path, "w") as t:
+        for f in a.files:
+            t.add(os.path.join(a.dir, f), arcname=f)
+    archive = tar_path + ".zst"
+    subprocess.run(["zstd", "-q", "-19", "-T4", "--rm", tar_path, "-o", archive], check=True)
+    manifest = {
+        "package": a.package, "version": a.version, "what": a.what, "source": a.source,
+        "used_by": a.used_by, "licence": a.licence,
+        "files": {f: {"bytes": os.path.getsize(os.path.join(a.dir, f)), "lines": lines(os.path.join(a.dir, f)),
+                      "sha256": sha256(os.path.join(a.dir, f))} for f in a.files},
+        "file": os.path.basename(archive), "bytes": os.path.getsize(archive), "sha256": sha256(archive),
+        "unpack": "scripts/datasets/get PACKAGE VERSION",
+    }
+    mpath = os.path.join(out, f"{a.package}.manifest.json")
+    with open(mpath, "w") as f:
+        json.dump(manifest, f, indent=2)
+    print(json.dumps({k: manifest[k] for k in ("package", "version", "bytes")} | {"files": len(a.files)}))
+    if a.dry_run:
+        print(f"dry run: {out}")
+        return
+    subprocess.run(["mf", "package", "upload", a.package, a.version, archive, mpath], check=True)
+    subprocess.run(["mf", "package", "pin", a.package, a.version], check=True)
+    for f in (archive, mpath):
+        os.remove(f)
+    os.rmdir(out)
+
+if __name__ == "__main__":
+    main()

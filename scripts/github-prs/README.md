@@ -4,6 +4,13 @@ Fetch GitHub pull request text into research packages (`text.yaml`, `text/text.p
 them: `join` tests fp's metrics against review outcomes on those packages; `sample`,
 `later-fixed` and `analyse` are the older PR-sample pipeline (notes 19–21).
 
+## All projects at once
+
+`outcomes OUT_DIR` runs steps 1, 3 and 4 below over every project in its list, from the full
+clones in `~/src/third-party` and the unpacked `*-text` packages: the files of the
+`github-outcomes` package (docs/datasets.md). `text/run-all.sh` fetches the text packages
+themselves, one wicket box per repository, and waits for room on a busy node.
+
 ## Testing metrics against review outcomes
 
 `join` joins a `fp calibrate --dump` of a clone with the repository's unpacked `*-text` package

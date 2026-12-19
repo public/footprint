@@ -1,0 +1,26 @@
+#!/usr/bin/env python3
+"""Convert a directory of gzipped JSON lines to zstd Parquet, one file each, every row kept.
+
+    scripts/datasets/to-parquet SRC_DIR DEST_DIR [NAME ...]   (NAMEs without .jsonl.gz; default all)
+
+Needs Python with duckdb (pip install duckdb). Uses 4 threads and 6 GB of memory, spilling to
+$TMPDIR. Then store DEST_DIR as the -parquet version: scripts/datasets/pin NAME-text VERSION-parquet
+... DEST_DIR *.parquet."""
+import duckdb, os, sys, json
+src, dest = sys.argv[1], sys.argv[2]
+names = sys.argv[3:] or sorted(f[:-9] for f in os.listdir(src) if f.endswith(".jsonl.gz"))
+os.makedirs(dest, exist_ok=True)
+con = duckdb.connect()
+con.execute("SET threads=4; SET memory_limit='6GB'; SET preserve_insertion_order=true")
+con.execute(f"SET temp_directory='{os.path.join(os.environ.get('TMPDIR', '/var/tmp'), 'duckdb')}'")
+for n in names:
+    i, o = f"{src}/{n}.jsonl.gz", f"{dest}/{n}.parquet"
+    con.execute(f"""COPY (SELECT * FROM read_json('{i}', format='newline_delimited',
+        union_by_name=true, sample_size=-1, maximum_object_size=268435456))
+        TO '{o}.part' (FORMAT parquet, COMPRESSION zstd, COMPRESSION_LEVEL 9, ROW_GROUP_SIZE 100000)""")
+    rows_in = sum(1 for _ in __import__("gzip").open(i, "rt"))
+    rows_out = con.execute(f"SELECT count(*) FROM read_parquet('{o}.part')").fetchone()[0]
+    if rows_in != rows_out:
+        sys.exit(f"{i}: {rows_in} rows in, {rows_out} out")
+    os.replace(o + ".part", o)
+    print(json.dumps({"file": o, "rows": rows_out, "gz": os.path.getsize(i), "parquet": os.path.getsize(o)}), flush=True)

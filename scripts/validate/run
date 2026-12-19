@@ -1,0 +1,31 @@
+#!/bin/sh
+# Walk-forward validation of fp's findings on each clone given: the files of the
+# validation-results package.
+#
+#     scripts/validate/run OUT_DIR CLONE...
+#
+# For each CLONE (a full clone; its directory name names the outputs): fp validate --period week,
+# fp calibrated only on changes before each week and judged on that week's changes. Writes
+# OUT_DIR/NAME.json (the report) and NAME.txt (its table). A clone whose NAME.json exists is
+# skipped. Long: hours per project. Low priority, 4 threads.
+#
+#   FP        fp binary (default: fp on PATH)
+#   FP_ARGS   more fp validate arguments (default "--per-week 25": sample busy projects;
+#             set it empty to judge every change)
+# Then by-size and finding-size control the verdicts for change size, and
+# scripts/datasets/pin validation-results DATE ... OUT_DIR *.json *.txt stores them.
+set -u
+[ $# -ge 2 ] || { sed -n '2,17p' "$0"; exit 2; }
+V=$1; shift; mkdir -p "$V"
+FP=${FP:-fp}; FP_ARGS=${FP_ARGS---per-week 25}
+export RAYON_NUM_THREADS=${RAYON_NUM_THREADS:-4}
+for r in "$@"; do
+  n=$(basename "$r")
+  [ -s "$V/$n.json" ] && continue
+  echo "$(date -u +%FT%TZ) start $n" >> "$V/run.log"
+  # shellcheck disable=SC2086 # FP_ARGS is a list of arguments
+  (cd "$r" && nice -n 19 ionice -c 3 "$FP" validate --period week $FP_ARGS --json "$V/$n.json.part" > "$V/$n.txt" 2> "$V/$n.err")
+  rc=$?; [ -s "$V/$n.json.part" ] && mv "$V/$n.json.part" "$V/$n.json"
+  echo "$(date -u +%FT%TZ) end $n exit $rc" >> "$V/run.log"
+done
+echo "$(date -u +%FT%TZ) all done" >> "$V/run.log"

@@ -46,9 +46,19 @@ duckdb -c "SELECT state, count(*) FROM 'data/bun/reviews.parquet' GROUP BY 1"
 | `bun-text` | 2026-12-13.3, 2026-12-13.3-parquet | oven-sh/bun's text: 29,490 pull requests, 19,661 issues, 173,348 conversation comments, 257,447 inline review comments and 255,808 reviews (every review), with titles, descriptions and bodies (GitHub REST API; no rows skipped). Earlier versions miss issues and comments past GitHub's paging caps: use this one. `scripts/github-prs/text` | not yet analysed (fp-2bz.12) |
 | `vscode-text` | 2026-12-17.4, 2026-12-17.4-parquet | microsoft/vscode's text: 75,357 pull requests, 261,126 issues, 968,965 conversation comments, 95,234 inline review comments and 87,169 reviews (every review of the pull requests created since 2025-12-16, and of a random 5,000 pull requests (seed 20261211)), with titles, descriptions and bodies (GitHub REST API; no rows skipped). Earlier versions miss issues and comments past GitHub's paging caps, and 2026-12-13.3 has the sampled reviews only: use this one. `scripts/github-prs/text` | not yet analysed (fp-2bz.12) |
 | `orca-text` | 2026-12-17, 2026-12-17-parquet | stablyai/orca's text: 49,553 pull requests, 21,516 issues, 115,759 conversation comments, 121,168 inline review comments and 105,385 reviews (every review), with titles, descriptions and bodies (GitHub REST API; no rows skipped). `scripts/github-prs/text` | not yet analysed (fp-2bz.12) |
+| `pi-lens-text` | 2026-12-19, 2026-12-19-parquet | apmantza/pi-lens's text: 3,500 pull requests, 2,862 issues, 18,715 conversation comments, 6,293 inline review comments and 3,454 reviews (every review), with titles, descriptions and bodies (GitHub REST API). `scripts/github-prs/text` | note 25; fp-2bz.15 |
 | `dataset-survey` | 2026-12-06 | Metadata of the candidate trajectory datasets surveyed | choosing datasets |
 
-**Adding one.** Download it with a script under `scripts/` (so it can be fetched again), pack the
-files as downloaded (`tar -cf - FILES | zstd -19`), write a manifest like the others, then
-`mf package upload NAME VERSION NAME.tar.zst NAME.manifest.json` and `mf package pin NAME
-VERSION`, and add a row here. Research notes name the package and version they read.
+footprint's own results, which research notes' numbers come from, are packages too, made the same way:
+
+| Package | Version | What | Used by |
+|---|---|---|---|
+| `github-outcomes` | 2026-12-19 | Every change on main with code of 11 GitHub projects measured by fp (`PROJECT.jsonl`, `fp calibrate --dump`), joined to its pull request's review outcomes, agent and human apart (`PROJECT.rows.jsonl`), and pooled (`pool.json`, `pool.txt`; `pool-novscode.json` without VS Code): 14,775 changes, 12,141 joined. The first seven projects' dumps predate interface DOF. `scripts/github-prs/outcomes` | note 24; fp-2bz.14, fp-8sv.20 |
+| `validation-results` | 2026-12-16 | Walk-forward validation reports (`fp validate --period week`; wicket also by month): wicket, Beads, Filmcraft, Lightcraft and PhotoCraft, as JSON and as printed tables. `scripts/validate` | note 23 |
+| `token-study` | 2026-12-06 | 27,588 published agent runs with their token use, turns and outcome (`runs.jsonl`), their 265 tasks (`tasks.jsonl`), the analyses' task lists, and notes on every field (`README.md`); built from `swe-rebench-trajectories` and `mini-swe-agent-verified`. `scripts/token-study` | `fp mine tokens`; notes 08, 12, 13, 15, 18, 22, 24 |
+
+**Adding one.** Download or build it with a script under `scripts/` (so it can be made again),
+then store and pin it with `scripts/datasets/pin NAME VERSION --what ... --source ... --used-by
+... DIR FILE...`, which packs the files (`zstd -19`) and writes the manifest, and add a row here.
+For a `*-text` package's Parquet version, `scripts/datasets/to-parquet` first. Research notes name
+the package and version they read; results kept only in a working directory are not results.

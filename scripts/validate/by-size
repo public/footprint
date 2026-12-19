@@ -1,0 +1,44 @@
+#!/usr/bin/env python3
+"""Fixed-later rates of flagged (consider) vs fine changes within size quartiles, per project.
+scripts/validate/by-size NAME=VALIDATE.json:CLONE ..."""
+import json, subprocess, sys
+from collections import defaultdict
+def size(clone, sha):
+    out = subprocess.run(["git", "-C", clone, "show", "--numstat", "--format=", "--first-parent", sha],
+                         capture_output=True, text=True).stdout
+    n = 0
+    for l in out.splitlines():
+        a, d, *_ = l.split("\t")
+        if a != "-":
+            n += int(a) + int(d)
+    return n
+tot = defaultdict(lambda: [0, 0, 0, 0])  # quartile -> consider fixed, consider n, fine fixed, fine n
+mh_num = mh_den = 0.0
+for arg in sys.argv[1:]:
+    name, rest = arg.split("=", 1)
+    path, clone = rest.split(":", 1)
+    rows = json.load(open(path))["changes"]
+    for r in rows:
+        r["size"] = size(clone, r["change"])
+    rows.sort(key=lambda r: r["size"])
+    q = len(rows) / 4
+    cells = defaultdict(lambda: [0, 0, 0, 0])
+    for i, r in enumerate(rows):
+        k = min(3, int(i / q))
+        flagged = r["verdict"]["research"] == "consider"
+        c = cells[k]
+        c[0 if flagged else 2] += r["fixed_later"]
+        c[1 if flagged else 3] += 1
+    line = [name]
+    for k in range(4):
+        a, n1, b, n0 = cells[k]
+        for j, v in enumerate(cells[k]):
+            tot[k][j] += v
+        line.append(f"Q{k+1} {a}/{n1} vs {b}/{n0}")
+        N = n1 + n0
+        if N and n1 and n0:  # Mantel-Haenszel risk ratio, strata = project x quartile
+            mh_num += a * n0 / N
+            mh_den += b * n1 / N
+    print("  ".join(line))
+print("pooled by quartile:", "  ".join(f"Q{k+1} {v[0]}/{v[1]} ({100*v[0]/max(v[1],1):.0f}%) vs {v[2]}/{v[3]} ({100*v[2]/max(v[3],1):.0f}%)" for k, v in sorted(tot.items())))
+print(f"Mantel-Haenszel risk ratio, project x size quartile strata: {mh_num/mh_den:.2f}")

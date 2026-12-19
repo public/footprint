@@ -1,0 +1,51 @@
+#!/bin/sh
+# Measure every recent change on main of each research project, join each change to its pull
+# request's review outcomes, and pool all projects: the files of the github-outcomes package.
+#
+#     scripts/github-prs/outcomes OUT_DIR
+#
+# For each project below: fp calibrate --dump over its full clone (recent changes kept, fixed_later
+# null until their window has passed), then join with its unpacked *-text package, then join --pool
+# over every project done so far. A project whose OUT_DIR/CLONE.jsonl exists is not measured again;
+# delete it to redo one. Long: hours per project. Low priority, 4 threads.
+#
+#   FP      fp binary (default: fp on PATH)
+#   CLONES  where the full clones are, one per CLONE name (default ~/src/third-party)
+#   TEXT    unpacked *-text packages, one OWNER__NAME directory each (default ~/scratch/fp-text;
+#           scripts/datasets/get NAME-text VERSION $TEXT/OWNER__NAME)
+# Then store OUT_DIR: scripts/datasets/pin github-outcomes DATE ... OUT_DIR *.jsonl pool.json pool.txt
+set -u
+[ $# -eq 1 ] || { sed -n '2,17p' "$0"; exit 2; }
+G=$1; mkdir -p "$G"
+FP=${FP:-fp}; CLONES=${CLONES:-$HOME/src/third-party}; TEXT=${TEXT:-$HOME/scratch/fp-text}
+J=$(cd "$(dirname "$0")" && pwd)/join
+export RAYON_NUM_THREADS=${RAYON_NUM_THREADS:-4}
+while read -r clone text max; do
+  [ -z "$clone" ] && continue
+  if [ ! -s "$G/$clone.jsonl" ]; then
+    echo "$(date -u +%FT%TZ) start $clone ($max)" >> "$G/run.log"
+    (cd "$CLONES/$clone" && nice -n 19 ionice -c 3 "$FP" calibrate --dry-run --max-changes "$max" \
+      --dump "$G/$clone.jsonl.part" > "$G/$clone.out" 2> "$G/$clone.err")
+    rc=$?; [ -s "$G/$clone.jsonl.part" ] && mv "$G/$clone.jsonl.part" "$G/$clone.jsonl"
+    echo "$(date -u +%FT%TZ) end $clone exit $rc rows $(wc -l < "$G/$clone.jsonl" 2>/dev/null)" >> "$G/run.log"
+  fi
+  [ -s "$G/$clone.jsonl" ] || continue
+  nice -n 19 python3 -I "$J" "$G/$clone.jsonl" "$TEXT/$text" "$CLONES/$clone" --out "$G/$clone.rows.jsonl" > "$G/$clone.join.txt" 2>&1
+  echo "$(date -u +%FT%TZ) joined $clone exit $? $(head -1 "$G/$clone.join.txt")" >> "$G/run.log"
+  nice -n 19 python3 -I "$J" --pool "$G"/*.rows.jsonl --json > "$G/pool.json" 2> "$G/pool.err"
+  nice -n 19 python3 -I "$J" --pool "$G"/*.rows.jsonl > "$G/pool.txt" 2>> "$G/pool.err"
+done <<'L'
+storytold-filmcraft storytold__filmcraft 2000
+storytold-lightcraft storytold__lightcraft 2000
+beads gastownhall__beads 2000
+PrefectHQ-prefect PrefectHQ__prefect 2000
+storytold-photocraft storytold__photocraft 2000
+mlflow-mlflow mlflow__mlflow 2000
+storytold-vectorcraft storytold__vectorcraft 2000
+tangency-labs-solidcraft tangency-labs__solidcraft 2000
+oven-sh-bun oven-sh__bun 1000
+microsoft-vscode microsoft__vscode 1000
+stablyai-orca stablyai__orca 300
+apmantza-pi-lens apmantza__pi-lens 2000
+L
+echo "$(date -u +%FT%TZ) all done" >> "$G/run.log"
