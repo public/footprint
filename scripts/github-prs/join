@@ -26,7 +26,10 @@ repository (changes, matched, agent share) and the same table.
 
 Per change, outcomes: fixed_later (the dump's), changes_requested (a non-bot review asked for
 changes), review_rounds (non-bot reviews submitted before merge), human_review_comments and
-bot_findings (inline review comments by non-bots and bots), hours_to_merge. Correlations are
+bot_findings (inline review comments by non-bots and bots), hours_to_merge, author_replies (the
+PR author's own inline comments, answering its review threads). Reviews and review comments by
+the PR's author are not a reviewer's: rounds, change requests and human_review_comments leave
+them out. Correlations are
 written for every metric in the dump except the two size controls (patch_lines,
 code_files_changed) against every outcome, for all changes, agent changes only and human
 changes only: a rank correlation on within-repository percentiles, then the partial correlation
@@ -53,7 +56,7 @@ sys.path.insert(0, os.path.normpath(os.path.join(HERE, "..", "screen-repos", "pr
 from agent_rules import TRAILER, agentish  # noqa: E402
 
 OUTCOMES = ("fixed_later", "changes_requested", "review_rounds", "human_review_comments",
-            "hours_to_merge", "bot_findings")
+            "hours_to_merge", "bot_findings", "author_replies")
 SUBSETS = ("all", "agent", "human")
 CONTROL_METRICS = ("patch_lines", "code_files_changed")
 HEAD_PREFIXES = ("claude/", "codex/", "copilot/", "cursor/", "devin/")
@@ -259,12 +262,19 @@ def join_data(dump_path, text_dir, clone):
         numbers = {pr["number"] for pr, _ in fresh.values()}
         pr_by_number = {pr["number"]: pr for pr, _ in fresh.values()}
         rounds, asked = Counter(), Counter()
+
+        def by_author(n, person):
+            # The PR's author answering in its own review threads: GitHub stores each reply as a
+            # COMMENTED review and an inline comment, so it is neither a review nor a reviewer's.
+            login = ((person or {}).get("login") or "").lower()
+            author = ((pr_by_number[n].get("author") or {}).get("login") or "").lower()
+            return bool(login) and login == author
         reviews_path = os.path.join(directory, "reviews.jsonl.gz")
         has_reviews = os.path.isfile(reviews_path)
         if has_reviews:
             for r in gz_rows(reviews_path):
                 n = r.get("number")
-                if n not in numbers or is_bot(r.get("author")):
+                if n not in numbers or is_bot(r.get("author")) or by_author(n, r.get("author")):
                     continue
                 submitted = when(r.get("submitted"))
                 if submitted is None:
@@ -274,7 +284,7 @@ def join_data(dump_path, text_dir, clone):
                 merged_at = when(pr_by_number[n].get("merged_at"))
                 if merged_at is None or submitted <= merged_at:
                     rounds[n] += 1
-        human_comments, bot_comments = Counter(), Counter()
+        human_comments, bot_comments, author_replies = Counter(), Counter(), Counter()
         comments_path = os.path.join(directory, "review_comments.jsonl.gz")
         has_comments = os.path.isfile(comments_path)
         if has_comments:
@@ -284,6 +294,8 @@ def join_data(dump_path, text_dir, clone):
                     continue
                 if is_bot(c.get("author")):
                     bot_comments[n] += 1
+                elif by_author(n, c.get("author")):
+                    author_replies[n] += 1
                 else:
                     human_comments[n] += 1
         for sha, slot in matched.items():
@@ -297,6 +309,7 @@ def join_data(dump_path, text_dir, clone):
                 "review_rounds": rounds[n] if has_reviews else None,
                 "human_review_comments": human_comments[n] if has_comments else None,
                 "bot_findings": bot_comments[n] if has_comments else None,
+                "author_replies": author_replies[n] if has_comments else None,
                 "hours_to_merge": ((merged_at - created).total_seconds() / 3600
                                    if created and merged_at else None),
             }
@@ -341,6 +354,7 @@ def join_data(dump_path, text_dir, clone):
             "human_review_comments": outcomes.get("human_review_comments"),
             "hours_to_merge": outcomes.get("hours_to_merge"),
             "bot_findings": outcomes.get("bot_findings"),
+            "author_replies": outcomes.get("author_replies"),
             "values": raw.get("values") or {},
         })
     return {"rows": rows, "by_repo": by_repository(rows)}
@@ -714,6 +728,7 @@ def selftest():
             rev(1, 102, "bob", False, "COMMENTED", stamp + "02:00:00Z"),
             rev(1, 103, "lint[bot]", True, "CHANGES_REQUESTED", stamp + "02:30:00Z"),
             rev(1, 104, "carol", False, "APPROVED", stamp + "04:00:00Z"),
+            rev(1, 105, "alice", False, "COMMENTED", stamp + "02:45:00Z"),
             rev(2, 201, "lint[bot]", True, "CHANGES_REQUESTED", stamp + "04:30:00Z"),
             rev(2, 202, "bob", False, "COMMENTED", stamp + "04:40:00Z"),
         ]
@@ -725,6 +740,7 @@ def selftest():
             "created": stamp + "01:30:00Z", "body": "note", "path": "f.txt", "line": 1}
         comments = [
             rc(1, 1, "bob", False), rc(1, 2, "carol", False), rc(1, 3, "lint[bot]", True),
+            rc(1, 4, "Alice", False), rc(1, 5, "alice", False),
             {"skipped": True, "listing": "/pulls/comments", "position": 2},
         ]
         with gzip.open(os.path.join(text, "review_comments.jsonl.gz"), "wt") as f:
@@ -763,6 +779,7 @@ def selftest():
         check(squash["author"] == "human" and squash["rule"] is None, "human change matches none")
         check(squash["changes_requested"] is True, "non-bot CHANGES_REQUESTED counts")
         check(squash["review_rounds"] == 2, "non-bot reviews before merge: bot and late excluded")
+        check(squash["author_replies"] == 2, "the PR author's own inline replies counted apart")
         check(squash["human_review_comments"] == 2 and squash["bot_findings"] == 1,
               "inline review comments by non-bots and bots")
         check(abs(squash["hours_to_merge"] - 3.5) < 1e-9, "hours to merge")
