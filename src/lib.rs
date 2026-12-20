@@ -18,6 +18,7 @@ pub mod literals;
 pub mod locality;
 pub mod measure;
 pub mod mine;
+pub mod model_report;
 pub mod models;
 pub mod nesting;
 pub mod overview;

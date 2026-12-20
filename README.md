@@ -364,6 +364,17 @@ fp mine outcomes REPO --issues ISSUES.json [--since DATE]
                                               # db's `outcomes` table, replaced per --since/--until)
 ```
 
+`fp report models [--lane NAME] [--min-beads N] [--json]` compares models per area from the outcomes
+ledger (`fp mine outcomes --into-db`'s table, or `--rows FILE` of its JSON lines). A bead's area is
+its files' package or top directory (one in several counts in each); its model is the one with most
+tokens in its row, else its `model:*` label. Per area and model: beads, first-pass rate, mean
+changes rounds and CI failures, escalated / main-broken / reverted rates, and median tokens, each
+rate with its 95% Wilson interval. Models are compared only within an area, and a difference is
+called only when each has at least `--min-beads` and their first-pass intervals don't overlap;
+an area without two such models says "not enough beads". Each area also says how many of its beads
+carry `assigned:split` (the experiment's split rule) rather than being chosen. Quota isn't in the
+ledger, so tokens stand in for it.
+
 `fp mine sessions` reads Claude Code transcripts by default, and pi's version 3 sessions with
 `--harness pi` (`~/.pi/agent/sessions/<cwd>/<session>.jsonl`, or a wicket run's
 `runs/<run>/state/pi/sessions/`): each response's model and usage, and what its tools read, edited,

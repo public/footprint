@@ -8,6 +8,7 @@ pub mod hook;
 pub mod mine;
 pub mod overview;
 pub mod plan;
+pub mod report;
 pub mod review;
 pub mod show;
 pub mod validate;

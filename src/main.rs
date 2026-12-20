@@ -48,6 +48,10 @@ enum Command {
     /// Turn agent sessions and git history into records (see docs/events.md).
     #[command(subcommand)]
     Mine(cmd::mine::MineCommand),
+    /// Reports from fp's ledger of outcomes (`fp mine outcomes`): `fp report models` compares
+    /// models per area, with counts and intervals.
+    #[command(subcommand)]
+    Report(cmd::report::ReportCommand),
     /// Record a Claude Code hook call (its JSON on standard input) as activity records. Prints
     /// nothing and always exits 0, so it never gets in the agent's way.
     Hook(cmd::hook::HookArgs),
@@ -81,6 +85,7 @@ fn run() -> Result<ExitCode> {
         Some(Command::Show(args)) => cmd::show::run(args, &mut out)?,
         Some(Command::Check(args)) => return cmd::check::run(args, &mut out),
         Some(Command::Mine(command)) => cmd::mine::run(command, &mut out)?,
+        Some(Command::Report(command)) => cmd::report::run(command, &mut out)?,
         Some(Command::Hook(args)) => cmd::hook::run(&args),
         Some(Command::Db(command)) => cmd::db::run(command, &mut out)?,
     }
