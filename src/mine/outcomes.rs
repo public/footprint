@@ -5,8 +5,8 @@
 //! CI, reviews, later bug fixes and reverts; the issue's type, priority and labels). Rows are
 //! derived, never hand-written: run it again for the same answer.
 //!
-//! Not yet: merge-queue drops, breaking main, and branches that never merged (they need the
-//! forge's outcome history, microforge's mf-em5); the code's metrics at the branch's base.
+//! Not yet: branches that never merged (they need the forge's outcome history, microforge's
+//! mf-em5; the command says they're left out); the code's metrics at the branch's base.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
@@ -24,6 +24,8 @@ pub struct Issue {
     pub issue_type: String,
     pub priority: Option<i64>,
     pub labels: Vec<String>,
+    /// When the issue was claimed (RFC 3339), if the export says.
+    pub claimed_at: Option<String>,
 }
 
 /// The issues in a tracker export (a JSON array of objects with `id`), by id.
@@ -49,6 +51,10 @@ pub fn issues(export: &Value) -> HashMap<String, Issue> {
                     .flatten()
                     .filter_map(|l| l.as_str().map(str::to_owned))
                     .collect(),
+                claimed_at: ["claimed_at", "started_at"]
+                    .iter()
+                    .find_map(|k| i.get(*k).and_then(Value::as_str))
+                    .map(str::to_owned),
             },
         );
     }
@@ -94,6 +100,20 @@ pub struct Outcome {
     /// Files whose lines it introduced a bug fix later changed.
     pub fixed_later: usize,
     pub reverted: bool,
+    /// Times the merge queue dropped it before it merged (CI failed on its candidate, or it
+    /// conflicted), and each one's kind.
+    pub queue_drops: usize,
+    pub queue_drop_kinds: Vec<String>,
+    /// Times the forge named it as breaking main (`main_broken_by`) within 7 days of merging.
+    pub broke_main: usize,
+    /// When work on it began: the tracker's claim, else its first CI run; and which.
+    pub claimed_at: Option<String>,
+    pub claimed_from: Option<&'static str>,
+    /// Minutes from that to the merge.
+    pub claim_to_merge_minutes: Option<f64>,
+    /// Why the claim time is missing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub no_claim: Option<String>,
     /// Other branches open at the same time that changed a file it changed.
     pub concurrent: usize,
     /// Merged with no CI failure on the code and never sent back.
@@ -160,6 +180,19 @@ pub fn outcomes(
                 .filter(|m| !m.subagent && m.model != "unknown")
                 .map(|m| m.model.as_str())
                 .collect();
+            let (claimed_at, claimed_from) =
+                match (known.and_then(|i| i.claimed_at.clone()), &c.opened) {
+                    (Some(t), _) => (Some(t), Some("tracker")),
+                    (None, Some(t)) => (Some(t.clone()), Some("first_ci_run")),
+                    (None, None) => (None, None),
+                };
+            let claim_to_merge_minutes = claimed_at.as_deref().and_then(|t| {
+                let (from, to) = (
+                    super::waste::epoch_secs(t)?,
+                    super::waste::epoch_secs(&c.at)?,
+                );
+                Some((to - from) as f64 / 60.0)
+            });
             Outcome {
                 issue_type: known.map(|i| i.issue_type.clone()),
                 priority: known.and_then(|i| i.priority),
@@ -179,6 +212,15 @@ pub fn outcomes(
                 threads_dismissed: c.threads_dismissed,
                 fixed_later: c.fixed_later.len(),
                 reverted: c.reverted,
+                queue_drops: c.queue_drops.len(),
+                queue_drop_kinds: c.queue_drops.iter().map(|d| d.kind.clone()).collect(),
+                broke_main: c.broke_main,
+                no_claim: claimed_at.is_none().then(|| {
+                    "the tracker's export has no claim time and the branch had no CI run".to_owned()
+                }),
+                claimed_at,
+                claimed_from,
+                claim_to_merge_minutes,
                 concurrent: c.concurrent,
                 first_pass: c.ci_failed_runs == 0 && c.sent_back == 0,
                 spend: a.map(|a| Spend {
@@ -271,7 +313,39 @@ mod tests {
         assert_eq!(r.spend.as_ref().map(|s| s.calls), Some(3));
         // Two models as main agent is an escalation; a subagent on a third isn't counted.
         assert!(r.escalated);
+        assert_eq!(r.claim_to_merge_minutes, None);
+        assert!(r.no_claim.is_some());
         let none = outcomes(root, &[change], &[], &issues, &Beads::default());
         assert!(none[0].spend.is_none() && none[0].no_spend.is_some());
+    }
+
+    #[test]
+    fn claim_to_merge_uses_the_tracker_else_the_first_ci_run() {
+        let change = Change {
+            branch: "agent/wk-1-fix".into(),
+            at: "2026-12-09T10:00:00Z".into(),
+            opened: Some("2026-12-09T09:00:00Z".into()),
+            queue_drops: vec![crate::mine::waste::QueueDrop {
+                at: "2026-12-09T09:30:00Z".into(),
+                kind: "ci".into(),
+            }],
+            broke_main: 1,
+            ..Change::default()
+        };
+        let claimed =
+            issues(&serde_json::json!([{"id":"wk-1","claimed_at":"2026-12-09T06:00:00Z"}]));
+        let root = Path::new("/nonexistent");
+        let beads = Beads::default();
+        let with = &outcomes(root, std::slice::from_ref(&change), &[], &claimed, &beads)[0];
+        assert_eq!(
+            (with.claimed_from, with.claim_to_merge_minutes),
+            (Some("tracker"), Some(240.0))
+        );
+        assert_eq!((with.queue_drops, with.broke_main), (1, 1));
+        let without = &outcomes(root, &[change], &[], &Default::default(), &beads)[0];
+        assert_eq!(
+            (without.claimed_from, without.claim_to_merge_minutes),
+            (Some("first_ci_run"), Some(60.0))
+        );
     }
 }

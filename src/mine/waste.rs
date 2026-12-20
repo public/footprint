@@ -252,11 +252,101 @@ pub struct Change {
     /// Other changes whose branches were open at the same time (first CI run to merge) and
     /// changed a file it changed: work that collided, or could have.
     pub concurrent: usize,
+    /// Times the merge queue dropped it before it merged, with why.
+    pub queue_drops: Vec<QueueDrop>,
+    /// Times the forge named it as breaking main (`main_broken_by`) within a week of merging.
+    pub broke_main: usize,
     /// What the agent tasks that worked on its branch cost (from their `checkout` records and
     /// token records), when any is recorded: tokens (input, cache and output), model calls,
     /// tasks. A task that worked on several branches is split between them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cost: Option<Cost>,
+}
+
+/// The merge queue dropping a branch's candidate.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct QueueDrop {
+    pub at: String,
+    /// `ci` (its candidate failed CI), `conflict` (with main or what was ahead), or `other`.
+    pub kind: String,
+}
+
+/// How long after merging a `main_broken_by` still counts against the change.
+const BROKE_MAIN_DAYS: i64 = 7;
+
+/// Seconds since the epoch of an RFC 3339 UTC time (`2026-12-09T10:00:00Z`).
+pub fn epoch_secs(t: &str) -> Option<i64> {
+    let n = |r: std::ops::Range<usize>| t.get(r)?.parse::<i64>().ok();
+    let (y, mo, d, h, mi, s) = (
+        n(0..4)?,
+        n(5..7)?,
+        n(8..10)?,
+        n(11..13)?,
+        n(14..16)?,
+        n(17..19)?,
+    );
+    Some(crate::validate::days_from_civil(y, mo, d) * 86_400 + h * 3600 + mi * 60 + s)
+}
+
+/// Tie the audit log's queue drops and `main_broken_by` events to the changes. A drop belongs to
+/// the branch's next merge; a break to its last merge before it, when within a week.
+fn attach_audit_events(changes: &mut [Change], audit: &[Value]) {
+    let str_of = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
+    let branch_of = |r: &str| r.trim_start_matches("refs/heads/").to_owned();
+    for v in audit {
+        let Some(at) = str_of(v, "at") else { continue };
+        match v.get("event").and_then(Value::as_str) {
+            Some("merge_queue_drop") => {
+                let Some(b) = str_of(v, "ref").map(|r| branch_of(&r)) else {
+                    continue;
+                };
+                let why = str_of(v, "why").unwrap_or_default();
+                let kind = if why.starts_with("CI didn't pass") {
+                    "ci"
+                } else if why.starts_with("conflicts") {
+                    "conflict"
+                } else {
+                    "other"
+                };
+                if let Some(c) = changes
+                    .iter_mut()
+                    .filter(|c| c.branch == b && c.at >= at)
+                    .min_by(|a, b| a.at.cmp(&b.at))
+                {
+                    c.queue_drops.push(QueueDrop {
+                        at,
+                        kind: kind.into(),
+                    });
+                }
+            }
+            Some("main_broken_by") => {
+                let mut refs: Vec<String> = str_of(v, "ref").iter().map(|r| branch_of(r)).collect();
+                for r in v
+                    .get("range")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    refs.extend(str_of(r, "ref").map(|r| branch_of(&r)));
+                }
+                refs.sort();
+                refs.dedup();
+                let now = epoch_secs(&at);
+                for b in refs {
+                    if let Some(c) = changes
+                        .iter_mut()
+                        .filter(|c| c.branch == b && c.at <= at)
+                        .max_by(|a, b| a.at.cmp(&b.at))
+                        && let (Some(now), Some(then)) = (now, epoch_secs(&c.at))
+                        && now - then <= BROKE_MAIN_DAYS * 86_400
+                    {
+                        c.broke_main += 1;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize)]
@@ -351,10 +441,17 @@ pub fn changes(repo: &Path, refs: &Refs, bugs: &BTreeSet<String>) -> Result<Vec<
     )
     .context("reading the forge's audit log")?;
     let mut merged: Vec<Change> = Vec::new();
+    let mut events: Vec<Value> = Vec::new();
     for line in audit.lines() {
         let Ok(v) = serde_json::from_str::<Value>(line) else {
             continue;
         };
+        if matches!(
+            v.get("event").and_then(Value::as_str),
+            Some("merge_queue_drop" | "main_broken_by")
+        ) {
+            events.push(v.clone());
+        }
         if v.get("event").and_then(Value::as_str) != Some("merge") {
             continue;
         }
@@ -385,6 +482,7 @@ pub fn changes(repo: &Path, refs: &Refs, bugs: &BTreeSet<String>) -> Result<Vec<
             ..Change::default()
         });
     }
+    attach_audit_events(&mut merged, &events);
     // CI runs by branch; reviews by the commit they're on, which CI's notes tie to a branch.
     let mut ci_by_branch: HashMap<String, Vec<Value>> = HashMap::new();
     let mut branch_of: HashMap<String, String> = HashMap::new();
@@ -1450,5 +1548,54 @@ mod tests {
             "The flow is removed (chan.rs:1645-1648) and resumed() returns false (:1817); see crates/wicket-node/src/nodesrv.rs and https://x.io/a.html.",
         );
         assert_eq!(c, ["chan.rs", "crates/wicket-node/src/nodesrv.rs"]);
+    }
+}
+
+#[cfg(test)]
+mod audit_event_tests {
+    use super::*;
+
+    fn change(branch: &str, at: &str) -> Change {
+        Change {
+            branch: branch.into(),
+            at: at.into(),
+            ..Change::default()
+        }
+    }
+
+    #[test]
+    fn drops_and_breaks_attach_to_the_right_merge() {
+        let mut cs = vec![
+            change("agent/a", "2026-12-10T10:00:00Z"),
+            change("agent/b", "2026-12-01T10:00:00Z"),
+            change("agent/c", "2026-12-12T00:00:00Z"),
+        ];
+        let audit = [
+            serde_json::json!({"event":"merge_queue_drop","at":"2026-12-09T00:00:00Z",
+                "ref":"refs/heads/agent/a","why":"CI didn't pass for its candidate x"}),
+            serde_json::json!({"event":"merge_queue_drop","at":"2026-12-09T01:00:00Z",
+                "ref":"refs/heads/agent/a","why":"conflicts with main: a.rs"}),
+            // Dropped, then merged in the past: not this change.
+            serde_json::json!({"event":"merge_queue_drop","at":"2026-12-11T00:00:00Z",
+                "ref":"refs/heads/agent/b","why":"?"}),
+            // Eight days after b merged: too late; c is in the range and within a week.
+            serde_json::json!({"event":"main_broken_by","at":"2026-12-12T13:00:00Z",
+                "ref":"refs/heads/agent/b",
+                "range":[{"ref":"refs/heads/agent/c"},{"ref":"refs/heads/agent/b"}]}),
+        ];
+        attach_audit_events(&mut cs, &audit);
+        let kinds: Vec<&str> = cs[0].queue_drops.iter().map(|d| d.kind.as_str()).collect();
+        assert_eq!(kinds, ["ci", "conflict"]);
+        assert!(cs[1].queue_drops.is_empty());
+        assert_eq!(
+            (cs[0].broke_main, cs[1].broke_main, cs[2].broke_main),
+            (0, 0, 1)
+        );
+    }
+
+    #[test]
+    fn rfc3339_times_are_seconds() {
+        assert_eq!(epoch_secs("1970-01-02T00:00:01Z"), Some(86_401));
+        assert_eq!(epoch_secs("soon"), None);
     }
 }
