@@ -113,6 +113,9 @@ pub struct Planned {
     /// What the findings whose strength only advises cost here, strongest first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cost: Vec<Cost>,
+    /// What its findings add up to in agent turns, for reference (never the verdict).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_turns: Option<crate::priors::ExpectedTurns>,
     /// The files that changed with it most often, with the share of its changes.
     pub partners: Vec<(String, f64)>,
     /// The first line its parser found a syntax error at: past it, findings may be missing, so
@@ -355,6 +358,10 @@ pub fn plan(
             verdict,
             reasons,
             cost,
+            expected_turns: crate::priors::expected_turns(
+                findings.iter().map(|x| x.kind),
+                cal.as_ref(),
+            ),
             partners,
             parse_error: f.parse_error,
             unstudied,
@@ -601,6 +608,9 @@ pub fn text(p: &Plan, detail: Detail) -> String {
 /// The reasons that don't decide, for reference: in full with `all`, else as one count.
 fn reference_text(out: &mut String, f: &Planned, all: bool, command: &str) {
     use std::fmt::Write;
+    if let Some(t) = &f.expected_turns {
+        let _ = writeln!(out, "  turns     {}", t.text());
+    }
     let held: Vec<&Reason> = f.reasons.iter().filter(|r| r.held_back.is_some()).collect();
     if held.is_empty() {
         return;
@@ -878,6 +888,7 @@ mod tests {
                 lines: None,
                 verdict: Verdict::FineToChange,
                 reasons: Vec::new(),
+                expected_turns: None,
                 cost: vec![
                     Cost {
                         kind: "large",
@@ -913,6 +924,54 @@ mod tests {
         assert!(said.contains("FINE TO CHANGE"), "{said}");
     }
 
+    /// The expected-turns line is for reference: printed, never in `act on`, and the verdict
+    /// stays what the findings decided.
+    #[test]
+    fn expected_turns_line_is_for_reference_and_leaves_the_verdict() {
+        let mut f = Planned {
+            file: "a.py".into(),
+            lines: None,
+            verdict: Verdict::FineToChange,
+            reasons: Vec::new(),
+            cost: Vec::new(),
+            expected_turns: None,
+            partners: Vec::new(),
+            parse_error: None,
+            unstudied: Vec::new(),
+            inline_tests: false,
+            test_file: None,
+            findings: Vec::new(),
+            strengths: BTreeMap::new(),
+        };
+        let plain = {
+            let p = Plan {
+                files: vec![f.clone()],
+                code_files: 1,
+                with_partners: 1,
+                stale_calibration: None,
+                guidance: Vec::new(),
+            };
+            text(&p, Detail::default())
+        };
+        assert!(!plain.contains("turns"), "{plain}");
+        f.expected_turns = crate::priors::expected_turns(["swallowed_errors"], None);
+        assert!(f.expected_turns.is_some());
+        let p = Plan {
+            files: vec![f],
+            code_files: 1,
+            with_partners: 1,
+            stale_calibration: None,
+            guidance: Vec::new(),
+        };
+        let said = text(&p, Detail::default());
+        assert!(
+            said.contains("  turns     changes like this cost about +"),
+            "{said}"
+        );
+        assert!(said.contains("FINE TO CHANGE"), "{said}");
+        assert!(!said.contains("act on"), "{said}");
+    }
+
     /// What decides is to act on; what doesn't is a count for reference, listed with `all`; and
     /// a file fp couldn't parse, or one in a language its research never measured, says so.
     #[test]
@@ -935,6 +994,7 @@ mod tests {
                     reason("config_gates", "1 configuration gate", Some("few")),
                 ],
                 cost: Vec::new(),
+                expected_turns: None,
                 partners: Vec::new(),
                 parse_error: Some(12),
                 unstudied: vec!["config_gates", "paired_state"],

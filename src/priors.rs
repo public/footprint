@@ -113,6 +113,78 @@ pub fn expected_cost(
     any.then(|| (sum, var.sqrt()))
 }
 
+/// What a change's findings add up to in agent turns (docs/research/27): a ranking, since the
+/// strengths are partial correlations in percentiles, not a forecast of turns saved.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ExpectedTurns {
+    pub turns: f64,
+    /// The standard error, taking the findings' strengths as independent.
+    pub se: f64,
+    /// The outcome most of it comes from.
+    pub main: String,
+}
+
+impl ExpectedTurns {
+    /// The one line `fp plan` and `fp review` print for reference.
+    pub fn text(&self) -> String {
+        let what = match self.main.as_str() {
+            "later_fixed" => "later fixes",
+            "sent_back" => "being sent back",
+            "ci_failed" => "failed CI",
+            other => other,
+        };
+        format!(
+            "changes like this cost about {:+.1} turns (\u{b1}{:.1}), most of it {what}; a ranking, not a forecast",
+            self.turns, self.se
+        )
+    }
+}
+
+/// The expected turns of a change's distinct finding `kinds`: each outcome's cost from the
+/// repository's calibration if it has one, else the research's, times the pooled strength.
+/// None when no outcome has a strength for any of them.
+pub fn expected_turns<'a>(
+    kinds: impl IntoIterator<Item = &'a str>,
+    cal: Option<&crate::calibrate::Calibration>,
+) -> Option<ExpectedTurns> {
+    let costs = cal.map_or(costs(), |c| {
+        if c.costs.is_empty() {
+            costs()
+        } else {
+            &c.costs
+        }
+    });
+    let mut seen = std::collections::BTreeSet::new();
+    let (mut sum, mut var) = (0.0, 0.0);
+    let mut by: BTreeMap<&str, f64> = BTreeMap::new();
+    let mut any = false;
+    for kind in kinds.into_iter().filter(|k| seen.insert(*k)) {
+        for c in costs {
+            let one = std::slice::from_ref(c);
+            let got = expected_cost(one, |o| {
+                all()
+                    .get(&(kind.to_owned(), o.to_owned()))
+                    .map(|s| (s.mean, s.sd))
+            });
+            if let Some((m, sd)) = got {
+                any = true;
+                sum += m;
+                var += sd * sd;
+                *by.entry(c.outcome.as_str()).or_default() += m;
+            }
+        }
+    }
+    let main = by
+        .iter()
+        .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+        .map(|(o, _)| (*o).to_owned())?;
+    any.then(|| ExpectedTurns {
+        turns: sum,
+        se: var.sqrt(),
+        main,
+    })
+}
+
 /// One finding's pooled strength for one outcome.
 #[derive(Clone, Debug, Serialize)]
 pub struct Strength {
@@ -510,6 +582,18 @@ mod tests {
             assert!((0.0..=1.0).contains(&c.base_rate) && c.base_n > 0);
             assert!(c.source.starts_with("proxy") || c.source.starts_with("measured"));
         }
+    }
+
+    #[test]
+    fn expected_turns_sum_distinct_kinds_and_name_the_main_outcome() {
+        let one = expected_turns(["swallowed_errors"], None);
+        let twice = expected_turns(["swallowed_errors", "swallowed_errors"], None);
+        assert_eq!(one, twice);
+        let t = one.unwrap();
+        assert!(t.se > 0.0);
+        assert!(["later_fixed", "sent_back", "ci_failed"].contains(&t.main.as_str()));
+        assert!(t.text().contains("a ranking, not a forecast"));
+        assert!(expected_turns(["no_such_kind"], None).is_none());
     }
 
     #[test]

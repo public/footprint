@@ -376,7 +376,11 @@ fn fp_review_reports_what_a_staged_change_added_and_never_fails() {
         "{tiers}"
     );
     assert!(
-        tiers.contains("for reference  (fp review --staged --all lists them)\n  a.py  3 notes: external_io, new_symbols\n"),
+        tiers.contains("for reference  (fp review --staged --all lists them)\n  turns    changes like this cost about +"),
+        "{tiers}"
+    );
+    assert!(
+        tiers.contains("\n  a.py  3 notes: external_io, new_symbols\n"),
         "{tiers}"
     );
     // The added discarded error is present, so it isn't one whose absence isn't vouched for;

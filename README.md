@@ -62,6 +62,9 @@ that default only `swallowed_errors`, `complex_function` (in the part being chan
 notes, as do a few places in a narrowed part. A finding whose purpose doesn't decide still says
 what the code costs when its strength is confident — `cost  changes here took more turns and
 tokens (large +0.24, research)` — and that line never changes the verdict.
+A `turns` line, in the reference tier and `--json`, adds the findings' strengths x outcome base rates x
+turns (note 27) as `changes like this cost about +4.0 turns (±2.0), most of it later fixes`: a ranking,
+not a forecast, and never the verdict.
 `--why` shows each finding's strength for the purpose that decided or advised it — the studies
 and outcomes it pools, and the research and here parts of later fixes where this repository's
 calibration entered them (`rework +0.07 ±0.02, 4 studies of 2 outcomes; later fixes: research

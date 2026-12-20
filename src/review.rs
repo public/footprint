@@ -49,6 +49,9 @@ pub struct Review {
     /// first (`fp plan`'s cost line, for the same reason).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cost: Vec<crate::plan::Cost>,
+    /// What the findings the change brings add up to in agent turns, for reference.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_turns: Option<crate::priors::ExpectedTurns>,
     /// Files that changed with a changed file in at least half its changes, left out here.
     pub missing_partners: Vec<(String, String, f64)>,
     /// Why the repository's committed calibration may no longer describe it, if so.
@@ -638,12 +641,14 @@ pub fn review(
     } else {
         "commit_as_is"
     };
+    let expected_turns = crate::priors::expected_turns(added.iter().map(|a| a.kind), cal.as_ref());
     Ok(Review {
         files,
         code_files,
         verdict,
         added,
         cost,
+        expected_turns,
         missing_partners: missing_partners(project, &code_ids, show),
         stale_calibration: cal.as_ref().and_then(|c| crate::calibrate::stale(repo, c)),
         guidance,
@@ -770,10 +775,19 @@ fn act_text(r: &Review, command: &str) -> String {
     act
 }
 
+/// The change-level expected-turns line, for reference.
+fn turns_text(r: &Review, out: &mut String) {
+    use std::fmt::Write;
+    if let Some(t) = &r.expected_turns {
+        let _ = writeln!(out, "  turns    {}", t.text());
+    }
+}
+
 /// The reference tier in full: every note, the partners left out, the files spanned.
 fn reference_all(r: &Review, wide: usize) -> String {
     use std::fmt::Write;
     let mut out = String::new();
+    turns_text(r, &mut out);
     for a in r.added.iter().filter(|a| !a.decides) {
         let at = a.line.map(|l| format!(":{l}")).unwrap_or_default();
         let _ = writeln!(out, "  note     {}{at}  {}", a.file, a.text);
@@ -800,6 +814,7 @@ fn reference_all(r: &Review, wide: usize) -> String {
 fn reference_counts(r: &Review, wide: usize) -> String {
     use std::fmt::Write;
     let mut out = String::new();
+    turns_text(r, &mut out);
     let mut by_file: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for a in r.added.iter().filter(|a| !a.decides) {
         by_file.entry(a.file.as_str()).or_default().push(a.kind);
@@ -916,6 +931,7 @@ mod tests {
             verdict: "commit_as_is",
             added: Vec::new(),
             cost: Vec::new(),
+            expected_turns: None,
             missing_partners: Vec::new(),
             stale_calibration: None,
             guidance: Vec::new(),
