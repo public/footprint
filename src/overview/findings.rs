@@ -54,7 +54,14 @@ impl Thresholds {
         history: Option<&[FileHistory]>,
         activity: &[Option<&FileActivity>],
         code: &[usize],
+        cal: Option<&crate::calibrate::Calibration>,
     ) -> Self {
+        // The share flagged: the top 5% unless this repository's calibration found the band
+        // where the finding's strength starts (`calibrate::band_threshold`).
+        let share = |kind: &str| {
+            cal.and_then(|c| c.get(kind)?.threshold.as_ref())
+                .map_or(crate::calibrate::DEFAULT_TOP, |t| t.top)
+        };
         let thr = |get: &dyn Fn(usize) -> u64, fraction: f64, floor: u64| {
             let mut v: Vec<u64> = code.iter().map(|&i| get(i)).collect();
             top(&mut v, fraction).max(floor)
@@ -96,10 +103,22 @@ impl Thresholds {
             churn,
             co_change,
             read_heavy: thr(&|i| activity[i].map_or(0, |a| a.read_bytes), 0.05, 20_000),
-            paired: thr(&|i| files[i].paired_operations as u64, 0.05, 2),
-            swallowed: thr(&|i| u64::from(files[i].hazards.swallowed), 0.05, 3),
-            gates: thr(&|i| u64::from(files[i].hazards.config_gates), 0.05, 3),
-            io: thr(&|i| io_calls(&files[i]), 0.05, 5),
+            paired: thr(
+                &|i| files[i].paired_operations as u64,
+                share("paired_state"),
+                2,
+            ),
+            swallowed: thr(
+                &|i| u64::from(files[i].hazards.swallowed),
+                share("swallowed_errors"),
+                3,
+            ),
+            gates: thr(
+                &|i| u64::from(files[i].hazards.config_gates),
+                share("config_gates"),
+                3,
+            ),
+            io: thr(&|i| io_calls(&files[i]), share("external_io"), 5),
         }
     }
 }
@@ -738,5 +757,78 @@ mod tests {
         assert_eq!(top(&mut v, 0.05), 96);
         assert_eq!(top(&mut [], 0.05), 0);
         assert_eq!(top(&mut [7], 0.05), 7);
+    }
+
+    fn swallowing(n: u32) -> FileMetrics {
+        FileMetrics {
+            path: format!("f{n}.rs"),
+            language: crate::lang::Language::Rust,
+            bytes: 0,
+            sloc: 0,
+            lexical_tokens: 0,
+            code_tokens: 0,
+            test_tokens: 0,
+            vocabulary: 0,
+            name_uses: 0,
+            is_test: false,
+            parse_error: None,
+            test_regions: Vec::new(),
+            max_cognitive: 0,
+            max_test_cognitive: 0,
+            max_branches: 0,
+            max_nesting: 0,
+            types: Vec::new(),
+            max_lcom4: 0,
+            sequential_pairs: 0,
+            guarded_pairs: 0,
+            max_state_flow: 0,
+            mutating_methods: 0,
+            paired_operations: 0,
+            hazards: crate::hazards::Hazards {
+                swallowed: n,
+                ..Default::default()
+            },
+            functions: Vec::new(),
+            facts: Default::default(),
+        }
+    }
+
+    #[test]
+    fn thresholds_use_the_calibrated_share() {
+        let files: Vec<FileMetrics> = (1..=40).map(swallowing).collect();
+        let graph = Graph {
+            hops: 1,
+            files: vec![Default::default(); files.len()],
+            cycles: Vec::new(),
+        };
+        let activity: Vec<Option<&FileActivity>> = vec![None; files.len()];
+        let code: Vec<usize> = (0..files.len()).collect();
+        let swallowed = |cal: Option<&crate::calibrate::Calibration>| {
+            Thresholds::new(&files, &graph, None, &activity, &code, cal).swallowed
+        };
+        let calibration = |top: f64| crate::calibrate::Calibration {
+            findings: vec![crate::calibrate::Local {
+                kind: "swallowed_errors".into(),
+                metric: String::new(),
+                estimate: 0.1,
+                se: 0.01,
+                bands: Vec::new(),
+                threshold: Some(crate::calibrate::Threshold {
+                    top,
+                    source: "band".into(),
+                    why: String::new(),
+                }),
+            }],
+            ..Default::default()
+        };
+
+        let default = swallowed(None);
+        assert_eq!(swallowed(Some(&calibration(0.05))), default);
+        let wider = swallowed(Some(&calibration(0.50)));
+        assert!(wider < default, "{wider} should be below {default}");
+        // A calibration with no threshold for the finding keeps the top 5%.
+        let mut none = calibration(0.50);
+        none.findings[0].threshold = None;
+        assert_eq!(swallowed(Some(&none)), default);
     }
 }

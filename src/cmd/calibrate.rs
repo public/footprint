@@ -139,6 +139,44 @@ pub fn run(args: CalibrateArgs, out: &mut impl Write) -> Result<()> {
             }
         )?;
     }
+    if c.findings.iter().any(|l| !l.bands.is_empty()) {
+        writeln!(
+            out,
+            "\nstrength by percentile band of the metric (changes at or above the band's start)"
+        )?;
+        for l in c.findings.iter().filter(|l| !l.bands.is_empty()) {
+            let l_total = c.changes;
+            let bands: Vec<String> = l
+                .bands
+                .iter()
+                .map(|b| {
+                    if b.enough {
+                        format!(
+                            "{:.0}th {:+.2} (n={})",
+                            b.from * 100.0,
+                            b.estimate,
+                            b.changes
+                        )
+                    } else if b.changes >= l_total {
+                        format!("{:.0}th no spread", b.from * 100.0)
+                    } else {
+                        format!("{:.0}th too few (n={})", b.from * 100.0, b.changes)
+                    }
+                })
+                .collect();
+            writeln!(out, "{:<18} {}", l.kind, bands.join("  "))?;
+            if let Some(t) = &l.threshold {
+                writeln!(
+                    out,
+                    "{:<18} flags the top {:.0}% ({}): {}",
+                    "",
+                    t.top * 100.0,
+                    t.source,
+                    t.why
+                )?;
+            }
+        }
+    }
     if !c.guidance.is_empty() {
         writeln!(
             out,

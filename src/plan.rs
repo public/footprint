@@ -1063,6 +1063,8 @@ mod tests {
                 metric: "config_gates".into(),
                 estimate: -0.022,
                 se: 0.095,
+                bands: Vec::new(),
+                threshold: None,
             }],
             ..crate::calibrate::Calibration::default()
         };

@@ -18,7 +18,7 @@ const PRIORS: &str = include_str!("../priors.toml");
 
 /// How far below the pooled strength the verdict looks: a finding decides when its strength
 /// is above zero at this many standard errors (1.28: 90% one-sided).
-const CONFIDENT: f64 = 1.28;
+pub(crate) const CONFIDENT: f64 = 1.28;
 
 /// The outcomes priors.toml may record, as docs/decision-model.md names them.
 pub const OUTCOMES: &[&str] = &[
@@ -797,6 +797,8 @@ mod tests {
                 metric: String::new(),
                 estimate,
                 se: 1.0 / changes.sqrt(),
+                bands: Vec::new(),
+                threshold: None,
             }],
             ..crate::calibrate::Calibration::default()
         };

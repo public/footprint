@@ -205,7 +205,8 @@ impl Project {
 
     /// The overview of everything loaded.
     pub fn overview(&self) -> Overview {
-        let mut o = overview::build(
+        let calibration = self.repo.as_deref().and_then(crate::calibrate::load);
+        let mut o = overview::build_calibrated(
             &self.name,
             &self.files,
             &self.graph,
@@ -213,6 +214,7 @@ impl Project {
             self.commits,
             self.agents.as_ref(),
             &overview::relative_to(&self.base),
+            calibration.as_ref(),
         );
         if let Some(selection) = &self.selection {
             overview::add_over_selection(&mut o, &self.files, selection, self.history.as_deref());

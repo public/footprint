@@ -37,6 +37,117 @@ pub struct Local {
     pub estimate: f64,
     /// Its standard error, about 1/sqrt(changes).
     pub se: f64,
+    /// Its strength where the metric is at or above each percentile band's start (fp-7ow.8).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bands: Vec<Band>,
+    /// Where fp flags the finding, from `bands`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub threshold: Option<Threshold>,
+}
+
+/// The percentiles of a metric where a band starts: the flag threshold may sit at any of them.
+pub const BAND_STARTS: [f64; 4] = [0.50, 0.75, 0.90, 0.95];
+/// Fewer changes than this at or above a band's start and its strength says too little to move
+/// a threshold.
+pub const MIN_BAND_CHANGES: usize = 10;
+/// Where a finding is flagged when no band's strength clears zero with enough changes.
+pub const DEFAULT_TOP: f64 = 0.05;
+
+/// A finding's strength among the changes whose metric is at or above a percentile.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct Band {
+    /// The percentile where the band starts (0.90: the top 10%).
+    pub from: f64,
+    /// The metric's value there.
+    pub cutoff: f64,
+    /// Changes at or above it.
+    pub changes: usize,
+    /// Partial correlation of being at or above it with being fixed later, beyond the controls.
+    pub estimate: f64,
+    pub se: f64,
+    /// Whether it has `MIN_BAND_CHANGES` changes above it and some below.
+    pub enough: bool,
+}
+
+impl Band {
+    /// Whether the strength's interval clears zero, as a deciding finding's must (`priors`).
+    pub fn clears(&self) -> bool {
+        self.enough && self.estimate - crate::priors::CONFIDENT * self.se > 0.0
+    }
+}
+
+/// Where a finding is flagged: the share of the repository's files at the top of its metric.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct Threshold {
+    /// The top share flagged (0.10 is the top 10%; the floors the overview keeps still apply).
+    pub top: f64,
+    /// Whether a band set it (`band`) or fp keeps the top 5% (`default`).
+    pub source: String,
+    /// Why, in a sentence.
+    pub why: String,
+}
+
+/// A finding's strength by percentile band of its metric `x`, and the threshold they give: the
+/// first band, from the lowest, whose strength clears zero with enough changes; else the top 5%,
+/// saying whether the bands were too thin or none cleared.
+pub fn band_threshold(x: &[f64], y: &[f64], held: &[Vec<f64>]) -> (Vec<Band>, Threshold) {
+    let n = x.len();
+    let mut sorted = x.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let out: Vec<Band> = BAND_STARTS
+        .iter()
+        .map(|&from| {
+            let cutoff = if n == 0 {
+                0.0
+            } else {
+                percentile(&sorted, from)
+            };
+            let above: Vec<f64> = x
+                .iter()
+                .map(|&v| f64::from(u8::from(v >= cutoff)))
+                .collect();
+            let changes = above.iter().filter(|&&v| v > 0.0).count();
+            let enough = changes >= MIN_BAND_CHANGES && changes < n;
+            Band {
+                from,
+                cutoff,
+                changes,
+                estimate: if enough {
+                    partial(&above, y, held)
+                } else {
+                    0.0
+                },
+                se: if n > 0 { 1.0 / (n as f64).sqrt() } else { 0.0 },
+                enough,
+            }
+        })
+        .collect();
+    let threshold = if let Some(b) = out.iter().find(|b| b.clears()) {
+        Threshold {
+            top: 1.0 - b.from,
+            source: "band".into(),
+            why: format!(
+                "strength first clears zero from the {:.0}th percentile ({} changes)",
+                b.from * 100.0,
+                b.changes
+            ),
+        }
+    } else if out.iter().all(|b| !b.enough) {
+        Threshold {
+            top: DEFAULT_TOP,
+            source: "default".into(),
+            why: format!(
+                "too few changes in every band (under {MIN_BAND_CHANGES} above its start, or no spread in the metric): keeps the top 5%"
+            ),
+        }
+    } else {
+        Threshold {
+            top: DEFAULT_TOP,
+            source: "default".into(),
+            why: "no band's strength clears zero: keeps the top 5%".into(),
+        }
+    };
+    (out, threshold)
 }
 
 /// How a change's window was chosen: recorded in the calibration file so a reader knows what
@@ -838,11 +949,14 @@ fn strengths(rows: &[&TaskCode], y: &[f64], when: &[f64], date_control: bool) ->
         if date_control {
             held.push(when.to_vec());
         }
+        let (bands, threshold) = band_threshold(&x, y, &held);
         out.push(Local {
             kind: kind.clone(),
             metric: prior.metric.clone(),
             estimate: partial(&x, y, &held),
             se: 1.0 / (rows.len() as f64).sqrt(),
+            bands,
+            threshold: Some(threshold),
         });
     }
     out
@@ -1333,6 +1447,63 @@ mod tests {
     }
 
     #[test]
+    fn a_band_that_clears_zero_sets_the_threshold_and_thin_bands_keep_the_top_5_percent() {
+        // 200 changes; the metric is 0..200 and the fixed ones are those past the 75th percentile.
+        let x: Vec<f64> = (0..200).map(f64::from).collect();
+        let y: Vec<f64> = x.iter().map(|&v| f64::from(u8::from(v >= 150.0))).collect();
+        let (bands, t) = band_threshold(&x, &y, &[]);
+        assert_eq!(bands.len(), BAND_STARTS.len());
+        assert!(bands.iter().all(|b| b.enough));
+        assert_eq!(t.source, "band");
+        // The lowest band that clears is taken: here the top half already does.
+        let first = bands.iter().find(|b| b.clears()).unwrap();
+        assert!((t.top - (1.0 - first.from)).abs() < 1e-9, "{t:?}");
+        // The same metric over 30 changes: the top 5% holds 2 changes, the top 10% 3, the top
+        // quarter 8, the top half 15 (enough): a band still sets it.
+        let x: Vec<f64> = (0..30).map(f64::from).collect();
+        let y: Vec<f64> = x.iter().map(|&v| f64::from(u8::from(v >= 15.0))).collect();
+        let (b, _) = band_threshold(&x, &y, &[]);
+        assert!(!b[3].enough && !b[2].enough && !b[1].enough && b[0].enough);
+        // 12 changes: every band is thin, so the top 5% stays, and it says so.
+        let x: Vec<f64> = (0..12).map(f64::from).collect();
+        let y: Vec<f64> = x.iter().map(|&v| f64::from(u8::from(v >= 6.0))).collect();
+        let (b, t) = band_threshold(&x, &y, &[]);
+        assert!(b.iter().all(|b| !b.enough && !b.clears()));
+        assert_eq!(t.source, "default");
+        assert!((t.top - DEFAULT_TOP).abs() < 1e-9);
+        assert!(t.why.contains("too few changes"), "{}", t.why);
+        // Enough changes but the strength never clears zero: the top 5%, said differently.
+        let x: Vec<f64> = (0..200).map(f64::from).collect();
+        let y: Vec<f64> = (0..200).map(|i| f64::from(i % 2)).collect();
+        let (_, t) = band_threshold(&x, &y, &[]);
+        assert_eq!(t.source, "default");
+        assert!(t.why.contains("no band"), "{}", t.why);
+    }
+
+    #[test]
+    fn thresholds_and_bands_survive_the_calibration_file() {
+        let x: Vec<f64> = (0..100).map(f64::from).collect();
+        let y: Vec<f64> = x.iter().map(|&v| f64::from(u8::from(v >= 90.0))).collect();
+        let (bands, threshold) = band_threshold(&x, &y, &[]);
+        let local = Local {
+            kind: "swallowed_errors".into(),
+            metric: "swallowed".into(),
+            estimate: 0.1,
+            se: 0.1,
+            bands,
+            threshold: Some(threshold),
+        };
+        let back: Local = serde_json::from_str(&serde_json::to_string(&local).unwrap()).unwrap();
+        assert_eq!(back, local);
+        // A file written before bands existed still loads.
+        let old: Local = serde_json::from_str(
+            r#"{"kind":"swallowed_errors","metric":"swallowed","estimate":0.1,"se":0.1}"#,
+        )
+        .unwrap();
+        assert!(old.bands.is_empty() && old.threshold.is_none());
+    }
+
+    #[test]
     fn partial_correlation_removes_what_the_controls_explain() {
         // y follows size; x follows size too, and nothing else: no effect beyond size.
         let size: Vec<f64> = (0..200).map(|i| i as f64).collect();
@@ -1428,6 +1599,8 @@ mod tests {
                 metric: "swallowed".into(),
                 estimate: 0.1,
                 se: 0.1,
+                bands: Vec::new(),
+                threshold: None,
             }],
             new_names_per_line_p75: Some(0.5),
             window_days: Some(16.0),

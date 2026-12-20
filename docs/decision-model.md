@@ -104,8 +104,15 @@ finding whose own purpose doesn't decide is the one that advises, so `large` or 
 what the code costs while `swallowed_errors` decides. The repository's own history is folded in
 where fp calibrates that outcome (later fixes only, step 4 below); the rest is the research.
 
-**Thresholds from where the strength starts** (later): for each finding, strength by percentile
-band, and the threshold at the band where it becomes confident. Until then, top 5%.
+**Thresholds from where the strength starts** (fp-7ow.8): `fp calibrate` reports, for each finding it
+measures, its strength by percentile band of the metric: the partial correlation (beyond the same
+controls) of having the metric at or above the 50th, 75th, 90th and 95th percentile with being fixed
+later. The flag threshold is the lowest band whose interval clears zero (the same bar a deciding
+finding must clear) with at least 10 changes at or above its start; that share replaces the fixed top
+5% for the findings measured per file (swallowed errors, configuration gates, I/O, paired state),
+and the overview's floors still apply. Where every band is too thin, or none clears, the finding keeps
+the top 5% and the calibration says which. The bands are measured over changes, the threshold is
+applied to the repository's files, as a percentile. footprint's own 121 changes leave most bands thin.
 
 **One expected cost, in turns (fp-7ow.11; printing it is fp-7ow.15).** Outcomes add up once
 each is in agent turns: a later fix costs the fixing change's turns, a send-back an extra
@@ -128,4 +135,5 @@ wide intervals, and say so (docs/research/27). Verdicts are unchanged.
    non-deciding purpose's cost as one line.
 4. (fp-7ow.3) Calibration for more outcomes (parked until the priors and calibration have been
    used for a while).
-5. (fp-7ow.8) Thresholds from where each strength starts.
+5. (fp-7ow.8) Thresholds from where each strength starts. Done: `Local.bands` and `Local.threshold`
+   in the calibration file, printed by `fp calibrate`, read by the overview's thresholds.

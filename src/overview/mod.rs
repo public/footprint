@@ -45,12 +45,27 @@ pub fn build(
     agents: Option<&RepoActivity>,
     relative: &dyn Fn(&str) -> Option<String>,
 ) -> Overview {
+    build_calibrated(repo, files, graph, history, commits, agents, relative, None)
+}
+
+/// `build` with the thresholds this repository's calibration set (`calibrate::band_threshold`).
+#[allow(clippy::too_many_arguments)]
+pub fn build_calibrated(
+    repo: &str,
+    files: &[FileMetrics],
+    graph: &Graph,
+    history: Option<&[FileHistory]>,
+    commits: Option<usize>,
+    agents: Option<&RepoActivity>,
+    relative: &dyn Fn(&str) -> Option<String>,
+    calibration: Option<&crate::calibrate::Calibration>,
+) -> Overview {
     let code: Vec<usize> = (0..files.len()).filter(|&i| !files[i].is_test).collect();
     let activity: Vec<Option<&FileActivity>> = files
         .iter()
         .map(|f| agents?.files.get(&relative(&f.path)?))
         .collect();
-    let t = Thresholds::new(files, graph, history, &activity, &code);
+    let t = Thresholds::new(files, graph, history, &activity, &code, calibration);
 
     let mut found = Vec::new();
     for (i, f) in files.iter().enumerate() {
