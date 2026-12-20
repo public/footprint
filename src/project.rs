@@ -85,6 +85,20 @@ pub struct Project {
     pub selection: Option<crate::selection::Selection>,
     /// The repository's `footprint.toml`, as defaults where it omits a key.
     pub config: crate::config::Config,
+    /// The project's triggered guidance blocks, compiled from its configuration.
+    pub guidance: crate::guidance::Rules,
+}
+
+/// Load the repository's config and compile its guidance blocks from the same root.
+fn load_config(
+    repo: Option<&Path>,
+    root: &Path,
+    explicit: Option<&Path>,
+) -> Result<(crate::config::Config, crate::guidance::Rules)> {
+    let config_root = repo.unwrap_or(root);
+    let config = crate::config::Config::load(config_root, explicit)?;
+    let guidance = crate::guidance::Rules::load(&config.guidance, config_root)?;
+    Ok((config, guidance))
 }
 
 impl Project {
@@ -100,10 +114,8 @@ impl Project {
             exclude.extend(crate::walk::vendored(&roots[0]));
         }
         let repo = history::repo_of(&roots[0]);
-        let config = crate::config::Config::load(
-            repo.as_deref().unwrap_or(&roots[0]),
-            options.config.as_deref(),
-        )?;
+        let (config, guidance) =
+            load_config(repo.as_deref(), &roots[0], options.config.as_deref())?;
         let rules = crate::testcode::TestRules::new(&config.tests)?;
         exclude.extend(config.paths.exclude.iter().cloned());
         if let Some(cache) = &options.cache {
@@ -175,6 +187,7 @@ impl Project {
         );
         Ok(Project {
             config,
+            guidance,
             module_pairs,
             splits,
             selection,

@@ -54,6 +54,10 @@ pub struct Review {
     /// Why the repository's committed calibration may no longer describe it, if so.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stale_calibration: Option<String>,
+    /// Project guidance blocks fired by the change's paths or added lines, in configuration
+    /// order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub guidance: Vec<crate::guidance::Fired>,
     /// Changed code files whose clean result fp can't vouch for, and why.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub unvouched: Vec<Unvouched>,
@@ -137,6 +141,62 @@ fn changes(repo: &Path, against: &Against) -> Result<Vec<Change>> {
         out.push((name, before, after));
     }
     Ok(out)
+}
+
+/// Every changed path for guidance matching: all files, not only the languages fp reads, and
+/// untracked files when reviewing the working tree.
+fn changed_names(repo: &Path, against: &Against) -> Result<Vec<String>> {
+    let raw = match against {
+        Against::Staged => git(
+            repo,
+            &["diff", "--cached", "--name-only", "--no-renames", "HEAD"],
+        )?,
+        Against::WorkingTree(base) => {
+            let mut n = git(repo, &["diff", "--name-only", "--no-renames", base])?;
+            n.extend(git(repo, &["ls-files", "--others", "--exclude-standard"])?);
+            n
+        }
+    };
+    let names: BTreeSet<String> = String::from_utf8_lossy(&raw)
+        .lines()
+        .map(|l| l.trim_end_matches('\r'))
+        .filter(|l| !l.is_empty())
+        .map(str::to_owned)
+        .collect();
+    Ok(names.into_iter().collect())
+}
+
+/// The lines a change adds, for guidance diff triggers: git diff -U0 (staged against HEAD or
+/// the working tree against the base), plus every line of untracked files in the working tree.
+fn added_lines_for_guidance(repo: &Path, against: &Against) -> Result<Vec<String>> {
+    let out = match against {
+        Against::Staged => git(repo, &["diff", "--cached", "-U0", "--no-renames", "HEAD"])?,
+        Against::WorkingTree(base) => git(repo, &["diff", "-U0", "--no-renames", base])?,
+    };
+    let mut lines = Vec::new();
+    let mut in_hunk = false;
+    for line in String::from_utf8_lossy(&out).lines() {
+        if line.starts_with("diff --git ") {
+            in_hunk = false;
+        } else if line.starts_with("@@") {
+            in_hunk = true;
+        } else if in_hunk && let Some(added) = line.strip_prefix('+') {
+            lines.push(added.to_owned());
+        }
+    }
+    if let Against::WorkingTree(_) = against {
+        let untracked = git(repo, &["ls-files", "--others", "--exclude-standard"])?;
+        for name in String::from_utf8_lossy(&untracked)
+            .lines()
+            .filter(|l| !l.is_empty())
+        {
+            if let Ok(bytes) = std::fs::read(repo.join(name)) {
+                let text = String::from_utf8_lossy(&bytes);
+                lines.extend(text.lines().map(str::to_owned));
+            }
+        }
+    }
+    Ok(lines)
 }
 
 fn measured(
@@ -481,8 +541,11 @@ pub fn review(
     against: &Against,
     show: &dyn Fn(&str) -> String,
 ) -> Result<Review> {
-    let config = crate::config::Config::load(repo, None)?;
+    let config = &project.config;
     let tests = crate::testcode::TestRules::new(&config.tests)?;
+    let guidance_paths = changed_names(repo, against)?;
+    let guidance_lines = added_lines_for_guidance(repo, against)?;
+    let guidance = project.guidance.fired(&guidance_paths, &guidance_lines);
     let complex = complex_threshold(project);
     let mut names = NewNames::default();
     let (mut added, mut files, mut code_ids, mut code_files) =
@@ -583,6 +646,7 @@ pub fn review(
         cost,
         missing_partners: missing_partners(project, &code_ids, show),
         stale_calibration: cal.as_ref().and_then(|c| crate::calibrate::stale(repo, c)),
+        guidance,
         unvouched,
     })
 }
@@ -608,10 +672,12 @@ pub fn text(r: &Review, how: Shown) -> String {
     let mut out = String::new();
     // A hook speaks up for two-file commits only when something else is to be said.
     let wide = if how.hint { 3 } else { 2 };
+    let guidance = guidance_text(r, how);
     let notes = !r.added.is_empty()
         || !r.missing_partners.is_empty()
         || r.code_files >= wide
-        || !r.unvouched.is_empty();
+        || !r.unvouched.is_empty()
+        || !guidance.is_empty();
     if how.hint && r.verdict == "commit_as_is" && !notes {
         return out;
     }
@@ -619,6 +685,7 @@ pub fn text(r: &Review, how: Shown) -> String {
         if !how.hint {
             out.push_str("fp review: no code files fp reads changed\n");
         }
+        out.push_str(&guidance);
         return out;
     }
     let verdict = if r.verdict == "consider_refactoring" {
@@ -631,6 +698,7 @@ pub fn text(r: &Review, how: Shown) -> String {
         "fp review: {verdict}  ({} changed)",
         count(r.code_files, "code file")
     );
+    out.push_str(&guidance);
     let act = act_text(r, how.command);
     if !act.is_empty() {
         out.push_str("act on this\n");
@@ -657,6 +725,16 @@ pub fn text(r: &Review, how: Shown) -> String {
         let _ = writeln!(out, "  calibration  {why}");
     }
     out
+}
+
+/// The guidance section for this review: titles only in a hook hint (change-triggered blocks
+/// only), otherwise every fired block in full.
+fn guidance_text(r: &Review, how: Shown) -> String {
+    if how.hint {
+        crate::guidance::hint_text(&r.guidance, how.command)
+    } else {
+        crate::guidance::text(&r.guidance)
+    }
 }
 
 /// The tier to act on: what the change added that decides the verdict, and what the research
@@ -840,6 +918,7 @@ mod tests {
             cost: Vec::new(),
             missing_partners: Vec::new(),
             stale_calibration: None,
+            guidance: Vec::new(),
             unvouched,
         };
         let said = text(&r, Shown::default());

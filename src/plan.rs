@@ -145,6 +145,9 @@ pub struct Plan {
     /// Why the repository's committed calibration may no longer describe it, if so.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stale_calibration: Option<String>,
+    /// Project guidance blocks fired by the files this plan names, in configuration order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub guidance: Vec<crate::guidance::Fired>,
 }
 
 /// Plan a change to `targets` in `project`, showing paths through `show`.
@@ -159,6 +162,7 @@ pub fn plan(
     let mut files = Vec::new();
     let mut named = std::collections::BTreeSet::new();
     let mut partners_all = std::collections::BTreeSet::new();
+    let mut match_paths = Vec::new();
     for t in targets {
         let id = project.find(&t.path).ok_or_else(|| {
             format!(
@@ -167,6 +171,10 @@ pub fn plan(
             )
         })?;
         let f = &project.files[id];
+        match_paths.push(crate::guidance::relative_path(
+            &project.base,
+            Path::new(&f.path),
+        ));
         let lines = match &t.part {
             Part::Whole => None,
             Part::Lines(a, b) => Some((*a, *b)),
@@ -377,6 +385,7 @@ pub fn plan(
         code_files,
         with_partners,
         stale_calibration,
+        guidance: project.guidance.fired_paths(&match_paths),
     })
 }
 
@@ -566,6 +575,7 @@ pub fn text(p: &Plan, detail: Detail) -> String {
         }
         out.push('\n');
     }
+    out.push_str(&crate::guidance::text(&p.guidance));
     let wider = if p.with_partners > p.code_files {
         format!(", {} with their usual partners", p.with_partners)
     } else {
@@ -765,6 +775,7 @@ pub fn pickup(repo: &Path) -> anyhow::Result<Option<String>> {
     let top = git(&["rev-parse", "--show-toplevel"]).unwrap_or_default();
     let top = Path::new(top.trim());
     let config = crate::config::Config::load(top, None)?;
+    let guidance = crate::guidance::Rules::load(&config.guidance, top)?;
     let Some(issue) = config.beads.issue_of(branch) else {
         return Ok(None);
     };
@@ -805,7 +816,9 @@ pub fn pickup(repo: &Path) -> anyhow::Result<Option<String>> {
     ])
     .unwrap_or_default();
     let mut touched: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut family_paths: std::collections::BTreeSet<String> = Default::default();
     for path in log.lines().filter(|l| !l.is_empty()) {
+        family_paths.insert(path.to_owned());
         let Some((language, _)) = crate::lang::Language::of(Path::new(path)) else {
             continue;
         };
@@ -829,6 +842,11 @@ pub fn pickup(repo: &Path) -> anyhow::Result<Option<String>> {
             "    Earlier commits for {family} changed most: {}\n",
             shown.join(", ")
         ));
+    }
+    let paths: Vec<String> = family_paths.into_iter().collect();
+    let fired = guidance.fired_paths(&paths);
+    if !fired.is_empty() {
+        out.push_str(&crate::guidance::text(&fired));
     }
     Ok(Some(out))
 }
@@ -883,6 +901,7 @@ mod tests {
             code_files: 1,
             with_partners: 1,
             stale_calibration: None,
+            guidance: Vec::new(),
         };
         let said = text(&p, Detail::default());
         assert!(
@@ -927,6 +946,7 @@ mod tests {
             code_files: 1,
             with_partners: 1,
             stale_calibration: None,
+            guidance: Vec::new(),
         };
         let said = text(
             &p,

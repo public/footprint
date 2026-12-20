@@ -8,6 +8,7 @@ pub mod config;
 pub mod db;
 pub mod events;
 pub mod graph;
+pub mod guidance;
 pub mod hazards;
 pub mod history;
 pub mod imports;

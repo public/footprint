@@ -1,0 +1,577 @@
+//! Triggered guidance: project-written blocks shown when a file list or a change matches them.
+//!
+//! A project lists blocks in `footprint.toml`'s `[guidance]` (`[[guidance.block]]`), or names
+//! markdown files whose blocks are guarded by pi-lens's `<!-- trigger: {json} -->` lines. A
+//! block fires when it is `always`, when one of the changed paths matches one of its
+//! gitignore-style `paths` globs (from the repository root), or when one of the added lines
+//! matches its `diff` regex. Nothing here is project-specific: the blocks are the project's.
+
+use std::path::Path;
+
+use anyhow::{Context, Result, bail};
+use globset::{Glob, GlobSet, GlobSetBuilder};
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+
+use crate::config::GuidanceBlock;
+
+/// The compiled guidance blocks from a project's configuration.
+#[derive(Default)]
+pub struct Rules {
+    blocks: Vec<Block>,
+}
+
+/// One compiled guidance block.
+pub struct Block {
+    pub title: String,
+    pub text: String,
+    pub always: bool,
+    paths: GlobSet,
+    diff: Option<Regex>,
+}
+
+/// A fired guidance block, as commands print and serialise it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Fired {
+    pub title: String,
+    pub text: String,
+    /// Always blocks are shown in full, but a hook hint only names change-triggered ones.
+    #[serde(skip)]
+    pub always: bool,
+}
+
+impl From<&Block> for Fired {
+    fn from(b: &Block) -> Self {
+        Fired {
+            title: b.title.clone(),
+            text: b.text.clone(),
+            always: b.always,
+        }
+    }
+}
+
+impl Rules {
+    /// Compile the blocks `config` lists, reading the markdown files it names from `root`.
+    pub fn load(config: &crate::config::Guidance, root: &Path) -> Result<Rules> {
+        let mut blocks = Vec::new();
+        for (i, block) in config.blocks.iter().enumerate() {
+            let label = inline_label(block, i);
+            blocks.push(compile(block.clone(), &label)?);
+        }
+        for file in &config.files {
+            let path = root.join(file);
+            let text = std::fs::read_to_string(&path)
+                .with_context(|| format!("reading guidance file {}", path.display()))?;
+            for raw in parse_markdown(&text, file)? {
+                let block = GuidanceBlock {
+                    title: raw.title,
+                    text: raw.text,
+                    paths: raw.paths,
+                    diff: raw.diff,
+                    always: raw.always,
+                };
+                let label = format!(
+                    "guidance block {} in {}",
+                    name_or_position(&block, raw.line),
+                    file
+                );
+                blocks.push(compile(block, &label)?);
+            }
+        }
+        Ok(Rules { blocks })
+    }
+
+    /// The blocks that fire for `paths` (repository-relative, `/` separated) and `added` lines
+    /// of a change, in configuration order.
+    pub fn fired(&self, paths: &[String], added: &[String]) -> Vec<Fired> {
+        self.blocks
+            .iter()
+            .filter(|b| b.fires(paths, added))
+            .map(Fired::from)
+            .collect()
+    }
+
+    /// The blocks that fire for a file list or plan, with no diff lines.
+    pub fn fired_paths(&self, paths: &[String]) -> Vec<Fired> {
+        self.fired(paths, &[])
+    }
+
+    /// Whether any blocks are configured.
+    pub fn is_empty(&self) -> bool {
+        self.blocks.is_empty()
+    }
+}
+
+impl Block {
+    fn fires(&self, paths: &[String], added: &[String]) -> bool {
+        self.always
+            || (!self.paths.is_empty() && paths.iter().any(|p| self.paths.is_match(p)))
+            || self
+                .diff
+                .as_ref()
+                .is_some_and(|re| added.iter().any(|line| re.is_match(line)))
+    }
+}
+
+/// A repository-relative path with `/` separators, for matching guidance globs.
+pub fn relative_path(root: &Path, path: &Path) -> String {
+    let abs = std::path::absolute(path)
+        .map(|p| crate::resolve::normalise(&p))
+        .unwrap_or_else(|_| path.to_path_buf());
+    let rel = abs.strip_prefix(root).unwrap_or(&abs);
+    rel.to_string_lossy().replace('\\', "/")
+}
+
+/// The text for fired blocks, in full.
+pub fn text(blocks: &[Fired]) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    if blocks.is_empty() {
+        return out;
+    }
+    out.push_str("guidance\n");
+    for b in blocks {
+        let title = if b.title.trim().is_empty() {
+            "(untitled)"
+        } else {
+            b.title.trim()
+        };
+        let _ = writeln!(out, "  {title}");
+        for line in b.text.lines() {
+            if line.trim().is_empty() {
+                out.push('\n');
+            } else {
+                let _ = writeln!(out, "    {line}");
+            }
+        }
+    }
+    out.push('\n');
+    out
+}
+
+/// For a hook: the titles of change-triggered blocks (not always blocks), pointing at the full
+/// command.
+pub fn hint_text(blocks: &[Fired], command: &str) -> String {
+    use std::fmt::Write;
+    let titles: Vec<&str> = blocks
+        .iter()
+        .filter(|b| !b.always)
+        .map(|b| b.title.trim())
+        .map(|t| if t.is_empty() { "(untitled)" } else { t })
+        .collect();
+    if titles.is_empty() {
+        return String::new();
+    }
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "guidance  {}  ({command} prints them in full)",
+        titles.join(", ")
+    );
+    out
+}
+
+fn inline_label(block: &GuidanceBlock, i: usize) -> String {
+    let title = block.title.trim();
+    if title.is_empty() {
+        format!("guidance block #{}", i + 1)
+    } else {
+        format!("guidance block {title:?}")
+    }
+}
+
+fn name_or_position(block: &GuidanceBlock, line: usize) -> String {
+    let title = block.title.trim();
+    if title.is_empty() {
+        format!("at line {line}")
+    } else {
+        format!("{title:?} at line {line}")
+    }
+}
+
+fn compile(block: GuidanceBlock, label: &str) -> Result<Block> {
+    if !block.always && block.paths.is_empty() && block.diff.is_none() {
+        bail!("{label}: no trigger (set paths, diff or always)");
+    }
+    let mut builder = GlobSetBuilder::new();
+    for g in &block.paths {
+        let mut pattern = g.trim_start_matches('/').to_owned();
+        if pattern.ends_with('/') {
+            pattern.push_str("**");
+        }
+        let glob = Glob::new(&pattern).with_context(|| format!("{label}: bad paths glob {g:?}"))?;
+        builder.add(glob);
+    }
+    let paths = builder
+        .build()
+        .with_context(|| format!("{label}: bad paths glob"))?;
+    let diff = match &block.diff {
+        Some(pattern) => Some(
+            Regex::new(pattern).with_context(|| format!("{label}: bad diff regex {pattern:?}"))?,
+        ),
+        None => None,
+    };
+    Ok(Block {
+        title: block.title,
+        text: block.text,
+        always: block.always,
+        paths,
+        diff,
+    })
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct TriggerSpec {
+    paths: Vec<String>,
+    diff: Option<String>,
+    always: bool,
+}
+
+struct RawBlock {
+    title: String,
+    text: String,
+    paths: Vec<String>,
+    diff: Option<String>,
+    always: bool,
+    line: usize,
+}
+
+/// Read a markdown file of triggered blocks: each `<!-- trigger: {json} -->` line starts a
+/// block whose title is the nearest heading above it and whose text runs to the next trigger
+/// or heading.
+fn parse_markdown(source: &str, file: &str) -> Result<Vec<RawBlock>> {
+    let mut out = Vec::new();
+    let mut heading = String::new();
+    let mut fence = false;
+    let mut current: Option<Pending> = None;
+
+    let finish = |p: Pending, out: &mut Vec<RawBlock>| -> Result<()> {
+        let spec: TriggerSpec = serde_json::from_str(&p.json)
+            .with_context(|| format!("guidance block at {file}:{}: bad trigger JSON", p.line))?;
+        out.push(RawBlock {
+            title: p.title,
+            text: trim_blank(&p.body).join("\n"),
+            paths: spec.paths,
+            diff: spec.diff,
+            always: spec.always,
+            line: p.line,
+        });
+        Ok(())
+    };
+
+    for (i, line) in source.lines().enumerate() {
+        let lineno = i + 1;
+        let trimmed = line.trim_start();
+        if is_fence(trimmed) {
+            if let Some(p) = &mut current {
+                p.body.push(line.to_owned());
+            }
+            fence = !fence;
+            continue;
+        }
+        if !fence {
+            if let Some(json) = trigger_json(trimmed) {
+                if let Some(p) = current.take() {
+                    finish(p, &mut out)?;
+                }
+                current = Some(Pending {
+                    title: heading.clone(),
+                    line: lineno,
+                    json,
+                    body: Vec::new(),
+                });
+                continue;
+            }
+            if let Some(h) = heading_text(trimmed) {
+                if let Some(p) = current.take() {
+                    finish(p, &mut out)?;
+                }
+                heading = h.to_owned();
+                continue;
+            }
+        }
+        if let Some(p) = &mut current {
+            p.body.push(line.to_owned());
+        }
+    }
+    if let Some(p) = current.take() {
+        finish(p, &mut out)?;
+    }
+    Ok(out)
+}
+
+struct Pending {
+    title: String,
+    line: usize,
+    json: String,
+    body: Vec<String>,
+}
+
+fn is_fence(trimmed: &str) -> bool {
+    trimmed.starts_with("```") || trimmed.starts_with("~~~")
+}
+
+fn trigger_json(trimmed: &str) -> Option<String> {
+    let rest = trimmed.strip_prefix("<!--")?.trim_start();
+    let rest = rest.strip_prefix("trigger:")?.trim();
+    let rest = rest.strip_suffix("-->")?.trim();
+    Some(rest.to_owned())
+}
+
+fn heading_text(trimmed: &str) -> Option<&str> {
+    let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+    if hashes == 0 || hashes > 6 {
+        return None;
+    }
+    let rest = &trimmed[hashes..];
+    if rest.is_empty() {
+        return Some("");
+    }
+    rest.strip_prefix(' ').map(str::trim_end)
+}
+
+fn trim_blank(lines: &[String]) -> &[String] {
+    let start = lines
+        .iter()
+        .position(|l| !l.trim().is_empty())
+        .unwrap_or(lines.len());
+    let end = lines
+        .iter()
+        .rposition(|l| !l.trim().is_empty())
+        .map_or(start, |i| i + 1);
+    &lines[start..end]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn block(
+        title: &str,
+        text: &str,
+        paths: &[&str],
+        diff: Option<&str>,
+        always: bool,
+    ) -> GuidanceBlock {
+        GuidanceBlock {
+            title: title.into(),
+            text: text.into(),
+            paths: paths.iter().map(|s| (*s).to_owned()).collect(),
+            diff: diff.map(str::to_owned),
+            always,
+        }
+    }
+
+    fn rules(blocks: Vec<GuidanceBlock>, files: Vec<(&str, &str)>, root: &Path) -> Rules {
+        for (name, content) in &files {
+            let path = root.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
+        }
+        Rules::load(
+            &crate::config::Guidance {
+                files: files.iter().map(|(n, _)| (*n).to_owned()).collect(),
+                blocks,
+            },
+            root,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn markdown_blocks_take_the_heading_above_and_text_to_the_next_one() {
+        let source = "# Shapes\n\n## Paths\n<!-- trigger: {\"paths\": [\"clients/path-*.ts\"], \"diff\": \"resolve\\\\(\"} -->\n1. first shape\n2. second shape\n\n## Always\n<!-- trigger: {\"always\": true} -->\nRead this always.\n\nText in a fence:\n```\n## not a heading\n<!-- trigger: {\"always\": true} -->\n```\n## Last\nNo trigger here.\n";
+        let raw = parse_markdown(source, "docs/defect-shapes.md").unwrap();
+        assert_eq!(raw.len(), 2);
+        assert_eq!(raw[0].title, "Paths");
+        assert_eq!(raw[0].text, "1. first shape\n2. second shape");
+        assert_eq!(raw[0].paths, vec!["clients/path-*.ts"]);
+        assert_eq!(raw[0].diff.as_deref(), Some("resolve\\("));
+        assert_eq!(raw[1].title, "Always");
+        assert_eq!(
+            raw[1].text,
+            "Read this always.\n\nText in a fence:\n```\n## not a heading\n<!-- trigger: {\"always\": true} -->\n```"
+        );
+        assert!(raw[1].always);
+    }
+
+    #[test]
+    fn a_block_with_no_trigger_or_a_bad_regex_is_an_error_naming_it() {
+        let tmp = std::env::temp_dir().join(format!("fp-guidance-unit-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let err = Rules::load(
+            &crate::config::Guidance {
+                files: Vec::new(),
+                blocks: vec![block("Untriggered note", "text", &[], None, false)],
+            },
+            &tmp,
+        )
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(err.contains("Untriggered note"), "{err}");
+        assert!(err.contains("no trigger"), "{err}");
+
+        let err = Rules::load(
+            &crate::config::Guidance {
+                files: Vec::new(),
+                blocks: vec![block("Bad regex", "text", &[], Some("(unclosed"), false)],
+            },
+            &tmp,
+        )
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(err.contains("Bad regex"), "{err}");
+        assert!(err.contains("bad diff regex"), "{err}");
+
+        let err = Rules::load(
+            &crate::config::Guidance {
+                files: Vec::new(),
+                blocks: vec![block("Bad glob", "text", &["["], None, false)],
+            },
+            &tmp,
+        )
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(err.contains("Bad glob"), "{err}");
+        assert!(err.contains("bad paths glob"), "{err}");
+
+        let err = Rules::load(
+            &crate::config::Guidance {
+                files: vec!["bad.md".into()],
+                blocks: Vec::new(),
+            },
+            &tmp,
+        )
+        .map(|_| ())
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("bad.md"), "{err}");
+
+        std::fs::write(
+            tmp.join("bad.md"),
+            "## Shape\n<!-- trigger: not json -->\ntext\n",
+        )
+        .unwrap();
+        let err = Rules::load(
+            &crate::config::Guidance {
+                files: vec!["bad.md".into()],
+                blocks: Vec::new(),
+            },
+            &tmp,
+        )
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(err.contains("bad.md:2"), "{err}");
+
+        std::fs::write(
+            tmp.join("empty.md"),
+            "## Empty trigger\n<!-- trigger: {} -->\ntext\n",
+        )
+        .unwrap();
+        let err = Rules::load(
+            &crate::config::Guidance {
+                files: vec!["empty.md".into()],
+                blocks: Vec::new(),
+            },
+            &tmp,
+        )
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(err.contains("Empty trigger"), "{err}");
+        assert!(err.contains("no trigger"), "{err}");
+        assert!(err.contains("empty.md"), "{err}");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn blocks_fire_on_paths_diff_and_always_in_order() {
+        let tmp = std::env::temp_dir().join(format!("fp-guidance-match-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let compiled = rules(
+            vec![
+                block(
+                    "Paths",
+                    "path text",
+                    &["clients/path-*.ts", "src/**/*.rs"],
+                    None,
+                    false,
+                ),
+                block(
+                    "Diff",
+                    "diff text",
+                    &[],
+                    Some("PathKeyedMap|resolve\\("),
+                    false,
+                ),
+                block("Always", "always text", &[], None, true),
+            ],
+            Vec::new(),
+            &tmp,
+        );
+        let fire = |paths: &[&str], lines: &[&str]| -> Vec<String> {
+            let p: Vec<String> = paths.iter().map(|s| (*s).to_owned()).collect();
+            let l: Vec<String> = lines.iter().map(|s| (*s).to_owned()).collect();
+            compiled
+                .fired(&p, &l)
+                .into_iter()
+                .map(|b| b.title)
+                .collect()
+        };
+        assert_eq!(fire(&["clients/path-keys.ts"], &[]), ["Paths", "Always"]);
+        assert_eq!(fire(&["src/a/b.rs"], &[]), ["Paths", "Always"]);
+        assert_eq!(
+            fire(&["docs/x.md"], &["let m = PathKeyedMap::new();"]),
+            ["Diff", "Always"]
+        );
+        assert_eq!(
+            fire(&["docs/x.md"], &["let p = path.resolve();"]),
+            ["Diff", "Always"]
+        );
+        assert_eq!(fire(&["docs/x.md"], &["plain line"]), ["Always"]);
+        // A glob from the root does not match a path outside its directory.
+        assert_eq!(fire(&["other/clients/path-keys.ts"], &[]), ["Always"]);
+        // A directory pattern matches the files under it.
+        let dir_rules = rules(
+            vec![block("Dir", "dir text", &["docs/"], None, false)],
+            Vec::new(),
+            &tmp,
+        );
+        let p = vec!["docs/a/b.md".to_owned()];
+        assert_eq!(
+            dir_rules
+                .fired(&p, &[])
+                .into_iter()
+                .map(|b| b.title)
+                .collect::<Vec<_>>(),
+            ["Dir"]
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn hint_lists_only_change_triggered_titles() {
+        let fired = vec![
+            Fired {
+                title: "Paths".into(),
+                text: "full".into(),
+                always: false,
+            },
+            Fired {
+                title: "Always".into(),
+                text: "full".into(),
+                always: true,
+            },
+        ];
+        let hint = hint_text(&fired, "fp review --staged");
+        assert!(hint.contains("Paths"), "{hint}");
+        assert!(!hint.contains("Always"), "{hint}");
+        assert!(hint.contains("fp review --staged"), "{hint}");
+        assert!(hint_text(&fired[1..], "fp review --staged").is_empty());
+    }
+}

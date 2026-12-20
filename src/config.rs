@@ -29,6 +29,16 @@
 //! [decide]
 //! purposes = ["rework"]    # what decides fp plan's and fp review's verdicts: reading, spread,
 //!                          # rework, testing or health
+//!
+//! [guidance]
+//! files = ["docs/defect-shapes.md"]   # markdown blocks guarded by <!-- trigger: {json} -->
+//!
+//! [[guidance.block]]
+//! title = "Path keys"
+//! text = "Key maps by relative path, not by resolved path."
+//! paths = ["clients/path-*.ts"]       # gitignore-style globs from the root
+//! diff = 'PathKeyedMap|path\.resolve\('   # regex over added lines
+//! # always = true                    # fires for every change
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -49,6 +59,7 @@ pub struct Config {
     pub selection: Selection,
     pub beads: Beads,
     pub decide: Decide,
+    pub guidance: Guidance,
 }
 
 /// What to measure.
@@ -129,6 +140,35 @@ impl Default for Decide {
             purposes: vec![Purpose::Rework],
         }
     }
+}
+
+/// Triggered guidance blocks shown when a file list or change matches them.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Guidance {
+    /// Markdown files (from the repository root) whose blocks are guarded by
+    /// `<!-- trigger: {json} -->` lines.
+    pub files: Vec<String>,
+    /// Inline blocks: `[[guidance.block]]` in `footprint.toml`.
+    #[serde(rename = "block")]
+    pub blocks: Vec<GuidanceBlock>,
+}
+
+/// One guidance block: its text and what fires it.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct GuidanceBlock {
+    pub title: String,
+    pub text: String,
+    /// Gitignore-style globs over changed paths, from the repository root.
+    #[serde(default)]
+    pub paths: Vec<String>,
+    /// A regex over added lines.
+    #[serde(default)]
+    pub diff: Option<String>,
+    /// Fires for every change.
+    #[serde(default)]
+    pub always: bool,
 }
 
 /// How branch names name the issue they're for.
@@ -246,6 +286,21 @@ mod tests {
             toml::from_str::<Config>("").unwrap().decide.purposes,
             vec![Purpose::Rework]
         );
+    }
+
+    #[test]
+    fn guidance_blocks_parse_inline_and_from_files() {
+        let c: Config = toml::from_str(
+            "[guidance]\nfiles = [\"docs/defect-shapes.md\"]\n\n[[guidance.block]]\ntitle = \"Path keys\"\ntext = \"Keep keys relative.\"\npaths = [\"clients/path-*.ts\"]\ndiff = \"PathKeyedMap\"\n\n[[guidance.block]]\ntitle = \"Always\"\ntext = \"Read this.\"\nalways = true\n",
+        )
+        .unwrap();
+        assert_eq!(c.guidance.files, vec!["docs/defect-shapes.md"]);
+        assert_eq!(c.guidance.blocks.len(), 2);
+        assert_eq!(c.guidance.blocks[0].title, "Path keys");
+        assert_eq!(c.guidance.blocks[0].paths, vec!["clients/path-*.ts"]);
+        assert_eq!(c.guidance.blocks[0].diff.as_deref(), Some("PathKeyedMap"));
+        assert!(c.guidance.blocks[1].always);
+        assert_eq!(Config::default().guidance, Guidance::default());
     }
 
     #[test]

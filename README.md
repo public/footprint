@@ -215,7 +215,30 @@ branch = "agent/{id}-"   # where a branch names its issue; {id} is a Beads id (w
 [decide]
 purposes = ["rework"]    # what decides fp plan's and fp review's verdicts: reading, spread,
                          # rework, testing or health; a purpose not listed only advises
+
+[guidance]
+files = ["docs/defect-shapes.md"]   # markdown blocks guarded by <!-- trigger: {json} -->
+
+[[guidance.block]]
+title = "Path keys"                  # inline block: title, text, and what fires it
+text = "Key maps by relative path, not by resolved path."
+paths = ["clients/path-*.ts"]        # gitignore-style globs from the repository root
+diff = 'PathKeyedMap|path\.resolve\('   # regex over added lines
+# always = true                      # fires for every file list or change
 ```
+
+`[guidance]` holds triggered guidance blocks: project-specific text shown when a file list
+or a change matches it. Inline blocks are `[[guidance.block]]` tables with `title`, `text`, and
+at least one trigger: `paths` (gitignore-style globs from the repository root), `diff` (a regex
+over added lines, from `git diff -U0`, untracked files included), or `always`. `files` names
+markdown files (from the repository root) whose blocks are guarded by pi-lens's
+`<!-- trigger: {json} -->` lines, each with the nearest heading above as its title and text up
+to the next trigger or heading; pi-lens's `docs/defect-shapes.md` loads unchanged. A block with
+no trigger, or a bad regex or glob, is an error naming it. `fp plan FILE...` shows the blocks
+the file list fires; `fp review` shows those fired by changed paths or added lines; both in
+full (and under `guidance` in `--json`). The pre-commit hint prints only the titles of
+change-triggered blocks (never always blocks), pointing at `fp review --staged`; the pickup hint
+prints the blocks fired by the issue family's files in full.
 
 Without `[selection]`, fp finds a determinator rules file by what it holds (`[[path-rule]]`
 tables) and CI's commands in every forge's workflow directory (`.<forge>/workflows`), `ci/`,
