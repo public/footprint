@@ -77,6 +77,14 @@ pub struct OutcomesArgs {
     /// default the repository's own.
     #[arg(long)]
     config: Option<PathBuf>,
+    /// Leave fp's metrics at each branch's base out (they measure the repository once for each
+    /// commit branches were made on, which takes a while).
+    #[arg(long)]
+    no_metrics: bool,
+    /// Also keep the rows in the database's `outcomes` table: the rows merged in the window
+    /// (--since, --until) are replaced, so running again doesn't duplicate them.
+    #[arg(long)]
+    into_db: bool,
     #[command(flatten)]
     db: DbPath,
 }
@@ -862,10 +870,29 @@ fn outcomes(args: OutcomesArgs, out: &mut impl Write) -> Result<()> {
         args.since.as_deref().is_none_or(|s| c.at.as_str() >= s)
             && args.until.as_deref().is_none_or(|u| c.at.as_str() < u)
     });
-    let activity = footprint::branches::branch_activity(&args.db.open()?)?;
+    let mut conn = args.db.open()?;
+    let activity = footprint::branches::branch_activity(&conn)?;
     let config = footprint::config::Config::load(&args.repo, args.config.as_deref())?;
-    for row in outcomes::outcomes(&args.repo, &changes, &activity, &issues, &config.beads) {
-        writeln!(out, "{}", serde_json::to_string(&row)?)?;
+    let base = if args.no_metrics {
+        Default::default()
+    } else {
+        outcomes::base_metrics(&args.repo, &changes)
+    };
+    let rows = outcomes::outcomes(
+        &args.repo,
+        &changes,
+        &activity,
+        &issues,
+        &config.beads,
+        &base,
+    );
+    for row in &rows {
+        writeln!(out, "{}", serde_json::to_string(row)?)?;
+    }
+    if args.into_db {
+        let repo = std::fs::canonicalize(&args.repo)?;
+        let (since, until) = (args.since.as_deref(), args.until.as_deref());
+        outcomes::into_db(&mut conn, &repo.to_string_lossy(), &rows, since, until)?;
     }
     eprintln!(
         "fp: only branches that merged have rows; branches that never merged are left out until \

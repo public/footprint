@@ -1687,6 +1687,7 @@ mod tests {
                 TaskCode {
                     instance_id: i.to_string(),
                     values,
+                    ..TaskCode::default()
                 }
             })
             .collect();

@@ -5,15 +5,20 @@
 //! CI, reviews, later bug fixes and reverts; the issue's type, priority and labels). Rows are
 //! derived, never hand-written: run it again for the same answer.
 //!
+//! The code's metrics are fp's, measured on the touched files at the commit the branch was made
+//! on (`previous_main`), as `fp mine tokens` measures a task's. `--into-db` keeps the rows in a
+//! table, replaced on each run.
+//!
 //! Not yet: branches that never merged (they need the forge's outcome history, microforge's
-//! mf-em5; the command says they're left out); the code's metrics at the branch's base.
+//! mf-em5; the command says they're left out).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 use serde::Serialize;
 use serde_json::Value;
 
+use super::tokens::{Task, measure_snapshots};
 use super::waste::Change;
 use crate::branches::{BranchActivity, ModelShare};
 use crate::config::Beads;
@@ -100,6 +105,14 @@ pub struct Outcome {
     /// Files whose lines it introduced a bug fix later changed.
     pub fixed_later: usize,
     pub reverted: bool,
+    /// fp's metrics of the files it touched, at its base (`previous_main`): each file metric at
+    /// its worst over them, and the change's own (functions changed, files, reach), as `fp mine
+    /// tokens` measures them; else why not.
+    pub base_metrics: Option<BTreeMap<String, f64>>,
+    /// The same metrics of each touched code file on its own, by path.
+    pub base_files: BTreeMap<String, BTreeMap<String, f64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub no_base_metrics: Option<String>,
     /// Times the merge queue dropped it before it merged (CI failed on its candidate, or it
     /// conflicted), and each one's kind.
     pub queue_drops: usize,
@@ -126,6 +139,64 @@ pub struct Outcome {
     /// Its main agents' calls were served by more than one model (a switch, or work begun on
     /// one model and finished on another); subagents on another model don't count.
     pub escalated: bool,
+}
+
+/// Keep `rows` in the `outcomes` table of `conn`, for the repository `repo`: the rows merged in
+/// `[since, until)` (all, when none given) are replaced by these, so running it again for the
+/// same window changes nothing. The `row` column holds the whole row as JSON.
+pub fn into_db(
+    conn: &mut rusqlite::Connection,
+    repo: &str,
+    rows: &[Outcome],
+    since: Option<&str>,
+    until: Option<&str>,
+) -> anyhow::Result<()> {
+    let tx = conn.transaction()?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS outcomes (
+            repo TEXT NOT NULL,
+            branch TEXT NOT NULL,
+            merged TEXT NOT NULL,
+            issue TEXT,
+            issue_type TEXT,
+            priority INTEGER,
+            merged_at TEXT NOT NULL,
+            tokens INTEGER,
+            queue_drops INTEGER NOT NULL,
+            broke_main INTEGER NOT NULL,
+            claim_to_merge_minutes REAL,
+            first_pass INTEGER NOT NULL,
+            row TEXT NOT NULL,
+            PRIMARY KEY (repo, merged)
+        );",
+    )?;
+    tx.execute(
+        "DELETE FROM outcomes WHERE repo = ?1 AND (?2 IS NULL OR merged_at >= ?2)
+            AND (?3 IS NULL OR merged_at < ?3)",
+        rusqlite::params![repo, since, until],
+    )?;
+    for r in rows {
+        tx.execute(
+            "INSERT OR REPLACE INTO outcomes VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+            rusqlite::params![
+                repo,
+                r.branch,
+                r.merged,
+                r.issue,
+                r.issue_type,
+                r.priority,
+                r.merged_at,
+                r.spend.as_ref().map(|s| s.tokens as i64),
+                r.queue_drops as i64,
+                r.broke_main as i64,
+                r.claim_to_merge_minutes,
+                r.first_pass,
+                serde_json::to_string(r)?,
+            ],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
 }
 
 /// Package manifests: the directory holding one is a package (language conventions).
@@ -157,6 +228,54 @@ pub fn area(root: &Path, path: &str) -> String {
     }
 }
 
+/// A change's metrics at its base: over its touched files, and for each.
+pub type BaseMetrics = (
+    BTreeMap<String, f64>,
+    BTreeMap<String, BTreeMap<String, f64>>,
+);
+
+/// fp's metrics at each change's base, by the commit it merged at: the touched files as they
+/// were at `previous_main`, with the change's patch. A change fp couldn't measure is left out.
+pub fn base_metrics(repo: &Path, changes: &[Change]) -> HashMap<String, BaseMetrics> {
+    let tasks: Vec<Task> = changes
+        .iter()
+        .filter(|c| !c.previous_main.is_empty())
+        .filter_map(|c| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(repo)
+                .args(["diff", &c.previous_main, &c.merged])
+                .output()
+                .ok()?;
+            out.status.success().then(|| Task {
+                instance_id: c.merged.clone(),
+                repo: "repo".into(),
+                base_commit: c.previous_main.clone(),
+                patch: String::from_utf8_lossy(&out.stdout).into_owned(),
+                head_commit: None,
+            })
+        })
+        .collect();
+    let mut by_snapshot: BTreeMap<(String, String), Vec<&Task>> = BTreeMap::new();
+    for t in &tasks {
+        by_snapshot
+            .entry((t.repo.clone(), t.base_commit.clone()))
+            .or_default()
+            .push(t);
+    }
+    let (measured, _) = measure_snapshots(&by_snapshot, |_| Ok(repo.to_path_buf()), &mut |_, _| {});
+    measured
+        .into_iter()
+        .map(|m| {
+            let owned = |v: BTreeMap<&str, f64>| -> BTreeMap<String, f64> {
+                v.into_iter().map(|(k, x)| (k.to_owned(), x)).collect()
+            };
+            let files = m.files.into_iter().map(|(f, v)| (f, owned(v))).collect();
+            (m.instance_id, (owned(m.values), files))
+        })
+        .collect()
+}
+
 /// A row for each change.
 pub fn outcomes(
     root: &Path,
@@ -164,6 +283,7 @@ pub fn outcomes(
     activity: &[BranchActivity],
     issues: &HashMap<String, Issue>,
     beads: &Beads,
+    base: &HashMap<String, BaseMetrics>,
 ) -> Vec<Outcome> {
     let by_branch: HashMap<&str, &BranchActivity> =
         activity.iter().map(|a| (a.branch.as_str(), a)).collect();
@@ -212,6 +332,11 @@ pub fn outcomes(
                 threads_dismissed: c.threads_dismissed,
                 fixed_later: c.fixed_later.len(),
                 reverted: c.reverted,
+                base_metrics: base.get(&c.merged).map(|b| b.0.clone()),
+                base_files: base.get(&c.merged).map(|b| b.1.clone()).unwrap_or_default(),
+                no_base_metrics: (!base.contains_key(&c.merged)).then(|| {
+                    "fp could not measure the repository at the change's base commit".to_owned()
+                }),
                 queue_drops: c.queue_drops.len(),
                 queue_drop_kinds: c.queue_drops.iter().map(|d| d.kind.clone()).collect(),
                 broke_main: c.broke_main,
@@ -301,6 +426,7 @@ mod tests {
             &[spent],
             &issues,
             &Beads::default(),
+            &HashMap::new(),
         );
         let r = &rows[0];
         assert_eq!(r.issue.as_deref(), Some("wk-1"));
@@ -315,7 +441,14 @@ mod tests {
         assert!(r.escalated);
         assert_eq!(r.claim_to_merge_minutes, None);
         assert!(r.no_claim.is_some());
-        let none = outcomes(root, &[change], &[], &issues, &Beads::default());
+        let none = outcomes(
+            root,
+            &[change],
+            &[],
+            &issues,
+            &Beads::default(),
+            &HashMap::new(),
+        );
         assert!(none[0].spend.is_none() && none[0].no_spend.is_some());
     }
 
@@ -336,16 +469,160 @@ mod tests {
             issues(&serde_json::json!([{"id":"wk-1","claimed_at":"2026-12-09T06:00:00Z"}]));
         let root = Path::new("/nonexistent");
         let beads = Beads::default();
-        let with = &outcomes(root, std::slice::from_ref(&change), &[], &claimed, &beads)[0];
+        let with = &outcomes(
+            root,
+            std::slice::from_ref(&change),
+            &[],
+            &claimed,
+            &beads,
+            &HashMap::new(),
+        )[0];
         assert_eq!(
             (with.claimed_from, with.claim_to_merge_minutes),
             (Some("tracker"), Some(240.0))
         );
         assert_eq!((with.queue_drops, with.broke_main), (1, 1));
-        let without = &outcomes(root, &[change], &[], &Default::default(), &beads)[0];
+        let without = &outcomes(
+            root,
+            &[change],
+            &[],
+            &Default::default(),
+            &beads,
+            &HashMap::new(),
+        )[0];
         assert_eq!(
             (without.claimed_from, without.claim_to_merge_minutes),
             (Some("first_ci_run"), Some(60.0))
         );
+    }
+
+    /// A repository where `src/a.rs` grows in a second commit.
+    fn grown_repo() -> (std::path::PathBuf, String, String) {
+        let dir = std::env::temp_dir().join(format!("fp-outcomes-base-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "-q"]);
+        std::fs::write(dir.join("src/a.rs"), "pub fn a() -> u32 {\n    1\n}\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "base"]);
+        let base = git(&["rev-parse", "HEAD"]);
+        let mut grown = String::from("pub fn a() -> u32 {\n    1\n}\n");
+        for i in 0..20 {
+            grown += &format!(
+                "pub fn f{i}(x: u32) -> u32 {{\n    if x > {i} {{ x + {i} }} else {{ x }}\n}}\n"
+            );
+        }
+        std::fs::write(dir.join("src/a.rs"), grown).unwrap();
+        git(&["commit", "-qam", "head"]);
+        let head = git(&["rev-parse", "HEAD"]);
+        (dir, base, head)
+    }
+
+    #[test]
+    fn metrics_are_those_of_the_base_not_the_head() {
+        let (dir, base, head) = grown_repo();
+        let change = |previous_main: &str, merged: &str| Change {
+            branch: "agent/wk-1-x".into(),
+            previous_main: previous_main.into(),
+            merged: merged.into(),
+            files: vec!["src/a.rs".into()],
+            ..Change::default()
+        };
+        // Forward: measured at `base`. Reversed (a change from head back to base): at `head`.
+        let forward = base_metrics(&dir, &[change(&base, &head)]);
+        let reverse = base_metrics(&dir, &[change(&head, &base)]);
+        let _ = std::fs::remove_dir_all(&dir);
+        let (f, r) = (&forward[&head].0, &reverse[&base].0);
+        assert_eq!(forward[&head].1.keys().collect::<Vec<_>>(), ["src/a.rs"]);
+        assert_eq!(
+            (f["code_files_changed"], r["code_files_changed"]),
+            (1.0, 1.0)
+        );
+        assert!(
+            f["size_max"] > 0.0 && f["size_max"] < r["size_max"],
+            "{f:?} {r:?}"
+        );
+        // Rows carry them, and say why when there are none.
+        let rows = outcomes(
+            &dir,
+            &[change(&base, &head)],
+            &[],
+            &HashMap::new(),
+            &Beads::default(),
+            &forward,
+        );
+        assert_eq!(rows[0].base_metrics.as_ref(), Some(f));
+        assert!(rows[0].no_base_metrics.is_none());
+        let rows = outcomes(
+            &dir,
+            &[change(&base, &head)],
+            &[],
+            &HashMap::new(),
+            &Beads::default(),
+            &HashMap::new(),
+        );
+        assert!(rows[0].base_metrics.is_none() && rows[0].no_base_metrics.is_some());
+    }
+
+    #[test]
+    fn into_db_replaces_rows_rather_than_duplicating() {
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        let row = |branch: &str, merged: &str, at: &str| Outcome {
+            branch: branch.into(),
+            merged: merged.into(),
+            merged_at: at.into(),
+            queue_drops: 1,
+            ..Outcome::default()
+        };
+        let count = |c: &rusqlite::Connection| -> i64 {
+            c.query_row("SELECT count(*) FROM outcomes", [], |r| r.get(0))
+                .unwrap()
+        };
+        let week = [
+            row("agent/a", "aaa", "2026-12-08T10:00:00Z"),
+            row("agent/b", "bbb", "2026-12-09T10:00:00Z"),
+        ];
+        let other = row("agent/c", "ccc", "2026-12-20T10:00:00Z");
+        into_db(
+            &mut conn,
+            "r",
+            &[week[0].clone(), week[1].clone(), other],
+            None,
+            None,
+        )
+        .unwrap();
+        // The week again, one row gone (rederived differently): its old row goes, others stay.
+        for _ in 0..2 {
+            into_db(
+                &mut conn,
+                "r",
+                &week[..1],
+                Some("2026-12-07"),
+                Some("2026-12-14"),
+            )
+            .unwrap();
+            assert_eq!(count(&conn), 2);
+        }
+        let json: String = conn
+            .query_row("SELECT row FROM outcomes WHERE merged = 'aaa'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert!(json.contains("\"queue_drops\":1"));
+        // Another repository's rows are untouched.
+        into_db(&mut conn, "other", &week[..1], None, None).unwrap();
+        into_db(&mut conn, "r", &[], None, None).unwrap();
+        assert_eq!(count(&conn), 1);
     }
 }

@@ -342,6 +342,8 @@ pub fn patch_old_lines(patch: &str) -> BTreeMap<String, BTreeSet<usize>> {
 pub struct TaskCode {
     pub instance_id: String,
     pub values: BTreeMap<&'static str, f64>,
+    /// The same file metrics of each changed code file on its own, by path.
+    pub files: BTreeMap<String, BTreeMap<&'static str, f64>>,
 }
 
 /// Predictors first, then the controls.
@@ -510,9 +512,21 @@ fn measure(p: &Project, repo_dir: &Path, task: &Task, side: Side, before: Before
         .collect();
     v.insert("modules_spanned", mods.len() as f64);
     placement_and_symbols(p, before, task, &code, &relative, &mut v);
+    let files = code
+        .iter()
+        .filter_map(|&i| {
+            let per_file = super::agents::metric_names()
+                .into_iter()
+                .zip(super::agents::max_over(p, &[i]))
+                .filter_map(|(name, value)| Some((name, value?)))
+                .collect();
+            Some((relative(&p.files[i].path)?, per_file))
+        })
+        .collect();
     TaskCode {
         instance_id: task.instance_id.clone(),
         values: v,
+        files,
     }
 }
 

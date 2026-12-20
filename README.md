@@ -359,7 +359,9 @@ fp mine waste REPO --bugs BUGS.json [--costs]   # changes redone: CI failures, s
 fp mine outcomes REPO --issues ISSUES.json [--since DATE]
                                               # one JSON line per branch that reached main: its issue,
                                               # what agents spent on it by model, how it went (merge-queue
-                                              # drops, breaking main within 7 days, claim-to-merge time)
+                                              # drops, breaking main within 7 days, claim-to-merge time,
+                                              # fp's metrics at its base; --into-db keeps them in the
+                                              # db's `outcomes` table, replaced per --since/--until)
 ```
 
 `fp mine sessions` reads Claude Code transcripts by default, and pi's version 3 sessions with
