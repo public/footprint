@@ -53,6 +53,13 @@ pub fn text(o: &Overview, files: usize) -> String {
         }
     }
 
+    if !o.area_findings.is_empty() {
+        let _ = writeln!(out, "\nModels by area");
+        for f in &o.area_findings {
+            let _ = write!(out, "  {}\n{}", f.path, finding_text(f));
+        }
+    }
+
     let a = &o.overall;
     let total = a.code_tokens + a.test_tokens;
     let share = |x: u64| {

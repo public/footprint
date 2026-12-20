@@ -102,6 +102,10 @@ impl Support {
 pub fn basis(kind: &str) -> (Purpose, &'static str) {
     match kind {
         "read_heavy" => (Purpose::Reading, "what agents read in this repository"),
+        "model_outcomes" => (
+            Purpose::Rework,
+            "this repository's merged beads by area and model (`fp report models`): first passes with no changes round or CI failure, called only where both models have the minimum count and their 95% intervals don't overlap; beads weren't assigned to models at random",
+        ),
         "wide_reach" => (
             Purpose::Reading,
             "agents read within a change's dependencies and dependents, fp's reading list (44-92% of code reads per SWE-Gym repository, 95% on wicket); reach also predicts how far changes spread; on wicket a change cost more tokens the more dependencies its files had (+0.19, beyond its size)",
@@ -246,7 +250,7 @@ fn written_support(kind: &str) -> Option<Support> {
     Some(match kind {
         // It reports what happened in this repository: agents' reads, its own history.
         "read_heavy" | "unfocused_reads" | "split_point" | "co_change" | "module_co_change"
-        | "ripple" | "churn" => Support::Observed,
+        | "ripple" | "churn" | "model_outcomes" => Support::Observed,
         "undeclared" => Support::Fact,
         // No outcome fp's studies record measures these purposes' claims.
         "hub" | "cycle" => Support::NotShown,
@@ -261,6 +265,7 @@ fn written_support(kind: &str) -> Option<Support> {
 /// Every kind of finding, for `fp check --findings`.
 pub const KINDS: &[&str] = &[
     "read_heavy",
+    "model_outcomes",
     "unfocused_reads",
     "wide_reach",
     "two_way",
@@ -336,6 +341,14 @@ pub struct Overview {
     pub overall: Overall,
     /// Every finding, files in order of attention (strongest evidence first).
     pub findings: Vec<Finding>,
+    /// Where `fp report models` calls a difference between models: one finding per area (its
+    /// path is the area). About routing beads, not about code needing attention, so they
+    /// aren't among the findings and never move a file in the ranking.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub area_findings: Vec<Finding>,
+    /// The same, for each code file in those areas, for `fp show`.
+    #[serde(skip)]
+    pub model_by_file: Vec<Finding>,
     /// What the history says as a whole; `None` without history.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub history_summary: Option<super::history::History>,
@@ -374,6 +387,7 @@ mod tests {
         let mut expected = vec![
             // Observed: what agents read here, and this repository's history.
             "read_heavy",
+            "model_outcomes",
             "unfocused_reads",
             "module_co_change",
             "split_point",

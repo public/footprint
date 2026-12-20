@@ -108,6 +108,8 @@ pub fn build_calibrated(
         },
         overall: overall(files, graph, &code),
         findings: found,
+        area_findings: Vec::new(),
+        model_by_file: Vec::new(),
         history_summary: history
             .map(|h| history::summary(files, h, &code, commits.unwrap_or(0), relative)),
     }
@@ -197,6 +199,31 @@ pub fn add_splits(
         }
     }
     rank(&mut o.findings);
+}
+
+/// Add the model findings of the areas where `fp report models` calls a difference between
+/// models: one per area, and one for each code file in it (for `fp show`). They are kept apart
+/// from the findings, so they never change a file's rank. `base` is the repository root,
+/// `relative` maps a file to its path from it.
+pub fn add_model_outcomes(
+    o: &mut Overview,
+    files: &[FileMetrics],
+    report: &crate::model_report::ModelReport,
+    base: &std::path::Path,
+    relative: &dyn Fn(&str) -> Option<String>,
+) {
+    for a in report.areas.iter().filter(|a| !a.called.is_empty()) {
+        findings::model_outcomes(&a.area, a, &mut o.area_findings);
+    }
+    for f in files.iter().filter(|f| !f.is_test) {
+        let Some(rel) = relative(&f.path) else {
+            continue;
+        };
+        let area = crate::mine::outcomes::area(base, &rel);
+        if let Some(a) = report.areas.iter().find(|a| a.area == area) {
+            findings::model_outcomes(&f.path, a, &mut o.model_by_file);
+        }
+    }
 }
 
 /// Order findings by file, files by their evidence (count of agent, then history, then code

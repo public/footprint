@@ -683,7 +683,7 @@ mod tests {
     #[test]
     fn every_readme_finding_has_a_prior_for_a_known_outcome() {
         let findings = readme_findings();
-        assert_eq!(findings.len(), 23, "{findings:?}");
+        assert_eq!(findings.len(), 24, "{findings:?}");
         for (kind, _) in findings {
             assert!(
                 all().keys().any(|(k, _)| k == kind),

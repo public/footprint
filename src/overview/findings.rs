@@ -148,6 +148,60 @@ pub(super) fn agents(f: &FileMetrics, a: &FileActivity, t: &Thresholds, out: &mu
     );
 }
 
+/// Where `fp report models` calls a difference between models in the file's area: the area's
+/// beads by model, with counts and rates, and what to do with the next bead touching it.
+pub(super) fn model_outcomes(path: &str, area: &crate::model_report::Area, out: &mut Vec<Finding>) {
+    let pct = |r: &crate::model_report::Rate| {
+        format!(
+            "{}/{} first pass ({:.0}%, {:.0}-{:.0}%)",
+            r.n,
+            r.of,
+            r.rate * 100.0,
+            r.low * 100.0,
+            r.high * 100.0
+        )
+    };
+    for c in &area.called {
+        let split_share = area.assigned_by_split as f64 / area.beads.max(1) as f64;
+        add(
+            out,
+            path,
+            "model_outcomes",
+            Source::Agents,
+            serde_json::json!({
+                "area": area.area,
+                "higher": c.higher,
+                "lower": c.lower,
+                "higher_first_pass": c.higher_first_pass,
+                "lower_first_pass": c.lower_first_pass,
+                "beads": area.beads,
+                "assigned_by_split": area.assigned_by_split,
+                "assigned_by_choice": area.assigned_by_choice,
+            }),
+            format!(
+                "In {} {} beads merged first time more with {} than with {}: {} against {}",
+                area.area,
+                area.beads,
+                c.higher,
+                c.lower,
+                pct(&c.higher_first_pass),
+                pct(&c.lower_first_pass),
+            ),
+            &if split_share >= 0.5 {
+                format!(
+                    "route beads touching {} to {} ({} of {} were assigned by the split rule)",
+                    area.area, c.higher, area.assigned_by_split, area.beads
+                )
+            } else {
+                format!(
+                    "consider routing beads touching {} to {}; only {} of {} beads were assigned by the split rule, so the harder ones may have gone to {} by choice and the difference may be selection",
+                    area.area, c.higher, area.assigned_by_split, area.beads, c.lower
+                )
+            },
+        );
+    }
+}
+
 /// When agents change the file, how much of what they read in it lies outside the functions
 /// they change (the changed lines and 10 around them, for changes outside every function).
 /// Flagged from 3 tasks with reads there, 100 lines read, and 60% of them outside.

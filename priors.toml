@@ -564,6 +564,14 @@ evidence = [
 ]
 
 [[finding]]
+kind = "model_outcomes"
+metric = "first-pass rate of a model's merged beads in the file's area"
+outcome = "sent_back"
+evidence = [
+  { source = "no number reported in fp report models, which observes this repository's beads by model (fp report models), not what predicts them", estimate = 0.0, n = 0 },
+]
+
+[[finding]]
 kind = "untested"
 metric = "test code (tokens) in the file"
 outcome = "later_fixed"

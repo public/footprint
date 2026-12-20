@@ -167,7 +167,21 @@ pub struct Area {
     pub models: Vec<ModelGroup>,
     /// What can be said of the models' first-pass rates, a line per pair compared.
     pub comparisons: Vec<String>,
+    /// The pairs where a difference is called: the higher first-pass rate's model, the lower's.
+    pub called: Vec<Call>,
 }
+
+/// A difference in first-pass rates the report calls: the intervals don't overlap.
+#[derive(Clone, Debug, Serialize)]
+pub struct Call {
+    pub higher: String,
+    pub lower: String,
+    pub higher_first_pass: Rate,
+    pub lower_first_pass: Rate,
+}
+
+/// The fewest beads a model needs in an area to be compared there, unless told otherwise.
+pub const DEFAULT_MIN_BEADS: usize = 5;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct ModelReport {
@@ -238,9 +252,13 @@ fn area_of(area: String, models: ByModel, min_beads: usize) -> Area {
     groups.sort_by(|a, b| b.beads.cmp(&a.beads).then(a.model.cmp(&b.model)));
     let enough: Vec<&ModelGroup> = groups.iter().filter(|g| g.enough).collect();
     let mut comparisons = Vec::new();
+    let mut called = Vec::new();
     for (i, a) in enough.iter().enumerate() {
         for b in &enough[i + 1..] {
             comparisons.push(compare(a, b));
+            if let Some(c) = call(a, b) {
+                called.push(c);
+            }
         }
     }
     Area {
@@ -255,6 +273,7 @@ fn area_of(area: String, models: ByModel, min_beads: usize) -> Area {
         area,
         models: groups,
         comparisons,
+        called,
     }
 }
 
@@ -280,6 +299,21 @@ fn group(model: String, rs: &[(&Row, bool)], min_beads: usize) -> ModelGroup {
         ),
         enough: n >= min_beads,
     }
+}
+
+/// The call on two groups' first-pass rates, when their intervals don't overlap.
+fn call(a: &ModelGroup, b: &ModelGroup) -> Option<Call> {
+    let (hi, lo) = if a.first_pass.rate >= b.first_pass.rate {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    (hi.first_pass.low > lo.first_pass.high).then(|| Call {
+        higher: hi.model.clone(),
+        lower: lo.model.clone(),
+        higher_first_pass: hi.first_pass.clone(),
+        lower_first_pass: lo.first_pass.clone(),
+    })
 }
 
 /// What two groups' first-pass rates say: a difference only when the intervals don't overlap.
@@ -311,6 +345,27 @@ fn compare(a: &ModelGroup, b: &ModelGroup) -> String {
             pct(y)
         )
     }
+}
+
+/// The report from the `outcomes` table of the database at `db`, for the repository at `repo`
+/// (`fp mine outcomes REPO --into-db` keys its rows by that clone's canonical path): all lanes,
+/// the default minimum count. `None` when there is no database, no table or no rows.
+pub fn load(db: &std::path::Path, repo: &std::path::Path) -> Option<ModelReport> {
+    if !db.is_file() {
+        return None;
+    }
+    let conn = crate::db::open(db, std::time::Duration::from_secs(2)).ok()?;
+    let repo = std::fs::canonicalize(repo).ok()?;
+    let mut stmt = conn
+        .prepare("SELECT row FROM outcomes WHERE repo = ?1 ORDER BY merged_at")
+        .ok()?;
+    let texts = stmt
+        .query_map([repo.to_string_lossy()], |r| r.get::<_, String>(0))
+        .ok()?
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    let rows = parse_rows(&texts.join("\n")).ok()?;
+    (!rows.is_empty()).then(|| report(&rows, None, DEFAULT_MIN_BEADS))
 }
 
 /// The report as text.
@@ -466,6 +521,8 @@ mod tests {
             a.comparisons
         );
         assert_eq!((b.status, b.comparisons.len()), ("not enough beads", 0));
+        assert_eq!((a.called.len(), a.called[0].higher.as_str()), (1, "opus"));
+        assert!(b.called.is_empty());
         assert!(text(&r).contains("not enough beads"));
         // Everything, when no lane is given.
         assert_eq!(report(&rows, None, 5).beads, 17);
@@ -483,5 +540,6 @@ mod tests {
         }
         let r = report(&rows, None, 5);
         assert!(r.areas[0].comparisons[0].contains("no difference called"));
+        assert!(r.areas[0].called.is_empty());
     }
 }

@@ -76,6 +76,9 @@ pub struct Project {
     /// Commits of history read.
     pub commits: Option<usize>,
     pub agents: Option<RepoActivity>,
+    /// Models compared per area, from the database's `outcomes` table, when it has rows for
+    /// this repository.
+    pub models: Option<crate::model_report::ModelReport>,
     /// Modules that change together (see `history::module_pairs`); `None` without history.
     pub module_pairs: Option<Vec<history::ModulePair>>,
     /// Per file, same order: where its functions change in separate groups (large, often
@@ -171,6 +174,11 @@ impl Project {
             (Some(repo), Some(db)) => agent_activity(db, repo),
             _ => None,
         };
+        let models = options
+            .agents_db
+            .as_deref()
+            .zip(repo.as_deref())
+            .and_then(|(db, repo)| crate::model_report::load(db, repo));
         let timings = match &options.test_timings {
             Some(path) => Some(crate::selection::junit_seconds(
                 &std::fs::read_to_string(path)
@@ -191,6 +199,7 @@ impl Project {
             module_pairs,
             splits,
             selection,
+            models,
             name,
             repo,
             base,
@@ -225,6 +234,10 @@ impl Project {
         if let Some(splits) = &self.splits {
             overview::add_splits(&mut o, &self.files, splits);
         }
+        if let Some(models) = &self.models {
+            let rel = overview::relative_to(&self.base);
+            overview::add_model_outcomes(&mut o, &self.files, models, &self.base, &rel);
+        }
         o
     }
 
@@ -239,6 +252,7 @@ impl Project {
         overview
             .findings
             .iter()
+            .chain(&overview.model_by_file)
             .filter(|f| &f.path == path)
             .collect()
     }
