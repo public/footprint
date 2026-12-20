@@ -680,6 +680,61 @@ fn fp_calibrate_leaves_recent_changes_out_and_counts_fixes_within_the_window() {
 }
 
 #[test]
+fn install_hooks_says_hooks_are_disabled_when_core_hooks_path_is_not_a_directory() {
+    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("hooks-disabled");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(&root)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    git(&["init", "-q"]);
+    // /dev/null is a non-directory: git looks for hooks there and finds none.
+    git(&["config", "core.hooksPath", "/dev/null"]);
+    let fp = env!("CARGO_BIN_EXE_fp");
+    let install = Command::new(fp)
+        .current_dir(&root)
+        .arg("install-hooks")
+        .output()
+        .unwrap();
+    assert_eq!(install.status.code(), Some(0));
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&install.stdout),
+        String::from_utf8_lossy(&install.stderr)
+    );
+    assert!(
+        said.contains("hooks are disabled by core.hooksPath"),
+        "{said}"
+    );
+    assert!(said.contains("not a directory"), "{said}");
+    assert!(!root.join(".git/hooks/pre-commit").exists());
+    assert!(!root.join(".git/hooks/post-checkout").exists());
+    // The setting stays as it was.
+    assert_eq!(
+        git(&["config", "--get", "core.hooksPath"]).trim_end(),
+        "/dev/null"
+    );
+}
+
+#[test]
 fn the_pre_commit_hint_advises_and_never_changes_whether_a_commit_goes_through() {
     let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("hint");
     let _ = std::fs::remove_dir_all(&root);

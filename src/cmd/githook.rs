@@ -40,9 +40,23 @@ fn sections() -> [(&'static str, &'static str, &'static str, String); 2] {
 
 pub fn run(args: InstallHooksArgs, out: &mut impl Write) -> anyhow::Result<()> {
     let start = args.root.unwrap_or_else(|| PathBuf::from("."));
+    let dir = hooks_dir(&start)?;
+    if not_a_directory(&dir) {
+        let what = if args.uninstall {
+            "removing nothing"
+        } else {
+            "installing nothing"
+        };
+        writeln!(
+            out,
+            "fp: hooks are disabled by core.hooksPath ({} is not a directory); {what}",
+            dir.display()
+        )?;
+        return Ok(());
+    }
     for (name, begin, end, body) in sections() {
         let file = set(
-            &start,
+            &dir,
             name,
             begin,
             end,
@@ -73,24 +87,39 @@ fn quiet(command: &str, seconds: u32, when: &str) -> String {
     )
 }
 
-/// Put `body` between `begin` and `end` in the git hook `name` for the repository at `start`
-/// (where git looks for hooks: core.hooksPath, shared by worktrees), or with `None` take the
-/// section out. Returns the hook's path.
-fn set(
-    start: &Path,
-    name: &str,
-    begin: &str,
-    end: &str,
-    body: Option<&str>,
-) -> anyhow::Result<PathBuf> {
+/// The directory git looks for hooks in: core.hooksPath when set (shared by worktrees),
+/// else the repository's own hooks directory.
+fn hooks_dir(start: &Path) -> anyhow::Result<PathBuf> {
     let git_path = std::process::Command::new("git")
         .arg("-C")
         .arg(start)
         .args(["rev-parse", "--path-format=absolute", "--git-path", "hooks"])
         .output()?;
     anyhow::ensure!(git_path.status.success(), "not in a git repository");
-    let dir = PathBuf::from(String::from_utf8_lossy(&git_path.stdout).trim());
-    std::fs::create_dir_all(&dir)?;
+    Ok(PathBuf::from(
+        String::from_utf8_lossy(&git_path.stdout).trim(),
+    ))
+}
+
+/// Whether `path` is not a directory, so git ignores hooks there: an existing non-directory
+/// (a file, `/dev/null`), or a path whose parent is not a directory.
+fn not_a_directory(path: &Path) -> bool {
+    match std::fs::metadata(path) {
+        Ok(meta) => !meta.is_dir(),
+        Err(e) => e.kind() == std::io::ErrorKind::NotADirectory,
+    }
+}
+
+/// Put `body` between `begin` and `end` in the git hook `name` in `dir` (where git looks for
+/// hooks), or with `None` take the section out. Returns the hook's path.
+fn set(
+    dir: &Path,
+    name: &str,
+    begin: &str,
+    end: &str,
+    body: Option<&str>,
+) -> anyhow::Result<PathBuf> {
+    std::fs::create_dir_all(dir)?;
     let file = dir.join(name);
     let old = std::fs::read_to_string(&file).unwrap_or_default();
     // Whatever else the hook holds stays as it is.

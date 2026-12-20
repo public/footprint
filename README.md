@@ -100,7 +100,9 @@ couldn't parse is something to say), and no errors. It is advice and always exit
 in the hooks; `--uninstall` takes them out. Post-checkout: when an agent starts a branch for
 an issue (a new branch whose name matches `[beads] branch`, by `git checkout -b` or
 `git worktree add -b`), it says once to run `fp plan`, and names the code files earlier commits
-for the issue's family (the id before its first `.`) changed most. Pre-commit: `fp review
+for the issue's family (the id before its first `.`) changed most. When `core.hooksPath` names a
+non-directory (such as `/dev/null`), where git ignores hooks, `fp install-hooks` says the hooks
+are disabled there, installs nothing and exits 0. Pre-commit: `fp review
 --staged --hint`. Each runs under a `timeout` where there is one, says nothing when fp is
 missing or fails, and leaves the hook's exit status as the lines before it set it, so it never
 decides whether git's command succeeds.
