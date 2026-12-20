@@ -357,6 +357,20 @@ fn looks_like_bot(email: &str) -> bool {
     local.contains("[bot]") || local == "bot" || local.ends_with("-bot") || local.ends_with("bot]")
 }
 
+/// A file's text at `revision`, or None when it isn't there.
+pub(crate) fn show(repo: &Path, revision: &str, path: &str) -> Option<String> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .arg("show")
+        .arg(format!("{revision}:{path}"))
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
 /// Module boundaries, found from manifests on disk and remembered per directory.
 pub(crate) struct Modules {
     repo: PathBuf,

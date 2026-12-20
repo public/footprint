@@ -416,6 +416,7 @@ fn change_task_for_code(
             repo: "this".into(),
             base_commit: parent.clone(),
             patch: git(repo, &["diff", parent, commit])?,
+            head_commit: Some(commit.clone()),
         },
         own,
         *time,
@@ -501,7 +502,8 @@ fn default_since(
     }))
 }
 
-/// Measure `tasks` at their parents, returning the changes oldest first.
+/// Measure `tasks` at their own commits (at their parents when none of a change's code files
+/// exist there), returning the changes oldest first.
 fn measure_tasks(
     repo: &Path,
     tasks: &[(Task, Vec<String>, i64)],
@@ -1003,6 +1005,61 @@ pub fn stale(repo: &Path, c: &Calibration) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_change_that_only_adds_files_is_measured_at_its_own_commit() {
+        let dir = std::env::temp_dir().join(format!("fp-own-commit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = |args: &[&str]| {
+            git(
+                &dir,
+                &[&["-c", "user.name=t", "-c", "user.email=t@t"], args].concat(),
+            )
+            .unwrap()
+        };
+        run(&["init", "-q"]);
+        std::fs::write(dir.join("a.py"), "def a():\n    return 1\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-q", "-m", "one"]);
+        // Adds a file and touches nothing else; then edits an existing file.
+        std::fs::write(
+            dir.join("b.py"),
+            "def b(x):\n    if x:\n        return 2\n    return 3\n",
+        )
+        .unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-q", "-m", "two"]);
+        std::fs::write(
+            dir.join("a.py"),
+            "def a():\n    return 1\n\n\ndef c(y):\n    return y\n",
+        )
+        .unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-q", "-m", "three"]);
+        let all = first_parent_changes(&dir).unwrap();
+        let tasks: Vec<_> = all
+            .iter()
+            .map(|c| change_task_for_code(&dir, c).unwrap())
+            .collect();
+        let changes = measure_tasks(&dir, &tasks, &mut |_, _, _| {}).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(changes.len(), 2, "both changes are measured");
+        let get = |i: usize, k: &str| changes[i].values.values.get(k).copied();
+        // The new file's own code: one function, at the commit that adds it.
+        assert_eq!(get(0, "code_files_changed"), Some(1.0));
+        assert_eq!(get(0, "functions_changed"), Some(1.0));
+        assert_eq!(get(0, "fn_params_max"), Some(1.0));
+        // The edit is scored by the code it adds: the new function `c`, not the old file.
+        assert_eq!(get(1, "functions_changed"), Some(1.0));
+        assert_eq!(get(1, "fn_params_max"), Some(1.0));
+        // As of HEAD the added-file change counts as a row's input: code files > 0.
+        assert!(
+            changes
+                .iter()
+                .all(|c| c.values.values["code_files_changed"] > 0.0)
+        );
+    }
 
     #[test]
     fn partial_correlation_removes_what_the_controls_explain() {

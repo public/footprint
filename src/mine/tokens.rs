@@ -71,6 +71,11 @@ pub struct Task {
     pub base_commit: String,
     #[serde(default)]
     pub patch: String,
+    /// The commit after the patch, when known: the change is measured there (so files it adds
+    /// count, and the code it adds is scored), falling back to `base_commit` when none of its
+    /// code files exist there.
+    #[serde(default)]
+    pub head_commit: Option<String>,
 }
 
 /// The outcomes measured per run.
@@ -169,7 +174,7 @@ pub(crate) fn patch_lines_by_file(patch: &str) -> BTreeMap<String, (String, Stri
 /// use before.
 fn placement_and_symbols(
     p: &Project,
-    repo_dir: &Path,
+    before: Before,
     task: &Task,
     code: &[usize],
     relative: &dyn Fn(&str) -> Option<String>,
@@ -202,7 +207,7 @@ fn placement_and_symbols(
         }
         if let Some((all, added)) = lines.get(&path) {
             changed.extend(crate::symbols::identifiers(f.language, all));
-            let known: BTreeSet<String> = std::fs::read_to_string(repo_dir.join(&path))
+            let known: BTreeSet<String> = before(&path)
                 .map(|t| {
                     crate::symbols::identifiers(f.language, &t)
                         .into_iter()
@@ -260,6 +265,39 @@ pub fn patch_changes(patch: &str) -> BTreeMap<String, usize> {
             && let Some(p) = &current
         {
             *out.entry(p.clone()).or_default() += 1;
+        }
+    }
+    out
+}
+
+/// The new-side lines the patch changes, per file: added lines, and for a pure deletion the
+/// line it leaves in their place.
+pub fn patch_new_lines(patch: &str) -> BTreeMap<String, BTreeSet<usize>> {
+    let mut out: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+    let mut current: Option<String> = None;
+    let mut new = 0usize;
+    for l in patch.lines() {
+        if let Some(rest) = l.strip_prefix("diff --git ") {
+            current = rest.split(" b/").nth(1).map(|p| p.trim().to_owned());
+        } else if let Some(h) = l.strip_prefix("@@ -") {
+            new = h
+                .split(" +")
+                .nth(1)
+                .and_then(|n| n.split([',', ' ']).next())
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(0);
+        } else if l.starts_with("---") || l.starts_with("+++") {
+        } else if let Some(p) = &current {
+            match l.as_bytes().first() {
+                Some(b'+') => {
+                    out.entry(p.clone()).or_default().insert(new);
+                    new += 1;
+                }
+                Some(b'-') => {
+                    out.entry(p.clone()).or_default().insert(new.max(1));
+                }
+                _ => new += 1,
+            }
         }
     }
     out
@@ -347,7 +385,19 @@ pub const CONTROLS: &[&str] = &["patch_lines", "patch_files"];
 pub const REPO_CONTROL: &str = "repo_code_tokens";
 const FN_SIZE: &str = "fn_tokens_sum";
 
-fn measure(p: &Project, repo_dir: &Path, task: &Task) -> TaskCode {
+/// Which snapshot a task's metrics are read from: the commit before the change (every file
+/// metric is the old file's, changed functions are found by the patch's old-side lines), or the
+/// change's own commit (the new file's, changed functions found by its new-side lines).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Base,
+    Head,
+}
+
+/// A file's text before the change: the identifiers it already used.
+type Before<'a> = &'a dyn Fn(&str) -> Option<String>;
+
+fn measure(p: &Project, repo_dir: &Path, task: &Task, side: Side, before: Before) -> TaskCode {
     let relative = crate::overview::relative_to(&p.base);
     let index: HashMap<String, usize> = p
         .files
@@ -386,7 +436,10 @@ fn measure(p: &Project, repo_dir: &Path, task: &Task) -> TaskCode {
             v.entry(name).or_insert(value);
         }
     }
-    let old_lines = patch_old_lines(&task.patch);
+    let old_lines = match side {
+        Side::Base => patch_old_lines(&task.patch),
+        Side::Head => patch_new_lines(&task.patch),
+    };
     let mut fns: Vec<&crate::measure::FunctionMetrics> = Vec::new();
     for &i in &code {
         let Some(lines) = relative(&p.files[i].path).and_then(|r| old_lines.get(&r).cloned())
@@ -456,7 +509,7 @@ fn measure(p: &Project, repo_dir: &Path, task: &Task) -> TaskCode {
         .map(|path| modules.of(path))
         .collect();
     v.insert("modules_spanned", mods.len() as f64);
-    placement_and_symbols(p, repo_dir, task, &code, &relative, &mut v);
+    placement_and_symbols(p, before, task, &code, &relative, &mut v);
     TaskCode {
         instance_id: task.instance_id.clone(),
         values: v,
@@ -545,7 +598,10 @@ pub struct TokensReport {
 
 /// Measure every task's repository at its base commit and correlate.
 /// Measure each task's files at its snapshot, `(repo, base commit)` by `(repo, base commit)`:
-/// `dir_of` gives a repository's clone. Returns the tasks measured and how many were skipped.
+/// `dir_of` gives a repository's clone. A task with a `head_commit` is measured at that commit
+/// instead (so a change that only adds files counts, and the code it adds is what is scored),
+/// unless none of its code files exist there; then at its base. Returns the tasks measured and
+/// how many were skipped.
 pub fn measure_snapshots(
     by_snapshot: &BTreeMap<(String, String), Vec<&Task>>,
     dir_of: impl Fn(&str) -> Result<std::path::PathBuf>,
@@ -559,54 +615,141 @@ pub fn measure_snapshots(
         std::process::id(),
         CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
-    let (mut measured, mut skipped) = (Vec::new(), 0);
-    let total = by_snapshot.len();
-    // One repository's snapshots share most of their files: measure each version of a file once.
-    let mut cache: Option<(&str, std::sync::Arc<crate::walk::Cache>)> = None;
-    for (n, ((repo, commit), ts)) in by_snapshot.iter().enumerate() {
-        progress(n, total);
-        if cache.as_ref().is_none_or(|(r, _)| *r != repo.as_str()) {
-            cache = Some((repo.as_str(), std::sync::Arc::default()));
-        }
-        let dir = match dir_of(repo) {
-            Ok(d) => d,
-            Err(e) => {
-                eprintln!("fp: {repo}: {e:#}");
-                skipped += ts.len();
-                continue;
-            }
-        };
-        let tree = scratch.join(commit);
-        if let Err(e) = super::join::export(&dir, commit, &tree) {
-            eprintln!("fp: {repo} {commit}: {e:#}");
-            skipped += ts.len();
-            continue;
-        }
-        let loaded = Project::load(
-            std::slice::from_ref(&tree),
-            &project::Options {
-                history: false,
-                agents_db: None,
-                cache: cache.as_ref().map(|(_, c)| c.clone()),
-                ..project::Options::default()
-            },
-        );
-        let p = match loaded {
-            Ok(p) => p,
-            Err(e) => {
-                eprintln!("fp: {repo} {commit}: {e:#}");
-                let _ = std::fs::remove_dir_all(&tree);
-                skipped += ts.len();
-                continue;
-            }
-        };
+    // Tasks with a head commit are measured there first, by (repo, head commit).
+    let mut by_head: BTreeMap<(String, String), Vec<&Task>> = BTreeMap::new();
+    for ((repo, _), ts) in by_snapshot {
         for t in ts {
-            measured.push(measure(&p, &tree, t));
+            if let Some(h) = &t.head_commit {
+                by_head
+                    .entry((repo.clone(), h.clone()))
+                    .or_default()
+                    .push(t);
+            }
         }
-        let _ = std::fs::remove_dir_all(&tree);
     }
-    let _ = std::fs::remove_dir_all(&scratch);
+    let total = by_snapshot.len() + by_head.len();
+    let mut measured = Vec::new();
+    let mut skipped = 0;
+    let mut done = 0;
+    let mut cache: Option<(String, std::sync::Arc<crate::walk::Cache>)> = None;
+    let mut at_base: BTreeMap<(String, String), Vec<&Task>> = BTreeMap::new();
+    for ((repo, commit), ts) in &by_head {
+        progress(done, total);
+        done += 1;
+        let mut out = Vec::new();
+        skipped += measure_at(
+            (repo, commit),
+            ts,
+            Side::Head,
+            &dir_of,
+            &scratch,
+            &mut cache,
+            &mut out,
+        );
+        for (t, m) in out {
+            if m.values.get("code_files_changed").is_some_and(|&n| n > 0.0) {
+                measured.push(m);
+            } else {
+                at_base
+                    .entry((t.repo.clone(), t.base_commit.clone()))
+                    .or_default()
+                    .push(t);
+            }
+        }
+    }
+    for (key, ts) in by_snapshot {
+        let rest: Vec<&Task> = ts
+            .iter()
+            .copied()
+            .filter(|t| t.head_commit.is_none())
+            .collect();
+        at_base.entry(key.clone()).or_default().extend(rest);
+    }
+    for ((repo, commit), ts) in &at_base {
+        progress(done.min(total), total);
+        done += 1;
+        let mut out = Vec::new();
+        skipped += measure_at(
+            (repo, commit),
+            ts,
+            Side::Base,
+            &dir_of,
+            &scratch,
+            &mut cache,
+            &mut out,
+        );
+        measured.extend(out.into_iter().map(|(_, m)| m));
+    }
+    remove_tree(&scratch);
     (measured, skipped)
+}
+
+/// Measure `ts` at one snapshot; returns how many were skipped.
+fn measure_at<'a>(
+    (repo, commit): (&str, &str),
+    ts: &[&'a Task],
+    side: Side,
+    dir_of: &impl Fn(&str) -> Result<std::path::PathBuf>,
+    scratch: &Path,
+    cache: &mut Option<(String, std::sync::Arc<crate::walk::Cache>)>,
+    out: &mut Vec<(&'a Task, TaskCode)>,
+) -> usize {
+    // One repository's snapshots share most of their files: measure each version of a file once.
+    if cache.as_ref().is_none_or(|(r, _)| r != repo) {
+        *cache = Some((repo.to_owned(), std::sync::Arc::default()));
+    }
+    let dir = match dir_of(repo) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("fp: {repo}: {e:#}");
+            return ts.len();
+        }
+    };
+    let tree = scratch.join(commit);
+    if let Err(e) = super::join::export(&dir, commit, &tree) {
+        eprintln!("fp: {repo} {commit}: {e:#}");
+        remove_tree(&tree);
+        return ts.len();
+    }
+    let loaded = Project::load(
+        std::slice::from_ref(&tree),
+        &project::Options {
+            history: false,
+            agents_db: None,
+            cache: cache.as_ref().map(|(_, c)| c.clone()),
+            ..project::Options::default()
+        },
+    );
+    let p = match loaded {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("fp: {repo} {commit}: {e:#}");
+            remove_tree(&tree);
+            return ts.len();
+        }
+    };
+    for &t in ts {
+        let m = match side {
+            Side::Base => measure(&p, &tree, t, side, &|path| {
+                std::fs::read_to_string(tree.join(path)).ok()
+            }),
+            Side::Head => measure(&p, &tree, t, side, &|path| {
+                super::git::show(&dir, &t.base_commit, path)
+            }),
+        };
+        out.push((t, m));
+    }
+    remove_tree(&tree);
+    0
+}
+
+/// Remove a scratch tree; one that is already gone is no failure.
+fn remove_tree(tree: &Path) {
+    match std::fs::remove_dir_all(tree) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => eprintln!("fp: removing {}: {e}", tree.display()),
+    }
 }
 
 pub fn analyse(
@@ -808,6 +951,13 @@ mod tests {
         let c = patch_changes(p);
         assert_eq!(c.get("x.py"), Some(&2));
         assert_eq!(c.get("y.py"), Some(&1));
+    }
+
+    #[test]
+    fn new_side_lines() {
+        let p = "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n@@ -10,3 +10,3 @@\n a\n-b\n+c\n d\n@@ -40,2 +40,3 @@\n e\n+f\n g\n";
+        let l = patch_new_lines(p);
+        assert_eq!(l["x.py"].iter().copied().collect::<Vec<_>>(), [11, 41]);
     }
 
     #[test]

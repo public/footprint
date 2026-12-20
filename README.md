@@ -110,7 +110,10 @@ decides whether git's command succeeds.
 **`fp calibrate`** tunes those priors to the repository: it runs the research's study on the
 repository's own history (the most recent 1,000 changes on its default branch, each against its
 first parent, so a merged or squashed pull request is one change; the changed files measured at
-the parent; later fixes from `fp mine szz`; each finding's metric against being fixed later,
+the change's own commit, with the functions it changed found by the patch's new-side lines (so a
+change that only adds files counts, and an edit is scored by the code it leaves, as `fp review`
+scores it), or at the parent when none of its code files exist there, as when it only deletes
+them; later fixes from `fp mine szz`; each finding's metric against being fixed later,
 beyond the change's code files, packages and lines) and writes `footprint.calibration.json` at
 the repository's root, to be committed so everyone working on it shares it.
 
