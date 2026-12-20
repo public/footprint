@@ -54,7 +54,32 @@ pub struct Review {
     /// Why the repository's committed calibration may no longer describe it, if so.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stale_calibration: Option<String>,
+    /// Changed code files whose clean result fp can't vouch for, and why.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unvouched: Vec<Unvouched>,
 }
+
+/// A changed code file whose clean result fp can't vouch for: fp couldn't read all of it, or a
+/// finding that decides here was never measured in its language (and the repository isn't
+/// calibrated for it), so finding nothing says less than it seems to.
+#[derive(Clone, Debug, Serialize)]
+pub struct Unvouched {
+    pub file: String,
+    pub language: &'static str,
+    /// fp couldn't measure it at all.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unmeasured: bool,
+    /// The first line its parser found a syntax error at: past it, checks may miss things.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parse_error: Option<usize>,
+    /// Findings fp review's checks decide on here that no later-fix study measured in its
+    /// language, with no calibration for them here (`priors::unstudied_in`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unstudied: Vec<&'static str>,
+}
+
+/// The findings fp review's checks may decide on: what a clean result in a file says it hasn't.
+const DECIDING_CHECKS: &[&str] = &["swallowed_errors", "complex_function", "paired_state"];
 
 fn git(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
     let out = Command::new("git")
@@ -424,6 +449,31 @@ fn missing_partners(
     out
 }
 
+/// Account for a changed file fp couldn't measure: unless its path says it is a test, it counts
+/// as a changed code file and is labelled, so a clean result isn't read as one fp vouches for.
+fn unmeasured_code_file(
+    name: &str,
+    shown: String,
+    tests: &TestRules,
+    code_files: &mut usize,
+    unvouched: &mut Vec<Unvouched>,
+) {
+    let Some((language, _)) = crate::lang::Language::of(Path::new(name)) else {
+        return;
+    };
+    if tests.is_test_file(language, Path::new(name)) {
+        return;
+    }
+    *code_files += 1;
+    unvouched.push(Unvouched {
+        file: shown,
+        language: language.family().name(),
+        unmeasured: true,
+        parse_error: None,
+        unstudied: Vec::new(),
+    });
+}
+
 /// Review the change in `repo` (`project` is its working tree, for thresholds and history).
 pub fn review(
     project: &Project,
@@ -437,14 +487,21 @@ pub fn review(
     let mut names = NewNames::default();
     let (mut added, mut files, mut code_ids, mut code_files) =
         (Vec::new(), Vec::new(), BTreeSet::new(), 0);
+    // Each code file read, with its language and first syntax error; and those fp couldn't.
+    let (mut checked, mut unvouched) = (Vec::new(), Vec::new());
     for (name, before, after) in changes(repo, against)? {
         let Some(after) = after else { continue }; // deleted
         let shown = show(&repo.join(&name).to_string_lossy());
         files.push(shown.clone());
-        let Some(now) = measured(repo, &name, &after, &tests).filter(|m| !m.is_test) else {
+        let Some(now) = measured(repo, &name, &after, &tests) else {
+            unmeasured_code_file(&name, shown, &tests, &mut code_files, &mut unvouched);
             continue;
         };
+        if now.is_test {
+            continue;
+        }
         code_files += 1;
+        checked.push((shown.clone(), now.language, now.parse_error));
         code_ids.extend(project.find(&repo.join(&name)));
         let spots = |code: &[u8]| crate::plan::spots_in(Path::new(&name), code).unwrap_or_default();
         let c = Changed {
@@ -492,6 +549,27 @@ pub fn review(
         }
     }
     cost.sort_by(|a, b| b.mean.total_cmp(&a.mean));
+    // A clean result fp can't vouch for: a file it couldn't read all of, or one in a language
+    // the research behind a deciding check never measured.
+    for (file, language, parse_error) in checked {
+        let mut unstudied =
+            crate::priors::unstudied_in(language, DECIDING_CHECKS, purposes, cal.as_ref());
+        // A finding the change added is present, not one whose absence needs vouching for.
+        unstudied.retain(|kind| {
+            !added
+                .iter()
+                .any(|a| a.file.as_str() == file.as_str() && a.kind == *kind)
+        });
+        if parse_error.is_some() || !unstudied.is_empty() {
+            unvouched.push(Unvouched {
+                file,
+                language: language.family().name(),
+                unmeasured: false,
+                parse_error,
+                unstudied,
+            });
+        }
+    }
     let verdict = if added.iter().any(|a| a.decides) {
         "consider_refactoring"
     } else {
@@ -505,22 +583,40 @@ pub fn review(
         cost,
         missing_partners: missing_partners(project, &code_ids, show),
         stale_calibration: cal.as_ref().and_then(|c| crate::calibrate::stale(repo, c)),
+        unvouched,
     })
 }
 
-/// The review as text for an agent. `hint` is for a hook: nothing at all when there is nothing
-/// to say.
-pub fn text(r: &Review, hint: bool) -> String {
+/// How the review reads as text.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Shown<'a> {
+    /// For a hook: nothing at all when there is nothing to say.
+    pub hint: bool,
+    /// List the reference tier in full, not as counts.
+    pub all: bool,
+    /// The command that reviewed it (`fp review --staged`, say), for the one that lists the
+    /// rest.
+    pub command: &'a str,
+}
+
+/// The review as text for an agent, in two tiers (research note 25): *act on this*, what the
+/// change added that decides the verdict or whose cost the research is confident of; and *for
+/// reference*, the rest, as counts per file with the command that lists them (`all` lists
+/// them here). Then the files whose clean result fp can't vouch for. Advice either way.
+pub fn text(r: &Review, how: Shown) -> String {
     use std::fmt::Write;
     let mut out = String::new();
     // A hook speaks up for two-file commits only when something else is to be said.
-    let wide = if hint { 3 } else { 2 };
-    let notes = !r.added.is_empty() || !r.missing_partners.is_empty() || r.code_files >= wide;
-    if hint && r.verdict == "commit_as_is" && !notes {
+    let wide = if how.hint { 3 } else { 2 };
+    let notes = !r.added.is_empty()
+        || !r.missing_partners.is_empty()
+        || r.code_files >= wide
+        || !r.unvouched.is_empty();
+    if how.hint && r.verdict == "commit_as_is" && !notes {
         return out;
     }
-    if r.code_files == 0 {
-        if !hint {
+    if r.code_files == 0 && r.unvouched.is_empty() {
+        if !how.hint {
             out.push_str("fp review: no code files fp reads changed\n");
         }
         return out;
@@ -535,19 +631,50 @@ pub fn text(r: &Review, hint: bool) -> String {
         "fp review: {verdict}  ({} changed)",
         count(r.code_files, "code file")
     );
-    for (label, decides, max) in [("added", true, 8), ("note", false, 5)] {
-        let these: Vec<&Added> = r.added.iter().filter(|a| a.decides == decides).collect();
-        for a in these.iter().take(max) {
-            let at = a.line.map(|l| format!(":{l}")).unwrap_or_default();
-            let _ = writeln!(out, "  {label:<8} {}{at}  {}", a.file, a.text);
+    let act = act_text(r, how.command);
+    if !act.is_empty() {
+        out.push_str("act on this\n");
+        out.push_str(&act);
+    }
+    let reference = if how.all {
+        reference_all(r, wide)
+    } else {
+        reference_counts(r, wide)
+    };
+    if !reference.is_empty() {
+        if how.all {
+            out.push_str("for reference\n");
+        } else {
+            let _ = writeln!(out, "for reference  ({} --all lists them)", how.command);
         }
-        if these.len() > max {
-            let _ = writeln!(
-                out,
-                "  {label:<8} and {} more (fp review --json lists them)",
-                these.len() - max
-            );
-        }
+        out.push_str(&reference);
+    }
+    unvouched_text(&r.unvouched, &mut out);
+    // Said once, and only beside other advice: a hint isn't the place to start with it.
+    if let Some(why) = &r.stale_calibration
+        && !out.is_empty()
+    {
+        let _ = writeln!(out, "  calibration  {why}");
+    }
+    out
+}
+
+/// The tier to act on: what the change added that decides the verdict, and what the research
+/// is confident its findings cost.
+fn act_text(r: &Review, command: &str) -> String {
+    use std::fmt::Write;
+    let mut act = String::new();
+    let decided: Vec<&Added> = r.added.iter().filter(|a| a.decides).collect();
+    for a in decided.iter().take(8) {
+        let at = a.line.map(|l| format!(":{l}")).unwrap_or_default();
+        let _ = writeln!(act, "  {}{at}  {}", a.file, a.text);
+    }
+    if decided.len() > 8 {
+        let _ = writeln!(
+            act,
+            "  and {} more ({command} --json lists them)",
+            decided.len() - 8,
+        );
     }
     for purpose in crate::overview::PURPOSES {
         let these: Vec<String> = r
@@ -559,10 +686,21 @@ pub fn text(r: &Review, hint: bool) -> String {
         if let Some(what) = crate::plan::cost_text(*purpose)
             && !these.is_empty()
         {
-            let _ = writeln!(out, "  cost     {what} ({}, research)", these.join(", "));
+            let _ = writeln!(act, "  cost     {what} ({}, research)", these.join(", "));
         }
     }
-    for (p, of, share) in r.missing_partners.iter().take(3) {
+    act
+}
+
+/// The reference tier in full: every note, the partners left out, the files spanned.
+fn reference_all(r: &Review, wide: usize) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    for a in r.added.iter().filter(|a| !a.decides) {
+        let at = a.line.map(|l| format!(":{l}")).unwrap_or_default();
+        let _ = writeln!(out, "  note     {}{at}  {}", a.file, a.text);
+    }
+    for (p, of, share) in &r.missing_partners {
         let _ = writeln!(
             out,
             "  partner  {p} changed in {:.0}% of {of}'s changes, and isn't in this one",
@@ -576,13 +714,82 @@ pub fn text(r: &Review, hint: bool) -> String {
             count(r.code_files, "code file")
         );
     }
-    // Said once, and only beside other advice: a hint isn't the place to start with it.
-    if let Some(why) = &r.stale_calibration
-        && !out.is_empty()
-    {
-        let _ = writeln!(out, "  calibration  {why}");
+    out
+}
+
+/// The reference tier as counts: notes per file, by kind, then the change's partners left out
+/// and the files it spans in one line.
+fn reference_counts(r: &Review, wide: usize) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    let mut by_file: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for a in r.added.iter().filter(|a| !a.decides) {
+        by_file.entry(a.file.as_str()).or_default().push(a.kind);
+    }
+    for (file, kinds) in by_file {
+        let mut seen = BTreeSet::new();
+        let unique: Vec<&str> = kinds.iter().copied().filter(|k| seen.insert(*k)).collect();
+        let _ = writeln!(
+            out,
+            "  {file}  {}: {}",
+            count(kinds.len(), "note"),
+            unique.join(", ")
+        );
+    }
+    let mut change = Vec::new();
+    if r.code_files >= wide {
+        change.push(count(r.code_files, "code file"));
+    }
+    match r.missing_partners.len() {
+        0 => {}
+        1 => change.push("1 usual partner isn't in it".into()),
+        n => change.push(format!("{n} usual partners aren't in it")),
+    }
+    if !change.is_empty() {
+        let _ = writeln!(out, "  change   {}", change.join("; "));
     }
     out
+}
+
+/// The files whose clean result fp can't vouch for: those it couldn't read all of, one line
+/// each, then those in a language the research never measured, one line per language.
+fn unvouched_text(unvouched: &[Unvouched], out: &mut String) {
+    use std::fmt::Write;
+    if unvouched.is_empty() {
+        return;
+    }
+    out.push_str("not vouched for\n");
+    for u in unvouched {
+        if u.unmeasured {
+            let _ = writeln!(
+                out,
+                "  {}  fp couldn't measure it: nothing found there means nothing",
+                u.file
+            );
+        } else if let Some(line) = u.parse_error {
+            let _ = writeln!(
+                out,
+                "  {}  a syntax error at line {line}: fp's checks may miss what the change adds past it",
+                u.file
+            );
+        }
+    }
+    let mut by: BTreeMap<(&str, &[&str]), Vec<&str>> = BTreeMap::new();
+    for u in unvouched.iter().filter(|u| !u.unstudied.is_empty()) {
+        by.entry((u.language, u.unstudied.as_slice()))
+            .or_default()
+            .push(u.file.as_str());
+    }
+    for ((language, kinds), files) in by {
+        let shown: Vec<&str> = files.iter().take(3).copied().collect();
+        let more = if files.len() > 3 { ", …" } else { "" };
+        let _ = writeln!(
+            out,
+            "  {}{more}  {}",
+            shown.join(", "),
+            crate::plan::unstudied_text(language, kinds)
+        );
+    }
 }
 
 fn count(n: usize, noun: &str) -> String {
@@ -590,5 +797,72 @@ fn count(n: usize, noun: &str) -> String {
         format!("1 {noun}")
     } else {
         format!("{n} {noun}s")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unmeasured_file_is_labelled_unless_it_is_a_test_and_still_counts_as_changed() {
+        let tests = TestRules::default();
+        let mut code_files = 0;
+        let mut unvouched = Vec::new();
+        // A test file fp couldn't measure is passed over, not labelled.
+        unmeasured_code_file(
+            "tests/test_a.py",
+            "tests/test_a.py".into(),
+            &tests,
+            &mut code_files,
+            &mut unvouched,
+        );
+        assert_eq!(code_files, 0);
+        assert!(unvouched.is_empty());
+        // A code file fp couldn't measure counts as changed and is labelled, so the header
+        // doesn't read "0 code files changed".
+        unmeasured_code_file(
+            "src/a.py",
+            "src/a.py".into(),
+            &tests,
+            &mut code_files,
+            &mut unvouched,
+        );
+        assert_eq!(code_files, 1);
+        assert_eq!(unvouched.len(), 1);
+        assert!(unvouched[0].unmeasured);
+        assert_eq!(unvouched[0].language, "python");
+        let r = Review {
+            files: vec!["src/a.py".into()],
+            code_files,
+            verdict: "commit_as_is",
+            added: Vec::new(),
+            cost: Vec::new(),
+            missing_partners: Vec::new(),
+            stale_calibration: None,
+            unvouched,
+        };
+        let said = text(&r, Shown::default());
+        assert!(
+            said.contains("fp review: COMMIT AS IS  (1 code file changed)\n"),
+            "{said}"
+        );
+        assert!(
+            said.contains(
+                "not vouched for\n  src/a.py  fp couldn't measure it: nothing found there means nothing\n"
+            ),
+            "{said}"
+        );
+        assert!(!said.contains("0 code files changed"), "{said}");
+        assert!(
+            !text(
+                &r,
+                Shown {
+                    hint: true,
+                    ..Shown::default()
+                }
+            )
+            .is_empty()
+        );
     }
 }

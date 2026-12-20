@@ -115,6 +115,14 @@ pub struct Planned {
     pub cost: Vec<Cost>,
     /// The files that changed with it most often, with the share of its changes.
     pub partners: Vec<(String, f64)>,
+    /// The first line its parser found a syntax error at: past it, findings may be missing, so
+    /// a clean result isn't one fp can vouch for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parse_error: Option<usize>,
+    /// Findings that would decide here, that it doesn't have, and that no later-fix study
+    /// measured in its language, with no calibration for them here (`priors::unstudied_in`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unstudied: Vec<&'static str>,
     /// Inline tests, and the smallest test file that tests it.
     pub inline_tests: bool,
     pub test_file: Option<String>,
@@ -296,6 +304,20 @@ pub fn plan(
             }
         }
         cost.sort_by(|a, b| b.mean.total_cmp(&a.mean));
+        // A clean result fp can't vouch for: the findings that would decide here, absent from
+        // the file, that no study measured in its language. A complex function decides only in
+        // a narrowed part.
+        let checks: Vec<&'static str> = LOCATED
+            .iter()
+            .map(|&(k, _)| k)
+            .chain(["paired_state"])
+            .chain(lines.map(|_| "complex_function"))
+            .collect();
+        let unstudied: Vec<&'static str> =
+            crate::priors::unstudied_in(f.language, &checks, purposes, cal.as_ref())
+                .into_iter()
+                .filter(|k| !reasons.iter().any(|r| r.kind == *k))
+                .collect();
         let verdict = if !reasons.iter().any(|r| r.decides) {
             Verdict::FineToChange
         } else {
@@ -326,6 +348,8 @@ pub fn plan(
             reasons,
             cost,
             partners,
+            parse_error: f.parse_error,
+            unstudied,
             inline_tests: g.inline_tests,
             test_file,
             strengths: findings
@@ -433,12 +457,27 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 }
 
 /// How the text reads, short by default.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Detail {
+#[derive(Clone, Copy, Debug)]
+pub struct Detail<'a> {
     /// The lines behind each reason.
     pub locations: bool,
     /// Every finding about each file, with its evidence.
     pub why: bool,
+    /// The reference tier in full, not as counts.
+    pub all: bool,
+    /// The command that lists the notes in full, as given.
+    pub command: &'a str,
+}
+
+impl Default for Detail<'_> {
+    fn default() -> Self {
+        Detail {
+            locations: false,
+            why: false,
+            all: false,
+            command: "fp plan FILE... --all",
+        }
+    }
 }
 
 /// The plan as text for an agent.
@@ -455,28 +494,16 @@ pub fn text(p: &Plan, detail: Detail) -> String {
             Verdict::FineToChange => "FINE TO CHANGE",
         };
         let _ = writeln!(out, "{}{part}  {verdict}", f.file);
-        for (label, held, why) in [
-            ("rework", None, ""),
-            (
-                "note",
-                Some("few"),
-                " (too few here to call for a refactor)",
-            ),
-            (
-                "note",
-                Some("mixed"),
-                " (research mixed on whether this leads to fixes)",
-            ),
-        ] {
-            let reasons: Vec<&str> = f
-                .reasons
-                .iter()
-                .filter(|r| r.held_back == held)
-                .map(|r| r.text.as_str())
-                .collect();
-            if !reasons.is_empty() {
-                let _ = writeln!(out, "  {label:<9} {}{why}", reasons.join("; "));
-            }
+        // Two tiers (research note 25): what decides, and what the research is confident it
+        // costs, to act on; the rest for reference, as a count unless `all`.
+        let decided: Vec<&str> = f
+            .reasons
+            .iter()
+            .filter(|r| r.held_back.is_none())
+            .map(|r| r.text.as_str())
+            .collect();
+        if !decided.is_empty() {
+            let _ = writeln!(out, "  act on    {}", decided.join("; "));
         }
         for purpose in crate::overview::PURPOSES {
             let these: Vec<String> = f
@@ -491,6 +518,8 @@ pub fn text(p: &Plan, detail: Detail) -> String {
                 let _ = writeln!(out, "  cost      {what} ({}, research)", these.join(", "));
             }
         }
+        reference_text(&mut out, f, detail.all, detail.command);
+        unvouched_text(&mut out, f);
         if detail.locations {
             for r in &f.reasons {
                 where_text(&mut out, r);
@@ -553,10 +582,76 @@ pub fn text(p: &Plan, detail: Detail) -> String {
     if !detail.locations && !detail.why {
         let _ = writeln!(
             out,
-            "more      fp plan FILE --where (the lines behind each reason), --why (every finding and its\n          evidence); fp show FILE (dependencies, dependents, functions)"
+            "more      fp plan FILE --where (the lines behind each reason), --all (the notes in full), --why\n          (every finding and its evidence); fp show FILE (dependencies, dependents, functions)"
         );
     }
     out
+}
+
+/// The reasons that don't decide, for reference: in full with `all`, else as one count.
+fn reference_text(out: &mut String, f: &Planned, all: bool, command: &str) {
+    use std::fmt::Write;
+    let held: Vec<&Reason> = f.reasons.iter().filter(|r| r.held_back.is_some()).collect();
+    if held.is_empty() {
+        return;
+    }
+    if !all {
+        let kinds: Vec<&str> = held.iter().map(|r| r.kind).collect();
+        let _ = writeln!(
+            out,
+            "  reference {}: {}  ({command} lists them)",
+            count(held.len(), "note"),
+            kinds.join(", ")
+        );
+        return;
+    }
+    for (held_back, why) in [
+        ("few", "too few here to call for a refactor"),
+        ("mixed", "research mixed on whether this leads to fixes"),
+    ] {
+        let these: Vec<&str> = held
+            .iter()
+            .filter(|r| r.held_back == Some(held_back))
+            .map(|r| r.text.as_str())
+            .collect();
+        if !these.is_empty() {
+            let _ = writeln!(out, "  note      {} ({why})", these.join("; "));
+        }
+    }
+}
+
+/// Why fp can't vouch for a clean result in the file, if it can't.
+fn unvouched_text(out: &mut String, f: &Planned) {
+    use std::fmt::Write;
+    if let Some(line) = f.parse_error {
+        let _ = writeln!(
+            out,
+            "  unvouched a syntax error at line {line}: findings past it may be missing"
+        );
+    }
+    if !f.unstudied.is_empty() {
+        let language = crate::lang::Language::of(Path::new(&f.file))
+            .map_or("its language", |(l, _)| l.family().name());
+        let _ = writeln!(
+            out,
+            "  unvouched {}",
+            unstudied_text(language, &f.unstudied)
+        );
+    }
+}
+
+/// What a clean result for `kinds` in `language` rests on, when no later-fix study measured
+/// them in it and the repository isn't calibrated for them (`priors::unstudied_in`).
+pub(crate) fn unstudied_text(language: &str, kinds: &[&str]) -> String {
+    let listed = match kinds {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    };
+    format!(
+        "fp's research on {listed} measured no {language} code, and this repository isn't calibrated for {}: run fp calibrate before trusting a clean result here",
+        if kinds.len() == 1 { "it" } else { "them" },
+    )
 }
 
 /// The lines behind one reason: I/O grouped by kind as line numbers, the rest with their code.
@@ -778,6 +873,8 @@ mod tests {
                     },
                 ],
                 partners: Vec::new(),
+                parse_error: None,
+                unstudied: Vec::new(),
                 inline_tests: false,
                 test_file: None,
                 findings: Vec::new(),
@@ -795,6 +892,83 @@ mod tests {
             "{said}"
         );
         assert!(said.contains("FINE TO CHANGE"), "{said}");
+    }
+
+    /// What decides is to act on; what doesn't is a count for reference, listed with `all`; and
+    /// a file fp couldn't parse, or one in a language its research never measured, says so.
+    #[test]
+    fn plan_text_has_two_tiers_and_labels_what_it_cannot_vouch_for() {
+        let reason = |kind, text: &str, held_back: Option<&'static str>| Reason {
+            kind,
+            text: text.into(),
+            decides: held_back.is_none(),
+            held_back,
+            spots: Vec::new(),
+        };
+        let p = Plan {
+            files: vec![Planned {
+                file: "a.py".into(),
+                lines: None,
+                verdict: Verdict::ConsiderRefactoring,
+                reasons: vec![
+                    reason("swallowed_errors", "discards 4 errors", None),
+                    reason("external_io", "6 I/O calls (files)", Some("mixed")),
+                    reason("config_gates", "1 configuration gate", Some("few")),
+                ],
+                cost: Vec::new(),
+                partners: Vec::new(),
+                parse_error: Some(12),
+                unstudied: vec!["config_gates", "paired_state"],
+                inline_tests: false,
+                test_file: None,
+                findings: Vec::new(),
+                strengths: BTreeMap::new(),
+            }],
+            code_files: 1,
+            with_partners: 1,
+            stale_calibration: None,
+        };
+        let said = text(
+            &p,
+            Detail {
+                command: "fp plan a.py --all",
+                ..Detail::default()
+            },
+        );
+        assert!(said.contains("  act on    discards 4 errors\n"), "{said}");
+        assert!(
+            said.contains(
+                "  reference 2 notes: external_io, config_gates  (fp plan a.py --all lists them)"
+            ),
+            "{said}"
+        );
+        assert!(!said.contains("6 I/O calls"), "{said}");
+        assert!(
+            said.contains("  unvouched a syntax error at line 12: findings past it may be missing"),
+            "{said}"
+        );
+        assert!(
+            said.contains(
+                "  unvouched fp's research on config_gates and paired_state measured no python code"
+            ),
+            "{said}"
+        );
+        let all = text(
+            &p,
+            Detail {
+                all: true,
+                ..Detail::default()
+            },
+        );
+        assert!(
+            all.contains("  note      6 I/O calls (files) (research mixed"),
+            "{all}"
+        );
+        assert!(
+            all.contains("  note      1 configuration gate (too few here"),
+            "{all}"
+        );
+        assert!(!all.contains("reference "), "{all}");
     }
 
     /// `config_gates` decides in footprint on its rework strength, though its later fixes here

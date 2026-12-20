@@ -66,8 +66,15 @@ tokens (large +0.24, research)` — and that line never changes the verdict.
 and outcomes it pools, and the research and here parts of later fixes where this repository's
 calibration entered them (`rework +0.07 ±0.02, 4 studies of 2 outcomes; later fixes: research
 +0.08 ±0.05, here -0.02 ±0.10`). `--where` gives the lines behind each reason, `--why` every
-finding about the file with its evidence and suggested action, `--json` the same for programs. It is advice and
-always exits 0.
+finding about the file with its evidence and suggested action, `--json` the same for programs.
+The text comes in two tiers (research note 25): *act on* names the reasons that decide the
+verdict, beside the cost line;
+the notes are *for reference*, one count per file (`reference 2 notes: external_io,
+config_gates`), and `--all` lists them. A file fp can't vouch for says so (`unvouched`): one
+whose parser found a syntax error (findings past it may be missing), and one in a language no
+later-fix study of a deciding finding measured (Python and TypeScript, for now: the studies
+are of Rust and Go, `language` in `priors.toml`) when `fp calibrate` hasn't measured it here.
+It is advice and always exits 0.
 
 **`fp review`** is for an agent about to commit: it measures each changed file before and
 after and says *consider refactoring first* or *commit as is*, from what the change added.
@@ -78,8 +85,15 @@ change, how many code files it spans, and a change bringing in more names its fi
 than the repository's changes usually do for their size (the 75th percentile per changed line
 from `fp calibrate`, else wicket's; research note 22) are notes. `--staged` reviews what `git commit`
 would record; otherwise the working tree, new files included, against `--base` (default
-`HEAD`; `origin/main` for a whole branch). `--hint` is for a git hook: nothing when there is
-nothing to say, and no errors. It is advice and always exits 0.
+`HEAD`; `origin/main` for a whole branch). Its text comes in two tiers, as `fp plan`'s: *act on
+this*, what decides the verdict and the cost lines; *for reference*, the notes as counts per
+file and the change's partners left out and code files in one line, with the command that
+lists them in full (`--all`). Then *not vouched for*: a changed file fp couldn't parse (a
+syntax error: its checks may miss what the change adds past it) or measure, and changed files
+in a language no later-fix study of a deciding check measured, in a repository not calibrated
+for it, where finding nothing rests on other languages' research. `--json` has the same as
+`unvouched`. `--hint` is for a git hook: nothing when there is nothing to say (a file fp
+couldn't parse is something to say), and no errors. It is advice and always exits 0.
 
 **`fp install-hooks`** puts both into the repository's git hooks, where git looks for them
 (`core.hooksPath` included, shared by every worktree), as marked sections beside anything else

@@ -21,6 +21,10 @@
 # Where a study reports both, the entry kept is the one with the harder controls, and of a rerun
 # the later one.
 #
+# language: the language a study's code was in, where fp review and fp plan need it (the
+# later_fixed evidence of the findings they check): a clean result in a language no study of a
+# deciding finding measured, in a repository not calibrated for it, is one fp can't vouch for.
+#
 # Null results are records too: a number reported as "within noise" or "not shown" narrows a
 # prior as much as an effect does. An entry with n = 0 marks a README finding whose note reports
 # no number: its source says so in words ("no number reported in note NN"), it records that
@@ -31,9 +35,9 @@ kind = "swallowed_errors"
 metric = "swallowed"
 outcome = "later_fixed"
 evidence = [
-  { source = "note 19: five agent-built Rust workspaces", estimate = 0.06, n = 2220 },
-  { source = "note 20: Beads (Go)", estimate = 0.16, n = 835 },
-  { source = "note 21: bun (Rust)", estimate = 0.06, n = 379 },
+  { source = "note 19: five agent-built Rust workspaces", language = "rust", estimate = 0.06, n = 2220 },
+  { source = "note 20: Beads (Go)", language = "go", estimate = 0.16, n = 835 },
+  { source = "note 21: bun (Rust)", language = "rust", estimate = 0.06, n = 379 },
 ]
 
 [[finding]]
@@ -41,9 +45,9 @@ kind = "complex_function"
 metric = "fn_cyclomatic_max"
 outcome = "later_fixed"
 evidence = [
-  { source = "note 19: five agent-built Rust workspaces", estimate = 0.03, n = 2220 },
-  { source = "note 20: Beads (Go)", estimate = 0.14, n = 835 },
-  { source = "note 21: bun (Rust)", estimate = 0.11, n = 379 },
+  { source = "note 19: five agent-built Rust workspaces", language = "rust", estimate = 0.03, n = 2220 },
+  { source = "note 20: Beads (Go)", language = "go", estimate = 0.14, n = 835 },
+  { source = "note 21: bun (Rust)", language = "rust", estimate = 0.11, n = 379 },
 ]
 
 [[finding]]
@@ -51,9 +55,9 @@ kind = "config_gates"
 metric = "config_gates"
 outcome = "later_fixed"
 evidence = [
-  { source = "note 19: five agent-built Rust workspaces", estimate = 0.05, n = 2220 },
-  { source = "note 20: Beads (Go)", estimate = 0.18, n = 835 },
-  { source = "note 21: bun (Rust)", estimate = -0.01, n = 379 },
+  { source = "note 19: five agent-built Rust workspaces", language = "rust", estimate = 0.05, n = 2220 },
+  { source = "note 20: Beads (Go)", language = "go", estimate = 0.18, n = 835 },
+  { source = "note 21: bun (Rust)", language = "rust", estimate = -0.01, n = 379 },
 ]
 
 [[finding]]
@@ -61,9 +65,9 @@ kind = "paired_state"
 metric = "paired_operations"
 outcome = "later_fixed"
 evidence = [
-  { source = "note 19: five agent-built Rust workspaces", estimate = 0.12, n = 2220 },
-  { source = "note 20: Beads (Go)", estimate = 0.04, n = 835 },
-  { source = "note 21: bun (Rust)", estimate = -0.04, n = 379 },
+  { source = "note 19: five agent-built Rust workspaces", language = "rust", estimate = 0.12, n = 2220 },
+  { source = "note 20: Beads (Go)", language = "go", estimate = 0.04, n = 835 },
+  { source = "note 21: bun (Rust)", language = "rust", estimate = -0.04, n = 379 },
 ]
 
 [[finding]]
@@ -71,9 +75,9 @@ kind = "external_io"
 metric = "io calls (database, process, network, files)"
 outcome = "later_fixed"
 evidence = [
-  { source = "note 19: five agent-built Rust workspaces", estimate = 0.01, n = 2220 },
-  { source = "note 20: Beads (Go)", estimate = 0.14, n = 835 },
-  { source = "note 21: bun (Rust)", estimate = 0.01, n = 379 },
+  { source = "note 19: five agent-built Rust workspaces", language = "rust", estimate = 0.01, n = 2220 },
+  { source = "note 20: Beads (Go)", language = "go", estimate = 0.14, n = 835 },
+  { source = "note 21: bun (Rust)", language = "rust", estimate = 0.01, n = 379 },
 ]
 
 [[finding]]

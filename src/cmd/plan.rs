@@ -23,6 +23,9 @@ pub struct PlanArgs {
     /// Every finding about each file, with its evidence and suggested action.
     #[arg(long)]
     why: bool,
+    /// The notes in full (the reference tier), not as a count.
+    #[arg(long)]
+    all: bool,
     /// The directory to measure. Defaults to the nearest one holding `.git` above the first
     /// file, so its history, partners and tests are found.
     #[arg(long)]
@@ -73,9 +76,13 @@ pub fn run(args: PlanArgs, out: &mut impl Write) -> Result<()> {
         serde_json::to_writer(&mut *out, &planned)?;
         writeln!(out)?;
     } else {
+        // The command that lists the rest: this one, with its files.
+        let command = format!("fp plan {} --all", args.files.join(" "));
         let detail = Detail {
             locations: args.locations,
             why: args.why,
+            all: args.all,
+            command: &command,
         };
         write!(out, "{}", plan::text(&planned, detail))?;
     }

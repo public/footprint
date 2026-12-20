@@ -227,6 +227,30 @@ fn fp_plan_says_whether_to_refactor_the_part_being_changed() {
     // Narrowed to a function with no discarded errors, the same file is fine to change.
     let calm = plan(&["risky.py#calm"]);
     assert!(calm.contains("FINE TO CHANGE"), "{calm}");
+    // A finding below the bar for the narrowed part is a reference note, with the command that
+    // lists it in full.
+    let one = plan(&["risky.py#f0"]);
+    assert!(one.contains("FINE TO CHANGE"), "{one}");
+    assert!(
+        one.contains(
+            "  reference 1 note: swallowed_errors  (fp plan risky.py#f0 --all lists them)"
+        ),
+        "{one}"
+    );
+    // A finding below the finding floor is still not an absence: the label says the clean
+    // result rests on uncalibrated research, not that the finding is absent.
+    std::fs::write(
+        root.join("one.py"),
+        "def f():\n    try:\n        g()\n    except Exception:\n        pass\n\n\ndef g():\n    return 1\n",
+    )
+    .unwrap();
+    let below = plan(&["one.py"]);
+    assert!(below.contains("FINE TO CHANGE"), "{below}");
+    assert!(
+        below.contains("run fp calibrate before trusting a clean result here"),
+        "{below}"
+    );
+    assert!(!below.contains("absence"), "{below}");
     // --where names the lines.
     let lines = plan(&["risky.py", "--where"]);
     assert!(lines.contains("swallowed_errors line 4"), "{lines}");
@@ -284,10 +308,20 @@ fn fp_review_reports_what_a_staged_change_added_and_never_fails() {
         );
         String::from_utf8_lossy(&out.stdout).into_owned()
     };
-    // A clean change: the hint says nothing.
+    // A clean change in a language the research didn't measure: the hint labels that fp
+    // can't vouch for it instead of saying nothing.
     std::fs::write(root.join("a.py"), "def g():\n    return 2\n").unwrap();
     git(&["add", "a.py"]);
-    assert_eq!(review(&root, &["--staged", "--hint"]), "");
+    let clean = review(&root, &["--staged", "--hint"]);
+    assert!(clean.contains("COMMIT AS IS"), "{clean}");
+    assert!(
+        clean.contains("not vouched for\n  a.py  fp's research on swallowed_errors"),
+        "{clean}"
+    );
+    assert!(
+        clean.contains("run fp calibrate before trusting a clean result here"),
+        "{clean}"
+    );
     // A change that swallows an error.
     std::fs::write(
         root.join("a.py"),
@@ -307,17 +341,129 @@ fn fp_review_reports_what_a_staged_change_added_and_never_fails() {
     .unwrap();
     git(&["add", "a.py"]);
     let names = review(&root, &["--staged"]);
+    assert!(names.contains("COMMIT AS IS"), "{names}");
+    // For reference: a count, and the command that lists it.
+    assert!(
+        names.contains(
+            "for reference  (fp review --staged --all lists them)\n  a.py  1 note: new_symbols\n"
+        ),
+        "{names}"
+    );
+    let names = review(&root, &["--staged", "--all"]);
     assert!(
         names.contains("brings in 7 names its files didn't use (alpha, beta, delta"),
         "{names}"
     );
-    assert!(names.contains("COMMIT AS IS"), "{names}");
+    // Python: the research behind the deciding checks measured Rust and Go, and this repository
+    // isn't calibrated, so finding none of them isn't something fp vouches for.
+    assert!(
+        names.contains("not vouched for\n  a.py  fp's research on swallowed_errors"),
+        "{names}"
+    );
+    // One strong finding (a discarded error) and several weak ones (I/O calls, new names): the
+    // strong one to act on, the rest for reference as counts.
+    git(&["commit", "-q", "-m", "names"]);
+    std::fs::write(
+        root.join("a.py"),
+        "import subprocess\n\n\ndef g():\n    return 2\n\n\ndef h():\n    try:\n        g()\n    except Exception:\n        pass\n\n\ndef k(alpha, beta, gamma):\n    return delta(alpha) + epsilon(beta, gamma, zeta)\n\n\ndef m():\n    try:\n        subprocess.run(['a'])\n    except OSError:\n        pass\n    open('f').read()\n    return open('g').read()\n",
+    )
+    .unwrap();
+    git(&["add", "a.py"]);
+    let tiers = review(&root, &["--staged"]);
+    assert!(tiers.contains("CONSIDER REFACTORING FIRST"), "{tiers}");
+    assert!(
+        tiers.contains("act on this\n  a.py:22  discards an error: except OSError:\n"),
+        "{tiers}"
+    );
+    assert!(
+        tiers.contains("for reference  (fp review --staged --all lists them)\n  a.py  3 notes: external_io, new_symbols\n"),
+        "{tiers}"
+    );
+    // The added discarded error is present, so it isn't one whose absence isn't vouched for;
+    // the other deciding checks the change didn't add still are.
+    assert!(!tiers.contains("research on swallowed_errors"), "{tiers}");
+    assert!(
+        tiers
+            .contains("fp's research on complex_function and paired_state measured no python code"),
+        "{tiers}"
+    );
+    assert!(!tiers.contains("I/O call"), "{tiers}");
+    let all = review(&root, &["--staged", "--all"]);
+    assert!(
+        all.contains("  note     a.py:21  1 process I/O call"),
+        "{all}"
+    );
+    assert!(
+        all.contains("  note     a.py:24  2 file I/O calls"),
+        "{all}"
+    );
+    // A file fp can't parse is labelled, not passed over as clean; the hint says so too.
+    git(&["reset", "-q", "--hard"]);
+    std::fs::write(root.join("b.py"), "def b():\n    return 1\n").unwrap();
+    git(&["add", "b.py"]);
+    git(&["commit", "-q", "-m", "b"]);
+    std::fs::write(
+        root.join("b.py"),
+        "def b():\n    return 1\n\ndef c(:\n    x = = 1\n",
+    )
+    .unwrap();
+    git(&["add", "b.py"]);
+    for args in [&["--staged"][..], &["--staged", "--hint"]] {
+        let broken = review(&root, args);
+        assert!(broken.contains("COMMIT AS IS"), "{broken}");
+        assert!(
+            broken.contains(
+                "not vouched for\n  b.py  a syntax error at line 4: fp's checks may miss what the change adds past it\n"
+            ),
+            "{broken}"
+        );
+    }
     // Outside a repository, the hint is silent and still exits 0.
     // (The temporary directory, not the target directory, which sits inside this repository.)
     let outside = std::env::temp_dir().join(format!("fp-not-a-repo-{}", std::process::id()));
     std::fs::create_dir_all(&outside).unwrap();
     assert_eq!(review(&outside, &["--hint"]), "");
     let _ = std::fs::remove_dir_all(&outside);
+}
+
+/// A clean change fp can vouch for keeps the pre-commit hint silent.
+#[test]
+fn a_clean_vouched_change_keeps_the_pre_commit_hint_silent() {
+    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("review-hint-clean");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let git = |args: &[&str]| {
+        let ok = Command::new("git")
+            .current_dir(&root)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap()
+            .status
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    std::fs::write(root.join("a.rs"), "fn g() -> i32 {\n    1\n}\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "base"]);
+    std::fs::write(root.join("a.rs"), "fn g() -> i32 {\n    2\n}\n").unwrap();
+    git(&["add", "a.rs"]);
+    let out = Command::new(env!("CARGO_BIN_EXE_fp"))
+        .env("XDG_DATA_HOME", env!("CARGO_TARGET_TMPDIR"))
+        .current_dir(&root)
+        .args(["review", "--staged", "--hint"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "");
 }
 
 /// Which purposes decide a verdict is configuration: with no deciding purpose, a rework

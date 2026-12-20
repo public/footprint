@@ -37,6 +37,9 @@ pub struct Evidence {
     pub source: String,
     pub estimate: f64,
     pub n: u32,
+    /// The language the study's code was in (`Language::name`), where recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -134,6 +137,39 @@ pub fn all() -> &'static BTreeMap<(String, String), Strength> {
 /// A finding's strength for later fixes, if the research measured it.
 pub fn later_fixed(kind: &str) -> Option<&'static Strength> {
     all().get(&(kind.to_owned(), "later_fixed".to_owned()))
+}
+
+/// Of `kinds`, those that decide verdicts here (`decides_in`) but that fp can't vouch for in a
+/// file of `language`: no study of their later fixes measured code in that language, and this
+/// repository's calibration doesn't cover them. A finding whose studies record no language is
+/// left out, since nothing says the language is missing. A clean result for such a finding in
+/// such a file rests on other languages' research.
+pub fn unstudied_in(
+    language: crate::lang::Language,
+    kinds: &[&'static str],
+    deciding: &[Purpose],
+    cal: Option<&crate::calibrate::Calibration>,
+) -> Vec<&'static str> {
+    let name = language.family().name();
+    kinds
+        .iter()
+        .copied()
+        .filter(|kind| {
+            let Some(later) = later_fixed(kind) else {
+                return false;
+            };
+            let langs: Vec<&str> = later
+                .evidence
+                .iter()
+                .filter(|e| e.n > 0)
+                .filter_map(|e| e.language.as_deref())
+                .collect();
+            !langs.is_empty()
+                && !langs.contains(&name)
+                && cal.and_then(|c| c.get(kind)).is_none()
+                && decides_in(kind, deciding, cal)
+        })
+        .collect()
 }
 
 /// Whether a finding decides fp plan's and fp review's verdicts: its strength for later fixes
@@ -503,11 +539,45 @@ mod tests {
     }
 
     #[test]
+    fn a_deciding_finding_is_unstudied_in_a_language_its_later_fixes_never_measured() {
+        use crate::lang::Language;
+        let rework = [Purpose::Rework];
+        // The later-fix studies of discarded errors are in Rust and Go.
+        let kinds = ["swallowed_errors"];
+        assert!(unstudied_in(Language::Rust, &kinds, &rework, None).is_empty());
+        assert!(unstudied_in(Language::Go, &kinds, &rework, None).is_empty());
+        assert_eq!(
+            unstudied_in(Language::Python, &kinds, &rework, None),
+            ["swallowed_errors"]
+        );
+        // JavaScript goes with TypeScript.
+        assert_eq!(
+            unstudied_in(Language::JavaScript, &kinds, &rework, None),
+            ["swallowed_errors"]
+        );
+        // A finding that doesn't decide here isn't one a clean result vouches for.
+        assert!(unstudied_in(Language::Python, &kinds, &[], None).is_empty());
+        // Every later_fixed study of a finding fp review checks records its language.
+        for kind in [
+            "swallowed_errors",
+            "complex_function",
+            "config_gates",
+            "paired_state",
+            "external_io",
+        ] {
+            for e in &later_fixed(kind).unwrap().evidence {
+                assert!(e.language.is_some(), "{kind}: {}", e.source);
+            }
+        }
+    }
+
+    #[test]
     fn a_placeholder_with_no_measured_evidence_does_not_pool() {
         let placeholder = |estimate, n| Evidence {
             source: "no number reported in note NN".into(),
             estimate,
             n,
+            language: None,
         };
         let (mean, sd) = pooled(&[placeholder(0.7, 0)]);
         assert_eq!((mean, sd), (0.0, 1.0));

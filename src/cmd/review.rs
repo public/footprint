@@ -21,6 +21,10 @@ pub struct ReviewArgs {
     /// For a git hook: print nothing when there is nothing to say, and never an error.
     #[arg(long)]
     hint: bool,
+    /// List the reference tier in full (every note, partner left out and the files spanned),
+    /// not as counts.
+    #[arg(long)]
+    all: bool,
     /// The repository (default: the one the current directory is in).
     #[arg(long)]
     root: Option<PathBuf>,
@@ -66,7 +70,20 @@ fn review(args: &ReviewArgs, out: &mut impl Write) -> anyhow::Result<()> {
         serde_json::to_writer(&mut *out, &r)?;
         writeln!(out)?;
     } else {
-        write!(out, "{}", review::text(&r, args.hint))?;
+        // The command that lists the rest: this one, as given.
+        let command = if args.staged {
+            "fp review --staged".to_owned()
+        } else if args.base == "HEAD" {
+            "fp review".to_owned()
+        } else {
+            format!("fp review --base {}", args.base)
+        };
+        let how = review::Shown {
+            hint: args.hint,
+            all: args.all,
+            command: &command,
+        };
+        write!(out, "{}", review::text(&r, how))?;
     }
     Ok(())
 }

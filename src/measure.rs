@@ -69,9 +69,33 @@ pub struct FileMetrics {
     /// documented exports and name agreement (`crate::hazards`).
     pub hazards: crate::hazards::Hazards,
     pub functions: Vec<FunctionMetrics>,
+    /// The first line where its parser found a syntax error, if it found one: what fp measured
+    /// past it may be partial, so a clean result for the file isn't one fp can vouch for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parse_error: Option<usize>,
     /// Imports and declarations, for the dependency graph. Not part of the output.
     #[serde(skip)]
     pub facts: FileFacts,
+}
+
+/// The first line (1-based) of a syntax error or a missing token in `tree`, if it has one.
+pub fn first_error_line(tree: &big_code_analysis::tree_sitter::Tree) -> Option<usize> {
+    let mut node = tree.root_node();
+    if !node.has_error() {
+        return None;
+    }
+    // Down the first child that holds an error, to the error itself.
+    loop {
+        if node.is_error() || node.is_missing() {
+            break;
+        }
+        let mut cursor = node.walk();
+        let Some(next) = node.children(&mut cursor).find(|c| c.has_error()) else {
+            break;
+        };
+        node = next;
+    }
+    Some(node.start_position().row + 1)
 }
 
 /// One function's (or method's) metrics.
@@ -238,6 +262,7 @@ pub fn measure_file(
         .collect::<std::collections::HashSet<_>>()
         .len();
     Ok(FileMetrics {
+        parse_error: first_error_line(ast.as_tree_sitter()),
         hazards,
         path: display,
         language,
@@ -394,6 +419,13 @@ mod tests {
     fn measure(path: &str, code: &str) -> FileMetrics {
         let (language, grammar) = Language::of(Path::new(path)).unwrap();
         measure_source(Path::new(path), language, grammar, code.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn a_syntax_error_is_kept_with_its_first_line() {
+        assert_eq!(measure("ok.rs", "fn a() {}\n").parse_error, None);
+        let broken = measure("bad.rs", "fn a() {}\n\nfn b( {\n    let x = ;\n}\n");
+        assert_eq!(broken.parse_error, Some(3));
     }
 
     fn names(f: &FileMetrics) -> Vec<&str> {

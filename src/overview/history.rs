@@ -229,6 +229,7 @@ mod tests {
             vocabulary: 0,
             name_uses: 0,
             is_test: false,
+            parse_error: None,
             test_regions: Vec::new(),
             max_cognitive: 0,
             max_test_cognitive: 0,
