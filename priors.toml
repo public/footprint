@@ -587,3 +587,40 @@ evidence = [
   { source = "note 15: SWE-bench Verified", estimate = 0.05, n = 500 },
   { source = "note 15: SWE-rebench", estimate = 0.14, n = 243 },
 ]
+
+# --- what each outcome costs an agent, in turns (docs/research/27, fp-7ow.11) ---
+#
+# turns: the extra agent turns (model calls) the outcome costs; lo and hi: the range they could
+# be, judged (the spread of the medians read, or a chosen bound, as each source says), not a
+# confidence interval; priors::expected_cost reads it as a 95% interval by assumption. base_rate and base_n: the share of changes
+# the outcome happens to, and the changes that rests on. source: where they come from; `proxy`
+# says only a related number was measured. `fp calibrate` copies these into
+# footprint.calibration.json and replaces the later-fix base rate with the repository's own.
+# Expected cost of a finding = sum over outcomes of strength x base rate x turns (priors::expected_cost).
+
+[[cost]]
+outcome = "later_fixed"
+turns = 82.0
+lo = 16.0
+hi = 125.0
+base_rate = 0.19
+base_n = 203
+source = "proxy, note 27: turns are model calls of a wicket change (median 82 of changes not later fixed, note 10; 16 to 125 across size quarters, note 18); base rate wicket, note 10"
+
+[[cost]]
+outcome = "sent_back"
+turns = 16.0
+lo = 4.0
+hi = 82.0
+base_rate = 0.10
+base_n = 203
+source = "proxy, note 27: no record of an extra review round's turns; a small change's calls (16, note 18) up to a whole change's (82, note 10); base rate wicket, note 10"
+
+[[cost]]
+outcome = "ci_failed"
+turns = 16.0
+lo = 4.0
+hi = 44.0
+base_rate = 0.13
+base_n = 530
+source = "proxy, note 27: no record of turns to a passing branch; a small change's calls (16, note 18) up to SWE-rebench's smallest quarter's turns (44); base rate wicket 13% and microforge 16% (note 10) with footprint 9% (fp mine waste, 2026-12-20), pooled by changes (203, 188, 139)"

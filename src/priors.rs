@@ -50,9 +50,67 @@ struct Entry {
     evidence: Vec<Evidence>,
 }
 
+/// What one outcome costs an agent, in turns (docs/research/27): the research's means, with the
+/// range they were read from, until a repository's own records say better.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct OutcomeCost {
+    /// One of `later_fixed`, `sent_back` and `ci_failed`.
+    pub outcome: String,
+    /// The extra agent turns the outcome costs, and the range they could be: judged, not a
+    /// confidence interval (`sd` reads it as 95% by assumption).
+    pub turns: f64,
+    pub lo: f64,
+    pub hi: f64,
+    /// The share of changes the outcome happens to, and the changes that share rests on.
+    pub base_rate: f64,
+    pub base_n: u32,
+    /// Where the turns and the base rate come from, and how: `measured` where a repository's own
+    /// records gave the number, `proxy` where only a related number was available.
+    pub source: String,
+}
+
+impl OutcomeCost {
+    /// The turns' standard error, reading the range as a 95% interval (an assumption).
+    pub fn sd(&self) -> f64 {
+        (self.hi - self.lo) / (2.0 * 1.96)
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct File {
     finding: Vec<Entry>,
+    #[serde(default)]
+    cost: Vec<OutcomeCost>,
+}
+
+/// The research's cost of each outcome in agent turns (priors.toml's `[[cost]]`).
+pub fn costs() -> &'static [OutcomeCost] {
+    static COSTS: OnceLock<Vec<OutcomeCost>> = OnceLock::new();
+    COSTS.get_or_init(|| {
+        toml::from_str::<File>(PRIORS)
+            .expect("priors.toml parses (a test checks)")
+            .cost
+    })
+}
+
+/// A finding's expected cost in turns: for each outcome with a strength and a cost, strength x
+/// base rate x turns, summed; with the standard error that follows from the strengths' and the
+/// costs' (independent, first order). `costs` are those of the repository's calibration, else
+/// the research's; `strength` gives the finding's strength for an outcome as (mean, sd).
+pub fn expected_cost(
+    costs: &[OutcomeCost],
+    strength: impl Fn(&str) -> Option<(f64, f64)>,
+) -> Option<(f64, f64)> {
+    let (mut sum, mut var, mut any) = (0.0, 0.0, false);
+    for c in costs {
+        let Some((m, sd)) = strength(&c.outcome) else {
+            continue;
+        };
+        any = true;
+        sum += m * c.base_rate * c.turns;
+        var += (c.base_rate * c.turns * sd).powi(2) + (m * c.base_rate * c.sd()).powi(2);
+    }
+    any.then(|| (sum, var.sqrt()))
 }
 
 /// One finding's pooled strength for one outcome.
@@ -442,6 +500,42 @@ pub fn combined(kind: &str, cal: Option<&crate::calibrate::Calibration>) -> Opti
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_outcome_has_a_cost_in_turns_inside_its_interval() {
+        let c = costs();
+        let names: Vec<&str> = c.iter().map(|c| c.outcome.as_str()).collect();
+        assert_eq!(names, ["later_fixed", "sent_back", "ci_failed"]);
+        for c in c {
+            assert!(c.lo <= c.turns && c.turns <= c.hi, "{}", c.outcome);
+            assert!((0.0..=1.0).contains(&c.base_rate) && c.base_n > 0);
+            assert!(c.source.starts_with("proxy") || c.source.starts_with("measured"));
+        }
+    }
+
+    #[test]
+    fn expected_cost_sums_strength_times_rate_times_turns() {
+        let c = |outcome: &str, turns, base_rate| OutcomeCost {
+            outcome: outcome.into(),
+            turns,
+            lo: turns - 10.0,
+            hi: turns + 10.0,
+            base_rate,
+            base_n: 100,
+            source: "proxy".into(),
+        };
+        let costs = [c("later_fixed", 80.0, 0.2), c("ci_failed", 20.0, 0.1)];
+        let (m, sd) = expected_cost(&costs, |o| match o {
+            "later_fixed" => Some((0.1, 0.02)),
+            _ => None,
+        })
+        .unwrap();
+        assert!((m - 1.6).abs() < 1e-9, "{m}");
+        // 0.2 x 80 x 0.02 = 0.32 from the strength; 0.1 x 0.2 x (20 / 3.92) from the cost.
+        let want = (0.32f64.powi(2) + (0.1 * 0.2 * 20.0 / 3.92f64).powi(2)).sqrt();
+        assert!((sd - want).abs() < 1e-9, "{sd}");
+        assert!(expected_cost(&costs, |_| None).is_none());
+    }
+
     use super::*;
 
     #[test]

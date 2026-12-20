@@ -147,6 +147,28 @@ pub struct Calibration {
     /// Whether the change's date was held as a control.
     #[serde(default)]
     pub date_control: bool,
+    /// What each outcome costs an agent in turns: the research's, with later fixes' base rate
+    /// measured here (docs/research/27).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub costs: Vec<crate::priors::OutcomeCost>,
+}
+
+/// The research's cost of each outcome in turns, with the later-fix base rate this repository's
+/// own `changes` and `later_fixed` give (what `fp calibrate` measured), and its source said so.
+fn outcome_costs(changes: usize, later_fixed: usize) -> Vec<crate::priors::OutcomeCost> {
+    crate::priors::costs()
+        .iter()
+        .cloned()
+        .map(|mut c| {
+            if c.outcome == "later_fixed" && changes > 0 {
+                c.base_rate = later_fixed as f64 / changes as f64;
+                c.base_n = changes as u32;
+                let turns = c.source.split("; base rate").next().unwrap_or(&c.source);
+                c.source = format!("{turns}; base rate measured here");
+            }
+            c
+        })
+        .collect()
 }
 
 impl Calibration {
@@ -741,6 +763,7 @@ impl Measured {
                 fix_delays: Some(fix_delays),
                 unobserved,
                 date_control,
+                costs: outcome_costs(rows.len(), y.iter().filter(|&&v| v > 0.0).count()),
             }
         });
         AsOf {
@@ -1169,6 +1192,7 @@ mod tests {
             }),
             unobserved: 12,
             date_control: false,
+            costs: outcome_costs(80, 10),
         };
         let text = serde_json::to_string(&c).unwrap();
         let back: Calibration = serde_json::from_str(&text).unwrap();
@@ -1181,6 +1205,16 @@ mod tests {
         );
         assert_eq!(back.unobserved, 12);
         assert!(!back.date_control);
+        // Costs: the research's turns, with the later-fix base rate measured here (10 of 80).
+        let fixed = back
+            .costs
+            .iter()
+            .find(|c| c.outcome == "later_fixed")
+            .unwrap();
+        assert_eq!((fixed.base_rate, fixed.base_n), (0.125, 80));
+        assert!(fixed.source.ends_with("base rate measured here"));
+        assert_eq!(back.costs.len(), 3);
+        assert_eq!(back.costs[1], crate::priors::costs()[1]);
         assert_eq!(back.changes, 80);
     }
 
