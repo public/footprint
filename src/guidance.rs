@@ -96,6 +96,15 @@ impl Rules {
         self.fired(paths, &[])
     }
 
+    /// Every block's title and whether it is always on, in configuration order: what a
+    /// calibration lists before any change has fired them.
+    pub fn titles(&self) -> Vec<(String, bool)> {
+        self.blocks
+            .iter()
+            .map(|b| (b.title.clone(), b.always))
+            .collect()
+    }
+
     /// Whether any blocks are configured.
     pub fn is_empty(&self) -> bool {
         self.blocks.is_empty()

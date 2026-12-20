@@ -139,6 +139,31 @@ pub fn run(args: CalibrateArgs, out: &mut impl Write) -> Result<()> {
             }
         )?;
     }
+    if !c.guidance.is_empty() {
+        writeln!(
+            out,
+            "\n{:<28} {:>10} {:>12}  fixed later, others of their size",
+            "guidance block", "fired", "fixed"
+        )?;
+        for b in &c.guidance {
+            let fixed = format!("{}/{}", b.fired_fixed, b.fired);
+            let ratio = match (b.ratio, b.lo, b.hi) {
+                _ if b.always => "always on: nothing to compare with".to_owned(),
+                (Some(r), Some(lo), Some(hi)) => {
+                    format!(
+                        "{r:.1}x ({lo:.1} to {hi:.1}); others {}/{}",
+                        b.others_fixed, b.others
+                    )
+                }
+                _ => format!("no ratio; others {}/{}", b.others_fixed, b.others),
+            };
+            writeln!(
+                out,
+                "{:<28} {:>10} {:>12}  {ratio}",
+                b.title, b.fired, fixed
+            )?;
+        }
+    }
     if !args.dry_run {
         let file = calibrate::write(&repo, &c)?;
         writeln!(

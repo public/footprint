@@ -245,6 +245,13 @@ full (and under `guidance` in `--json`). The pre-commit hint prints only the tit
 change-triggered blocks (never always blocks), pointing at `fp review --staged`; the pickup hint
 prints the blocks fired by the issue family's files in full.
 
+`fp calibrate` reports each configured block's outcome ratio: the changes in the repository's
+history that fire it (as `fp review` would, from the paths they touch and the lines they add)
+against the others, how many of each were fixed later, and the Mantel-Haenszel risk ratio over
+quartiles of lines changed with its 95% interval, so a block that fires on changes no more
+fixed than others of their size shows it. Always-on blocks are listed without a ratio, and blocks
+are told apart by title. The calibration file keeps the table under `guidance`.
+
 Without `[selection]`, fp finds a determinator rules file by what it holds (`[[path-rule]]`
 tables) and CI's commands in every forge's workflow directory (`.<forge>/workflows`), `ci/`,
 `scripts/` and the usual root files. Paths a benchmark's images give the agent's checkout

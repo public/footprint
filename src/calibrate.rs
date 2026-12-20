@@ -151,6 +151,31 @@ pub struct Calibration {
     /// measured here (docs/research/27).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub costs: Vec<crate::priors::OutcomeCost>,
+    /// Each configured guidance block's outcome ratio over these changes (fp-k19.2).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub guidance: Vec<BlockRatio>,
+}
+
+/// How much more often changes that fire a guidance block were fixed later than other changes
+/// of their size.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct BlockRatio {
+    pub title: String,
+    /// Changes that fire the block, and how many of them were fixed later.
+    pub fired: usize,
+    pub fired_fixed: usize,
+    /// The others, and how many of them were fixed later.
+    pub others: usize,
+    pub others_fixed: usize,
+    /// Mantel-Haenszel risk ratio over strata of change size (lines changed, quartiles), with
+    /// its 95% interval; `None` when no stratum has both a firing and a quiet change, or no
+    /// change in them was fixed.
+    pub ratio: Option<f64>,
+    pub lo: Option<f64>,
+    pub hi: Option<f64>,
+    /// An always-on block fires for every change, so it has nothing to compare with.
+    #[serde(default)]
+    pub always: bool,
 }
 
 /// The research's cost of each outcome in turns, with the later-fix base rate this repository's
@@ -764,6 +789,7 @@ impl Measured {
                 unobserved,
                 date_control,
                 costs: outcome_costs(rows.len(), y.iter().filter(|&&v| v > 0.0).count()),
+                guidance: Vec::new(),
             }
         });
         AsOf {
@@ -839,7 +865,124 @@ pub fn calibrate(
             as_of.rows.len()
         );
     }
-    Ok(as_of.calibration.expect("enough rows checked"))
+    let mut calibration = as_of.calibration.expect("enough rows checked");
+    let config = crate::config::Config::load(repo, None)?;
+    let rules = crate::guidance::Rules::load(&config.guidance, repo)?;
+    calibration.guidance = guidance_ratios(repo, &rules, &as_of.rows)?;
+    Ok(calibration)
+}
+
+/// Each guidance block's outcome ratio over `rows` (the changes calibration used, with whether a
+/// later fix blamed each): a change fires a block as `fp review` would, from the paths it
+/// touched and the lines it added; the ratio compares fired changes with the others of their
+/// size. Blocks are told apart by title, so two with one title are counted as one.
+pub fn guidance_ratios(
+    repo: &Path,
+    rules: &crate::guidance::Rules,
+    rows: &[(&MeasuredChange, bool)],
+) -> Result<Vec<BlockRatio>> {
+    if rules.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut firing: Vec<Vec<crate::guidance::Fired>> = Vec::new();
+    for (c, _) in rows {
+        let patch = git(repo, &["diff", "-U0", &c.parent, &c.commit])?;
+        let by_file = tokens::patch_lines_by_file(&patch);
+        let paths: Vec<String> = by_file.keys().cloned().collect();
+        let added: Vec<String> = by_file
+            .values()
+            .flat_map(|(_, added)| added.lines().map(str::to_owned))
+            .collect();
+        firing.push(rules.fired(&paths, &added));
+    }
+    let size: Vec<f64> = rows
+        .iter()
+        .map(|(c, _)| c.values.values.get("patch_lines").copied().unwrap_or(0.0))
+        .collect();
+    let strata = quartiles_of(&size);
+    let mut titles: Vec<(String, bool)> = Vec::new();
+    for f in firing.iter().flatten() {
+        if !titles.iter().any(|(t, _)| *t == f.title) {
+            titles.push((f.title.clone(), f.always));
+        }
+    }
+    // Blocks that never fire still get a row, from the rules themselves.
+    for f in rules.titles() {
+        if !titles.iter().any(|(t, _)| *t == f.0) {
+            titles.push(f);
+        }
+    }
+    Ok(titles
+        .into_iter()
+        .map(|(title, always)| {
+            let fires: Vec<bool> = firing
+                .iter()
+                .map(|fs| fs.iter().any(|f| f.title == title))
+                .collect();
+            let fixed: Vec<bool> = rows.iter().map(|(_, f)| *f).collect();
+            let count = |on: bool, want_fixed: Option<bool>| {
+                (0..rows.len())
+                    .filter(|&i| fires[i] == on && want_fixed.is_none_or(|w| fixed[i] == w))
+                    .count()
+            };
+            let (ratio, lo, hi) = if always {
+                (None, None, None)
+            } else {
+                mantel_haenszel(&strata, &fires, &fixed)
+                    .map_or((None, None, None), |(r, l, h)| (Some(r), Some(l), Some(h)))
+            };
+            BlockRatio {
+                title,
+                fired: count(true, None),
+                fired_fixed: count(true, Some(true)),
+                others: count(false, None),
+                others_fixed: count(false, Some(true)),
+                ratio,
+                lo,
+                hi,
+                always,
+            }
+        })
+        .collect())
+}
+
+/// The quartile (0 to 3) of each value among `v`, ties sharing one.
+fn quartiles_of(v: &[f64]) -> Vec<usize> {
+    let r = ranks(v);
+    r.iter().map(|&x| ((x * 4.0) as usize).min(3)).collect()
+}
+
+/// The Mantel-Haenszel risk ratio of `exposed` against not, for `fixed`, over `strata`, with
+/// its 95% interval (Greenland and Robins' variance of the log ratio); `None` when no stratum
+/// holds both groups or nothing in them was fixed.
+fn mantel_haenszel(strata: &[usize], exposed: &[bool], fixed: &[bool]) -> Option<(f64, f64, f64)> {
+    let (mut r, mut s, mut p) = (0.0, 0.0, 0.0);
+    for k in 0..4 {
+        let (mut a, mut n1, mut c, mut n0) = (0.0, 0.0, 0.0, 0.0);
+        for i in (0..strata.len()).filter(|&i| strata[i] == k) {
+            let f = f64::from(u8::from(fixed[i]));
+            if exposed[i] {
+                n1 += 1.0;
+                a += f;
+            } else {
+                n0 += 1.0;
+                c += f;
+            }
+        }
+        let n = n1 + n0;
+        if n1 == 0.0 || n0 == 0.0 {
+            continue;
+        }
+        r += a * n0 / n;
+        s += c * n1 / n;
+        p += (n1 * n0 * (a + c) - a * c * n) / (n * n);
+    }
+    if r <= 0.0 || s <= 0.0 {
+        return None;
+    }
+    let ratio = r / s;
+    let half = 1.96 * (p / (r * s)).max(0.0).sqrt();
+    Some((ratio, ratio * (-half).exp(), ratio * half.exp()))
 }
 
 /// Every change with code, for research: `fixed_later` under the window calibration uses (null
@@ -1030,6 +1173,111 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mantel_haenszel_compares_within_size_strata() {
+        // Two changes of each kind per stratum; exposed fixed 1,1,2,2 of 2, others 0,0,1,1.
+        let strata: Vec<usize> = (0..16).map(|i| i / 4).collect();
+        let exposed: Vec<bool> = (0..16).map(|i| i % 4 < 2).collect();
+        let fixed_n = [1, 0, 1, 0, 2, 1, 2, 1];
+        let fixed: Vec<bool> = (0..16)
+            .map(|i| {
+                let slot = i / 2; // (stratum, kind)
+                i % 2 < fixed_n[slot]
+            })
+            .collect();
+        let (r, lo, hi) = mantel_haenszel(&strata, &exposed, &fixed).unwrap();
+        assert!((r - 3.0).abs() < 1e-9, "{r}");
+        assert!(lo < r && r < hi);
+        // Nothing fixed: no ratio. One group only: no ratio.
+        assert!(mantel_haenszel(&strata, &exposed, &[false; 16]).is_none());
+        assert!(mantel_haenszel(&strata, &[true; 16], &fixed).is_none());
+    }
+
+    /// pi-lens's history isn't reachable from a developer box, so this runs triggers written the
+    /// way its docs/defect-shapes.md writes them (`<!-- trigger: {json} -->` over a heading) on a
+    /// small fixture repository: a path trigger, a diff trigger, one that never fires, and an
+    /// always-on block.
+    #[test]
+    fn each_guidance_blocks_ratio_is_counted_over_the_changes_that_fire_it() {
+        let dir = std::env::temp_dir().join(format!("fp-guidance-ratio-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = |args: &[&str]| {
+            git(
+                &dir,
+                &[&["-c", "user.name=t", "-c", "user.email=t@t"], args].concat(),
+            )
+            .unwrap()
+        };
+        run(&["init", "-q"]);
+        std::fs::write(dir.join("base.py"), "x = 1\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-q", "-m", "base"]);
+        std::fs::write(
+            dir.join("shapes.md"),
+            "# Shapes\n\n## Bare except\n<!-- trigger: {\"diff\": \"^\\\\s*except:\"} -->\nName the error.\n\n\
+             ## Migrations\n<!-- trigger: {\"paths\": [\"db/migrations/\"]} -->\nMigrate both ways.\n\n\
+             ## Never\n<!-- trigger: {\"paths\": [\"nothing/here/\"]} -->\nUnused.\n\n\
+             ## Always\n<!-- trigger: {\"always\": true} -->\nAlways read.\n",
+        )
+        .unwrap();
+        let rules = crate::guidance::Rules::load(
+            &crate::config::Guidance {
+                files: vec!["shapes.md".into()],
+                blocks: Vec::new(),
+            },
+            &dir,
+        )
+        .unwrap();
+        // Sixteen changes: four sizes, each with two that add a bare `except:` and two that
+        // don't; later fixed as the Mantel-Haenszel test above (ratio 3).
+        let fixed_n = [1, 0, 1, 0, 2, 1, 2, 1];
+        let mut changes = Vec::new();
+        for i in 0..16usize {
+            let parent = run(&["rev-parse", "HEAD"]).trim().to_owned();
+            let bare = i % 4 < 2;
+            let body = if bare {
+                format!("try:\n    pass\nexcept:\n    pass  # {i}\n")
+            } else {
+                format!("y = {i}\n")
+            };
+            std::fs::write(dir.join(format!("c{i}.py")), body).unwrap();
+            run(&["add", "."]);
+            run(&["commit", "-q", "-m", &format!("change {i}")]);
+            let commit = run(&["rev-parse", "HEAD"]).trim().to_owned();
+            let mut values = TaskCode {
+                instance_id: commit.clone(),
+                ..TaskCode::default()
+            };
+            values.values.insert("patch_lines", (i / 4 + 1) as f64);
+            changes.push((
+                MeasuredChange {
+                    commit,
+                    parent,
+                    time: i as i64,
+                    own: Vec::new(),
+                    values,
+                },
+                i % 2 < fixed_n[i / 2],
+            ));
+        }
+        let rows: Vec<(&MeasuredChange, bool)> = changes.iter().map(|(c, f)| (c, *f)).collect();
+        let ratios = guidance_ratios(&dir, &rules, &rows).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let by = |t: &str| ratios.iter().find(|b| b.title == t).unwrap();
+        let bare = by("Bare except");
+        assert_eq!((bare.fired, bare.fired_fixed), (8, 6));
+        assert_eq!((bare.others, bare.others_fixed), (8, 2));
+        assert!((bare.ratio.unwrap() - 3.0).abs() < 1e-9, "{:?}", bare.ratio);
+        // Lists a block that never fired, with no ratio; flags the always-on one.
+        let never = by("Never");
+        assert_eq!((never.fired, never.others, never.ratio), (0, 16, None));
+        let always = by("Always");
+        assert!(always.always && always.ratio.is_none());
+        assert_eq!(by("Migrations").fired, 0);
+        assert_eq!(ratios.len(), 4);
+    }
+
+    #[test]
     fn a_change_that_only_adds_files_is_measured_at_its_own_commit() {
         let dir = std::env::temp_dir().join(format!("fp-own-commit-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1193,6 +1441,7 @@ mod tests {
             unobserved: 12,
             date_control: false,
             costs: outcome_costs(80, 10),
+            guidance: Vec::new(),
         };
         let text = serde_json::to_string(&c).unwrap();
         let back: Calibration = serde_json::from_str(&text).unwrap();
