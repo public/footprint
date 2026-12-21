@@ -30,6 +30,9 @@
 //! purposes = ["rework"]    # what decides fp plan's and fp review's verdicts: reading, spread,
 //!                          # rework, testing or health
 //!
+//! [couple]
+//! global = ["Cargo.lock", "package.json"]   # files every build reads (fp couple); default list below
+//!
 //! [guidance]
 //! files = ["docs/defect-shapes.md"]   # markdown blocks guarded by <!-- trigger: {json} -->
 //!
@@ -60,6 +63,7 @@ pub struct Config {
     pub beads: Beads,
     pub decide: Decide,
     pub guidance: Guidance,
+    pub couple: Couple,
 }
 
 /// What to measure.
@@ -138,6 +142,57 @@ impl Default for Decide {
     fn default() -> Self {
         Decide {
             purposes: vec![Purpose::Rework],
+        }
+    }
+}
+
+/// How `fp couple` scores two branches.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Couple {
+    /// Files every build reads, so a change to one touches everything: manifests, lockfiles,
+    /// lint and CI configuration. Globs in gitignore syntax, from the root; a name with no
+    /// slash matches at any depth, a trailing slash is a directory. Replaces the default list.
+    pub global: Vec<String>,
+}
+
+impl Default for Couple {
+    fn default() -> Self {
+        Couple {
+            global: [
+                "Cargo.toml",
+                "Cargo.lock",
+                "rust-toolchain.toml",
+                "rustfmt.toml",
+                "clippy.toml",
+                "deny.toml",
+                "package.json",
+                "package-lock.json",
+                "yarn.lock",
+                "pnpm-lock.yaml",
+                "pnpm-workspace.yaml",
+                "tsconfig.json",
+                "tsconfig.base.json",
+                "eslint.config.*",
+                ".eslintrc*",
+                ".prettierrc*",
+                "go.mod",
+                "go.sum",
+                "pyproject.toml",
+                "poetry.lock",
+                "uv.lock",
+                "requirements*.txt",
+                "setup.py",
+                "setup.cfg",
+                "tox.ini",
+                "Makefile",
+                "justfile",
+                ".github/",
+                ".mf/",
+                "footprint.toml",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
         }
     }
 }
@@ -252,6 +307,14 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn couple_globals_default_to_manifests_and_are_replaced_whole() {
+        let defaults = Config::default().couple.global;
+        assert!(defaults.iter().any(|g| g == "Cargo.lock"));
+        let c: Config = toml::from_str("[couple]\nglobal = [\"deps.lock\"]\n").unwrap();
+        assert_eq!(c.couple.global, ["deps.lock"]);
+    }
 
     #[test]
     fn keys_are_optional_and_unknown_ones_refused() {

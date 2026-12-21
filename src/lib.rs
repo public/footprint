@@ -5,6 +5,7 @@ pub mod calibrate;
 pub mod check;
 pub mod cohesion;
 pub mod config;
+pub mod couple;
 pub mod db;
 pub mod events;
 pub mod graph;

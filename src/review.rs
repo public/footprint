@@ -88,7 +88,7 @@ pub struct Unvouched {
 /// The findings fp review's checks may decide on: what a clean result in a file says it hasn't.
 const DECIDING_CHECKS: &[&str] = &["swallowed_errors", "complex_function", "paired_state"];
 
-fn git(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
+pub(crate) fn git(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
     let out = Command::new("git")
         .arg("-C")
         .arg(repo)

@@ -2,6 +2,7 @@
 
 pub mod calibrate;
 pub mod check;
+pub mod couple;
 pub mod db;
 pub mod githook;
 pub mod hook;

@@ -42,6 +42,11 @@ enum Command {
     /// One file's footprint: what the overview says about it, its size and complexity, the
     /// files it depends on and that depend on it, everything within reach, and its functions.
     Show(cmd::show::ShowArgs),
+    /// How likely two branches are to interfere, for a merge queue: shared files, directory
+    /// distance and tests, co-change history, import edges between the files they change, and
+    /// symbols one removes that the other uses, each with its reasons and combined into a 0-1
+    /// score. `--queue` scores every pair of several branches.
+    Couple(cmd::couple::CoupleArgs),
     /// Fail (exit 1) when files or functions go past limits, or the overview has findings of
     /// given kinds; print where.
     Check(cmd::check::CheckArgs),
@@ -78,6 +83,7 @@ fn run() -> Result<ExitCode> {
     match cli.command {
         None => cmd::overview::run(cli.overview, &mut out)?,
         Some(Command::Plan(args)) => cmd::plan::run(args, &mut out)?,
+        Some(Command::Couple(args)) => cmd::couple::run(args, &mut out)?,
         Some(Command::Review(args)) => cmd::review::run(args, &mut out),
         Some(Command::InstallHooks(args)) => cmd::githook::run(args, &mut out)?,
         Some(Command::Calibrate(args)) => cmd::calibrate::run(args, &mut out)?,

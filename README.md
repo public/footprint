@@ -15,6 +15,7 @@ fp install-hooks         # both, as advice in this repository's git hooks
 fp calibrate             # tune fp's research priors to this repository's history
 fp validate              # walk history a week at a time: do the verdicts predict later fixes?
 fp show src/store.rs     # one file: what it depends on, what uses it, its reach
+fp couple A B            # how likely two branches are to interfere (a merge queue's input)
 fp check --max-cognitive 50 --findings cycle   # exit 1 past limits or on findings
 fp --json > overview.json # the same overview, and every metric, for programs
 fp --exclude third_party/ --exclude 'experiments/**'   # leave vendored code out
@@ -78,6 +79,43 @@ whose parser found a syntax error (findings past it may be missing), and one in 
 later-fix study of a deciding finding measured (Python and TypeScript, for now: the studies
 are of Rust and Go, `language` in `priors.toml`) when `fp calibrate` hasn't measured it here.
 It is advice and always exits 0.
+
+**`fp couple A B`** says how likely two branches are to interfere, for a merge queue deciding
+what to batch, how far to speculate and where to split a failed batch. `fp couple --queue BR1
+BR2 ...` scores every pair, likeliest first. A branch's change is what it changes since the
+commit it shares with the base branch (`--base REV`: main, else origin/main, master or
+origin/master); `--root` names the repository. Five signals, cheapest first, each reported with
+its reasons:
+
+| signal | fires when | strength |
+|---|---|---|
+| `shared_files` | both change a file (a global file is the `tree` signal's) | 1 − 0.4ⁿ for n files; at least 0.95 when they change the same lines |
+| `tree` | the files they change are in nearby directories; one's test and the code the other changes; either changes a global file | 0.3 × 0.6ᵈ for the nearest two files d directories apart (none past 4); 0.4 for a test and its code; 0.5 for a global file both change, 0.2 for one |
+| `co_change` | git history says a file one changes changes with a file the other changes (`fp plan`'s partners) | 0.8 × its share of that file's changes |
+| `imports` | a file one changes imports a file the other changes | 1 − 0.5ⁿ for n edges |
+| `symbols` | one removes or renames an exported top-level name that a file the other changes uses: a merge that is clean and fails to build | 1 − 0.3ⁿ for n names |
+
+The score is 1 − Π(1 − strength) over the signals that fired, to two decimals: each raises it and
+none lowers it. A score of 0 means no signal fired and never claims safety: the combined build
+still runs. Signals 2 to 4 read the project as checked out, so a file a branch adds has no
+imports or history; methods and fields a branch removes are not names (`symbols` reads top-level
+items). The global files are configuration, not code: `[couple] global` in `footprint.toml`
+(gitignore-style globs from the root; it replaces the default list of manifests, lockfiles and
+lint, build and CI configuration).
+
+`--json` prints, with `schema_version` 1 (fields are added within a version, never changed or
+removed):
+
+```json
+{"schema_version": 1, "base": "main",
+ "branches": [{"name": "BR1", "files": ["src/a.rs"]}, ...],
+ "pairs": [{"a": "BR1", "b": "BR2", "score": 0.84,
+            "signals": [{"kind": "shared_files", "strength": 0.84,
+                         "reasons": ["both change src/a.rs (different lines)"]}]}]}
+```
+
+`pairs` has one entry for each pair of branches, in the order given (`a` before `b`);
+`signals` lists the ones that fired, strongest first, and is empty at score 0.
 
 **`fp review`** is for an agent about to commit: it measures each changed file before and
 after and says *consider refactoring first* or *commit as is*, from what the change added.
@@ -211,6 +249,9 @@ generic_names = ["mod", "lib", "main", "common", "tests", "test", "__init__", "c
 max_steps = 3              # how far a test named for a file may sit from it
 wrapper_max_tokens = 150   # a thin wrapper's size, in tokens of code
 wrapper_max_functions = 1
+
+[couple]
+global = ["Cargo.lock", "package.json", ".github/"]   # files every build reads (fp couple); this replaces the default list
 
 [selection]
 tool = "determinator"                  # determinator | nextest-rdeps | cargo-test
