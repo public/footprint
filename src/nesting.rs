@@ -9,6 +9,7 @@
 use big_code_analysis::tree_sitter::{Node, Tree};
 
 use crate::lang::Language;
+use crate::passes::{At, Visitor};
 
 /// Node kinds that open a nested control block, per language.
 fn opens_block(language: Language, kind: &str) -> bool {
@@ -75,27 +76,58 @@ fn is_function(language: Language, kind: &str) -> bool {
 
 /// Each control block's first line (1-based) and its depth within the function around it.
 pub fn blocks(language: Language, tree: &Tree) -> Vec<(usize, u32)> {
-    let mut out = Vec::new();
-    // An `else if` is a chain, not a deeper block: Rust's and TS's `if` inside an `else`.
-    // Iterative, in the same (pre-)order a recursive walk gives: a generated or minified file
-    // nests deep enough to overflow a thread's stack one call per level.
-    let mut stack = vec![(tree.root_node(), None, 0u32)];
-    while let Some((node, parent, depth)) = stack.pop() {
-        let kind = node.kind();
-        let depth = if is_function(language, kind) {
-            0
-        } else if opens_block(language, kind) && !is_else_if(node, parent) {
-            out.push((node.start_position().row + 1, depth + 1));
-            depth + 1
-        } else {
-            depth
-        };
-        let start = stack.len();
-        let mut cursor = node.walk();
-        stack.extend(node.children(&mut cursor).map(|c| (c, Some(node), depth)));
-        stack[start..].reverse();
+    let mut pass = Blocks::new(language);
+    crate::passes::walk_one(tree.root_node(), &mut pass);
+    pass.finish()
+}
+
+/// The pass behind [`blocks`], for the combined walk. An `else if` is a chain, not a deeper
+/// block: Rust's and TS's `if` inside an `else`.
+pub struct Blocks {
+    language: Language,
+    out: Vec<(usize, u32)>,
+    /// The depth of each node being visited, and so of what is under it.
+    depths: Vec<u32>,
+}
+
+impl Blocks {
+    pub fn new(language: Language) -> Self {
+        Blocks {
+            language,
+            out: Vec::new(),
+            depths: Vec::new(),
+        }
     }
-    out
+
+    pub fn finish(self) -> Vec<(usize, u32)> {
+        self.out
+    }
+}
+
+impl<'t> Visitor<'t> for Blocks {
+    fn enter(&mut self, at: &At<'t>) -> bool {
+        let node = at.node;
+        let kind = node.kind();
+        let around = self.depths.last().copied().unwrap_or(0);
+        let depth = if is_function(self.language, kind) {
+            0
+        } else if opens_block(self.language, kind) && !is_else_if(node, at.parent) {
+            self.out.push((node.start_position().row + 1, around + 1));
+            around + 1
+        } else {
+            around
+        };
+        self.depths.push(depth);
+        true
+    }
+
+    fn wants_exit(&self) -> bool {
+        true
+    }
+
+    fn exit(&mut self, _node: Node<'t>) {
+        self.depths.pop();
+    }
 }
 
 /// An `if` that is the `else` branch of another `if` (`else if`): the same level.

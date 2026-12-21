@@ -8,75 +8,111 @@
 use big_code_analysis::tree_sitter::{Node, Tree};
 
 use super::{Declared, Exported, FileFacts, Import};
+use crate::passes::{At, Visitor};
 
-pub fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
-    let root = tree.root_node();
-    let mut facts = FileFacts::default();
+#[cfg(test)]
+fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
+    let mut pass = Pass::new(tree, code);
+    crate::passes::walk_one(tree.root_node(), &mut pass);
+    pass.finish()
+}
 
-    let mut cursor = root.walk();
-    for item in root.named_children(&mut cursor) {
-        declared(item, code, &mut facts.declared);
-        if item.kind() == "export_statement" {
-            exported(item, code, &mut facts.exported);
+/// Reading a file's facts: [`Pass::new`] reads its top-level names, the walk its imports and
+/// re-exports, and [`Pass::finish`] gives the facts.
+pub struct Pass<'a> {
+    code: &'a [u8],
+    facts: FileFacts,
+}
+
+impl<'a> Pass<'a> {
+    pub fn new(tree: &Tree, code: &'a [u8]) -> Self {
+        let root = tree.root_node();
+        let mut facts = FileFacts::default();
+
+        let mut cursor = root.walk();
+        for item in root.named_children(&mut cursor) {
+            declared(item, code, &mut facts.declared);
+            if item.kind() == "export_statement" {
+                exported(item, code, &mut facts.exported);
+            }
         }
-    }
-    // `export { a, b as c }` without `from`: the file's own names, under their local names.
-    let own: std::collections::HashSet<&str> =
-        facts.declared.iter().map(|d| d.name.as_str()).collect();
-    let mut more = Vec::new();
-    let mut cursor = root.walk();
-    for item in root.named_children(&mut cursor) {
-        if item.kind() == "export_statement" && item.child_by_field_name("source").is_none() {
-            let mut parts = item.walk();
-            for part in item.named_children(&mut parts) {
-                if part.kind() == "export_clause" {
-                    let mut specs = part.walk();
-                    for spec in part.named_children(&mut specs) {
-                        if let Some(name) = spec.child_by_field_name("name") {
-                            let local = text(name, code);
-                            if own.contains(local) {
-                                more.push(local.to_owned());
+        // `export { a, b as c }` without `from`: the file's own names, under their local names.
+        let own: std::collections::HashSet<&str> =
+            facts.declared.iter().map(|d| d.name.as_str()).collect();
+        let mut more = Vec::new();
+        let mut cursor = root.walk();
+        for item in root.named_children(&mut cursor) {
+            if item.kind() == "export_statement" && item.child_by_field_name("source").is_none() {
+                let mut parts = item.walk();
+                for part in item.named_children(&mut parts) {
+                    if part.kind() == "export_clause" {
+                        let mut specs = part.walk();
+                        for spec in part.named_children(&mut specs) {
+                            if let Some(name) = spec.child_by_field_name("name") {
+                                let local = text(name, code);
+                                if own.contains(local) {
+                                    more.push(local.to_owned());
+                                }
                             }
                         }
                     }
                 }
             }
         }
-    }
-    facts.exported.extend(more);
+        facts.exported.extend(more);
 
-    let mut stack = vec![root];
-    while let Some(node) = stack.pop() {
+        Pass { code, facts }
+    }
+
+    /// What the file exports, known before the walk.
+    pub fn exported(&self) -> &[String] {
+        &self.facts.exported
+    }
+
+    pub fn finish(mut self) -> FileFacts {
+        let mut seen = std::collections::HashSet::new();
+        self.facts
+            .imports
+            .retain(|i| seen.insert((i.module.clone(), i.name.clone())));
+        self.facts
+    }
+}
+
+impl<'t> Visitor<'t> for Pass<'_> {
+    fn enter(&mut self, at: &At<'t>) -> bool {
+        let node = at.node;
+        if !node.is_named() {
+            return false;
+        }
         match node.kind() {
-            "import_statement" => imports(node, code, &mut facts.imports),
+            "import_statement" => imports(node, self.code, &mut self.facts.imports),
             "export_statement" => {
                 if let Some(source) = node.child_by_field_name("source") {
-                    let before = facts.imports.len();
-                    exports_from(node, &unquote(source, code), code, &mut facts);
-                    let passed: Vec<String> = facts.imports[before..]
+                    let before = self.facts.imports.len();
+                    exports_from(
+                        node,
+                        &unquote(source, self.code),
+                        self.code,
+                        &mut self.facts,
+                    );
+                    let passed: Vec<String> = self.facts.imports[before..]
                         .iter()
                         .map(|i| i.binds.clone().unwrap_or_else(|| i.name.clone()))
                         .collect();
-                    facts.reexports.extend(passed);
+                    self.facts.reexports.extend(passed);
                 } else {
-                    passed_on(node, code, &mut facts);
+                    passed_on(node, self.code, &mut self.facts);
                 }
             }
             "call_expression" => {
-                if let Some(module) = called_module(node, code) {
-                    facts.imports.push(import(module, String::new()));
+                if let Some(module) = called_module(node, self.code) {
+                    self.facts.imports.push(import(module, String::new()));
                 }
             }
             _ => {}
         }
-        super::push_children(node, &mut stack);
+        true
     }
-
-    let mut seen = std::collections::HashSet::new();
-    facts
-        .imports
-        .retain(|i| seen.insert((i.module.clone(), i.name.clone())));
-    facts
 }
 
 /// The names an `export` without a source passes on: `export { a, b as c }` (a, b, also

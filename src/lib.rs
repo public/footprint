@@ -22,6 +22,7 @@ pub mod model_report;
 pub mod models;
 pub mod nesting;
 pub mod overview;
+pub mod passes;
 pub mod plan;
 pub mod priors;
 pub mod project;

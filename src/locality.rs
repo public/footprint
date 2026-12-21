@@ -23,6 +23,7 @@ use big_code_analysis::tree_sitter::{Node, Tree};
 
 use crate::imports::FileFacts;
 use crate::lang::Language;
+use crate::passes::{At, Visitor};
 
 /// Identifier node kinds that can be uses, per language.
 fn use_kinds(language: Language) -> &'static [&'static str] {
@@ -80,30 +81,52 @@ fn is_definition_or_member(node: Node<'_>, parent: Option<Node<'_>>) -> bool {
 
 /// Every use in a file, as (line, name), sorted by line. Lines are 1-based.
 pub fn uses(language: Language, tree: &Tree, code: &[u8]) -> Vec<(usize, String)> {
-    let kinds = use_kinds(language);
-    let mut out = Vec::new();
-    // Each node with its parent: `Node::parent` searches down from the root on every call.
-    let mut stack = vec![(tree.root_node(), None)];
-    while let Some((node, parent)) = stack.pop() {
-        if skipped(language, node) {
-            continue;
+    let mut pass = Uses::new(language, code);
+    crate::passes::walk_one(tree.root_node(), &mut pass);
+    pass.finish()
+}
+
+/// The pass behind [`uses`], for the combined walk.
+pub struct Uses<'a> {
+    language: Language,
+    code: &'a [u8],
+    kinds: &'static [&'static str],
+    out: Vec<(usize, String)>,
+}
+
+impl<'a> Uses<'a> {
+    pub fn new(language: Language, code: &'a [u8]) -> Self {
+        Uses {
+            language,
+            code,
+            kinds: use_kinds(language),
+            out: Vec::new(),
         }
-        if kinds.contains(&node.kind()) {
-            if !is_definition_or_member(node, parent)
-                && let Ok(name) = node.utf8_text(code)
-            {
-                out.push((node.start_position().row + 1, name.to_owned()));
-            }
-            continue;
-        }
-        // In reverse, so they are popped in source order; a cursor, as `child(i)` rescans.
-        let start = stack.len();
-        let mut cursor = node.walk();
-        stack.extend(node.children(&mut cursor).map(|c| (c, Some(node))));
-        stack[start..].reverse();
     }
-    out.sort();
-    out
+
+    pub fn finish(mut self) -> Vec<(usize, String)> {
+        self.out.sort();
+        self.out
+    }
+}
+
+impl<'t> Visitor<'t> for Uses<'_> {
+    fn enter(&mut self, at: &At<'t>) -> bool {
+        let node = at.node;
+        if skipped(self.language, node) {
+            return false;
+        }
+        if self.kinds.contains(&node.kind()) {
+            if !is_definition_or_member(node, at.parent)
+                && let Ok(name) = node.utf8_text(self.code)
+            {
+                self.out
+                    .push((node.start_position().row + 1, name.to_owned()));
+            }
+            return false;
+        }
+        true
+    }
 }
 
 /// A function's locality: how many names it takes from imports and from elsewhere in its file,

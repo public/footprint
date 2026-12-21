@@ -6,51 +6,85 @@
 use big_code_analysis::tree_sitter::{Node, Tree};
 
 use super::{Declared, FileFacts, Import};
+use crate::passes::{At, Visitor};
 
-pub fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
-    let mut facts = FileFacts {
-        excluded: build_ignored(code),
-        ..FileFacts::default()
-    };
-    let root = tree.root_node();
-    let mut cursor = root.walk();
-    for item in root.named_children(&mut cursor) {
-        declared(item, code, &mut facts.declared);
+#[cfg(test)]
+fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
+    let mut pass = Pass::new(tree, code);
+    crate::passes::walk_one(tree.root_node(), &mut pass);
+    pass.finish()
+}
+
+/// Reading a file's facts: [`Pass::new`] reads its top-level names, the walk its imports, and
+/// [`Pass::finish`] gives the facts.
+pub struct Pass<'a> {
+    code: &'a [u8],
+    facts: FileFacts,
+}
+
+impl<'a> Pass<'a> {
+    pub fn new(tree: &Tree, code: &'a [u8]) -> Self {
+        let mut facts = FileFacts {
+            excluded: build_ignored(code),
+            ..FileFacts::default()
+        };
+        let root = tree.root_node();
+        let mut cursor = root.walk();
+        for item in root.named_children(&mut cursor) {
+            declared(item, code, &mut facts.declared);
+        }
+        // An identifier starting with a capital letter is exported from its package.
+        facts.exported = facts
+            .declared
+            .iter()
+            .filter(|d| d.name.chars().next().is_some_and(char::is_uppercase))
+            .map(|d| d.name.clone())
+            .collect();
+        Pass { code, facts }
     }
-    // An identifier starting with a capital letter is exported from its package.
-    facts.exported = facts
-        .declared
-        .iter()
-        .filter(|d| d.name.chars().next().is_some_and(char::is_uppercase))
-        .map(|d| d.name.clone())
-        .collect();
-    let mut stack = vec![root];
-    while let Some(node) = stack.pop() {
+
+    /// What the file exports, known before the walk.
+    pub fn exported(&self) -> &[String] {
+        &self.facts.exported
+    }
+
+    pub fn finish(self) -> FileFacts {
+        self.facts
+    }
+}
+
+impl<'t> Visitor<'t> for Pass<'_> {
+    fn enter(&mut self, at: &At<'t>) -> bool {
+        let node = at.node;
+        if !node.is_named() {
+            return false;
+        }
         if node.kind() == "import_spec" {
             if let Some(path) = node.child_by_field_name("path") {
                 let module = path
-                    .utf8_text(code)
+                    .utf8_text(self.code)
                     .unwrap_or("")
                     .trim_matches(|c| c == '"' || c == '`')
                     .to_owned();
                 if !module.is_empty() {
                     let alias = node
                         .child_by_field_name("name")
-                        .and_then(|n| n.utf8_text(code).ok())
+                        .and_then(|n| n.utf8_text(self.code).ok())
                         .map(str::to_owned);
                     let binds = match alias.as_deref() {
                         Some("_") | Some(".") => None,
                         Some(a) => Some(a.to_owned()),
                         None => package_name(&module),
                     };
-                    facts.imports.push(Import::uses(module, "").binding(binds));
+                    self.facts
+                        .imports
+                        .push(Import::uses(module, "").binding(binds));
                 }
             }
-            continue;
+            return false;
         }
-        super::push_children(node, &mut stack);
+        true
     }
-    facts
 }
 
 /// Whether a build constraint before the package clause keeps the file out of every build:

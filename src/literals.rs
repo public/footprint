@@ -8,6 +8,8 @@ use std::collections::BTreeSet;
 use big_code_analysis::tree_sitter::{Node, Tree};
 
 use crate::lang::Language;
+use crate::passes::{At, Visitor};
+use crate::testcode::Regions;
 
 /// A string literal is a key when it is 4 to 64 characters of letters, digits and `_ - . : /`,
 /// with at least one letter: `"max_children"`, `"wicket.box.start"`, `"/v1/runs"`; not prose.
@@ -32,50 +34,77 @@ pub fn literals(
     code: &[u8],
     test_regions: &[(usize, usize)],
 ) -> Vec<String> {
-    let (strings, numbers): (&[&str], &[&str]) = match language {
-        Language::Rust => (
-            &["string_literal", "raw_string_literal"],
-            &["integer_literal", "float_literal"],
-        ),
-        Language::Python => (&["string"], &["integer", "float"]),
-        Language::TypeScript | Language::JavaScript => {
-            (&["string", "template_string"], &["number"])
+    let mut pass = Literals::new(language, code, Regions::fixed(test_regions.to_vec()));
+    crate::passes::walk_one(tree.root_node(), &mut pass);
+    pass.finish()
+}
+
+/// The pass behind [`literals`], for the combined walk.
+pub struct Literals<'a> {
+    code: &'a [u8],
+    regions: Regions,
+    strings: &'static [&'static str],
+    numbers: &'static [&'static str],
+    out: BTreeSet<String>,
+}
+
+impl<'a> Literals<'a> {
+    pub fn new(language: Language, code: &'a [u8], regions: Regions) -> Self {
+        let (strings, numbers): (&[&str], &[&str]) = match language {
+            Language::Rust => (
+                &["string_literal", "raw_string_literal"],
+                &["integer_literal", "float_literal"],
+            ),
+            Language::Python => (&["string"], &["integer", "float"]),
+            Language::TypeScript | Language::JavaScript => {
+                (&["string", "template_string"], &["number"])
+            }
+            Language::Go => (
+                &["interpreted_string_literal", "raw_string_literal"],
+                &["int_literal", "float_literal"],
+            ),
+        };
+        Literals {
+            code,
+            regions,
+            strings,
+            numbers,
+            out: BTreeSet::new(),
         }
-        Language::Go => (
-            &["interpreted_string_literal", "raw_string_literal"],
-            &["int_literal", "float_literal"],
-        ),
-    };
-    let mut out = BTreeSet::new();
-    let mut stack = vec![tree.root_node()];
-    while let Some(n) = stack.pop() {
-        let line = n.start_position().row + 1;
-        if test_regions.iter().any(|&(a, b)| (a..=b).contains(&line)) {
-            continue;
+    }
+
+    pub fn finish(self) -> Vec<String> {
+        self.out.into_iter().collect()
+    }
+}
+
+impl<'t> Visitor<'t> for Literals<'_> {
+    fn enter(&mut self, at: &At<'t>) -> bool {
+        let n = at.node;
+        if self.regions.contains(n.start_position().row + 1) {
+            return false;
         }
         let kind = n.kind();
-        if strings.contains(&kind) {
-            let t = unquote(n, code);
+        if self.strings.contains(&kind) {
+            let t = unquote(n, self.code);
             if is_key(t) {
-                out.insert(format!("s:{t}"));
+                self.out.insert(format!("s:{t}"));
             }
-            continue;
+            return false;
         }
-        if numbers.contains(&kind) {
-            let t = n.utf8_text(code).unwrap_or("");
+        if self.numbers.contains(&kind) {
+            let t = n.utf8_text(self.code).unwrap_or("");
             if is_particular(t) {
                 let digits: String = t
                     .chars()
                     .filter(|c| c.is_ascii_digit() || *c == '.')
                     .collect();
-                out.insert(format!("n:{digits}"));
+                self.out.insert(format!("n:{digits}"));
             }
-            continue;
+            return false;
         }
-        let mut c = n.walk();
-        stack.extend(n.children(&mut c));
+        true
     }
-    out.into_iter().collect()
 }
 
 /// A string literal's text without its quotes (and Python's prefixes, Rust's `r#`).

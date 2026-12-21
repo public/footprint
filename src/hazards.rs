@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::imports::FileFacts;
 use crate::lang::Language;
+use crate::passes::{At, Visitor};
+use crate::testcode::Regions;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -243,118 +245,186 @@ pub fn hazards_with_lines<'a>(
     test_regions: &[(usize, usize)],
     sequential: &std::collections::BTreeSet<String>,
 ) -> (Hazards, Vec<LineKind>, Vec<crate::interface::FunctionDof>) {
-    let in_tests = |n: Node<'_>| {
-        let line = n.start_position().row + 1;
-        test_regions.iter().any(|&(a, b)| (a..=b).contains(&line))
-    };
     let exported_set: std::collections::HashSet<&str> =
         facts.exported.iter().map(String::as_str).collect();
-    let mut interfaces = crate::interface::Collector::default();
-    let mut h = Hazards::default();
-    let mut gates = std::collections::BTreeSet::new();
-    let mut comments: Vec<Comment> = Vec::new();
-    let mut docstrings: Vec<(usize, usize)> = Vec::new();
-    let mut names: std::collections::HashSet<&'a str> = std::collections::HashSet::new();
-    // Names the file's imports bring in: a comment on one of them isn't stale.
-    for i in &facts.imports {
-        names.extend(string_words(&i.module));
-        if !i.name.is_empty() && i.name != "*" {
-            names.insert(i.name.as_str());
-        }
-        if let Some(b) = &i.binds {
-            names.insert(b.as_str());
+    let mut pass = HazardPass::new(
+        language,
+        code,
+        Regions::fixed(test_regions.to_vec()),
+        &exported_set,
+    );
+    crate::passes::walk_one(tree.root_node(), &mut pass);
+    pass.finish(path, facts, test_regions, sequential)
+}
+
+/// The pass behind [`hazards_with_lines`], for the combined walk: it counts the hazards node
+/// by node, and [`HazardPass::finish`] adds what needs the whole file and its imports.
+pub struct HazardPass<'a, 'e> {
+    language: Language,
+    code: &'a [u8],
+    regions: Regions,
+    exported: &'e std::collections::HashSet<&'e str>,
+    interfaces: crate::interface::Collector,
+    h: Hazards,
+    gates: std::collections::BTreeSet<String>,
+    comments: Vec<Comment<'a>>,
+    docstrings: Vec<(usize, usize)>,
+    names: std::collections::HashSet<&'a str>,
+}
+
+impl<'a, 'e> HazardPass<'a, 'e> {
+    /// `exported` is the file's `FileFacts::exported`, known before the walk.
+    pub fn new(
+        language: Language,
+        code: &'a [u8],
+        regions: Regions,
+        exported: &'e std::collections::HashSet<&'e str>,
+    ) -> Self {
+        HazardPass {
+            language,
+            code,
+            regions,
+            exported,
+            interfaces: crate::interface::Collector::default(),
+            h: Hazards::default(),
+            gates: std::collections::BTreeSet::new(),
+            comments: Vec::new(),
+            docstrings: Vec::new(),
+            names: std::collections::HashSet::new(),
         }
     }
-    names.extend(facts.reexports.iter().map(String::as_str));
-    let mut stack = vec![(tree.root_node(), 0u32)];
-    while let Some((n, depth)) = stack.pop() {
-        if in_tests(n) {
-            continue;
+}
+
+impl<'t> Visitor<'t> for HazardPass<'_, '_> {
+    fn enter(&mut self, at: &At<'t>) -> bool {
+        let n = at.node;
+        let code = self.code;
+        let line = n.start_position().row + 1;
+        if self.regions.contains(line) {
+            return false;
         }
+        let language = self.language;
         let kind = n.kind();
         if kind.contains("comment") && n.is_named() {
-            comments.push(Comment {
+            self.comments.push(Comment {
                 start: n.start_byte(),
                 end: n.end_byte(),
                 text: text(n, code),
             });
         } else if kind.contains("identifier") {
-            names.insert(text(n, code));
+            self.names.insert(text(n, code));
         } else if kind.contains("string") {
             // Names the code spells only in strings (`"run_started"`, a config key or an env
             // var) are mentioned here as much as in an identifier: a comment on them isn't stale.
-            names.extend(string_words(text(n, code)));
+            self.names.extend(string_words(text(n, code)));
         }
         if language.family() == Language::Python
             && kind == "expression_statement"
             && is_docstring_stmt(n)
             && let Some(child) = n.named_child(0)
         {
-            docstrings.push((child.start_byte(), child.end_byte()));
+            self.docstrings.push((child.start_byte(), child.end_byte()));
         }
         if n.is_named() {
-            crate::interface::visit(language, n, code, facts, &exported_set, &mut interfaces);
+            crate::interface::visit(language, n, code, self.exported, &mut self.interfaces);
         }
-        count(language, n, depth == 1, code, &mut h);
+        count(language, n, at.depth == 1, code, &mut self.h);
         if let Some(g) = gate(language, n, code) {
-            gates.insert(g);
+            self.gates.insert(g);
         }
-        let mut c = n.walk();
-        stack.extend(n.children(&mut c).map(|c| (c, depth + 1)));
+        true
     }
-    comments.sort_by_key(|c| c.start);
-    let lines = comment_metrics(
-        language,
-        code,
-        test_regions,
-        &comments,
-        &docstrings,
-        facts,
-        &names,
-        &mut h,
-    );
-    h.config_gates = gates.len() as u32;
-    h.repeated_lines = std::str::from_utf8(code).ok().and_then(|t| {
-        let lines: Vec<&str> = t.lines().map(str::trim).filter(|l| l.len() >= 8).collect();
-        let mut seen: std::collections::HashMap<&str, u32> = std::collections::HashMap::new();
-        for l in &lines {
-            *seen.entry(l).or_default() += 1;
+}
+
+impl<'a> HazardPass<'a, '_> {
+    /// The hazards, comment lines and interface degrees of freedom of the file walked.
+    pub fn finish<'f>(
+        self,
+        path: &Path,
+        facts: &'f FileFacts,
+        test_regions: &[(usize, usize)],
+        sequential: &std::collections::BTreeSet<String>,
+    ) -> (Hazards, Vec<LineKind>, Vec<crate::interface::FunctionDof>)
+    where
+        'a: 'f,
+    {
+        let HazardPass {
+            language,
+            code,
+            mut h,
+            gates,
+            mut comments,
+            docstrings,
+            names,
+            interfaces,
+            ..
+        } = self;
+        let mut names: std::collections::HashSet<&'f str> = names;
+        // Names the file's imports bring in: a comment on one of them isn't stale.
+        for i in &facts.imports {
+            names.extend(string_words(&i.module));
+            if !i.name.is_empty() && i.name != "*" {
+                names.insert(i.name.as_str());
+            }
+            if let Some(b) = &i.binds {
+                names.insert(b.as_str());
+            }
         }
-        let repeated = lines.iter().filter(|l| seen[*l] > 1).count();
-        (!lines.is_empty()).then(|| repeated as f64 / lines.len() as f64)
-    });
-    h.snapshots = std::str::from_utf8(code).map_or(0, |t| {
-        const MARKS: &[&str] = &[
-            "assert_snapshot!",
-            "assert_debug_snapshot!",
-            "assert_yaml_snapshot!",
-            "assert_json_snapshot!",
-            "assert_display_snapshot!",
-            "expect![",
-            "toMatchSnapshot(",
-            "toMatchInlineSnapshot(",
-            "snapshot.assert_match(",
-            "assert_match_snapshot(",
-            ".golden",
-            "golden(",
-        ];
-        MARKS.iter().map(|m| t.matches(m).count() as u32).sum()
-    });
-    h.documented_exports = documented(code, facts);
-    let dofs = crate::interface::finish(language, code, &mut h, interfaces, sequential);
-    h.long_lines = std::str::from_utf8(code).map_or(0, |t| {
-        t.lines().filter(|l| l.chars().count() > 200).count() as u32
-    });
-    h.uses_generated = facts.includes_generated
-        || facts.imports.iter().any(|i| {
-            let m = i.module.to_lowercase();
-            m.contains("_pb2")
-                || m.contains(".pb.")
-                || m.ends_with("_pb")
-                || m.contains("generated")
+        names.extend(facts.reexports.iter().map(String::as_str));
+        comments.sort_by_key(|c| c.start);
+        let lines = comment_metrics(
+            language,
+            code,
+            test_regions,
+            &comments,
+            &docstrings,
+            facts,
+            &names,
+            &mut h,
+        );
+        h.config_gates = gates.len() as u32;
+        h.repeated_lines = std::str::from_utf8(code).ok().and_then(|t| {
+            let lines: Vec<&str> = t.lines().map(str::trim).filter(|l| l.len() >= 8).collect();
+            let mut seen: std::collections::HashMap<&str, u32> = std::collections::HashMap::new();
+            for l in &lines {
+                *seen.entry(l).or_default() += 1;
+            }
+            let repeated = lines.iter().filter(|l| seen[*l] > 1).count();
+            (!lines.is_empty()).then(|| repeated as f64 / lines.len() as f64)
         });
-    h.name_matches = name_matches(path, facts);
-    (h, lines, dofs)
+        h.snapshots = std::str::from_utf8(code).map_or(0, |t| {
+            const MARKS: &[&str] = &[
+                "assert_snapshot!",
+                "assert_debug_snapshot!",
+                "assert_yaml_snapshot!",
+                "assert_json_snapshot!",
+                "assert_display_snapshot!",
+                "expect![",
+                "toMatchSnapshot(",
+                "toMatchInlineSnapshot(",
+                "snapshot.assert_match(",
+                "assert_match_snapshot(",
+                ".golden",
+                "golden(",
+            ];
+            MARKS.iter().map(|m| t.matches(m).count() as u32).sum()
+        });
+        h.documented_exports = documented(code, facts);
+        let dofs = crate::interface::finish(language, code, &mut h, interfaces, sequential);
+        h.long_lines = std::str::from_utf8(code).map_or(0, |t| {
+            t.lines().filter(|l| l.chars().count() > 200).count() as u32
+        });
+        h.uses_generated = facts.includes_generated
+            || facts.imports.iter().any(|i| {
+                let m = i.module.to_lowercase();
+                m.contains("_pb2")
+                    || m.contains(".pb.")
+                    || m.ends_with("_pb")
+                    || m.contains("generated")
+            });
+        h.name_matches = name_matches(path, facts);
+        (h, lines, dofs)
+    }
 }
 
 /// One comment node: its byte range in the file and its text.
@@ -1122,34 +1192,60 @@ pub fn global_names(
     code: &[u8],
     test_regions: &[(usize, usize)],
 ) -> Vec<String> {
-    let mut out = std::collections::BTreeSet::new();
-    let mut stack = vec![(tree.root_node(), 0u32)];
-    while let Some((n, depth)) = stack.pop() {
+    let mut pass = Globals::new(language, code, Regions::fixed(test_regions.to_vec()));
+    crate::passes::walk_one(tree.root_node(), &mut pass);
+    pass.finish()
+}
+
+/// The pass behind [`global_names`], for the combined walk.
+pub struct Globals<'a> {
+    language: Language,
+    code: &'a [u8],
+    regions: Regions,
+    out: std::collections::BTreeSet<String>,
+}
+
+impl<'a> Globals<'a> {
+    pub fn new(language: Language, code: &'a [u8], regions: Regions) -> Self {
+        Globals {
+            language,
+            code,
+            regions,
+            out: std::collections::BTreeSet::new(),
+        }
+    }
+
+    pub fn finish(self) -> Vec<String> {
+        self.out.into_iter().collect()
+    }
+}
+
+impl<'t> Visitor<'t> for Globals<'_> {
+    fn enter(&mut self, at: &At<'t>) -> bool {
+        let n = at.node;
         let line = n.start_position().row + 1;
-        if test_regions.iter().any(|&(a, b)| (a..=b).contains(&line)) {
-            continue;
+        if self.regions.contains(line) {
+            return false;
         }
-        let mut c = n.walk();
-        stack.extend(n.children(&mut c).map(|c| (c, depth + 1)));
         if !n.is_named() {
-            continue;
+            return true;
         }
-        let top = depth == 1;
+        let top = at.depth == 1;
         let mut h = Hazards::default();
-        match (language, n.kind()) {
+        match (self.language, n.kind()) {
             (Language::Rust, "static_item") => {
-                count(language, n, top, code, &mut h);
+                count(self.language, n, top, self.code, &mut h);
                 if h.global_state > 0
                     && let Some(name) = n.child_by_field_name("name")
                 {
-                    out.insert(text(name, code).to_owned());
+                    self.out.insert(text(name, self.code).to_owned());
                 }
             }
             (Language::Rust, "macro_invocation") => {
-                count(language, n, top, code, &mut h);
+                count(self.language, n, top, self.code, &mut h);
                 if h.global_state > 0 {
                     // `static NAME:` inside the macro's tokens.
-                    let t = text(n, code);
+                    let t = text(n, self.code);
                     for part in t.split("static").skip(1) {
                         let name: String = part
                             .trim_start()
@@ -1158,7 +1254,7 @@ pub fn global_names(
                             .take_while(|c| c.is_alphanumeric() || *c == '_')
                             .collect();
                         if !name.is_empty() {
-                            out.insert(name);
+                            self.out.insert(name);
                         }
                     }
                 }
@@ -1166,21 +1262,22 @@ pub fn global_names(
             (Language::Python, "global_statement") => {
                 let mut c = n.walk();
                 for x in n.named_children(&mut c) {
-                    out.insert(text(x, code).to_owned());
+                    self.out.insert(text(x, self.code).to_owned());
                 }
             }
             (
                 Language::TypeScript | Language::JavaScript,
                 "variable_declaration" | "lexical_declaration",
             ) if top
-                && (n.kind() == "variable_declaration" || text(n, code).starts_with("let")) =>
+                && (n.kind() == "variable_declaration"
+                    || text(n, self.code).starts_with("let")) =>
             {
                 let mut c = n.walk();
                 for d in n.named_children(&mut c) {
                     if let Some(name) = d.child_by_field_name("name")
                         && name.kind() == "identifier"
                     {
-                        out.insert(text(name, code).to_owned());
+                        self.out.insert(text(name, self.code).to_owned());
                     }
                 }
             }
@@ -1189,15 +1286,15 @@ pub fn global_names(
                     if d.kind() == "var_spec" {
                         let mut c = d.walk();
                         for name in d.children_by_field_name("name", &mut c) {
-                            out.insert(text(name, code).to_owned());
+                            self.out.insert(text(name, self.code).to_owned());
                         }
                     }
                 }
             }
             _ => {}
         }
+        true
     }
-    out.into_iter().collect()
 }
 
 fn descendants_of(n: Node<'_>) -> Vec<Node<'_>> {

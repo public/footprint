@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use big_code_analysis::tree_sitter::{Node, Tree};
 
 use super::{Declared, FileFacts, Import};
+use crate::passes::{At, Visitor};
 
 /// The first component of a `#[path]` file that is relative to the declaring module's own
 /// directory rather than its file's: the directory named after the file for a file that isn't
@@ -38,41 +39,81 @@ const DECLARING: &[&str] = &[
     "mod_item",
 ];
 
-pub fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
-    let root = tree.root_node();
-    let mut facts = FileFacts::default();
+#[cfg(test)]
+fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
+    let mut pass = Pass::new(tree, code);
+    crate::passes::walk_one(tree.root_node(), &mut pass);
+    pass.finish()
+}
 
-    let mut cursor = root.walk();
-    for item in root.named_children(&mut cursor) {
-        if item.kind() == "impl_item" {
-            facts.has_impls = true;
-        }
-        if DECLARING.contains(&item.kind())
-            && let Some(name) = item.child_by_field_name("name")
-        {
-            facts.declared.push(Declared::new(
-                text(name, code),
-                item.start_position().row + 1,
-            ));
-            // A `pub mod` is the module tree, not an item: uses of it resolve to its file.
-            let mut c = item.walk();
-            if item.kind() != "mod_item"
-                && item
-                    .children(&mut c)
-                    .any(|k| k.kind() == "visibility_modifier")
-            {
-                facts.exported.push(text(name, code).to_owned());
+/// Reading a file's facts: [`Pass::new`] reads its top-level items, the walk its `use`s, `mod`s
+/// and paths, and [`Pass::finish`] gives the facts.
+pub struct Pass<'a> {
+    code: &'a [u8],
+    facts: FileFacts,
+    scopes: Scopes,
+}
+
+impl<'a> Pass<'a> {
+    pub fn new(tree: &Tree, code: &'a [u8]) -> Self {
+        let root = tree.root_node();
+        let mut facts = FileFacts::default();
+
+        let mut cursor = root.walk();
+        for item in root.named_children(&mut cursor) {
+            if item.kind() == "impl_item" {
+                facts.has_impls = true;
             }
+            if DECLARING.contains(&item.kind())
+                && let Some(name) = item.child_by_field_name("name")
+            {
+                facts.declared.push(Declared::new(
+                    text(name, code),
+                    item.start_position().row + 1,
+                ));
+                // A `pub mod` is the module tree, not an item: uses of it resolve to its file.
+                let mut c = item.walk();
+                if item.kind() != "mod_item"
+                    && item
+                        .children(&mut c)
+                        .any(|k| k.kind() == "visibility_modifier")
+                {
+                    facts.exported.push(text(name, code).to_owned());
+                }
+            }
+        }
+        Pass {
+            code,
+            facts,
+            scopes: Scopes::default(),
         }
     }
 
-    let mut scopes = Scopes::default();
-    let mut stack = vec![root];
-    while let Some(node) = stack.pop() {
+    /// What the file exports, known before the walk.
+    pub fn exported(&self) -> &[String] {
+        &self.facts.exported
+    }
+
+    pub fn finish(mut self) -> FileFacts {
+        dedup(&mut self.facts.imports);
+        self.facts.runs = binaries_run(self.code);
+        self.facts.includes_generated = includes_generated(self.code);
+        self.facts.included = included(self.code);
+        self.facts
+    }
+}
+
+impl<'t> Visitor<'t> for Pass<'_> {
+    fn enter(&mut self, at: &At<'t>) -> bool {
+        let node = at.node;
+        let code = self.code;
+        if !node.is_named() {
+            return false;
+        }
         match node.kind() {
             "use_declaration" => {
-                uses(node, code, &mut scopes, &mut facts.imports);
-                continue;
+                uses(node, code, &mut self.scopes, &mut self.facts.imports);
+                false
             }
             "mod_item" if node.child_by_field_name("body").is_none() => {
                 if let Some(name) = node.child_by_field_name("name") {
@@ -82,7 +123,7 @@ pub fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
                         &inline_modules(node, code),
                         &format!("self::{}", text(name, code)),
                     );
-                    facts.imports.push(
+                    self.facts.imports.push(
                         Import::declares(module)
                             .in_file(declared_file(node, code))
                             .gated(off_in_tests(node, code))
@@ -90,28 +131,21 @@ pub fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
                             .binding(Some(text(name, code).to_owned())),
                     );
                 }
-                continue;
+                false
             }
             "scoped_identifier" | "scoped_type_identifier" => {
-                if let Some(import) = inline_path(node, code, &mut scopes) {
-                    facts.imports.push(import);
+                if let Some(import) = inline_path(node, code, &mut self.scopes) {
+                    self.facts.imports.push(import);
                 }
-                continue;
+                false
             }
             "token_tree" => {
-                macro_paths(node, code, &mut scopes, &mut facts.imports);
-                continue;
+                macro_paths(node, code, &mut self.scopes, &mut self.facts.imports);
+                false
             }
-            _ => {}
+            _ => true,
         }
-        super::push_children(node, &mut stack);
     }
-
-    dedup(&mut facts.imports);
-    facts.runs = binaries_run(code);
-    facts.includes_generated = includes_generated(code);
-    facts.included = included(code);
-    facts
 }
 
 /// The literal paths `code` embeds with `include_str!`, `include_bytes!` or `include!`.

@@ -9,6 +9,7 @@ use std::path::Path;
 use big_code_analysis::tree_sitter::{Node, Tree};
 
 use crate::lang::Language;
+use crate::passes::{At, Visitor};
 
 /// Whether a path is a test file by its language's conventions: `*_test.go`; `test_*.py`,
 /// `*_test.py`, `conftest.py`; `*.test.ts(x)`, `*.spec.ts(x)`, `*_test.ts(x)`, `*_spec.ts(x)`;
@@ -92,41 +93,139 @@ impl InlineTests {
     }
 }
 
+/// The lines of a file's inline test regions (1-based, inclusive), as the passes that leave
+/// tests out ask about them. In the combined walk they are found as it goes, before the nodes
+/// they hold are visited (a region is known when its parent is entered); see
+/// [`InlineTestPass::needs_known_regions`] for the one case where that is too late.
+#[derive(Clone, Debug, Default)]
+pub struct Regions(std::rc::Rc<std::cell::RefCell<RegionList>>);
+
+#[derive(Debug, Default)]
+struct RegionList {
+    list: Vec<(usize, usize)>,
+    /// All the file's regions are in already: nothing more is added.
+    known: bool,
+}
+
+impl Regions {
+    /// Regions found while walking.
+    pub fn found() -> Self {
+        Regions::default()
+    }
+
+    /// All of a file's regions, known in advance.
+    pub fn fixed(list: Vec<(usize, usize)>) -> Self {
+        Regions(std::rc::Rc::new(std::cell::RefCell::new(RegionList {
+            list,
+            known: true,
+        })))
+    }
+
+    pub fn contains(&self, line: usize) -> bool {
+        self.0
+            .borrow()
+            .list
+            .iter()
+            .any(|&(a, b)| (a..=b).contains(&line))
+    }
+
+    fn add(&self, start: usize, end: usize) {
+        let mut inner = self.0.borrow_mut();
+        if !inner.known {
+            inner.list.push((start, end));
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.borrow().list.is_empty()
+    }
+}
+
 /// The file's inline test code (Rust items under a test attribute).
 pub fn inline_tests(language: Language, tree: &Tree, code: &[u8]) -> InlineTests {
-    let mut out = InlineTests::default();
-    if language != Language::Rust {
-        return out;
+    let mut pass = InlineTestPass::new(code, Regions::found());
+    if language == Language::Rust {
+        crate::passes::walk_one(tree.root_node(), &mut pass);
     }
-    let mut stack = vec![tree.root_node()];
-    while let Some(node) = stack.pop() {
+    pass.finish()
+}
+
+/// The pass behind [`inline_tests`], for the combined walk (Rust only).
+pub struct InlineTestPass<'a> {
+    code: &'a [u8],
+    regions: Regions,
+    tokens: u64,
+    /// Children whose subtrees this pass leaves out: test attributes, comments and the items
+    /// the attributes mark.
+    leave_out: std::collections::HashSet<usize>,
+    needs_known: bool,
+}
+
+impl<'a> InlineTestPass<'a> {
+    pub fn new(code: &'a [u8], regions: Regions) -> Self {
+        InlineTestPass {
+            code,
+            regions,
+            tokens: 0,
+            leave_out: std::collections::HashSet::new(),
+            needs_known: false,
+        }
+    }
+
+    /// Whether a region starts on a line of a node already visited (an ancestor, or a node
+    /// before it on the line): the passes that leave tests out had no way to know. Walk again
+    /// with the regions this found, [`Regions::fixed`].
+    pub fn needs_known_regions(&self) -> bool {
+        self.needs_known
+    }
+
+    pub fn finish(self) -> InlineTests {
+        let mut regions = self.regions.0.borrow().list.clone();
+        regions.sort_unstable();
+        InlineTests {
+            tokens: self.tokens,
+            regions,
+        }
+    }
+}
+
+impl<'t> Visitor<'t> for InlineTestPass<'_> {
+    fn enter(&mut self, at: &At<'t>) -> bool {
+        let node = at.node;
+        if !node.is_named() || self.leave_out.remove(&node.id()) {
+            return false;
+        }
         let mut cursor = node.walk();
         let children: Vec<Node<'_>> = node.named_children(&mut cursor).collect();
         let mut marked: Option<usize> = None;
         for child in children {
             if child.kind() == "attribute_item" {
-                if marked.is_none() && is_test_attribute(child.utf8_text(code).unwrap_or("")) {
+                if marked.is_none() && is_test_attribute(child.utf8_text(self.code).unwrap_or("")) {
                     marked = Some(child.start_position().row + 1);
                 }
                 if marked.is_some() {
-                    out.tokens += leaves(child);
+                    self.tokens += leaves(child);
                 }
+                self.leave_out.insert(child.id());
                 continue;
             }
             if child.kind().contains("comment") {
+                self.leave_out.insert(child.id());
                 continue;
             }
-            match marked.take() {
-                Some(start) => {
-                    out.tokens += leaves(child);
-                    out.regions.push((start, child.end_position().row + 1));
+            if let Some(start) = marked.take() {
+                self.tokens += leaves(child);
+                // Nodes this far were visited before the region was known: those on its
+                // first line.
+                if node.start_position().row + 1 >= start {
+                    self.needs_known = true;
                 }
-                None => stack.push(child),
+                self.regions.add(start, child.end_position().row + 1);
+                self.leave_out.insert(child.id());
             }
         }
+        true
     }
-    out.regions.sort_unstable();
-    out
 }
 
 /// Lexical tokens in the file's inline test code.

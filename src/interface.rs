@@ -26,7 +26,6 @@ use std::collections::{BTreeSet, HashSet};
 
 use big_code_analysis::tree_sitter::Node;
 
-use crate::imports::FileFacts;
 use crate::lang::Language;
 
 /// A precise parameter type (a domain type, enum, newtype): one choice.
@@ -1132,11 +1131,9 @@ pub fn visit(
     language: Language,
     n: Node<'_>,
     code: &[u8],
-    facts: &FileFacts,
     exported: &HashSet<&str>,
     collector: &mut Collector,
 ) {
-    let _ = facts;
     match language {
         Language::Rust => rust_visit(n, code, exported, collector),
         Language::Go => go_visit(n, code, exported, collector),

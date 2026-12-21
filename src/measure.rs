@@ -151,6 +151,109 @@ pub fn measure_source(
     )
 }
 
+/// What the passes that read a file's syntax tree found.
+struct Walked {
+    facts: imports::FileFacts,
+    uses: Vec<(usize, String)>,
+    blocks: Vec<(usize, u32)>,
+    inline: testcode::InlineTests,
+    literals: Vec<String>,
+    globals: Vec<String>,
+    hazards: crate::hazards::Hazards,
+    lines: Vec<crate::hazards::LineKind>,
+    dofs: Vec<crate::interface::FunctionDof>,
+}
+
+/// Every pass that reads a file's tree, in one walk of it (see [`crate::passes`]).
+///
+/// The passes that leave inline tests out find them in the same walk, before they reach the
+/// code they hold. When a test region starts on a line a visited node is on already (an item
+/// opening on the line of the `#[cfg(test)]` inside it), the walk is made again knowing them.
+fn walk_file(
+    language: Language,
+    tree: &big_code_analysis::tree_sitter::Tree,
+    code: &[u8],
+    role_path: &Path,
+    is_test: bool,
+    sequential: &std::collections::BTreeSet<String>,
+) -> Walked {
+    let walked = walk_once(
+        language,
+        tree,
+        code,
+        role_path,
+        is_test,
+        sequential,
+        testcode::Regions::found(),
+    );
+    match walked {
+        (walked, false) => walked,
+        (walked, true) => {
+            let known = testcode::Regions::fixed(walked.inline.regions.clone());
+            walk_once(language, tree, code, role_path, is_test, sequential, known).0
+        }
+    }
+}
+
+/// One walk; whether it needs another with the test regions known.
+fn walk_once(
+    language: Language,
+    tree: &big_code_analysis::tree_sitter::Tree,
+    code: &[u8],
+    role_path: &Path,
+    is_test: bool,
+    sequential: &std::collections::BTreeSet<String>,
+    regions: testcode::Regions,
+) -> (Walked, bool) {
+    use crate::passes::Visitor;
+    let mut import_pass = imports::ImportPass::new(language, tree, code);
+    let exported_names = import_pass.exported().to_vec();
+    let exported: std::collections::HashSet<&str> =
+        exported_names.iter().map(String::as_str).collect();
+    let mut uses = locality::Uses::new(language, code);
+    let mut blocks = nesting::Blocks::new(language);
+    // A test file is all tests, and only Rust has tests inside files that aren't.
+    let tests_inline = !is_test && language == Language::Rust;
+    let mut inline_pass = testcode::InlineTestPass::new(code, regions.clone());
+    let mut literals = crate::literals::Literals::new(language, code, regions.clone());
+    let mut globals = crate::hazards::Globals::new(language, code, regions.clone());
+    let mut hazard_pass =
+        crate::hazards::HazardPass::new(language, code, regions.clone(), &exported);
+    let mut visitors: Vec<&mut dyn Visitor<'_>> = vec![
+        &mut import_pass,
+        &mut uses,
+        &mut blocks,
+        &mut literals,
+        &mut globals,
+        &mut hazard_pass,
+    ];
+    if tests_inline {
+        visitors.push(&mut inline_pass);
+    }
+    crate::passes::walk(tree.root_node(), &mut visitors);
+    drop(visitors);
+    let rerun = tests_inline && inline_pass.needs_known_regions();
+    let inline = if tests_inline {
+        inline_pass.finish()
+    } else {
+        testcode::InlineTests::default()
+    };
+    let facts = import_pass.finish();
+    let (hazards, lines, dofs) = hazard_pass.finish(role_path, &facts, &inline.regions, sequential);
+    let walked = Walked {
+        uses: uses.finish(),
+        blocks: blocks.finish(),
+        literals: literals.finish(),
+        globals: globals.finish(),
+        facts,
+        inline,
+        hazards,
+        lines,
+        dofs,
+    };
+    (walked, rerun)
+}
+
 /// Measure one file. `role_path` is its path within the project being measured, which
 /// decides whether it is a test file (`tests/` as a folder of the project, not of a
 /// directory above it).
@@ -171,11 +274,32 @@ pub fn measure_file(
 
     let mut functions = Vec::new();
     collect_functions(&unit, &mut Vec::new(), &mut functions);
-    let mut facts = imports::facts(language, ast.as_tree_sitter(), code);
-    let uses = locality::uses(language, ast.as_tree_sitter(), code);
-    let names = locality::Names::new(&uses, &facts);
-    let blocks = nesting::blocks(language, ast.as_tree_sitter());
+    let is_test = tests.is_test_file(language, role_path);
     let types = crate::cohesion::types(language, ast.as_tree_sitter(), code);
+    let sequential: std::collections::BTreeSet<String> = types
+        .iter()
+        .flat_map(|t| t.sequential_methods.iter().cloned())
+        .collect();
+    let walked = walk_file(
+        language,
+        ast.as_tree_sitter(),
+        code,
+        role_path,
+        is_test,
+        &sequential,
+    );
+    let Walked {
+        mut facts,
+        uses,
+        blocks,
+        inline,
+        literals,
+        globals,
+        hazards,
+        lines,
+        dofs,
+    } = walked;
+    let names = locality::Names::new(&uses, &facts);
     for f in &mut functions {
         let l = names.of(f.start_line, f.end_line);
         f.imported_names = l.imported_names;
@@ -185,12 +309,6 @@ pub fn measure_file(
         f.definition_span = l.definition_span;
     }
     let m = &unit.metrics;
-    let is_test = tests.is_test_file(language, role_path);
-    let inline = if is_test {
-        testcode::InlineTests::default()
-    } else {
-        testcode::inline_tests(language, ast.as_tree_sitter(), code)
-    };
     let total = m.tokens.tokens_sum();
     let test_tokens = if is_test {
         total
@@ -209,8 +327,7 @@ pub fn measure_file(
             .unwrap_or(0)
     };
     let (max_cognitive, max_test_cognitive) = (worst(false), worst(true));
-    facts.literals =
-        crate::literals::literals(language, ast.as_tree_sitter(), code, &inline.regions);
+    facts.literals = literals;
     let own: std::collections::HashSet<&str> =
         facts.declared.iter().map(|d| d.name.as_str()).collect();
     let used: std::collections::BTreeSet<String> = uses
@@ -220,21 +337,7 @@ pub fn measure_file(
         .map(|(_, n)| n.clone())
         .collect();
     facts.used = used.into_iter().collect();
-    facts.globals =
-        crate::hazards::global_names(language, ast.as_tree_sitter(), code, &inline.regions);
-    let sequential: std::collections::BTreeSet<String> = types
-        .iter()
-        .flat_map(|t| t.sequential_methods.iter().cloned())
-        .collect();
-    let (hazards, lines, dofs) = crate::hazards::hazards_with_lines(
-        language,
-        ast.as_tree_sitter(),
-        code,
-        role_path,
-        &facts,
-        &inline.regions,
-        &sequential,
-    );
+    facts.globals = globals;
     for f in &mut functions {
         f.comment_density = crate::hazards::comment_density(&lines, f.start_line, f.end_line);
         if let Some(d) = dofs
@@ -627,5 +730,74 @@ mod tests {
         assert_eq!(f.hazards.interface_dof_max, 11);
         assert_eq!(f.hazards.bool_params, 5);
         assert!((f.hazards.dof_per_export.unwrap() - 31.0 / 9.0).abs() < 1e-12);
+    }
+
+    /// Every pass in the combined walk gives what it gives walking alone, whatever the layout
+    /// of the test items: the passes that leave tests out learn the test regions as the walk
+    /// goes, and a region starting on a line already visited makes it walk again.
+    #[test]
+    fn the_combined_walk_agrees_with_each_pass_alone() {
+        use big_code_analysis::tree_sitter::Parser;
+        let cases = [
+            "pub fn a() { let k = \"first_key\"; }\n#[cfg(test)]\nmod tests {\n    fn t() { let k = \"test_key\"; static mut X: u8 = 0; }\n}\nstatic mut G: u8 = 0;\n",
+            // A region on the line an enclosing item opens on.
+            "mod m { fn a() { let k = \"in_module\"; } #[test] fn t() { let k = \"in_test\"; } fn b() { let k = \"after_test\"; } }\n",
+            // On the first line of the file.
+            "#[cfg(test)] mod tests { fn t() { let k = \"in_test\"; } }\nfn b() { let k = \"outside_key\"; }\n",
+            // After code on its line.
+            "fn a() { let k = \"before_test\"; } #[test] fn t() { let k = \"in_test\"; }\nfn c() { let k = \"later_key\"; }\n",
+        ];
+        for code in cases {
+            let (language, grammar) = Language::of(Path::new("a.rs")).unwrap();
+            let mut parser = Parser::new();
+            parser
+                .set_language(&grammar.tree_sitter_language().unwrap())
+                .unwrap();
+            let tree = parser.parse(code, None).unwrap();
+            let bytes = code.as_bytes();
+            let none = std::collections::BTreeSet::new();
+            let walked = walk_file(language, &tree, bytes, Path::new("a.rs"), false, &none);
+
+            let inline = testcode::inline_tests(language, &tree, bytes);
+            let facts = imports::facts(language, &tree, bytes);
+            assert_eq!(walked.facts, facts, "{code}");
+            assert_eq!(walked.inline, inline, "{code}");
+            assert_eq!(
+                walked.uses,
+                locality::uses(language, &tree, bytes),
+                "{code}"
+            );
+            assert_eq!(walked.blocks, nesting::blocks(language, &tree), "{code}");
+            assert_eq!(
+                walked.literals,
+                crate::literals::literals(language, &tree, bytes, &inline.regions),
+                "{code}"
+            );
+            assert_eq!(
+                walked.globals,
+                crate::hazards::global_names(language, &tree, bytes, &inline.regions),
+                "{code}"
+            );
+            let (hazards, lines, dofs) = crate::hazards::hazards_with_lines(
+                language,
+                &tree,
+                bytes,
+                Path::new("a.rs"),
+                &facts,
+                &inline.regions,
+                &none,
+            );
+            assert_eq!(walked.hazards, hazards, "{code}");
+            assert_eq!(walked.lines, lines, "{code}");
+            assert_eq!(walked.dofs, dofs, "{code}");
+            // Nothing in a test is a key of the file.
+            assert!(
+                !walked
+                    .literals
+                    .iter()
+                    .any(|l| l.contains("test_key") || l.contains("in_test")),
+                "{code}"
+            );
+        }
     }
 }

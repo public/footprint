@@ -7,74 +7,107 @@
 use big_code_analysis::tree_sitter::{Node, Tree};
 
 use super::{Declared, FileFacts, Import};
+use crate::passes::{At, Visitor};
 
-pub fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
-    let root = tree.root_node();
-    let mut facts = FileFacts::default();
+#[cfg(test)]
+fn facts(tree: &Tree, code: &[u8]) -> FileFacts {
+    let mut pass = Pass::new(tree, code);
+    crate::passes::walk_one(tree.root_node(), &mut pass);
+    pass.finish()
+}
 
-    let mut cursor = root.walk();
-    for item in root.named_children(&mut cursor) {
-        declared(item, code, &mut facts.declared);
+/// Reading a file's facts: [`Pass::new`] reads its top-level names, the walk its imports, and
+/// [`Pass::finish`] gives the facts.
+pub struct Pass<'a> {
+    code: &'a [u8],
+    facts: FileFacts,
+}
+
+impl<'a> Pass<'a> {
+    pub fn new(tree: &Tree, code: &'a [u8]) -> Self {
+        let root = tree.root_node();
+        let mut facts = FileFacts::default();
+
+        let mut cursor = root.walk();
+        for item in root.named_children(&mut cursor) {
+            declared(item, code, &mut facts.declared);
+        }
+        // A leading `_` marks a name private by convention.
+        facts.exported = facts
+            .declared
+            .iter()
+            .filter(|d| !d.name.starts_with('_'))
+            .map(|d| d.name.clone())
+            .collect();
+
+        Pass { code, facts }
     }
-    // A leading `_` marks a name private by convention.
-    facts.exported = facts
-        .declared
-        .iter()
-        .filter(|d| !d.name.starts_with('_'))
-        .map(|d| d.name.clone())
-        .collect();
 
-    let mut stack = vec![root];
-    while let Some(node) = stack.pop() {
+    /// What the file exports, known before the walk.
+    pub fn exported(&self) -> &[String] {
+        &self.facts.exported
+    }
+
+    pub fn finish(mut self) -> FileFacts {
+        let mut seen = std::collections::HashSet::new();
+        self.facts
+            .imports
+            .retain(|i| seen.insert((i.module.clone(), i.name.clone())));
+        self.facts
+    }
+}
+
+impl<'t> Visitor<'t> for Pass<'_> {
+    fn enter(&mut self, at: &At<'t>) -> bool {
+        let node = at.node;
+        if !node.is_named() {
+            return false;
+        }
         match node.kind() {
             "import_statement" => {
                 for name in field_nodes(node, "name") {
-                    let module = module_of(name, code);
+                    let module = module_of(name, self.code);
                     // `import a.b` binds `a`; `import a.b as c` binds `c`.
-                    let binds = alias_of(name, code)
+                    let binds = alias_of(name, self.code)
                         .or_else(|| module.split('.').next().map(str::to_owned));
-                    facts.imports.push(import(module, String::new(), binds));
+                    self.facts
+                        .imports
+                        .push(import(module, String::new(), binds));
                 }
-                continue;
+                return false;
             }
             "import_from_statement" => {
                 let module = node
                     .child_by_field_name("module_name")
-                    .map(|m| text(m, code).replace(char::is_whitespace, ""))
+                    .map(|m| text(m, self.code).replace(char::is_whitespace, ""))
                     .unwrap_or_default();
                 let names = field_nodes(node, "name");
                 if names.is_empty() {
                     // `from m import *`
-                    facts
+                    self.facts
                         .imports
                         .push(import(module.clone(), String::new(), None));
                 }
                 for name in names {
-                    let item = module_of(name, code);
-                    let binds = alias_of(name, code).or_else(|| Some(item.clone()));
-                    facts.imports.push(import(module.clone(), item, binds));
+                    let item = module_of(name, self.code);
+                    let binds = alias_of(name, self.code).or_else(|| Some(item.clone()));
+                    self.facts.imports.push(import(module.clone(), item, binds));
                 }
-                continue;
+                return false;
             }
             // `from __future__ import …` names no code.
-            "future_import_statement" => continue,
+            "future_import_statement" => return false,
             // A `from m import …` the parser couldn't read, such as one whose names are in
             // another encoding than UTF-8 (PEP 263): it still uses `m`.
             "ERROR" => {
-                if let Some(module) = unreadable_from(node, code) {
-                    facts.imports.push(import(module, String::new(), None));
+                if let Some(module) = unreadable_from(node, self.code) {
+                    self.facts.imports.push(import(module, String::new(), None));
                 }
             }
             _ => {}
         }
-        super::push_children(node, &mut stack);
+        true
     }
-
-    let mut seen = std::collections::HashSet::new();
-    facts
-        .imports
-        .retain(|i| seen.insert((i.module.clone(), i.name.clone())));
-    facts
 }
 
 /// The module of an unparsed `from m import …`: an error node starting with `from`, then

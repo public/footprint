@@ -183,11 +183,61 @@ pub struct Exported {
 
 /// Read a file's imports and declarations from its parsed tree.
 pub fn facts(language: Language, tree: &Tree, code: &[u8]) -> FileFacts {
-    match language {
-        Language::Rust => rust::facts(tree, code),
-        Language::Python => python::facts(tree, code),
-        Language::TypeScript | Language::JavaScript => typescript::facts(tree, code),
-        Language::Go => go::facts(tree, code),
+    let mut pass = ImportPass::new(language, tree, code);
+    crate::passes::walk_one(tree.root_node(), &mut pass);
+    pass.finish()
+}
+
+/// The pass that reads a file's facts, for the combined walk (see [`crate::passes`]):
+/// [`ImportPass::new`] reads its top-level items, the walk the rest, and
+/// [`ImportPass::finish`] gives the facts.
+pub enum ImportPass<'a> {
+    Rust(rust::Pass<'a>),
+    Python(python::Pass<'a>),
+    TypeScript(typescript::Pass<'a>),
+    Go(go::Pass<'a>),
+}
+
+impl<'a> ImportPass<'a> {
+    pub fn new(language: Language, tree: &Tree, code: &'a [u8]) -> Self {
+        match language {
+            Language::Rust => ImportPass::Rust(rust::Pass::new(tree, code)),
+            Language::Python => ImportPass::Python(python::Pass::new(tree, code)),
+            Language::TypeScript | Language::JavaScript => {
+                ImportPass::TypeScript(typescript::Pass::new(tree, code))
+            }
+            Language::Go => ImportPass::Go(go::Pass::new(tree, code)),
+        }
+    }
+
+    /// The names the file exports, known before the walk.
+    pub fn exported(&self) -> &[String] {
+        match self {
+            ImportPass::Rust(p) => p.exported(),
+            ImportPass::Python(p) => p.exported(),
+            ImportPass::TypeScript(p) => p.exported(),
+            ImportPass::Go(p) => p.exported(),
+        }
+    }
+
+    pub fn finish(self) -> FileFacts {
+        match self {
+            ImportPass::Rust(p) => p.finish(),
+            ImportPass::Python(p) => p.finish(),
+            ImportPass::TypeScript(p) => p.finish(),
+            ImportPass::Go(p) => p.finish(),
+        }
+    }
+}
+
+impl<'t> crate::passes::Visitor<'t> for ImportPass<'_> {
+    fn enter(&mut self, at: &crate::passes::At<'t>) -> bool {
+        match self {
+            ImportPass::Rust(p) => p.enter(at),
+            ImportPass::Python(p) => p.enter(at),
+            ImportPass::TypeScript(p) => p.enter(at),
+            ImportPass::Go(p) => p.enter(at),
+        }
     }
 }
 
