@@ -1,9 +1,9 @@
 //! `fp mine`: turn agent sessions and git history into records, and study them.
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use clap::{Args, Subcommand};
 use footprint::mine::{agents, claude, git, join, openhands, pi, report};
 
@@ -352,6 +352,15 @@ pub struct ReportArgs {
     /// Print as JSON.
     #[arg(long)]
     json: bool,
+    /// The repository root whose failed edits to read, once per report file in order (one
+    /// root applies to every file). Without it, each file's stem is matched to the database
+    /// repository directory's name.
+    #[arg(long = "repo")]
+    repos: Vec<PathBuf>,
+    /// The activity database to read failed edits from (default: the usual database, if it
+    /// exists).
+    #[command(flatten)]
+    db: DbPath,
 }
 
 pub fn run(command: MineCommand, out: &mut impl Write) -> Result<()> {
@@ -449,31 +458,72 @@ pub fn run(command: MineCommand, out: &mut impl Write) -> Result<()> {
         MineCommand::Agents(args) => agents(args, out),
         MineCommand::Reads(args) => reads(args, out),
         MineCommand::Context(args) => context(args, out),
-        MineCommand::Report(args) => {
-            let mut reports = Vec::new();
-            for file in &args.files {
-                let text = std::fs::read_to_string(file)?;
-                let rows: Vec<join::Row> = text
-                    .lines()
-                    .filter(|l| !l.trim().is_empty())
-                    .map(serde_json::from_str)
-                    .collect::<Result<_, _>>()?;
-                let name = file
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("repo")
-                    .to_owned();
-                reports.push(report::analyse(&name, &rows));
-            }
-            if args.json {
-                serde_json::to_writer(&mut *out, &reports)?;
-                writeln!(out)?;
-            } else {
-                write!(out, "{}", report::text(&reports))?;
-            }
-            Ok(())
-        }
+        MineCommand::Report(args) => report(args, out),
     }
+}
+
+/// An explicit repository root in the form the activity database stores it.
+fn repo_root(path: &Path) -> Result<String> {
+    let abs = std::path::absolute(path)?;
+    Ok(footprint::resolve::normalise(&abs)
+        .to_string_lossy()
+        .into_owned())
+}
+
+fn report(args: ReportArgs, out: &mut impl Write) -> Result<()> {
+    if args.repos.len() > 1 && args.repos.len() != args.files.len() {
+        bail!(
+            "fp mine report: pass one --repo, or one per report file ({} files)",
+            args.files.len()
+        );
+    }
+    let conn = args.db.open_if_exists()?;
+    let roots = match &conn {
+        Some(conn) => footprint::db::repo_roots(conn)?,
+        None => Vec::new(),
+    };
+    let mut reports = Vec::new();
+    for (i, file) in args.files.iter().enumerate() {
+        let text = std::fs::read_to_string(file)?;
+        let rows: Vec<join::Row> = text
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(serde_json::from_str)
+            .collect::<Result<_, _>>()?;
+        let name = file
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("repo")
+            .to_owned();
+        let chosen = match args.repos.len() {
+            0 => {
+                let matches: Vec<&String> = roots
+                    .iter()
+                    .filter(|root| {
+                        Path::new(root)
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n == name)
+                    })
+                    .collect();
+                (matches.len() == 1).then(|| matches[0].clone())
+            }
+            1 => Some(repo_root(&args.repos[0])?),
+            _ => Some(repo_root(&args.repos[i])?),
+        };
+        let failed = match (&conn, chosen.as_deref()) {
+            (Some(conn), Some(repo)) => footprint::db::failed_edits(conn, repo)?,
+            _ => Default::default(),
+        };
+        reports.push(report::analyse(&name, &rows, &failed));
+    }
+    if args.json {
+        serde_json::to_writer(&mut *out, &reports)?;
+        writeln!(out)?;
+    } else {
+        write!(out, "{}", report::text(&reports))?;
+    }
+    Ok(())
 }
 
 /// Each item as one line of JSON.

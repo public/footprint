@@ -19,7 +19,7 @@ use rusqlite::{Connection, params};
 use crate::events::Event;
 
 /// Version of the table layout, kept in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS events (
@@ -50,7 +50,9 @@ CREATE TABLE IF NOT EXISTS events (
     lines TEXT,
     passed INTEGER,
     branch TEXT,
-    agent TEXT
+    agent TEXT,
+    failed INTEGER,
+    error TEXT
 );
 CREATE INDEX IF NOT EXISTS events_session ON events (session, source, task);
 CREATE INDEX IF NOT EXISTS events_path ON events (path) WHERE path IS NOT NULL;
@@ -71,7 +73,7 @@ CREATE VIEW IF NOT EXISTS reads AS
 CREATE VIEW IF NOT EXISTS searches AS
     SELECT id, source, session, task, repo, via, pattern, path, bytes FROM events WHERE kind = 'search';
 CREATE VIEW IF NOT EXISTS edits AS
-    SELECT id, source, session, task, repo, path, via FROM events WHERE kind = 'edit';
+    SELECT id, source, session, task, repo, path, via, failed, error FROM events WHERE kind = 'edit';
 CREATE VIEW IF NOT EXISTS checks AS
     SELECT id, source, session, task, via AS kind, program, passed FROM events WHERE kind = 'check';
 CREATE VIEW IF NOT EXISTS runs AS
@@ -106,13 +108,17 @@ pub fn open(path: &Path, busy: Duration) -> Result<Connection> {
     if version < SCHEMA_VERSION {
         // 0: a new database. 1: the same table; version 2 added `repo` to the views;
         // version 3 added `lines` (a task's changed lines) to the table, version 4 `passed`
-        // (a check's outcome), version 5 `branch` (a checkout record's branch).
+        // (a check's outcome), version 5 `branch` (a checkout record's branch), version 6
+        // `agent` (the subagent that made a record), version 7 `failed` and `error` on an
+        // edit (a failed edit attempt and its error's kind).
         let mut add = String::new();
         for (column, kind) in [
             ("lines", "TEXT"),
             ("passed", "INTEGER"),
             ("branch", "TEXT"),
             ("agent", "TEXT"),
+            ("failed", "INTEGER"),
+            ("error", "TEXT"),
         ] {
             if version > 0 && !has_column(&conn, column)? {
                 add.push_str(&format!("ALTER TABLE events ADD COLUMN {column} {kind};"));
@@ -159,9 +165,9 @@ fn insert_all(tx: &rusqlite::Transaction<'_>, source: &str, events: &[Event]) ->
     let mut insert = tx.prepare_cached(
         "INSERT INTO events (source, session, kind, task, at, path, start_line, end_line, bytes,
             via, pattern, program, input, cache_read, cache_write, output, commit_sha, dirty,
-            harness, repo, model, version, changed, lines, passed, branch, agent)
+            harness, repo, model, version, changed, lines, passed, branch, agent, failed, error)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-            ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)",
+            ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)",
     )?;
     for e in events {
         let r = Row::from(e);
@@ -193,6 +199,8 @@ fn insert_all(tx: &rusqlite::Transaction<'_>, source: &str, events: &[Event]) ->
             r.passed,
             r.branch,
             r.agent,
+            r.failed,
+            r.error,
         ])?;
     }
     Ok(())
@@ -229,7 +237,7 @@ pub fn export_model(
     let mut stmt = conn.prepare(
         "SELECT session, kind, task, at, path, start_line, end_line, bytes, via, pattern, program,
             input, cache_read, cache_write, output, commit_sha, dirty, harness, repo, model,
-            version, changed, lines, passed, branch, agent
+            version, changed, lines, passed, branch, agent, failed, error
          FROM events
          WHERE (?1 IS NULL OR session = ?1) AND (?2 IS NULL OR source = ?2)
            AND (?3 IS NULL OR (session, source) IN (
@@ -265,6 +273,8 @@ pub fn export_model(
             passed: r.get(23)?,
             branch: r.get(24)?,
             agent: r.get(25)?,
+            failed: r.get(26)?,
+            error: r.get(27)?,
         })
     })?;
     let mut out = Vec::new();
@@ -316,7 +326,7 @@ const IN_REPO: &str = "
     ),
     own_edits AS (
         SELECT DISTINCT session, source, task, path FROM e
-        WHERE in_repo = ?1 AND kind = 'edit' AND path IS NOT NULL
+        WHERE in_repo = ?1 AND kind = 'edit' AND COALESCE(failed, 0) = 0 AND path IS NOT NULL
     ),
     changed AS (
         SELECT d.session, d.source, d.task, d.path, ?1 AS in_repo FROM ends d
@@ -386,7 +396,7 @@ pub fn editing_tasks(conn: &Connection, repo: &str) -> Result<Vec<EditingTask>> 
         "{IN_REPO},
         edited AS (
             SELECT DISTINCT path, session, task FROM e
-            WHERE in_repo = ?1 AND kind = 'edit' AND path IS NOT NULL
+            WHERE in_repo = ?1 AND kind = 'edit' AND COALESCE(failed, 0) = 0 AND path IS NOT NULL
             UNION
             SELECT path, session, task FROM changed
         ),
@@ -458,6 +468,36 @@ pub fn rereads(
     Ok(out)
 }
 
+/// Failed edit attempts per file path in `repo`: counts of `edit` records with `failed`
+/// true, where the record's repository (its own, else its session's) is `repo`. Paths are
+/// relative to the repository root.
+pub fn failed_edits(
+    conn: &Connection,
+    repo: &str,
+) -> Result<std::collections::HashMap<String, u64>> {
+    let mut stmt = conn.prepare(
+        "SELECT e.path, COUNT(*) FROM events e
+         JOIN (SELECT DISTINCT session, source, repo FROM events WHERE kind = 'session') s
+           ON s.session = e.session AND s.source = e.source
+         WHERE COALESCE(e.repo, s.repo) = ?1 AND e.kind = 'edit'
+           AND COALESCE(e.failed, 0) = 1 AND e.path IS NOT NULL
+         GROUP BY e.path",
+    )?;
+    let rows = stmt.query_map([repo], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?.max(0) as u64))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Repository roots recorded by sessions in the database, sorted.
+pub fn repo_roots(conn: &Connection) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT repo FROM events WHERE kind = 'session' AND repo IS NOT NULL ORDER BY repo",
+    )?;
+    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 /// One task's work in a repository: when it started, the files it changed, and the files it
 /// read with the bytes each brought in.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -482,7 +522,7 @@ pub fn task_activity(conn: &Connection, repo: &str) -> Result<Vec<TaskActivity>>
         "{IN_REPO},
         edited AS (
             SELECT DISTINCT session, task, path FROM e
-            WHERE in_repo = ?1 AND kind = 'edit' AND path IS NOT NULL
+            WHERE in_repo = ?1 AND kind = 'edit' AND COALESCE(failed, 0) = 0 AND path IS NOT NULL
             UNION
             SELECT session, task, path FROM changed
         ),
@@ -557,7 +597,8 @@ pub fn repo_activity(conn: &Connection, repo: &str) -> Result<RepoActivity> {
     let (sessions, tasks): (i64, i64) = conn.query_row(
         &format!(
             "{IN_REPO} SELECT COUNT(DISTINCT session), COUNT(DISTINCT session || ':' || task)
-             FROM e WHERE in_repo = ?1 AND kind IN ('read', 'edit', 'search', 'task_end')"
+             FROM e WHERE in_repo = ?1 AND (kind IN ('read', 'search', 'task_end')
+                 OR (kind = 'edit' AND COALESCE(failed, 0) = 0))"
         ),
         [repo],
         |r| Ok((r.get(0)?, r.get(1)?)),
@@ -569,7 +610,9 @@ pub fn repo_activity(conn: &Connection, repo: &str) -> Result<RepoActivity> {
         "{IN_REPO},
         touches AS (
             SELECT path, session, task, kind, bytes FROM e
-            WHERE in_repo = ?1 AND kind IN ('read', 'edit') AND path IS NOT NULL
+            WHERE in_repo = ?1
+              AND (kind = 'read' OR (kind = 'edit' AND COALESCE(failed, 0) = 0))
+              AND path IS NOT NULL
             UNION ALL
             SELECT path, session, task, 'edit', NULL FROM changed
         )
@@ -612,7 +655,7 @@ fn focus(
     let mut stmt = conn.prepare(&format!(
         "{IN_REPO} SELECT session, source, COALESCE(task, 0), kind, path, start_line, end_line, via, NULL
         FROM e WHERE in_repo = ?1 AND (
-            (kind = 'edit' AND start_line IS NOT NULL)
+            (kind = 'edit' AND COALESCE(failed, 0) = 0 AND start_line IS NOT NULL)
             OR (kind = 'read' AND start_line IS NOT NULL AND end_line IS NOT NULL))
         UNION ALL
         SELECT e.session, e.source, e.task, 'task_end', c.path, NULL, NULL, NULL, j.value
@@ -726,6 +769,8 @@ struct Row {
     passed: Option<i64>,
     branch: Option<String>,
     agent: Option<String>,
+    failed: Option<bool>,
+    error: Option<String>,
 }
 
 fn n(v: usize) -> Option<i64> {
@@ -831,6 +876,8 @@ impl From<&Event> for Row {
                 via,
                 start_line,
                 end_line,
+                failed,
+                error,
                 ..
             } => {
                 r.kind = "edit".into();
@@ -840,6 +887,8 @@ impl From<&Event> for Row {
                 r.end_line = end_line.and_then(n);
                 r.path = Some(path.clone());
                 r.via = Some(via.clone());
+                r.failed = Some(*failed);
+                r.error = error.clone();
             }
             Event::Run {
                 task,
@@ -983,6 +1032,8 @@ impl Row {
                 via: self.via.clone().unwrap_or_default(),
                 start_line: us(self.start_line),
                 end_line: us(self.end_line),
+                failed: self.failed.unwrap_or(false),
+                error: self.error.clone(),
             },
             "run" => Event::Run {
                 session,
@@ -1125,6 +1176,130 @@ mod tests {
                 other => Err(other),
             })
             .unwrap();
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn failed_edits_upgrade_and_stay_out_of_changed_and_activity() {
+        let path = temp_db("failed-edits");
+        {
+            let conn = Connection::open(&path).unwrap();
+            // Version 6 has neither failed nor error.
+            conn.execute_batch(
+                &SCHEMA
+                    .replace(",\n    failed INTEGER", "")
+                    .replace(",\n    error TEXT", ""),
+            )
+            .unwrap();
+            conn.execute_batch(VIEWS).unwrap();
+            conn.pragma_update(None, "user_version", 6).unwrap();
+        }
+        let mut conn = open(&path, Duration::from_millis(200)).unwrap();
+        let session = Event::Session {
+            version: crate::events::EVENTS_VERSION,
+            session: "s".into(),
+            harness: "claude-code".into(),
+            repo: Some("/r".into()),
+            commit: None,
+            dirty: None,
+            model: None,
+            at: None,
+        };
+        let ok = Event::Edit {
+            agent: None,
+            session: "s".into(),
+            task: 0,
+            repo: Some("/r".into()),
+            path: "a.rs".into(),
+            via: "Edit".into(),
+            start_line: Some(1),
+            end_line: Some(1),
+            failed: false,
+            error: None,
+        };
+        let failed = Event::Edit {
+            agent: None,
+            session: "s".into(),
+            task: 0,
+            repo: Some("/r".into()),
+            path: "b.rs".into(),
+            via: "Edit".into(),
+            start_line: None,
+            end_line: None,
+            failed: true,
+            error: Some("not unique".into()),
+        };
+        let other = Event::Edit {
+            agent: None,
+            session: "t".into(),
+            task: 0,
+            repo: Some("/other".into()),
+            path: "a.rs".into(),
+            via: "Edit".into(),
+            start_line: None,
+            end_line: None,
+            failed: true,
+            error: Some("not unique".into()),
+        };
+        let other_session = Event::Session {
+            version: crate::events::EVENTS_VERSION,
+            session: "t".into(),
+            harness: "claude-code".into(),
+            repo: Some("/other".into()),
+            commit: None,
+            dirty: None,
+            model: None,
+            at: None,
+        };
+        append(
+            &mut conn,
+            "hook",
+            &[
+                session.clone(),
+                ok.clone(),
+                failed.clone(),
+                other_session,
+                other,
+            ],
+        )
+        .unwrap();
+        assert_eq!(export(&conn, None, None).unwrap().len(), 5);
+        let via: Vec<(String, Option<bool>, Option<String>)> = conn
+            .prepare("SELECT path, failed, error FROM edits ORDER BY id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            via,
+            [
+                ("a.rs".into(), Some(false), None),
+                ("b.rs".into(), Some(true), Some("not unique".into())),
+                ("a.rs".into(), Some(true), Some("not unique".into())),
+            ]
+        );
+        assert_eq!(
+            failed_edits(&conn, "/r").unwrap(),
+            [("b.rs".to_string(), 1)].into()
+        );
+        assert_eq!(
+            failed_edits(&conn, "/other").unwrap(),
+            [("a.rs".to_string(), 1)].into()
+        );
+        assert_eq!(
+            failed_edits(&conn, "/none").unwrap(),
+            std::collections::HashMap::new()
+        );
+        assert_eq!(repo_roots(&conn).unwrap(), ["/other", "/r"]);
+        let activity = repo_activity(&conn, "/r").unwrap();
+        assert_eq!(activity.files.len(), 1);
+        assert!(activity.files.contains_key("a.rs"));
+        assert!(!activity.files.contains_key("b.rs"));
+        assert_eq!(editing_tasks(&conn, "/r").unwrap().len(), 1);
+        // a.rs is edited by a task; b.rs's failed attempt is not a changed file.
+        let tasks = task_activity(&conn, "/r").unwrap();
+        assert_eq!(tasks[0].edited, ["a.rs".to_string()]);
         let _ = std::fs::remove_file(&path);
     }
 

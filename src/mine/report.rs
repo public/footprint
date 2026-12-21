@@ -11,6 +11,7 @@
 //! Correlations inside ±2/√n are noise. Rows of one commit share its spread, so they aren't
 //! independent: read n as an upper bound on the evidence.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use serde::Serialize;
@@ -117,6 +118,11 @@ pub struct MetricResult {
     /// change's lines and the file's size controlled.
     pub rework_n: usize,
     pub with_rework_beyond_patch_and_size: Option<f64>,
+    /// Rows the activity database supplied failed-edit counts for (a non-empty map), and
+    /// the metric against each file's count, raw and with the file's size controlled.
+    pub failed_n: usize,
+    pub with_failed: Option<f64>,
+    pub with_failed_beyond_size: Option<f64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -129,7 +135,9 @@ pub struct RepoReport {
     pub redundant: Vec<(&'static str, &'static str, f64)>,
 }
 
-pub fn analyse(repo: &str, rows: &[Row]) -> RepoReport {
+/// `failed` maps a file path to its failed-edit count in the activity database; an empty map
+/// means there were none to attach.
+pub fn analyse(repo: &str, rows: &[Row], failed: &HashMap<String, u64>) -> RepoReport {
     let changes = rows
         .iter()
         .map(|r| r.commit.as_str())
@@ -160,6 +168,21 @@ pub fn analyse(repo: &str, rows: &[Row]) -> RepoReport {
                 partial_spearman(&rx, &ry, &[&rp, &rs])
             })
             .flatten();
+        let failed_n = if failed.is_empty() { 0 } else { defined.len() };
+        let failed_counts: Vec<f64> = if failed_n == 0 {
+            Vec::new()
+        } else {
+            defined
+                .iter()
+                .map(|r| failed.get(&r.path).copied().unwrap_or(0) as f64)
+                .collect()
+        };
+        let with_failed = (failed_n > 0)
+            .then(|| spearman(&x, &failed_counts))
+            .flatten();
+        let with_failed_beyond_size = (failed_n > 0)
+            .then(|| partial_spearman(&x, &failed_counts, &[&size]))
+            .flatten();
         metrics.push(MetricResult {
             metric: name,
             n: defined.len(),
@@ -169,6 +192,9 @@ pub fn analyse(repo: &str, rows: &[Row]) -> RepoReport {
             with_spread_beyond_patch_and_size: partial_spearman(&x, &spread, &[&patch, &size]),
             rework_n,
             with_rework_beyond_patch_and_size,
+            failed_n,
+            with_failed,
+            with_failed_beyond_size,
         });
     }
 
@@ -207,20 +233,21 @@ pub fn text(reports: &[RepoReport]) -> String {
         );
         let _ = writeln!(
             out,
-            "  {:<22} {:>6} {:>6} {:>8} {:>8} {:>8} {:>8}",
-            "metric", "n", "~size", "~spread", "-patch", "-p,size", "rework"
+            "  {:<22} {:>6} {:>6} {:>8} {:>8} {:>8} {:>8} {:>8}",
+            "metric", "n", "~size", "~spread", "-patch", "-p,size", "rework", "failed"
         );
         for m in &r.metrics {
             let _ = writeln!(
                 out,
-                "  {:<22} {:>6} {:>6} {:>8} {:>8} {:>8} {:>8}",
+                "  {:<22} {:>6} {:>6} {:>8} {:>8} {:>8} {:>8} {:>8}",
                 m.metric,
                 m.n,
                 cell(m.with_size),
                 cell(m.with_spread),
                 cell(m.with_spread_beyond_patch),
                 cell(m.with_spread_beyond_patch_and_size),
-                cell(m.with_rework_beyond_patch_and_size)
+                cell(m.with_rework_beyond_patch_and_size),
+                cell(m.with_failed_beyond_size)
             );
         }
         if !r.redundant.is_empty() {
@@ -235,7 +262,7 @@ pub fn text(reports: &[RepoReport]) -> String {
     }
     let _ = writeln!(
         out,
-        "~size: Spearman ρ with the file's lines. ~spread: with the other code files the change\nedited. -patch: the change's lines controlled. -p,size: the change's lines and the file's\nlines controlled, the signal beyond size. rework: with whether a fix later blamed the change to\nthe file (fp mine join --szz), the file's lines changed and its lines controlled. Rows of one\nchange aren't independent."
+        "~size: Spearman ρ with the file's lines. ~spread: with the other code files the change\nedited. -patch: the change's lines controlled. -p,size: the change's lines and the file's\nlines controlled, the signal beyond size. rework: with whether a fix later blamed the change to\nthe file (fp mine join --szz), the file's lines changed and its lines controlled. failed: with\nthe file's failed edits from the activity database, the file's lines controlled. Rows of one\nchange aren't independent."
     );
     out
 }
@@ -272,12 +299,36 @@ mod tests {
         let rows: Vec<Row> = (0..40)
             .map(|i| row(&format!("c{i}"), i % 8, 100 + (i * 37 % 50) as u64, i % 8))
             .collect();
-        let r = analyse("t", &rows);
+        let failed: HashMap<String, u64> = HashMap::new();
+        let r = analyse("t", &rows, &failed);
         let get = |name: &str| r.metrics.iter().find(|m| m.metric == name).unwrap().clone();
         assert!(get("afferent").with_spread.unwrap() > 0.99);
         assert!((get("lexical_tokens").with_size.unwrap() - 1.0).abs() < 1e-9);
         assert_eq!(r.changes, 40);
         assert!(text(&[r]).contains("afferent"));
+    }
+
+    #[test]
+    fn failed_edits_correlate_with_metrics_and_control_size() {
+        let mut rows = Vec::new();
+        let mut failed = HashMap::new();
+        for i in 0..10usize {
+            let mut r = row(&format!("c{i}"), 0, 100 + (i % 2) as u64, i);
+            r.path = format!("f{i}.rs");
+            failed.insert(r.path.clone(), i as u64);
+            rows.push(r);
+        }
+        let r = analyse("t", &rows, &failed);
+        let a = r.metrics.iter().find(|m| m.metric == "afferent").unwrap();
+        assert_eq!(a.failed_n, 10);
+        assert!((a.with_failed.unwrap() - 1.0).abs() < 1e-9);
+        assert!(a.with_failed_beyond_size.unwrap() > 0.9);
+        let none: HashMap<String, u64> = HashMap::new();
+        let r = analyse("t", &rows, &none);
+        let a = r.metrics.iter().find(|m| m.metric == "afferent").unwrap();
+        assert_eq!(a.failed_n, 0);
+        assert_eq!(a.with_failed, None);
+        assert_eq!(a.with_failed_beyond_size, None);
     }
 
     #[test]

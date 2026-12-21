@@ -427,6 +427,8 @@ impl Miner {
                                 via,
                                 start_line: None,
                                 end_line: None,
+                                failed: false,
+                                error: None,
                             }),
                             None => self.run(format!("tool:{name}"), bytes),
                         }
@@ -528,6 +530,8 @@ impl Miner {
                             via,
                             start_line: None,
                             end_line: None,
+                            failed: false,
+                            error: None,
                         });
                     }
                 }

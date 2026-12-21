@@ -1,0 +1,5 @@
+{"session_id":"s1","cwd":"/work/repo","hook_event_name":"SessionStart"}
+{"session_id":"s1","cwd":"/work/repo","hook_event_name":"UserPromptSubmit","prompt":"fix the duplicate lines"}
+{"session_id":"s1","cwd":"/work/repo","hook_event_name":"PostToolUseFailure","tool_name":"Edit","tool_input":{"file_path":"/work/repo/src/a.rs","old_string":"f();"},"error":"Found 2 matches of the string to replace, but replace_all is false."}
+{"session_id":"s1","cwd":"/work/repo","hook_event_name":"PostToolUseFailure","tool_name":"MultiEdit","tool_input":{"file_path":"/work/repo/src/b.rs","edits":[]},"error":"String to replace not found in file."}
+{"session_id":"s1","cwd":"/work/repo","hook_event_name":"PostToolUseFailure","tool_name":"Bash","tool_input":{"command":"cargo test"},"error":"exit code 101"}

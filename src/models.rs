@@ -56,6 +56,7 @@ pub fn model_activity(conn: &Connection) -> Result<Vec<ModelActivity>> {
                 COALESCE(input, 0) + COALESCE(cache_read, 0) + COALESCE(cache_write, 0)
                     + COALESCE(output, 0)
          FROM events WHERE kind IN ('tokens', 'read', 'edit')
+                      AND NOT (kind = 'edit' AND COALESCE(failed, 0) = 1)
          ORDER BY source, session, id",
     )?;
     // Each agent's model in each session from any source (most calls last, so kept), for

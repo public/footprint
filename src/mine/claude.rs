@@ -397,12 +397,28 @@ impl<'a> Walker<'a> {
                     let bytes = result_bytes(block.get("content"));
                     // The output as the model got it (`toolUseResult.stdout` can be longer).
                     let text = result_text(block.get("content"));
+                    let failed = block.get("is_error").and_then(Value::as_bool) == Some(true);
+                    if failed
+                        && failed_edit_event(
+                            self.session,
+                            self.repo,
+                            self.checkouts,
+                            self.task,
+                            &name,
+                            &input,
+                            &cwd,
+                            text.as_deref(),
+                            out,
+                        )
+                    {
+                        continue;
+                    }
                     if let Some(e) = check_event(
                         self.session,
                         self.task,
                         &name,
                         &input,
-                        block.get("is_error").and_then(Value::as_bool) == Some(true),
+                        failed,
                         text.as_deref(),
                     ) {
                         out.push(e);
@@ -419,7 +435,9 @@ impl<'a> Walker<'a> {
                         text.as_deref(),
                         out,
                     );
-                    add_edit_span(out, &name, e.get("toolUseResult"));
+                    if !failed {
+                        add_edit_span(out, &name, e.get("toolUseResult"));
+                    }
                 }
             }
             _ => {}
@@ -464,6 +482,75 @@ pub fn add_edit_span(out: &mut [Event], name: &str, result: Option<&Value>) {
         *start_line = Some(a);
         *end_line = Some(z);
     }
+}
+
+/// Whether a tool changes a file, so a failed call is a failed edit.
+pub(crate) fn is_edit_tool(name: &str) -> bool {
+    matches!(name, "Edit" | "MultiEdit" | "Write" | "NotebookEdit")
+}
+
+/// The kind of a failed edit, from the tool's error text; never the text itself.
+pub(crate) fn edit_error_kind(text: Option<&str>) -> String {
+    let text = text.unwrap_or("").to_ascii_lowercase();
+    let kind = if text.contains("not unique")
+        || text.contains("must be unique")
+        || text.contains("matches of the string")
+        || (text.contains("found ") && (text.contains("matches") || text.contains("occurrences")))
+    {
+        "not unique"
+    } else if text.contains("not found")
+        || text.contains("could not find")
+        || text.contains("no match")
+    {
+        "old_string not found"
+    } else if text.contains("has not been read") || text.contains("not been read") {
+        "file not read"
+    } else if text.contains("overlap") {
+        "overlapping edits"
+    } else if text.contains("must not be empty") {
+        "empty old_string"
+    } else if text.contains("identical content") || text.contains("no changes made") {
+        "no change"
+    } else {
+        "other"
+    };
+    kind.to_owned()
+}
+
+/// Record a failed edit call, when it names a file in a git checkout. Returns whether it did.
+#[allow(clippy::too_many_arguments)]
+pub fn failed_edit_event(
+    session: &str,
+    repo: &Path,
+    checkouts: &Checkouts,
+    task: usize,
+    name: &str,
+    input: &Value,
+    cwd: &Path,
+    error: Option<&str>,
+    out: &mut Vec<Event>,
+) -> bool {
+    if !is_edit_tool(name) {
+        return false;
+    }
+    let s = |k: &str| input.get(k).and_then(Value::as_str);
+    let file = s("file_path").or_else(|| s("notebook_path"));
+    let Some((in_repo, path)) = file.and_then(|p| file_place(repo, checkouts, cwd, p)) else {
+        return false;
+    };
+    out.push(Event::Edit {
+        agent: None,
+        session: session.to_owned(),
+        task,
+        repo: in_repo,
+        path,
+        via: name.to_owned(),
+        start_line: None,
+        end_line: None,
+        failed: true,
+        error: Some(edit_error_kind(error)),
+    });
+    true
 }
 
 /// The check a shell tool call ran, if it ran one, and whether it passed: it failed when the
@@ -549,6 +636,8 @@ pub fn tool_events(
                     via: name.to_owned(),
                     start_line: None,
                     end_line: None,
+                    failed: false,
+                    error: None,
                 });
             }
         }
@@ -662,6 +751,8 @@ pub fn tool_events(
                                 via,
                                 start_line: None,
                                 end_line: None,
+                                failed: false,
+                                error: None,
                             });
                         }
                     }
@@ -845,6 +936,8 @@ mod tests {
             via: "Edit".into(),
             start_line: None,
             end_line: None,
+            failed: false,
+            error: None,
         }];
         add_edit_span(&mut out, "Edit", Some(&result));
         assert!(matches!(
@@ -1137,6 +1230,83 @@ mod tests {
                 via: "sed".into(),
             }
         );
+    }
+
+    /// Failed Edit/MultiEdit calls are edit records marked failed with the error's kind,
+    /// never its text; successful edits keep their old shape.
+    #[test]
+    fn failed_edits_record_the_error_kind_from_a_transcript() {
+        let dir = std::env::temp_dir().join(format!("fp-claude-failed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let fixture = dir.join("failed.jsonl");
+        let text = include_str!("../../tests/fixtures/claude/failed-edits.jsonl")
+            .replace("/work/repo", &repo.to_string_lossy());
+        std::fs::write(&fixture, text).unwrap();
+        let events = mine(&fixture).unwrap().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        type Seen<'a> = (
+            bool,
+            Option<&'a str>,
+            &'a str,
+            &'a str,
+            Option<usize>,
+            Option<usize>,
+        );
+        let edits: Vec<Seen> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Edit {
+                    failed,
+                    error,
+                    path,
+                    via,
+                    start_line,
+                    end_line,
+                    ..
+                } => Some((
+                    *failed,
+                    error.as_deref(),
+                    path.as_str(),
+                    via.as_str(),
+                    *start_line,
+                    *end_line,
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            edits,
+            [
+                (true, Some("not unique"), "src/a.rs", "Edit", None, None),
+                (
+                    true,
+                    Some("old_string not found"),
+                    "src/b.rs",
+                    "MultiEdit",
+                    None,
+                    None
+                ),
+                (false, None, "src/a.rs", "Edit", Some(1), Some(2)),
+            ]
+        );
+        let failed = events
+            .iter()
+            .find(|e| matches!(e, Event::Edit { failed: true, .. }))
+            .unwrap();
+        let json = serde_json::to_string(failed).unwrap();
+        assert!(json.contains(r#""failed":true"#), "{json}");
+        assert!(json.contains(r#""error":"not unique""#), "{json}");
+        assert!(!json.contains("2 matches"), "raw error text leaked: {json}");
+        let ok = events
+            .iter()
+            .find(|e| matches!(e, Event::Edit { failed: false, .. }))
+            .unwrap();
+        let json = serde_json::to_string(ok).unwrap();
+        assert!(!json.contains(r#""failed":"#), "{json}");
+        assert!(!json.contains(r#""error":"#), "{json}");
     }
 
     /// A Python script's reads and edits are recorded, and its output stays the run's.

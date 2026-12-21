@@ -356,6 +356,21 @@ impl<'a> Walker<'a> {
                 let text = claude::result_text(content);
                 let (name, input) = canonical(&pending.name, &pending.input);
                 let failed = message.get("isError").and_then(Value::as_bool) == Some(true);
+                if failed
+                    && claude::failed_edit_event(
+                        self.session,
+                        self.repo,
+                        self.checkouts,
+                        self.task,
+                        &name,
+                        &input,
+                        &pending.cwd,
+                        text.as_deref(),
+                        out,
+                    )
+                {
+                    return;
+                }
                 if let Some(e) = claude::check_event(
                     self.session,
                     self.task,
@@ -783,6 +798,50 @@ mod tests {
         assert!(!json.contains(r#""cost""#), "{json}");
         assert!(!json.contains("cost_from_provider"), "{json}");
         assert!(events.iter().any(|e| matches!(e, Event::Edit { .. })));
+    }
+
+    #[test]
+    fn failed_pi_edits_record_the_error_kind() {
+        let dir = temp("failed-edits");
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let fixture = dir.join("failed.jsonl");
+        std::fs::write(
+            &fixture,
+            include_str!("../../tests/fixtures/pi/failed-edits.jsonl")
+                .replace("/work/repo", &repo.to_string_lossy()),
+        )
+        .unwrap();
+        let events = mine(&fixture).unwrap().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let edits: Vec<(bool, Option<&str>, &str, &str)> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Edit {
+                    failed,
+                    error,
+                    path,
+                    via,
+                    ..
+                } => Some((*failed, error.as_deref(), path.as_str(), via.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            edits,
+            [
+                (true, Some("not unique"), "src/a.rs", "Edit"),
+                (true, Some("old_string not found"), "src/b.rs", "Edit"),
+            ]
+        );
+        assert!(
+            events
+                .iter()
+                .filter(|e| matches!(e, Event::Edit { .. }))
+                .all(|e| serde_json::to_string(e)
+                    .unwrap()
+                    .contains(r#""failed":true"#))
+        );
     }
 
     #[test]

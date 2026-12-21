@@ -66,6 +66,7 @@ fn tasks(conn: &Connection, repo: &str) -> Result<Vec<(String, i64, Vec<Step>)>>
         FROM events e JOIN s USING (session, source)
         WHERE (COALESCE(e.repo, s.repo) = ?1 OR e.kind IN ('check', 'tokens') AND s.repo = ?1)
           AND e.kind IN ('read', 'search', 'edit', 'check', 'tokens')
+          AND (e.kind <> 'edit' OR COALESCE(e.failed, 0) = 0)
         ORDER BY e.session, e.task, e.id",
     )?;
     let rows = stmt.query_map([repo], |r| {

@@ -63,6 +63,18 @@ impl DbPath {
         };
         footprint::db::open(&path, Duration::from_secs(10))
     }
+
+    /// Open the database if there is one: an explicit `--db` (created if absent, as `open`),
+    /// else the default path only when it already exists.
+    pub fn open_if_exists(&self) -> Result<Option<rusqlite::Connection>> {
+        let Some(path) = self.db.clone().or_else(footprint::db::default_path) else {
+            return Ok(None);
+        };
+        if self.db.is_none() && !path.exists() {
+            return Ok(None);
+        }
+        Ok(Some(footprint::db::open(&path, Duration::from_secs(10))?))
+    }
 }
 
 #[derive(Args)]

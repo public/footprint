@@ -57,6 +57,7 @@ fn tasks(conn: &Connection, repo: &str) -> Result<Vec<Task>> {
         SELECT e.session, t.commit_sha, e.kind, e.path, e.start_line, e.end_line, e.via
         FROM events e JOIN s USING (session, source) JOIN t USING (session, source, task)
         WHERE COALESCE(e.repo, s.repo) = ?1 AND e.kind IN ('read', 'search', 'edit')
+          AND (e.kind <> 'edit' OR COALESCE(e.failed, 0) = 0)
         ORDER BY e.session, e.id",
     )?;
     let mut out: Vec<Task> = Vec::new();
@@ -479,6 +480,72 @@ pub fn text(reports: &[ContextReport]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_edits_are_not_task_steps() {
+        let path =
+            std::env::temp_dir().join(format!("fp-context-failed-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut conn = crate::db::open(&path, std::time::Duration::from_millis(200)).unwrap();
+        let session = crate::events::Event::Session {
+            version: crate::events::EVENTS_VERSION,
+            session: "s".into(),
+            harness: "claude-code".into(),
+            repo: Some("/r".into()),
+            commit: None,
+            dirty: None,
+            model: None,
+            at: None,
+        };
+        let task = crate::events::Event::Task {
+            session: "s".into(),
+            task: 0,
+            at: None,
+            commit: Some("abc".into()),
+        };
+        let read = crate::events::Event::Read {
+            agent: None,
+            session: "s".into(),
+            task: 0,
+            repo: None,
+            path: "a.rs".into(),
+            start_line: Some(1),
+            end_line: Some(2),
+            bytes: Some(2),
+            via: "Read".into(),
+        };
+        let edit = |path: &str, failed: bool| crate::events::Event::Edit {
+            agent: None,
+            session: "s".into(),
+            task: 0,
+            repo: None,
+            path: path.into(),
+            via: "Edit".into(),
+            start_line: None,
+            end_line: None,
+            failed,
+            error: failed.then(|| "not unique".into()),
+        };
+        crate::db::append(
+            &mut conn,
+            "hook",
+            &[session, task, read, edit("a.rs", true), edit("b.rs", false)],
+        )
+        .unwrap();
+        let got = tasks(&conn, "/r").unwrap();
+        assert_eq!(got.len(), 1);
+        let edits: Vec<&str> = got[0]
+            .steps
+            .iter()
+            .filter_map(|s| match s {
+                Step::Edit { path: Some(path) } => Some(path.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(edits, ["b.rs"]);
+        drop(conn);
+        let _ = std::fs::remove_file(&path);
+    }
 
     #[test]
     fn old_side_lines_of_a_patch() {

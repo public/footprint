@@ -133,9 +133,24 @@ pub fn handle(input: &str, dir: &Path) -> Result<()> {
             });
         }
         "PostToolUseFailure" => {
-            // A failed tool call: only whether a check failed is kept.
+            // A failed tool call: whether a check failed, and failed edits with their error
+            // kind (never its text).
             let name = s("tool_name").unwrap_or("");
             let input = hook.get("tool_input").cloned().unwrap_or(Value::Null);
+            let error = hook.get("error").and_then(Value::as_str);
+            if super::claude::is_edit_tool(name) {
+                super::claude::failed_edit_event(
+                    &session,
+                    &repo,
+                    &Checkouts::live(),
+                    task,
+                    name,
+                    &input,
+                    &cwd,
+                    error,
+                    &mut out,
+                );
+            }
             out.extend(check_event(&session, task, name, &input, true, None));
         }
         "PostToolUse" => {
@@ -986,5 +1001,54 @@ mod tests {
         assert_eq!(got[0].old, [(3, 2), (10, 0)]);
         assert_eq!(got[0].new, [(3, 1), (10, 4)]);
         assert_eq!((got[1].path.as_str(), got[1].old[0]), ("new.rs", (1, 1)));
+    }
+    /// PostToolUseFailure records failed edits with the error's kind, and they don't count
+    /// as files the task changed.
+    #[test]
+    fn failed_edits_from_post_tool_use_failure_are_recorded() {
+        let root = std::env::temp_dir().join(format!("fp-hook-failed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let repo = root.join("repo");
+        let events = root.join("events");
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        git_in(&repo, &["init", "-q"]);
+        std::fs::write(repo.join("src/a.rs"), "f();\n").unwrap();
+        std::fs::write(repo.join("src/b.rs"), "fn b() {}\n").unwrap();
+        git_in(&repo, &["add", "-A"]);
+        git_in(&repo, &["commit", "-q", "-m", "1"]);
+        let text = include_str!("../../tests/fixtures/hook/failed-edit.jsonl")
+            .replace("/work/repo", &repo.to_string_lossy());
+        for line in text.lines() {
+            handle(line, &events).unwrap();
+        }
+        let conn = crate::db::open(&events.join("footprint.db"), BUSY).unwrap();
+        let records = crate::db::export(&conn, Some("s1"), Some("hook")).unwrap();
+        let edits: Vec<(bool, Option<&str>, &str, &str)> = records
+            .iter()
+            .filter_map(|e| match e {
+                Event::Edit {
+                    failed,
+                    error,
+                    path,
+                    via,
+                    ..
+                } => Some((*failed, error.as_deref(), path.as_str(), via.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            edits,
+            [
+                (true, Some("not unique"), "src/a.rs", "Edit"),
+                (true, Some("old_string not found"), "src/b.rs", "MultiEdit"),
+            ]
+        );
+        assert!(
+            crate::db::editing_tasks(&conn, &repo.to_string_lossy())
+                .unwrap()
+                .is_empty()
+        );
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

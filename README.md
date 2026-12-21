@@ -438,7 +438,11 @@ The external datasets these commands read are kept as pinned mf packages on foot
 `fp mine report` gives each metric's correlation with file size, the pairs of
 metrics that are near-duplicates, and its correlation with how many other code
 files the change edited, raw and with the change's and the file's size
-controlled. That last column is the signal beyond size.
+controlled. That last column is the signal beyond size; the `failed` column
+correlates the metric with each file's failed edits from the activity database
+(`--db`, or the usual one if it exists), with the file's lines controlled. Pass
+`--repo ROOT` (once per report file; one applies to all) to scope those counts to
+a repository, or name each report file after its repository directory.
 
 ### Recording agent sessions as they happen
 

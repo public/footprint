@@ -103,6 +103,7 @@ pub fn branch_activity(conn: &Connection) -> Result<Vec<BranchActivity>> {
                 COALESCE(input, 0), COALESCE(cache_read, 0), COALESCE(cache_write, 0),
                 COALESCE(output, 0)
          FROM events WHERE kind IN ('tokens', 'edit', 'checkout')
+                      AND NOT (kind = 'edit' AND COALESCE(failed, 0) = 1)
          ORDER BY source, session, task, id",
     )?;
     let mut rows = stmt.query([])?;

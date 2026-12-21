@@ -123,7 +123,8 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         bytes: Option<u64>,
     },
-    /// The agent changed a file.
+    /// The agent changed a file, or tried to: a failed edit is an edit record with
+    /// `failed` true and the kind of error, never its text.
     Edit {
         session: String,
         task: usize,
@@ -142,6 +143,13 @@ pub enum Event {
         start_line: Option<usize>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         end_line: Option<usize>,
+        /// Whether the edit failed (the tool reported an error): it changed nothing.
+        #[serde(default, skip_serializing_if = "is_false")]
+        failed: bool,
+        /// The kind of error a failed edit hit (`old_string not found`, `not unique`, ...),
+        /// never the error's text.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
     },
     /// The agent ran a command that wasn't a read, search or edit.
     Run {
@@ -259,6 +267,10 @@ pub struct ChangedLines {
     pub path: String,
     pub old: Vec<(usize, usize)>,
     pub new: Vec<(usize, usize)>,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// Read records from JSON lines, skipping blank lines.
