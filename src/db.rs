@@ -19,7 +19,7 @@ use rusqlite::{Connection, params};
 use crate::events::Event;
 
 /// Version of the table layout, kept in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 7;
+pub const SCHEMA_VERSION: i64 = 8;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS events (
@@ -52,7 +52,9 @@ CREATE TABLE IF NOT EXISTS events (
     branch TEXT,
     agent TEXT,
     failed INTEGER,
-    error TEXT
+    error TEXT,
+    cost REAL,
+    cost_from_provider INTEGER
 );
 CREATE INDEX IF NOT EXISTS events_session ON events (session, source, task);
 CREATE INDEX IF NOT EXISTS events_path ON events (path) WHERE path IS NOT NULL;
@@ -79,7 +81,8 @@ CREATE VIEW IF NOT EXISTS checks AS
 CREATE VIEW IF NOT EXISTS runs AS
     SELECT id, source, session, task, program, bytes FROM events WHERE kind = 'run';
 CREATE VIEW IF NOT EXISTS tokens AS
-    SELECT id, source, session, task, input, cache_read, cache_write, output FROM events WHERE kind = 'tokens';
+    SELECT id, source, session, task, input, cache_read, cache_write, output, cost, cost_from_provider
+    FROM events WHERE kind = 'tokens';
 CREATE VIEW IF NOT EXISTS checkouts AS
     SELECT id, source, session, task, repo, path AS root, branch, commit_sha FROM events WHERE kind = 'checkout';
 CREATE VIEW IF NOT EXISTS tasks AS
@@ -110,7 +113,8 @@ pub fn open(path: &Path, busy: Duration) -> Result<Connection> {
         // version 3 added `lines` (a task's changed lines) to the table, version 4 `passed`
         // (a check's outcome), version 5 `branch` (a checkout record's branch), version 6
         // `agent` (the subagent that made a record), version 7 `failed` and `error` on an
-        // edit (a failed edit attempt and its error's kind).
+        // edit (a failed edit attempt and its error's kind), version 8 `cost` and
+        // `cost_from_provider` on a token record.
         let mut add = String::new();
         for (column, kind) in [
             ("lines", "TEXT"),
@@ -119,6 +123,8 @@ pub fn open(path: &Path, busy: Duration) -> Result<Connection> {
             ("agent", "TEXT"),
             ("failed", "INTEGER"),
             ("error", "TEXT"),
+            ("cost", "REAL"),
+            ("cost_from_provider", "INTEGER"),
         ] {
             if version > 0 && !has_column(&conn, column)? {
                 add.push_str(&format!("ALTER TABLE events ADD COLUMN {column} {kind};"));
@@ -165,9 +171,10 @@ fn insert_all(tx: &rusqlite::Transaction<'_>, source: &str, events: &[Event]) ->
     let mut insert = tx.prepare_cached(
         "INSERT INTO events (source, session, kind, task, at, path, start_line, end_line, bytes,
             via, pattern, program, input, cache_read, cache_write, output, commit_sha, dirty,
-            harness, repo, model, version, changed, lines, passed, branch, agent, failed, error)
+            harness, repo, model, version, changed, lines, passed, branch, agent, failed, error,
+            cost, cost_from_provider)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-            ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)",
+            ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31)",
     )?;
     for e in events {
         let r = Row::from(e);
@@ -201,6 +208,8 @@ fn insert_all(tx: &rusqlite::Transaction<'_>, source: &str, events: &[Event]) ->
             r.agent,
             r.failed,
             r.error,
+            r.cost,
+            r.cost_from_provider,
         ])?;
     }
     Ok(())
@@ -237,7 +246,7 @@ pub fn export_model(
     let mut stmt = conn.prepare(
         "SELECT session, kind, task, at, path, start_line, end_line, bytes, via, pattern, program,
             input, cache_read, cache_write, output, commit_sha, dirty, harness, repo, model,
-            version, changed, lines, passed, branch, agent, failed, error
+            version, changed, lines, passed, branch, agent, failed, error, cost, cost_from_provider
          FROM events
          WHERE (?1 IS NULL OR session = ?1) AND (?2 IS NULL OR source = ?2)
            AND (?3 IS NULL OR (session, source) IN (
@@ -275,6 +284,8 @@ pub fn export_model(
             agent: r.get(25)?,
             failed: r.get(26)?,
             error: r.get(27)?,
+            cost: r.get(28)?,
+            cost_from_provider: r.get(29)?,
         })
     })?;
     let mut out = Vec::new();
@@ -771,6 +782,8 @@ struct Row {
     agent: Option<String>,
     failed: Option<bool>,
     error: Option<String>,
+    cost: Option<f64>,
+    cost_from_provider: Option<bool>,
 }
 
 fn n(v: usize) -> Option<i64> {
@@ -823,6 +836,8 @@ impl From<&Event> for Row {
                 cache_write,
                 output,
                 model,
+                cost,
+                cost_from_provider,
                 ..
             } => {
                 r.kind = "tokens".into();
@@ -832,6 +847,8 @@ impl From<&Event> for Row {
                 r.cache_read = u(*cache_read);
                 r.cache_write = u(*cache_write);
                 r.output = u(*output);
+                r.cost = *cost;
+                r.cost_from_provider = *cost_from_provider;
             }
             Event::Read {
                 task,
@@ -999,8 +1016,8 @@ impl Row {
                 cache_read: un(self.cache_read).unwrap_or(0),
                 cache_write: un(self.cache_write).unwrap_or(0),
                 output: un(self.output).unwrap_or(0),
-                cost: None,
-                cost_from_provider: None,
+                cost: self.cost,
+                cost_from_provider: self.cost_from_provider,
             },
             "read" => Event::Read {
                 agent: self.agent.clone(),
@@ -1176,6 +1193,79 @@ mod tests {
                 other => Err(other),
             })
             .unwrap();
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn tokens_cost_round_trips_and_version_7_migrates() {
+        let path = temp_db("tokens-cost");
+        {
+            let conn = Connection::open(&path).unwrap();
+            // A version 7 table: no cost columns.
+            conn.execute_batch(
+                &SCHEMA
+                    .replace(",\n    cost REAL", "")
+                    .replace(",\n    cost_from_provider INTEGER", ""),
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", 7).unwrap();
+        }
+        let mut conn = open(&path, Duration::from_millis(200)).unwrap();
+        let tokens = vec![
+            Event::Tokens {
+                session: "s".into(),
+                task: 0,
+                input: 10,
+                cache_read: 2,
+                cache_write: 0,
+                output: 5,
+                model: Some("opencode-go/deepseek-v4.1-flash".into()),
+                cost: Some(0.0123),
+                cost_from_provider: Some(true),
+                agent: None,
+            },
+            Event::Tokens {
+                session: "s".into(),
+                task: 0,
+                input: 1,
+                cache_read: 0,
+                cache_write: 0,
+                output: 1,
+                model: Some("opencode-go/deepseek-v4.1-flash".into()),
+                cost: Some(0.5),
+                cost_from_provider: Some(false),
+                agent: None,
+            },
+            Event::Tokens {
+                session: "s".into(),
+                task: 0,
+                input: 1,
+                cache_read: 0,
+                cache_write: 0,
+                output: 1,
+                model: None,
+                cost: None,
+                cost_from_provider: None,
+                agent: None,
+            },
+        ];
+        append(&mut conn, "transcript", &tokens).unwrap();
+        assert_eq!(export(&conn, None, None).unwrap(), tokens);
+        let rows: Vec<(Option<f64>, Option<bool>)> = conn
+            .prepare("SELECT cost, cost_from_provider FROM tokens ORDER BY id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            [
+                (Some(0.0123), Some(true)),
+                (Some(0.5), Some(false)),
+                (None, None)
+            ]
+        );
         let _ = std::fs::remove_file(&path);
     }
 

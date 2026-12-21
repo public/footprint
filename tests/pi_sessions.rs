@@ -177,3 +177,65 @@ fn mine_harness_pi_prints_provider_qualified_model_and_cost() {
     assert!(tokens[2].get("cost_from_provider").is_none());
     assert!(events.iter().any(|e| e["kind"] == "edit"));
 }
+
+#[test]
+fn mine_harness_pi_stores_cost_in_the_db_and_exports_it() {
+    let dir = temp("cost-db");
+    let repo = dir.join("repo");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::write(repo.join("src/a.rs"), "fn a() {}\n").unwrap();
+    let fixture = dir.join("session.jsonl");
+    let text = include_str!("fixtures/pi/opencode-go-cost.jsonl")
+        .replace("/work/repo", &repo.to_string_lossy());
+    std::fs::write(&fixture, format!("{text}\n")).unwrap();
+    let db = dir.join("activity.db");
+    let fp = env!("CARGO_BIN_EXE_fp");
+    let mined = Command::new(fp)
+        .current_dir(&repo)
+        .args([
+            "mine",
+            "sessions",
+            fixture.to_str().unwrap(),
+            "--harness",
+            "pi",
+            "--into-db",
+            "--db",
+        ])
+        .arg(&db)
+        .output()
+        .unwrap();
+    assert!(
+        mined.status.success(),
+        "{}",
+        String::from_utf8_lossy(&mined.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&mined.stderr).contains("stored 1 session"),
+        "{}",
+        String::from_utf8_lossy(&mined.stderr)
+    );
+    let exported = Command::new(fp)
+        .args(["db", "export", "--source", "transcript", "--db"])
+        .arg(&db)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        exported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&exported.stderr)
+    );
+    let events: Vec<Value> = String::from_utf8_lossy(&exported.stdout)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let tokens: Vec<&Value> = events.iter().filter(|e| e["kind"] == "tokens").collect();
+    assert_eq!(tokens.len(), 3);
+    assert_eq!(tokens[0]["cost"], 0.0123);
+    assert_eq!(tokens[0]["cost_from_provider"], true);
+    assert_eq!(tokens[1]["cost"], 0.004);
+    assert_eq!(tokens[1]["cost_from_provider"], false);
+    assert!(tokens[2].get("cost").is_none());
+    assert!(tokens[2].get("cost_from_provider").is_none());
+}

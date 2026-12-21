@@ -90,8 +90,9 @@ column per field and a row per record in arrival order, with views per kind: `re
 `hook`, `transcript` (from `fp mine sessions --into-db`, which replaces a session's earlier
 mining), or an import's name. If the database is busy for more than 200 ms, or can't be
 written, a hook appends to `spill.jsonl` beside it instead, and the next hook that reaches the
-database moves those records in. The `cost` and `cost_from_provider` fields on `tokens`
-records are in JSON records now, and not stored in the database yet.
+database moves those records in. The `tokens` table rows and `tokens` view keep `cost` and
+`cost_from_provider` (NULL when the source reports neither), and `fp db export` writes them
+back out.
 
 ```sh
 fp db stats                                   # what is stored
