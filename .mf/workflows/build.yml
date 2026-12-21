@@ -16,7 +16,10 @@ jobs:
       - name: release build
         run: |
           cargo build --offline --locked --release
-          mkdir -p dist && cp target/release/fp dist/fp
+          # The rust runner mounts a shared build cache and sets CARGO_TARGET_DIR, so the
+          # release binary is not necessarily under ./target.
+          target="${CARGO_TARGET_DIR:-target}"
+          mkdir -p dist && cp "$target/release/fp" dist/fp
           (cd dist && sha256sum fp > fp.sha256)
           ldd dist/fp
           dist/fp --version
