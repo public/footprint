@@ -14,8 +14,14 @@ pub mod review;
 pub mod show;
 pub mod validate;
 
+use std::io::Write;
+use std::process::ExitCode;
+
+use anyhow::Result;
 use clap::Args;
 use footprint::project::Options;
+
+use crate::{Cli, Command};
 
 /// How to load a project: shared by the commands that measure one.
 #[derive(Args)]
@@ -68,5 +74,31 @@ impl Load {
             },
             cache: None,
         }
+    }
+}
+
+/// Run the parsed CLI, dispatching each subcommand to its module.
+pub fn dispatch(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
+    let done = |r: Result<()>| r.map(|()| ExitCode::SUCCESS);
+    match cli.command {
+        None => done(overview::run(cli.overview, out)),
+        Some(Command::Plan(args)) => done(plan::run(args, out)),
+        Some(Command::Couple(args)) => done(couple::run(args, out)),
+        Some(Command::Review(args)) => {
+            review::run(args, out);
+            Ok(ExitCode::SUCCESS)
+        }
+        Some(Command::InstallHooks(args)) => done(githook::run(args, out)),
+        Some(Command::Calibrate(args)) => done(calibrate::run(args, out)),
+        Some(Command::Validate(args)) => done(validate::run(args, out)),
+        Some(Command::Show(args)) => done(show::run(args, out)),
+        Some(Command::Check(args)) => check::run(args, out),
+        Some(Command::Mine(command)) => done(mine::run(command, out)),
+        Some(Command::Report(command)) => done(report::run(command, out)),
+        Some(Command::Hook(args)) => {
+            hook::run(&args);
+            Ok(ExitCode::SUCCESS)
+        }
+        Some(Command::Db(command)) => done(db::run(command, out)),
     }
 }

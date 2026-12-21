@@ -80,22 +80,7 @@ fn main() -> ExitCode {
 fn run() -> Result<ExitCode> {
     let cli = Cli::parse();
     let mut out = std::io::stdout().lock();
-    match cli.command {
-        None => cmd::overview::run(cli.overview, &mut out)?,
-        Some(Command::Plan(args)) => cmd::plan::run(args, &mut out)?,
-        Some(Command::Couple(args)) => cmd::couple::run(args, &mut out)?,
-        Some(Command::Review(args)) => cmd::review::run(args, &mut out),
-        Some(Command::InstallHooks(args)) => cmd::githook::run(args, &mut out)?,
-        Some(Command::Calibrate(args)) => cmd::calibrate::run(args, &mut out)?,
-        Some(Command::Validate(args)) => cmd::validate::run(args, &mut out)?,
-        Some(Command::Show(args)) => cmd::show::run(args, &mut out)?,
-        Some(Command::Check(args)) => return cmd::check::run(args, &mut out),
-        Some(Command::Mine(command)) => cmd::mine::run(command, &mut out)?,
-        Some(Command::Report(command)) => cmd::report::run(command, &mut out)?,
-        Some(Command::Hook(args)) => cmd::hook::run(&args),
-        Some(Command::Db(command)) => cmd::db::run(command, &mut out)?,
-    }
-    Ok(ExitCode::SUCCESS)
+    cmd::dispatch(cli, &mut out)
 }
 
 fn broken_pipe(e: &anyhow::Error) -> bool {
