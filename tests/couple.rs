@@ -300,3 +300,51 @@ fn each_signal_alone_then_a_queue() {
     assert!(!one.status.success());
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// The tree signal in a flat layout and a deep one: two files in the same directory say
+/// something only when that directory is a small part of the project.
+#[test]
+fn nearness_in_a_flat_directory_is_no_signal_and_in_a_deep_one_is() {
+    let dir = std::env::temp_dir().join(format!("fp-couple-layout-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    git(&dir, &["init", "-q", "-b", "main"]);
+    // Eight files in src/, which holds most of the project; two in crates/x/lib, which holds
+    // a small part of it; others elsewhere.
+    let mut files: Vec<(String, String)> = (1..=8)
+        .map(|i| (format!("src/f{i}.py"), format!("F{i} = {i}\n")))
+        .collect();
+    for path in [
+        "crates/x/lib/a.py",
+        "crates/x/lib/b.py",
+        "crates/y/lib/c.py",
+        "tools/t.py",
+    ] {
+        files.push((path.to_owned(), "X = 1\n".to_owned()));
+    }
+    let initial: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), t.as_str()))
+        .collect();
+    commit(&dir, &initial, "initial");
+    branch(&dir, "flat-1", &[("src/f1.py", "F1 = 10\n")]);
+    branch(&dir, "flat-2", &[("src/f2.py", "F2 = 20\n")]);
+    branch(&dir, "deep-1", &[("crates/x/lib/a.py", "X = 10\n")]);
+    branch(&dir, "deep-2", &[("crates/x/lib/b.py", "X = 20\n")]);
+    branch(&dir, "far", &[("tools/t.py", "X = 30\n")]);
+
+    let signals = |a: &str, b: &str| pair(&couple(&dir, &[a, b]), 0).1;
+    // src/ holds 8 of 12 files: the same directory, and nothing to say about it.
+    assert!(signals("flat-1", "flat-2").is_empty());
+    // crates/x/lib holds 2 of 12: the same directory, a sixth of the project.
+    let deep = signals("deep-1", "deep-2");
+    assert_eq!(kinds(&deep), ["tree"]);
+    assert!(
+        reasons(&deep, "tree")[0]
+            .contains("same directory, in crates/x/lib, 17% of the project's files")
+    );
+    assert!((deep[0].1 - 0.25).abs() < 0.01, "{}", deep[0].1);
+    // Different top-level directories share only the root.
+    assert!(signals("deep-1", "far").is_empty());
+    std::fs::remove_dir_all(&dir).unwrap();
+}

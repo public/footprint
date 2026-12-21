@@ -90,7 +90,7 @@ its reasons:
 | signal | fires when | strength |
 |---|---|---|
 | `shared_files` | both change a file (a global file is the `tree` signal's) | 1 − 0.4ⁿ for n files; at least 0.95 when they change the same lines |
-| `tree` | the files they change are in nearby directories; one's test and the code the other changes; either changes a global file | 0.3 × 0.6ᵈ for the nearest two files d directories apart (none past 4); 0.4 for a test and its code; 0.5 for a global file both change, 0.2 for one |
+| `tree` | the files they change are in nearby directories, under a directory that holds at most half of the project's files; one's test and the code the other changes; either changes a global file | 0.3 × 0.6ᵈ × (1 − share) for the strongest pair of files d directories apart (none past 4) whose shared directory holds `share` of the project's files (none past 0.5), its reason ending ", in <dir>, N% of the project's files"; 0.4 for a test and its code; 0.5 for a global file both change, 0.2 for one |
 | `co_change` | git history says a file one changes changes with a file the other changes (`fp plan`'s partners) | 0.8 × its share of that file's changes |
 | `imports` | a file one changes imports a file the other changes | 1 − 0.5ⁿ for n edges |
 | `symbols` | one removes or renames an exported top-level name that a file the other changes uses: a merge that is clean and fails to build | 1 − 0.3ⁿ for n names |

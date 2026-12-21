@@ -24,7 +24,7 @@ that interfere above those that don't?
   made about how well the score ranks interfering pairs.
 - **What the data does support is how often each signal fires** on pairs that merge cleanly
   (below). `tree` fires on every pair: in footprint's flat `src/` it carries no information
-  (fixed in fp-dg2).
+  (before fp-dg2; see "After fp-dg2").
 - **What would settle it:** mf's queue records of batches with each member branch, the combined
   build's result and the split that found the culprit. A few hundred failed batches would give
   each signal an interval a few points wide.
@@ -65,6 +65,19 @@ most of them depend on other merges, not on A. They are dropped from the scoring
 The conflict is agent/fp-ewd.7-per-path-repo × agent/fp-7zs-overview: combined score 1.00.
 `shared_files`, `imports` and `symbols` all fired on it, and on 20, 43 and 3 clean pairs.
 
+## After fp-dg2
+
+fp-dg2 makes the tree signal count a shared directory only when it holds at most half of the
+project's files, and weights it by the share it doesn't hold. Rerun with a release build
+of this change before its rebase onto main (main e641ca8 plus the backtest commits; the rebase
+touched nothing in src/couple.rs), the command under Reproduce, on the same audit snapshot and the
+same 122 pairs. The script's summary: `scored_pairs` 122, `outcomes` clean 121 / conflict 1,
+`not_scored` needs_a 19 / needs_other 41, `fired` shared_files 21, tree 97, co_change 10, imports 44,
+symbols 4. `tree` fires on **97 of 122** (it was 122 of 122), 0.17 on the conflict (was 0.30);
+the other signals and the conflict's combined score (1.00) are unchanged. Where it still fires
+is under subdirectories of `src/` and `tests/` that are small parts of the project. With one
+conflict, whether it now ranks better can't be said; only that it no longer fires on every pair.
+
 ## What this says, and what it doesn't
 
 - Every signal that should fire on a textual conflict did, on the one there is. That is a
@@ -76,8 +89,8 @@ The conflict is agent/fp-ewd.7-per-path-repo × agent/fp-7zs-overview: combined 
   clean pairs hold none that is known: each merged in turn on top of the other and passed CI.
 - The weights in the README are judged, not fitted, and nothing in fp couple changes with this
   note.
-- `tree` fires on all 122 pairs: every pair has files at most 4 directories apart in a repository
-  whose source is one directory. Its cut-off needs to scale with the repository (fp-dg2).
+- Before fp-dg2, `tree` fired on all 122 pairs: every pair has files at most 4 directories apart
+  in a repository whose source is one directory.
 
 ## Reproduce
 

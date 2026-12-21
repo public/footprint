@@ -259,6 +259,8 @@ pub struct Ctx<'p> {
     /// Repository root, absolute.
     pub repo: PathBuf,
     ids: HashMap<PathBuf, usize>,
+    /// How many of the project's files are under each directory (the root is `""`).
+    under: HashMap<String, usize>,
 }
 
 impl<'p> Ctx<'p> {
@@ -275,11 +277,27 @@ impl<'p> Ctx<'p> {
                 ))
             })
             .collect();
+        let mut under: HashMap<String, usize> = HashMap::new();
+        for file in &project.files {
+            let Some(path) = relative(&repo, &file.path) else {
+                continue;
+            };
+            let mut dir = String::new();
+            *under.entry(dir.clone()).or_default() += 1;
+            for part in dir_of(&path) {
+                if !dir.is_empty() {
+                    dir.push('/');
+                }
+                dir.push_str(part);
+                *under.entry(dir.clone()).or_default() += 1;
+            }
+        }
         Ok(Ctx {
             project,
             globals,
             repo,
             ids,
+            under,
         })
     }
 
@@ -301,16 +319,29 @@ impl<'p> Ctx<'p> {
 
     /// A project file's repository-relative path.
     fn name(&self, id: usize) -> String {
-        std::path::absolute(&self.project.files[id].path)
-            .ok()
-            .map(|p| crate::resolve::normalise(&p))
-            .and_then(|p| {
-                p.strip_prefix(&self.repo)
-                    .ok()
-                    .map(|r| r.to_string_lossy().replace('\\', "/"))
-            })
+        relative(&self.repo, &self.project.files[id].path)
             .unwrap_or_else(|| self.project.files[id].path.clone())
     }
+
+    /// The share of the project's files that are under the directory `parts` (the root:
+    /// all of them).
+    fn share(&self, parts: &[&str]) -> f64 {
+        let total = self.under.get("").copied().unwrap_or(0);
+        let here = self.under.get(&parts.join("/")).copied().unwrap_or(0);
+        if total == 0 {
+            1.0
+        } else {
+            here as f64 / total as f64
+        }
+    }
+}
+
+/// A file's path relative to the repository root, with `/` separators.
+fn relative(repo: &Path, path: &str) -> Option<String> {
+    let abs = crate::resolve::normalise(&std::path::absolute(path).ok()?);
+    abs.strip_prefix(repo)
+        .ok()
+        .map(|r| r.to_string_lossy().replace('\\', "/"))
 }
 
 /// `1 − Π(1 − s)`.
@@ -399,9 +430,25 @@ fn tree_distance(a: &[&str], b: &[&str]) -> usize {
     a.len() - common + b.len() - common
 }
 
-/// The strength of two changes being `distance` apart in the directory tree: none past 4.
-fn nearness(distance: usize) -> Option<f64> {
-    (distance <= 4).then(|| 0.3 * 0.6f64.powi(distance as i32))
+/// The most of the project the directory two files share may hold for their being near to say
+/// anything: in a repository with all its code in one directory, being in it is no sign.
+const MAX_SHARE: f64 = 0.5;
+
+/// The strength of two changes being `distance` apart in the directory tree, under a directory
+/// that holds `share` of the project's files: none past 4 steps apart or when that directory
+/// holds more than `MAX_SHARE`, less the more of the project it holds.
+fn nearness(distance: usize, share: f64) -> Option<f64> {
+    (distance <= 4 && share <= MAX_SHARE)
+        .then(|| 0.3 * 0.6f64.powi(distance as i32) * (1.0 - share))
+}
+
+/// The directory two directories share, as components.
+fn common<'a>(a: &[&'a str], b: &[&str]) -> Vec<&'a str> {
+    a.iter()
+        .zip(b)
+        .take_while(|(x, y)| x == y)
+        .map(|(x, _)| *x)
+        .collect()
 }
 
 /// Signal 2: where the changes sit in the directory tree, their tests, and global files.
@@ -466,21 +513,35 @@ fn tree(a: &Change, b: &Change, cx: &Ctx) -> Option<Signal> {
             .collect()
     };
     let (ca, cb) = (code(a), code(b));
+    // The two files, one from each, whose nearness says the most.
     let nearest = ca
         .iter()
         .flat_map(|x| {
-            cb.iter()
-                .map(move |y| (tree_distance(&dir_of(x), &dir_of(y)), x, y))
+            cb.iter().filter_map(move |y| {
+                let (dx, dy) = (dir_of(x), dir_of(y));
+                let shared = common(&dx, &dy);
+                let share = cx.share(&shared);
+                let distance = tree_distance(&dx, &dy);
+                let strength = nearness(distance, share)?;
+                Some((strength, distance, share, shared.join("/"), x, y))
+            })
         })
-        .min();
-    if let Some((distance, x, y)) = nearest
-        && let Some(strength) = nearness(distance)
-    {
+        .max_by(|p, q| {
+            p.0.total_cmp(&q.0)
+                .then_with(|| (q.4, q.5).cmp(&(p.4, p.5)))
+        });
+    if let Some((strength, distance, share, under, x, y)) = nearest {
         parts.push(strength);
-        reasons.push(match distance {
+        let near = match distance {
             0 => format!("{x} and {y} are in the same directory"),
             d => format!("{x} and {y} are {d} directories apart"),
-        });
+        };
+        let held = if under.is_empty() {
+            format!("the root, {:.0}% of the project's files", share * 100.0)
+        } else {
+            format!("{under}, {:.0}% of the project's files", share * 100.0)
+        };
+        reasons.push(format!("{near}, in {held}"));
     }
     (!parts.is_empty()).then(|| Signal {
         kind: "tree",
@@ -703,8 +764,22 @@ mod tests {
         assert_eq!(d("src/a.rs", "src/x/b.rs"), 1);
         assert_eq!(d("src/x/a.rs", "src/y/b.rs"), 2);
         assert_eq!(d("a.rs", "src/x/y/b.rs"), 3);
-        assert!(nearness(0).unwrap() > nearness(2).unwrap());
-        assert_eq!(nearness(5), None);
+        assert!(nearness(0, 0.1).unwrap() > nearness(2, 0.1).unwrap());
+        assert_eq!(nearness(5, 0.1), None);
+    }
+
+    #[test]
+    fn nearness_in_a_directory_that_holds_the_project_says_nothing() {
+        // The same distance, under a directory holding a tenth, half, most of the project.
+        assert!((nearness(0, 0.1).unwrap() - 0.27).abs() < 1e-12);
+        assert!((nearness(0, 0.5).unwrap() - 0.15).abs() < 1e-12);
+        assert_eq!(nearness(0, 0.51), None);
+        assert_eq!(nearness(0, 1.0), None);
+        assert_eq!(
+            common(&["crates", "a", "src"], &["crates", "a", "tests"]),
+            ["crates", "a"]
+        );
+        assert!(common(&["src"], &["docs"]).is_empty());
     }
 
     #[test]
