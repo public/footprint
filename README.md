@@ -117,6 +117,8 @@ removed):
 `pairs` has one entry for each pair of branches, in the order given (`a` before `b`);
 `signals` lists the ones that fired, strongest first, and is empty at score 0.
 
+How well the score ranks interfering pairs is in [research note 28](docs/research/28-couple-backtest.md): footprint's own history holds one textual conflict and no failed combined build, too little to say, and the note names the data that would.
+
 **`fp review`** is for an agent about to commit: it measures each changed file before and
 after and says *consider refactoring first* or *commit as is*, from what the change added.
 Discarded errors (with their line and code), functions taken past the repository's top 1% of
