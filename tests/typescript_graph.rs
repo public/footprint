@@ -138,6 +138,26 @@ fn tsconfig_extends_without_json() {
 }
 
 #[test]
+fn imports_of_a_tsconfigs_build_output_are_its_sources() {
+    // chrome-devtools-mcp: scripts and tests import `../out/Default/gen/src/x.js`, the build
+    // output of `src/x.ts`; the output isn't in the repository. `outDir` mirrors `rootDir`,
+    // read from the nearest tsconfig, its `extends` included (pkg/).
+    let (fx, edges) = case_edges("outdir");
+    assert_eq!(
+        edges,
+        BTreeSet::from([
+            edge("scripts/run.ts", "src/x.ts"),
+            edge("scripts/run.ts", "src/y.ts"),
+            edge("src/y.ts", "src/x.ts"),
+            edge("pkg/test/lib.test.ts", "pkg/src/lib.ts"),
+        ])
+    );
+    // `gone.js` has no source under rootDir: still unresolved.
+    assert_eq!(fx.file("scripts/run.ts").unresolved, 1);
+    assert_eq!(fx.file("pkg/test/lib.test.ts").unresolved, 0);
+}
+
+#[test]
 fn package_json_imports() {
     // dependency-cruiser test/cli/__fixtures__/workspaces-mono-repo-aliases (`#mies`);
     // knip packages/knip/test/resolution/subpath-import.test.ts and subpath-patterns.test.ts

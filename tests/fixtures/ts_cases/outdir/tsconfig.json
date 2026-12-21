@@ -1,0 +1,4 @@
+{
+  // The build writes to out/Default/gen, mirroring the repository root.
+  "compilerOptions": { "outDir": "out/Default/gen", "rootDir": "." }
+}

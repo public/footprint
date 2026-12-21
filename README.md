@@ -609,7 +609,9 @@ unresolved. Imports done through `importlib` aren't seen.
 TypeScript specifiers resolve as the compiler does for relative paths
 (`./x.js` may be `x.ts`; a directory is its `index` file), through the nearest
 `tsconfig.json`'s `paths` and `baseUrl` (following `extends`), `package.json`
-`imports` (`#x`), and by the `package.json` name of the workspace's own packages
+`imports` (`#x`), build output a tsconfig's `outDir` names that isn't in the
+repository (`../out/gen/src/x.js` is the file `src/x.ts` under its `rootDir`;
+the tsconfig's own directory when it sets none), and by the `package.json` name of the workspace's own packages
 (their `exports`, `types` or `main`, with `dist/` read as `src/` when nothing is
 built). A named import goes through re-exports to the file defining the name,
 renames included; `export *` never passes on `default`. `require()`

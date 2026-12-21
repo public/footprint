@@ -99,6 +99,9 @@ pub struct Scoped<'a> {
     packages: HashMap<String, Arc<Package>>,
     /// The package each file is in (its nearest `package.json`), for `imports` (`#x`).
     scopes: HashMap<FileId, Arc<Package>>,
+    /// Where each tsconfig of the project puts its build output and the sources that mirror
+    /// it, (`outDir`, `rootDir`), innermost output first.
+    outputs: Vec<(PathBuf, PathBuf)>,
 }
 
 /// A package of the workspace: its directory and its `package.json`.
@@ -114,6 +117,11 @@ struct Config {
     base_url: Option<PathBuf>,
     /// Patterns (`@/*`) and the paths they map to, already absolute.
     paths: Vec<(String, Vec<PathBuf>)>,
+    /// Where the build writes its output (`outDir`), absolute.
+    out_dir: Option<PathBuf>,
+    /// The directory the output mirrors (`rootDir`), absolute: the directory of the tsconfig
+    /// that sets `outDir` when it sets none.
+    root_dir: Option<PathBuf>,
 }
 
 impl Config {
@@ -143,6 +151,7 @@ impl<'a> Scoped<'a> {
             configs: HashMap::new(),
             packages: HashMap::new(),
             scopes: HashMap::new(),
+            outputs: Vec::new(),
         };
         let mut dirs = Dirs::default();
         for (id, file) in files.iter().enumerate() {
@@ -189,6 +198,7 @@ impl<'a> Scoped<'a> {
         for list in s.candidates.values_mut() {
             list.sort();
         }
+        s.outputs = dirs.outputs();
         s
     }
 
@@ -233,20 +243,20 @@ impl<'a> Scoped<'a> {
     fn find(&self, file: FileId, spec: &str) -> Option<FileId> {
         let from = self.paths.get(&file)?;
         if is_relative(spec) {
-            return self.lookup(&normalise(&from.parent()?.join(spec)));
+            return self.lookup_source(&normalise(&from.parent()?.join(spec)));
         }
         if let Some(config) = self.configs.get(&file) {
             // Only the best `paths` pattern is tried, as the compiler does.
             if let Some((star, targets)) = config.best_path(spec) {
                 for target in targets {
                     let replaced = target.to_string_lossy().replacen('*', star, 1);
-                    if let Some(f) = self.lookup(&normalise(Path::new(&replaced))) {
+                    if let Some(f) = self.lookup_source(&normalise(Path::new(&replaced))) {
                         return Some(f);
                     }
                 }
             }
             if let Some(base) = &config.base_url
-                && let Some(f) = self.lookup(&normalise(&base.join(spec)))
+                && let Some(f) = self.lookup_source(&normalise(&base.join(spec)))
             {
                 return Some(f);
             }
@@ -318,6 +328,18 @@ impl<'a> Scoped<'a> {
         let sub = if sub.is_empty() { "index" } else { sub };
         self.lookup(&normalise(&package.dir.join("src").join(sub)))
             .or_else(|| self.lookup(&normalise(&package.dir.join(sub))))
+    }
+
+    /// The analysed file at `path`, or, for a path into a tsconfig's `outDir` that holds no
+    /// analysed file (the build output isn't in the repository), the source it is built from:
+    /// the same path under that tsconfig's `rootDir` (`out/gen/src/x.js` is `src/x.ts`).
+    fn lookup_source(&self, path: &Path) -> Option<FileId> {
+        self.lookup(path).or_else(|| {
+            self.outputs.iter().find_map(|(out, root)| {
+                let rest = path.strip_prefix(out).ok()?;
+                self.lookup(&normalise(&root.join(rest)))
+            })
+        })
     }
 
     /// The analysed file at `path`: exactly, with an extension added or substituted, or the
@@ -675,6 +697,23 @@ impl Dirs {
         found
     }
 
+    /// The (`outDir`, `rootDir`) of every tsconfig read, each once, innermost output first.
+    fn outputs(&self) -> Vec<(PathBuf, PathBuf)> {
+        let mut seen = std::collections::HashSet::new();
+        let mut outputs: Vec<(PathBuf, PathBuf)> = self
+            .configs
+            .values()
+            .filter(|c| seen.insert(Arc::as_ptr(c)))
+            .filter_map(|c| Some((c.out_dir.clone()?, c.root_dir.clone()?)))
+            .collect();
+        outputs.sort_by(|a, b| {
+            let depth = |p: &PathBuf| p.components().count();
+            depth(&b.0).cmp(&depth(&a.0)).then_with(|| a.cmp(b))
+        });
+        outputs.dedup();
+        outputs
+    }
+
     /// The settings of the nearest `tsconfig.json` (or `jsconfig.json`) at or above `dir`.
     fn config_for(&mut self, dir: &Path) -> Arc<Config> {
         if let Some(found) = self.configs.get(dir) {
@@ -695,7 +734,8 @@ impl Dirs {
     }
 }
 
-/// `baseUrl` and `paths` from a tsconfig file, following relative `extends`.
+/// `baseUrl`, `paths`, `outDir` and `rootDir` from a tsconfig file, following relative
+/// `extends`.
 fn read_config(path: &Path, depth: usize) -> Config {
     let dir = path.parent().unwrap_or(Path::new(""));
     let Some(json) = std::fs::read_to_string(path)
@@ -719,6 +759,12 @@ fn read_config(path: &Path, depth: usize) -> Config {
         if !inherited.paths.is_empty() {
             config.paths = inherited.paths;
         }
+        if inherited.out_dir.is_some() {
+            config.out_dir = inherited.out_dir;
+        }
+        if inherited.root_dir.is_some() {
+            config.root_dir = inherited.root_dir;
+        }
     }
     let options = json.get("compilerOptions");
     if let Some(base) = options
@@ -726,6 +772,24 @@ fn read_config(path: &Path, depth: usize) -> Config {
         .and_then(Value::as_str)
     {
         config.base_url = Some(normalise(&dir.join(base)));
+    }
+    // Each is relative to the file that sets it. Without a `rootDir` the output mirrors the
+    // directory of the tsconfig that has the `outDir`.
+    let directory = |name: &str| {
+        options
+            .and_then(|o| o.get(name))
+            .and_then(Value::as_str)
+            .map(|d| normalise(&dir.join(d)))
+    };
+    if let Some(out) = directory("outDir") {
+        config.out_dir = Some(out);
+        config.root_dir = Some(
+            directory("rootDir")
+                .or(config.root_dir.take())
+                .unwrap_or_else(|| normalise(dir)),
+        );
+    } else if let Some(root) = directory("rootDir") {
+        config.root_dir = Some(root);
     }
     if let Some(paths) = options
         .and_then(|o| o.get("paths"))
@@ -925,6 +989,7 @@ mod tests {
                 ("gewoon/*".into(), vec![PathBuf::from("/common/*")]),
                 ("exact".into(), vec![PathBuf::from("/e")]),
             ],
+            ..Config::default()
         };
         let best = |s| config.best_path(s).map(|(star, t)| (star, t[0].clone()));
         assert_eq!(
