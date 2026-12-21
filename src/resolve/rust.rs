@@ -244,7 +244,9 @@ impl<'a> Scoped<'a> {
             if targets.is_empty() {
                 continue;
             }
-            if end + 1 == segments.len() {
+            // The segment after the module names an item, whatever follows it (`crate::Kind`,
+            // `crate::Kind::A`, `crate::Item::new()`): follow it to where it is defined.
+            if end < segments.len() {
                 let item = &segments[end];
                 if let [only] = targets[..] {
                     if let Some(defining) = self.reexported(only, item, followed) {
@@ -299,12 +301,36 @@ impl<'a> Scoped<'a> {
             return None;
         }
         let from = self.locations.get(&file)?;
+        // A name brought in by `pub use a::Item;` or `pub use a::Item as Other;`.
         for import in &facts.imports {
-            if import.kind != ImportKind::Use || import.name != item {
+            let binds = import.binds.as_deref().unwrap_or(&import.name);
+            if import.kind != ImportKind::Use || binds != item {
                 continue;
             }
             if let Target::Files(f) = self.resolve_path(file, from, &joined(import), followed) {
                 return Some(f);
+            }
+        }
+        // A name a glob re-export (`pub use a::*;`) passes on: the module's own item, or one it
+        // passes on in turn.
+        for import in &facts.imports {
+            if import.kind != ImportKind::Use || import.binds.is_some() {
+                continue;
+            }
+            let Target::Files(modules) = self.resolve_path(file, from, &joined(import), followed)
+            else {
+                continue;
+            };
+            for module in modules {
+                if module == file {
+                    continue;
+                }
+                if self.files[module].facts.declared.iter().any(|d| d.is(item)) {
+                    return Some(vec![module]);
+                }
+                if let Some(f) = self.reexported(module, item, followed) {
+                    return Some(f);
+                }
             }
         }
         None

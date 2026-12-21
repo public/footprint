@@ -238,3 +238,34 @@ fn a_change_rebuilds_its_package_and_those_depending_on_it() {
     // Nothing outside app depends on app's own files.
     assert_eq!(fx.file("app/src/cmd.rs").rebuild_packages, 1);
 }
+
+#[test]
+fn reexport_hubs_pass_edges_through_to_the_defining_file() {
+    // tests/fixtures/rust_hub: lib.rs re-exports items (`pub use`, an alias, a group, a glob)
+    // that its modules use back through `crate::`.
+    let fx = Fixture::load("rust_hub");
+    assert_eq!(
+        fx.edges(),
+        BTreeSet::from([
+            edge("src/alpha.rs", "src/gamma.rs"),
+            edge("src/alpha.rs", "src/kinds.rs"),
+            edge("src/beta.rs", "src/shapes.rs"),
+            // Defined in lib.rs itself, so the edge stays.
+            edge("src/delta.rs", "src/lib.rs"),
+            // `crate::Kind::Plain` in code: the item is followed, not the root.
+            edge("src/gamma.rs", "src/kinds.rs"),
+            // `use crate::Second`, an alias for beta.rs's `Beta`.
+            edge("src/shapes.rs", "src/beta.rs"),
+            edge("src/lib.rs", "src/alpha.rs"),
+            edge("src/lib.rs", "src/beta.rs"),
+            edge("src/lib.rs", "src/gamma.rs"),
+            edge("src/lib.rs", "src/kinds.rs"),
+            edge("src/lib.rs", "src/shapes.rs"),
+        ])
+    );
+    // The two modules that really use each other are still a cycle; lib.rs is in none.
+    assert_eq!(fx.cycles(), [["src/beta.rs", "src/shapes.rs"]]);
+    assert_eq!(fx.file("src/lib.rs").cycle_size, 1);
+    // alpha.rs reaches gamma.rs and kinds.rs, not the other modules lib.rs declares.
+    assert_eq!(fx.graph.reach(fx.id("src/alpha.rs"), 2).len(), 2);
+}

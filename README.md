@@ -277,10 +277,14 @@ before pushing: it reads a 900-file repository in about half a second.
 - The graph is built from the paths given. `fp crates/foo` sees its sibling
   crates as libraries, and undercounts reach and cycles; measure the whole
   repository and narrow with `--exclude`.
-- Reach follows every dependency edge, so a crate root that re-exports its
-  modules (Rust's `lib.rs`, an `index.ts`) puts the whole crate within two
-  hops of anything that imports from the root. Don't gate on
-  `--max-reach-tokens` until that is settled (issue fp-vln).
+- Reach follows every dependency edge. In Rust a crate root that re-exports its
+  modules is not a hub: `use crate::Item` is an edge to the file defining
+  `Item`, followed through `pub use` (plain, aliased, grouped or glob) in
+  `lib.rs`, `main.rs` and `mod.rs`, so cycles and reach don't run through the
+  root. Items the root defines itself (`Ledger` in `lib.rs`) keep their edge to
+  it, and two modules that really use each other are still a cycle. A
+  TypeScript `index.ts` that re-exports its modules still puts the whole
+  package within two hops of anything that imports from it.
 - A Go import is an edge to every file of the package, and files of one
   package have no edges between them, so Go's coupling and reach aren't
   comparable with the other languages'.
@@ -587,11 +591,11 @@ patched, and its `[lib]` and `[[bin]]` paths; a crate name no dependency
 declares is the only analysed crate of that name), modules by path or
 `#[path]` (the modules under a `#[path]` file follow it), a path starting
 with a module or type declared in its scope (an inline `mod x {}`) as that
-item, `use` paths by longest module prefix, re-exports
-followed to the defining file. `mod` declarations count only for finding
+item, `use` paths by longest module prefix, re-exports (named,
+aliased, grouped and glob) followed to the defining file, also for an item
+named inside a longer path (`crate::Kind::A`). `mod` declarations count only for finding
 undeclared files, not as dependencies. Known gaps: fully qualified paths
-with no `use` make no edge; `use a as b` aliases and glob re-exports
-aren't followed.
+with no `use` make no edge.
 
 Python modules are named from the packages (`__init__.py`) above a file and
 the project root (`pyproject.toml`, `setup.py`, `setup.cfg`; a leading `src/`
