@@ -267,6 +267,13 @@ branch = "agent/{id}-"   # where a branch names its issue; {id} is a Beads id (w
 purposes = ["rework"]    # what decides fp plan's and fp review's verdicts: reading, spread,
                          # rework, testing or health; a purpose not listed only advises
 
+[typing.typescript]      # also python, rust, go (JavaScript reads as typescript); each key replaces the language's default
+escape_types = ["any", "Function", "Object", "{}"]   # types that give checking up
+param_escape_types = []                # types that do only as a parameter's (Python: ["object"])
+escape_calls = []                      # a dotted path ("typing.cast"), or ".name" for a method (".downcast_ref")
+assertion_types = []                   # Rust: the types an `as` cast counts toward (the numeric ones)
+suppressions = ['@ts-(ignore|expect-error|nocheck)\b']   # regexes over a comment (Rust: an attribute)
+
 [guidance]
 files = ["docs/defect-shapes.md"]   # markdown blocks guarded by <!-- trigger: {json} -->
 
@@ -546,6 +553,35 @@ item left out (`restating_comments`) — and how many name a code identifier (in
 test SZZ leaves out of the lines it blames) and their share of the code lines it adds
 (`comment_share_added`, absent from a change adding none) are change-level measures like the
 names it brings in, scored by `fp mine tokens` and `fp mine waste` and in `fp calibrate --dump`.
+
+Type escapes, assertions and suppressions (fp-8sv.21.1), measured only and kept apart because
+they mean different things, inline tests left out. **`type_escapes`** are types and calls that
+give checking up: TypeScript's `any` (annotations, `as any`, `<any>`, `any[]`, generic arguments),
+`Function`, `Object`, `{}` and `x as unknown as T`; Python's `Any` in an annotation, `object` as a
+parameter's type and `typing.cast(...)`; Go's `interface{}`, `any` and `unsafe.Pointer`; Rust's
+`unsafe` blocks, `transmute`, `dyn Any` and `downcast`, `downcast_ref`, `downcast_mut`.
+**`type_assertions`** are the programmer saying what the checker can't see: TypeScript's `x as T`
+(not `as const`) and non-null `x!`; Go's `x.(T)` without the ok form (`v, ok := x.(T)` and a type
+switch can't panic); Rust's numeric `as` casts (`unwrap` and `expect` stay in `panics`). `x as any`
+is both an escape and an assertion; `x as unknown as T` is one escape and no assertion.
+**`type_suppressions`** are the checker told to be quiet: TypeScript's `@ts-ignore`,
+`@ts-expect-error`, `@ts-nocheck` and `eslint-disable` of `no-explicit-any` or `no-unsafe-*`;
+Python's `# type: ignore`, `# pyright: ignore` and `# mypy: ignore-errors`; Go's `//nolint`;
+Rust's `#[allow(...)]`; one per comment or attribute. Each is counted per file and per function in
+`fp --json` (`type_escapes`, `type_assertions`, `type_suppressions`), with a density per 100 code
+lines (`type_escapes_density`, …; absent without code lines), and is a file metric in `fp mine
+agents`, `loops`, `waste` and `tokens` (a change's worst file). What a change adds
+(`type_escapes_added`, `type_assertions_added`, `type_suppressions_added`) is counted from its
+added lines read as source (inside a class, impl, function or `if` when they don't parse alone), so a construct a hunk cuts in two may be missed; it is scored by `fp
+mine tokens` and `fp mine waste` and in `fp calibrate --dump`. The defaults are each language's
+conventions; `[typing.<language>]` in `footprint.toml` replaces any of them (see Configuration),
+and a project's own rules never live in fp's code. Whether the project runs strict checking is
+a project-level value, `strict_typing` in `fp --json`, for each of TypeScript (a `tsconfig*.json`
+at the root, or one it extends, with `strict` or `noImplicitAny`) and Python (mypy `strict` or a
+`disallow_any_*` flag in `pyproject.toml`, `mypy.ini`, `setup.cfg` or `tox.ini`; pyright's strict
+mode in `pyproject.toml` or `pyrightconfig.json`) it has code in, with the settings that make it so
+(`by`). Kotlin and Java aren't read by fp, so aren't measured. Nothing here says a count is bad
+(research note fp-8sv.21.2 decides that).
 
 Interface degrees of freedom (fp-8sv.19), measured only: how many independent choices a caller
 must make, or can get wrong, to use an exported function or method, and to construct an exported

@@ -207,6 +207,24 @@ const METRICS: &[(&str, Extract)] = &[
         f64::from(m.hazards.restating_comments)
     }),
     ("stale_comments", |m, _| f64::from(m.hazards.stale_comments)),
+    ("type_escapes", |m, _| {
+        f64::from(m.hazards.typing.type_escapes)
+    }),
+    ("type_escapes_density", |m, _| {
+        m.hazards.typing.type_escapes_density.unwrap_or(0.0)
+    }),
+    ("type_assertions", |m, _| {
+        f64::from(m.hazards.typing.type_assertions)
+    }),
+    ("type_assertions_density", |m, _| {
+        m.hazards.typing.type_assertions_density.unwrap_or(0.0)
+    }),
+    ("type_suppressions", |m, _| {
+        f64::from(m.hazards.typing.type_suppressions)
+    }),
+    ("type_suppressions_density", |m, _| {
+        m.hazards.typing.type_suppressions_density.unwrap_or(0.0)
+    }),
     ("exported_items", |_, g| g.exported_items as f64),
     ("used_items", |_, g| g.used_items as f64),
     ("afferent", |_, g| g.afferent as f64),

@@ -118,6 +118,24 @@ const METRICS: &[(&str, Extract)] = &[
     ("stale_comments", |f| {
         Some(f64::from(f.m.hazards.stale_comments))
     }),
+    ("type_escapes", |f| {
+        Some(f64::from(f.m.hazards.typing.type_escapes))
+    }),
+    ("type_escapes_density", |f| {
+        f.m.hazards.typing.type_escapes_density
+    }),
+    ("type_assertions", |f| {
+        Some(f64::from(f.m.hazards.typing.type_assertions))
+    }),
+    ("type_assertions_density", |f| {
+        f.m.hazards.typing.type_assertions_density
+    }),
+    ("type_suppressions", |f| {
+        Some(f64::from(f.m.hazards.typing.type_suppressions))
+    }),
+    ("type_suppressions_density", |f| {
+        f.m.hazards.typing.type_suppressions_density
+    }),
     ("name_matches", |f| {
         f.m.hazards.name_matches.map(|b| f64::from(u8::from(b)))
     }),

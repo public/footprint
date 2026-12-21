@@ -33,6 +33,13 @@
 //! [couple]
 //! global = ["Cargo.lock", "package.json"]   # files every build reads (fp couple); default list below
 //!
+//! [typing.typescript]   # also python, rust, go; JavaScript reads as typescript
+//! escape_types = ["any", "Function", "Object", "{}"]   # types that give up checking
+//! param_escape_types = []              # types that do only as a parameter's (Python's `object`)
+//! escape_calls = []                    # calls: a dotted path, or ".name" for a method
+//! assertion_types = []                 # Rust: the types an `as` cast counts toward
+//! suppressions = ['@ts-ignore']        # regexes over a comment (Rust: an attribute)
+//!
 //! [guidance]
 //! files = ["docs/defect-shapes.md"]   # markdown blocks guarded by <!-- trigger: {json} -->
 //!
@@ -64,6 +71,33 @@ pub struct Config {
     pub decide: Decide,
     pub guidance: Guidance,
     pub couple: Couple,
+    pub typing: Typing,
+}
+
+/// What counts as a type escape, a type assertion and a type suppression, per language. A key
+/// left out keeps the language's default (`crate::typing`); one given replaces it whole.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Typing {
+    pub python: TypingLanguage,
+    pub typescript: TypingLanguage,
+    pub rust: TypingLanguage,
+    pub go: TypingLanguage,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct TypingLanguage {
+    /// Types that give up the checker, wherever they are written (`any`, `interface{}`).
+    pub escape_types: Option<Vec<String>>,
+    /// Types that do so only as a parameter's type (Python's `object`).
+    pub param_escape_types: Option<Vec<String>>,
+    /// Calls that do: a dotted path (`typing.cast`, `mem::transmute`), or `.name` for a method.
+    pub escape_calls: Option<Vec<String>>,
+    /// The types an `as` cast to counts as an assertion (Rust's numeric types).
+    pub assertion_types: Option<Vec<String>>,
+    /// Regexes over a comment, or in Rust an attribute, that suppress the checker.
+    pub suppressions: Option<Vec<String>>,
 }
 
 /// What to measure.

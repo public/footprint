@@ -828,7 +828,7 @@ fn extended_path(path: &Path) -> PathBuf {
 }
 
 /// JSON with comments and trailing commas (what tsconfig files are) to plain JSON.
-fn strip_jsonc(text: &str) -> String {
+pub(crate) fn strip_jsonc(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     let mut in_string = false;

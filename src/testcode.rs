@@ -26,6 +26,9 @@ pub fn is_test_file(language: Language, path: &Path) -> bool {
 pub struct TestRules {
     dirs: Vec<String>,
     files: globset::GlobSet,
+    /// What counts as a type escape, assertion and suppression (`crate::typing`): measuring a
+    /// file takes these rules along with the test rules.
+    pub typing: crate::typing::Rules,
 }
 
 impl Default for TestRules {
@@ -43,7 +46,14 @@ impl TestRules {
         Ok(TestRules {
             dirs: config.dirs.clone(),
             files: files.build()?,
+            typing: crate::typing::Rules::default(),
         })
+    }
+
+    /// These rules, counting type escapes by `config`'s `[typing]`.
+    pub fn with_typing(mut self, config: &crate::config::Typing) -> anyhow::Result<Self> {
+        self.typing = crate::typing::Rules::new(config)?;
+        Ok(self)
     }
 
     /// Whether `path` (within the measured project) is a test file.

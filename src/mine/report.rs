@@ -88,6 +88,24 @@ pub const METRICS: &[(&str, Extract)] = &[
     ("stale_comments", |r| {
         Some(f64::from(r.metrics.hazards.stale_comments))
     }),
+    ("type_escapes", |r| {
+        Some(f64::from(r.metrics.hazards.typing.type_escapes))
+    }),
+    ("type_escapes_density", |r| {
+        r.metrics.hazards.typing.type_escapes_density
+    }),
+    ("type_assertions", |r| {
+        Some(f64::from(r.metrics.hazards.typing.type_assertions))
+    }),
+    ("type_assertions_density", |r| {
+        r.metrics.hazards.typing.type_assertions_density
+    }),
+    ("type_suppressions", |r| {
+        Some(f64::from(r.metrics.hazards.typing.type_suppressions))
+    }),
+    ("type_suppressions_density", |r| {
+        r.metrics.hazards.typing.type_suppressions_density
+    }),
     ("exported_items", |r| Some(r.metrics.exported_items as f64)),
     ("used_items", |r| Some(r.metrics.used_items as f64)),
     ("afferent", |r| Some(r.metrics.afferent as f64)),

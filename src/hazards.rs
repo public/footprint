@@ -110,6 +110,10 @@ pub struct Hazards {
     /// was never here. A name of something in another file counts too, since this file doesn't
     /// mention it; read it as a candidate.
     pub stale_comments: u32,
+    /// Type escapes, type assertions and type suppressions, each also per 100 code lines
+    /// (`crate::typing`); inline tests left out.
+    #[serde(flatten)]
+    pub typing: crate::typing::TypeCounts,
 }
 
 /// The counts for one file's `tree`, leaving out lines in `test_regions` (1-based, inclusive).
@@ -202,6 +206,10 @@ pub struct LineKind {
     pub doc: bool,
     /// The line holds code outside comments and docstrings.
     pub code: bool,
+    /// Type escapes, assertions and suppressions that start on the line (`crate::typing`).
+    pub type_escapes: u16,
+    pub type_assertions: u16,
+    pub type_suppressions: u16,
 }
 
 /// Comment lines per code line over the lines `start..=end` (1-based), for a function's own
@@ -270,6 +278,8 @@ pub struct HazardPass<'a, 'e> {
     comments: Vec<Comment<'a>>,
     docstrings: Vec<(usize, usize)>,
     names: std::collections::HashSet<&'a str>,
+    typing: &'e crate::typing::Rules,
+    type_kinds: Vec<(usize, crate::typing::Kind)>,
 }
 
 impl<'a, 'e> HazardPass<'a, 'e> {
@@ -291,7 +301,15 @@ impl<'a, 'e> HazardPass<'a, 'e> {
             comments: Vec::new(),
             docstrings: Vec::new(),
             names: std::collections::HashSet::new(),
+            typing: crate::typing::Rules::standard(),
+            type_kinds: Vec::new(),
         }
+    }
+
+    /// Count type escapes, assertions and suppressions by `rules` (the defaults otherwise).
+    pub fn with_typing(mut self, rules: &'e crate::typing::Rules) -> Self {
+        self.typing = rules;
+        self
     }
 }
 
@@ -328,6 +346,10 @@ impl<'t> Visitor<'t> for HazardPass<'_, '_> {
         if n.is_named() {
             crate::interface::visit(language, n, code, self.exported, &mut self.interfaces);
         }
+        let type_kinds = &mut self.type_kinds;
+        crate::typing::visit(self.typing, language, at, code, &mut |k| {
+            type_kinds.push((line, k));
+        });
         count(language, n, at.depth == 1, code, &mut self.h);
         if let Some(g) = gate(language, n, code) {
             self.gates.insert(g);
@@ -357,6 +379,7 @@ impl<'a> HazardPass<'a, '_> {
             docstrings,
             names,
             interfaces,
+            type_kinds,
             ..
         } = self;
         let mut names: std::collections::HashSet<&'f str> = names;
@@ -372,7 +395,7 @@ impl<'a> HazardPass<'a, '_> {
         }
         names.extend(facts.reexports.iter().map(String::as_str));
         comments.sort_by_key(|c| c.start);
-        let lines = comment_metrics(
+        let mut lines = comment_metrics(
             language,
             code,
             test_regions,
@@ -382,6 +405,16 @@ impl<'a> HazardPass<'a, '_> {
             &names,
             &mut h,
         );
+        for &(line, kind) in &type_kinds {
+            if let Some(l) = lines.get_mut(line.saturating_sub(1)) {
+                match kind {
+                    crate::typing::Kind::Escape => l.type_escapes += 1,
+                    crate::typing::Kind::Assertion => l.type_assertions += 1,
+                    crate::typing::Kind::Suppression => l.type_suppressions += 1,
+                }
+            }
+        }
+        h.typing = crate::typing::TypeCounts::over(&lines, 1, lines.len());
         h.config_gates = gates.len() as u32;
         h.repeated_lines = std::str::from_utf8(code).ok().and_then(|t| {
             let lines: Vec<&str> = t.lines().map(str::trim).filter(|l| l.len() >= 8).collect();
@@ -600,6 +633,7 @@ fn comment_metrics(
             comment,
             doc,
             code,
+            ..LineKind::default()
         };
         comment_lines += usize::from(comment);
         doc_lines += usize::from(doc);

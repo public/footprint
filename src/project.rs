@@ -88,6 +88,9 @@ pub struct Project {
     pub selection: Option<crate::selection::Selection>,
     /// The repository's `footprint.toml`, as defaults where it omits a key.
     pub config: crate::config::Config,
+    /// Whether the project runs strict type checking, from its configuration at the root
+    /// (`crate::typing::Strictness`).
+    pub strictness: crate::typing::Strictness,
     /// The project's triggered guidance blocks, compiled from its configuration.
     pub guidance: crate::guidance::Rules,
 }
@@ -119,10 +122,10 @@ impl Project {
         let repo = history::repo_of(&roots[0]);
         let (config, guidance) =
             load_config(repo.as_deref(), &roots[0], options.config.as_deref())?;
-        let rules = crate::testcode::TestRules::new(&config.tests)?;
+        let rules = crate::testcode::TestRules::new(&config.tests)?.with_typing(&config.typing)?;
         exclude.extend(config.paths.exclude.iter().cloned());
         if let Some(cache) = &options.cache {
-            cache.scope(&format!("{:?}", config.tests));
+            cache.scope(&format!("{:?} {:?}", config.tests, config.typing));
         }
         let (files, skipped) =
             crate::walk::measure_all_cached(&roots, &exclude, &rules, options.cache.as_deref())?;
@@ -193,7 +196,16 @@ impl Project {
             &config.selection,
             timings.as_ref(),
         );
+        let present: std::collections::BTreeSet<crate::lang::Language> =
+            files.iter().map(|f| f.language).collect();
+        let present: Vec<_> = present.into_iter().collect();
+        let mut strict_roots: Vec<&Path> = vec![repo.as_deref().unwrap_or(&roots[0])];
+        if roots[0].is_dir() && !strict_roots.contains(&roots[0].as_path()) {
+            strict_roots.push(&roots[0]);
+        }
+        let strictness = crate::typing::Strictness::detect(&strict_roots, &present);
         Ok(Project {
+            strictness,
             config,
             guidance,
             module_pairs,

@@ -757,6 +757,36 @@ const METRICS: &[(&str, Metric)] = &[
     ("stale_comments", |p, i| {
         f64::from(p.files[i].hazards.stale_comments)
     }),
+    ("type_escapes", |p, i| {
+        f64::from(p.files[i].hazards.typing.type_escapes)
+    }),
+    ("type_escapes_density", |p, i| {
+        p.files[i]
+            .hazards
+            .typing
+            .type_escapes_density
+            .unwrap_or(0.0)
+    }),
+    ("type_assertions", |p, i| {
+        f64::from(p.files[i].hazards.typing.type_assertions)
+    }),
+    ("type_assertions_density", |p, i| {
+        p.files[i]
+            .hazards
+            .typing
+            .type_assertions_density
+            .unwrap_or(0.0)
+    }),
+    ("type_suppressions", |p, i| {
+        f64::from(p.files[i].hazards.typing.type_suppressions)
+    }),
+    ("type_suppressions_density", |p, i| {
+        p.files[i]
+            .hazards
+            .typing
+            .type_suppressions_density
+            .unwrap_or(0.0)
+    }),
 ];
 
 #[derive(Clone, Debug, Serialize)]
@@ -816,7 +846,35 @@ pub struct CostByOutcome {
 
 /// Per change: the comment lines it adds in its code files and their share of the lines it
 /// adds there (`comment_share_added` only for a change adding some).
-const CHANGE_COMMENT_METRICS: &[&str] = &["comments_added", "comment_share_added"];
+const CHANGE_COMMENT_METRICS: &[&str] = &[
+    "comments_added",
+    "comment_share_added",
+    "type_escapes_added",
+    "type_assertions_added",
+    "type_suppressions_added",
+];
+
+/// The per-change measures of what a change adds, and whether each is a share (defined only
+/// for a change adding code lines).
+const ADDED_METRICS: [(&str, bool); 5] = [
+    ("comments_added", false),
+    ("comment_share_added", true),
+    ("type_escapes_added", false),
+    ("type_assertions_added", false),
+    ("type_suppressions_added", false),
+];
+
+/// One of `ADDED_METRICS` for a change: (comment lines, their share, [escapes, assertions,
+/// suppressions] added).
+fn added_value(v: &(usize, Option<f64>, [u32; 3]), metric: &str) -> f64 {
+    match metric {
+        "comments_added" => v.0 as f64,
+        "comment_share_added" => v.1.unwrap_or(0.0),
+        "type_escapes_added" => f64::from(v.2[0]),
+        "type_assertions_added" => f64::from(v.2[1]),
+        _ => f64::from(v.2[2]),
+    }
+}
 
 /// Per change: the structure of the code files it touched.
 const CHANGE_METRICS: &[&str] = &[
@@ -949,12 +1007,14 @@ pub fn analyse(project: &Project, changes: &[Change], min_changes: usize) -> Was
         })
         .collect();
     // Comment lines the change adds in its code files, and their share of the lines it adds
-    // there (`None` when it adds no code lines), from its diff against the previous main.
-    let comment_values: Vec<(usize, Option<f64>)> = measured
+    // there (`None` when it adds no code lines), and the type escapes, assertions and
+    // suppressions it adds, from its diff against the previous main.
+    let typing_rules = crate::typing::Rules::new(&project.config.typing).unwrap_or_default();
+    let comment_values: Vec<(usize, Option<f64>, [u32; 3])> = measured
         .iter()
         .map(|(c, fs)| {
             let Some(repo) = project.repo.as_deref() else {
-                return (0, None);
+                return (0, None, [0; 3]);
             };
             let paths: BTreeSet<String> = fs
                 .iter()
@@ -962,6 +1022,7 @@ pub fn analyse(project: &Project, changes: &[Change], min_changes: usize) -> Was
                 .collect();
             let diff = git(repo, &["diff", &c.previous_main, &c.merged]).unwrap_or_default();
             let (mut added, mut comments) = (0usize, 0usize);
+            let mut typed = [0u32; 3];
             for (path, (_, plus)) in super::tokens::patch_lines_by_file(&diff) {
                 if !paths.contains(&path) {
                     continue;
@@ -971,8 +1032,15 @@ pub fn analyse(project: &Project, changes: &[Change], min_changes: usize) -> Was
                 };
                 added += plus.lines().count();
                 comments += super::tokens::comments_added(language, &plus);
+                let (e, a, s) =
+                    crate::typing::added(&typing_rules, language, Path::new(&path), &plus);
+                typed = [typed[0] + e, typed[1] + a, typed[2] + s];
             }
-            (comments, super::tokens::comment_share(comments, added))
+            (
+                comments,
+                super::tokens::comment_share(comments, added),
+                typed,
+            )
         })
         .collect();
     let mut change_correlations = Vec::new();
@@ -1000,16 +1068,13 @@ pub fn analyse(project: &Project, changes: &[Change], min_changes: usize) -> Was
         }
         // The comment metrics on their own rows: `comment_share_added` only where it has a
         // value (the change added code lines), its controls restricted to those changes.
-        for (metric, share) in [("comments_added", false), ("comment_share_added", true)] {
+        for (metric, share) in ADDED_METRICS {
             let rows: Vec<usize> = (0..measured.len())
                 .filter(|&i| !share || comment_values[i].1.is_some())
                 .collect();
             let x: Vec<f64> = rows
                 .iter()
-                .map(|&i| match share {
-                    true => comment_values[i].1.unwrap_or(0.0),
-                    false => comment_values[i].0 as f64,
-                })
+                .map(|&i| added_value(&comment_values[i], metric))
                 .collect();
             let yy: Vec<f64> = rows.iter().map(|&i| y[i]).collect();
             let nf: Vec<f64> = rows.iter().map(|&i| measured[i].1.len() as f64).collect();
@@ -1124,19 +1189,13 @@ pub fn analyse(project: &Project, changes: &[Change], min_changes: usize) -> Was
                 });
             }
             // The comment metrics too, `comment_share_added` only where it has a value.
-            for (metric, share) in [("comments_added", false), ("comment_share_added", true)] {
+            for (metric, share) in ADDED_METRICS {
                 let picked: Vec<usize> = (0..rows.len())
                     .filter(|&j| !share || comment_values[rows[j].0].1.is_some())
                     .collect();
                 let x: Vec<f64> = picked
                     .iter()
-                    .map(|&j| {
-                        let (comments, s) = comment_values[rows[j].0];
-                        match share {
-                            true => s.unwrap_or(0.0),
-                            false => comments as f64,
-                        }
-                    })
+                    .map(|&j| added_value(&comment_values[rows[j].0], metric))
                     .collect();
                 let yy: Vec<f64> = picked.iter().map(|&j| y[j]).collect();
                 let nf: Vec<f64> = picked.iter().map(|&j| files_n[j]).collect();

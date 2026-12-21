@@ -545,7 +545,7 @@ pub fn review(
     show: &dyn Fn(&str) -> String,
 ) -> Result<Review> {
     let config = &project.config;
-    let tests = crate::testcode::TestRules::new(&config.tests)?;
+    let tests = crate::testcode::TestRules::new(&config.tests)?.with_typing(&config.typing)?;
     let guidance_paths = changed_names(repo, against)?;
     let guidance_lines = added_lines_for_guidance(repo, against)?;
     let guidance = project.guidance.fired(&guidance_paths, &guidance_lines);

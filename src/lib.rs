@@ -36,5 +36,6 @@ pub mod splits;
 pub mod stats;
 pub mod symbols;
 pub mod testcode;
+pub mod typing;
 pub mod validate;
 pub mod walk;

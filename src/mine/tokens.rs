@@ -187,6 +187,8 @@ fn placement_and_symbols(
     let mut new = BTreeSet::new();
     let mut comments = 0usize;
     let mut added_total = 0usize;
+    let rules = crate::typing::Rules::new(&p.config.typing).unwrap_or_default();
+    let mut typed = (0u32, 0u32, 0u32);
     for &i in code {
         let f = &p.files[i];
         let Some(path) = relative(&f.path) else {
@@ -221,6 +223,8 @@ fn placement_and_symbols(
             );
             comments += comments_added(f.language, added);
             added_total += added.lines().count();
+            let (e, a, s) = crate::typing::added(&rules, f.language, Path::new(&path), added);
+            typed = (typed.0 + e, typed.1 + a, typed.2 + s);
         }
     }
     v.insert("hunks", n as f64);
@@ -230,6 +234,9 @@ fn placement_and_symbols(
     v.insert("symbols_changed", changed.len() as f64);
     v.insert("new_symbols", new.len() as f64);
     v.insert("comments_added", comments as f64);
+    v.insert("type_escapes_added", f64::from(typed.0));
+    v.insert("type_assertions_added", f64::from(typed.1));
+    v.insert("type_suppressions_added", f64::from(typed.2));
     if let Some(share) = comment_share(comments, added_total) {
         v.insert("comment_share_added", share);
     }
@@ -380,6 +387,11 @@ pub const PREDICTORS: &[&str] = &[
     // adds there (left out of a change that adds none of its code files' lines).
     "comments_added",
     "comment_share_added",
+    // The type escapes, assertions and suppressions the change adds to its code files
+    // (`crate::typing`, read from its added lines).
+    "type_escapes_added",
+    "type_assertions_added",
+    "type_suppressions_added",
 ];
 pub const CONTROLS: &[&str] = &["patch_lines", "patch_files"];
 /// Harder controls: the repository's size in code tokens, and the size of what the predictor
@@ -947,6 +959,24 @@ mod tests {
         // The share of added lines that are comments; none for a change adding no lines.
         assert_eq!(comment_share(2, 4), Some(0.5));
         assert_eq!(comment_share(0, 0), None);
+    }
+
+    #[test]
+    fn type_counts_added_read_the_added_lines() {
+        let patch = "diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1,2 +1,5 @@\n let kept: any = 1;\n+let a: any = 2;\n+let b = c as D;\n+// @ts-ignore\n+let e = f as const;\n";
+        let lines = patch_lines_by_file(patch);
+        let added = &lines["a.ts"].1;
+        // The context line isn't added: one escape, one assertion, one suppression.
+        let rules = crate::typing::Rules::standard();
+        assert_eq!(
+            crate::typing::added(
+                rules,
+                crate::lang::Language::TypeScript,
+                Path::new("a.ts"),
+                added
+            ),
+            (1, 1, 1)
+        );
     }
 
     #[test]

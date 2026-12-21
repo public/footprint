@@ -128,6 +128,10 @@ pub struct FunctionMetrics {
     /// it for the file (`None` without code lines in the span).
     #[serde(default)]
     pub comment_density: Option<f64>,
+    /// Type escapes, assertions and suppressions in the function's span, and each per 100 code
+    /// lines (`crate::typing`).
+    #[serde(flatten)]
+    pub typing: crate::typing::TypeCounts,
     /// Its degrees of freedom as an exported interface when it is one (0 for a private or
     /// unexported function, see `crate::interface`).
     #[serde(default)]
@@ -176,6 +180,7 @@ fn walk_file(
     role_path: &Path,
     is_test: bool,
     sequential: &std::collections::BTreeSet<String>,
+    typing: &crate::typing::Rules,
 ) -> Walked {
     let walked = walk_once(
         language,
@@ -184,18 +189,23 @@ fn walk_file(
         role_path,
         is_test,
         sequential,
+        typing,
         testcode::Regions::found(),
     );
     match walked {
         (walked, false) => walked,
         (walked, true) => {
             let known = testcode::Regions::fixed(walked.inline.regions.clone());
-            walk_once(language, tree, code, role_path, is_test, sequential, known).0
+            walk_once(
+                language, tree, code, role_path, is_test, sequential, typing, known,
+            )
+            .0
         }
     }
 }
 
 /// One walk; whether it needs another with the test regions known.
+#[allow(clippy::too_many_arguments)]
 fn walk_once(
     language: Language,
     tree: &big_code_analysis::tree_sitter::Tree,
@@ -203,6 +213,7 @@ fn walk_once(
     role_path: &Path,
     is_test: bool,
     sequential: &std::collections::BTreeSet<String>,
+    typing: &crate::typing::Rules,
     regions: testcode::Regions,
 ) -> (Walked, bool) {
     use crate::passes::Visitor;
@@ -218,7 +229,8 @@ fn walk_once(
     let mut literals = crate::literals::Literals::new(language, code, regions.clone());
     let mut globals = crate::hazards::Globals::new(language, code, regions.clone());
     let mut hazard_pass =
-        crate::hazards::HazardPass::new(language, code, regions.clone(), &exported);
+        crate::hazards::HazardPass::new(language, code, regions.clone(), &exported)
+            .with_typing(typing);
     let mut visitors: Vec<&mut dyn Visitor<'_>> = vec![
         &mut import_pass,
         &mut uses,
@@ -287,6 +299,7 @@ pub fn measure_file(
         role_path,
         is_test,
         &sequential,
+        &tests.typing,
     );
     let Walked {
         mut facts,
@@ -340,6 +353,7 @@ pub fn measure_file(
     facts.globals = globals;
     for f in &mut functions {
         f.comment_density = crate::hazards::comment_density(&lines, f.start_line, f.end_line);
+        f.typing = crate::typing::TypeCounts::over(&lines, f.start_line, f.end_line);
         if let Some(d) = dofs
             .iter()
             .filter(|d| d.start_line <= f.start_line && f.start_line <= d.end_line)
@@ -503,6 +517,7 @@ fn collect_functions<'a>(
             external_ratio: None,
             definition_span: None,
             comment_density: None,
+            typing: crate::typing::TypeCounts::default(),
             interface_dof: 0,
             is_test: false,
         });
@@ -612,6 +627,42 @@ mod tests {
         assert_eq!(f.sloc, 6);
         assert_eq!(f.bytes, 52);
     }
+    #[test]
+    fn type_counts_per_file_and_function() {
+        let f = measure(
+            "a.ts",
+            "function f(a: any) {\n  return a as Foo;\n}\n\nfunction g() {\n  // @ts-ignore\n  return 1;\n}\n",
+        );
+        // f spans four lines (three of code), g four (three of code).
+        assert_eq!(f.functions[0].typing.type_escapes, 1);
+        assert_eq!(f.functions[0].typing.type_assertions, 1);
+        assert_eq!(f.functions[0].typing.type_suppressions, 0);
+        assert_eq!(f.functions[1].typing.type_suppressions, 1);
+        assert_eq!(f.functions[1].typing.type_escapes, 0);
+        assert_eq!(
+            f.functions[1].typing.type_suppressions_density,
+            Some(100.0 / 3.0)
+        );
+        // The file: 6 code lines.
+        assert_eq!(f.hazards.typing.type_escapes, 1);
+        assert_eq!(f.hazards.typing.type_assertions, 1);
+        assert_eq!(f.hazards.typing.type_suppressions, 1);
+        assert_eq!(f.hazards.typing.type_escapes_density, Some(100.0 / 6.0));
+        // A file with none has zero density, not none.
+        let f = measure("a.ts", "function h() {\n  return 1;\n}\n");
+        assert_eq!(f.hazards.typing.type_escapes_density, Some(0.0));
+        assert_eq!(f.functions[0].typing.type_assertions_density, Some(0.0));
+    }
+
+    #[test]
+    fn rust_inline_tests_are_left_out_of_type_counts() {
+        let f = measure(
+            "a.rs",
+            "fn f() { unsafe { g(); } }\n\n#[cfg(test)]\nmod tests {\n    fn t() { unsafe { g(); } }\n}\n",
+        );
+        assert_eq!(f.hazards.typing.type_escapes, 1);
+    }
+
     #[test]
     fn function_comment_density() {
         let f = measure(
@@ -756,7 +807,15 @@ mod tests {
             let tree = parser.parse(code, None).unwrap();
             let bytes = code.as_bytes();
             let none = std::collections::BTreeSet::new();
-            let walked = walk_file(language, &tree, bytes, Path::new("a.rs"), false, &none);
+            let walked = walk_file(
+                language,
+                &tree,
+                bytes,
+                Path::new("a.rs"),
+                false,
+                &none,
+                crate::typing::Rules::standard(),
+            );
 
             let inline = testcode::inline_tests(language, &tree, bytes);
             let facts = imports::facts(language, &tree, bytes);

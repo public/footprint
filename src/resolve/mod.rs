@@ -16,7 +16,7 @@ mod go;
 mod python;
 mod python_stdlib;
 mod rust;
-mod typescript;
+pub(crate) mod typescript;
 
 /// Index of a file in the slice the resolvers were scoped to.
 pub type FileId = usize;
