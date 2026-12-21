@@ -19,8 +19,8 @@ fn git(dir: &Path) {
     assert!(ok);
 }
 
-fn temp() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("fp-pi-cli-{}", std::process::id()));
+fn temp(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("fp-pi-cli-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -50,7 +50,7 @@ fn transcript(dir: &Path, repo: &Path) -> PathBuf {
 
 #[test]
 fn mine_harness_pi_stores_sessions_the_plain_overview_reads() {
-    let dir = temp();
+    let dir = temp("overview");
     let repo = dir.join("repo");
     std::fs::create_dir_all(repo.join("ci")).unwrap();
     git(&repo);
@@ -124,4 +124,56 @@ fn mine_harness_pi_stores_sessions_the_plain_overview_reads() {
     assert_eq!(read["source"], "agents");
     assert_eq!(read["evidence"]["reads"], 1);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mine_harness_pi_prints_provider_qualified_model_and_cost() {
+    let dir = temp("cost");
+    let repo = dir.join("repo");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::write(repo.join("src/a.rs"), "fn a() {}\n").unwrap();
+    let fixture = dir.join("session.jsonl");
+    let text = include_str!("fixtures/pi/opencode-go-cost.jsonl")
+        .replace("/work/repo", &repo.to_string_lossy());
+    std::fs::write(&fixture, format!("{text}\n")).unwrap();
+    let fp = env!("CARGO_BIN_EXE_fp");
+    let mined = Command::new(fp)
+        .current_dir(&repo)
+        .args([
+            "mine",
+            "sessions",
+            fixture.to_str().unwrap(),
+            "--harness",
+            "pi",
+        ])
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        mined.status.success(),
+        "{}",
+        String::from_utf8_lossy(&mined.stderr)
+    );
+    let events: Vec<Value> = String::from_utf8_lossy(&mined.stdout)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let session = events.iter().find(|e| e["kind"] == "session").unwrap();
+    assert_eq!(session["harness"], "pi");
+    assert_eq!(session["model"], "opencode-go/deepseek-v4.1-flash");
+    let tokens: Vec<&Value> = events.iter().filter(|e| e["kind"] == "tokens").collect();
+    assert_eq!(tokens.len(), 3);
+    assert!(
+        tokens
+            .iter()
+            .all(|t| t["model"] == "opencode-go/deepseek-v4.1-flash")
+    );
+    assert_eq!(tokens[0]["cost"], 0.0123);
+    assert_eq!(tokens[0]["cost_from_provider"], true);
+    assert_eq!(tokens[1]["cost"], 0.004);
+    assert_eq!(tokens[1]["cost_from_provider"], false);
+    assert!(tokens[2].get("cost").is_none());
+    assert!(tokens[2].get("cost_from_provider").is_none());
+    assert!(events.iter().any(|e| e["kind"] == "edit"));
 }

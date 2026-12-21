@@ -68,6 +68,13 @@ pub enum Event {
         /// subagent on another model, a switch mid-session).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
+        /// What the call cost, when the harness reports it (pi's `usage.cost.total`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cost: Option<f64>,
+        /// Whether the provider reported `cost` itself rather than the harness estimating it
+        /// (pi's `cost.totalFromProvider`); absent when there is no cost.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cost_from_provider: Option<bool>,
         /// The subagent that did it (its id), absent for the session's main agent.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent: Option<String>,

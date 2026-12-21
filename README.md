@@ -382,8 +382,9 @@ ledger, so tokens stand in for it.
 
 `fp mine sessions` reads Claude Code transcripts by default, and pi's version 3 sessions with
 `--harness pi` (`~/.pi/agent/sessions/<cwd>/<session>.jsonl`, or a wicket run's
-`runs/<run>/state/pi/sessions/`): each response's model and usage, and what its tools read, edited,
-searched and ran, in the same records.
+`runs/<run>/state/pi/sessions/`): each response's provider-qualified model
+(`opencode-go/deepseek-v4.1-flash`) and usage (with the provider-reported cost when there is one),
+and what its tools read, edited, searched and ran, in the same records.
 
 `fp mine shell-eval` scores how fp reads agents' shell commands against bash-only agents'
 published runs: classified reads checked against what each command printed, reads missed,

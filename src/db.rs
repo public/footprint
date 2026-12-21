@@ -950,6 +950,8 @@ impl Row {
                 cache_read: un(self.cache_read).unwrap_or(0),
                 cache_write: un(self.cache_write).unwrap_or(0),
                 output: un(self.output).unwrap_or(0),
+                cost: None,
+                cost_from_provider: None,
             },
             "read" => Event::Read {
                 agent: self.agent.clone(),

@@ -363,6 +363,8 @@ impl<'a> Walker<'a> {
                         cache_read: n("cache_read_input_tokens"),
                         cache_write: n("cache_creation_input_tokens"),
                         output: n("output_tokens"),
+                        cost: None,
+                        cost_from_provider: None,
                     });
                 }
                 for block in content(message) {

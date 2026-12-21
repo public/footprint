@@ -12,7 +12,7 @@ prompt's number in the session from 0.
 |---|---|
 | `session` | The session began: harness, repository root, commit and dirty state if known, model, time. Carries `version` (currently 3). |
 | `task` | The user gave a prompt; optionally the commit at that moment (a hook's checkout, a benchmark's base commit), which `fp mine reads` measures the repository at. |
-| `tokens` | One model call: uncached input, cache reads, cache writes, output; the `model` that served it (it can differ from the session's: a subagent on another model, a switch mid-session), and the `agent` that made it. Messages the harness made up (`<synthetic>`) aren't calls and aren't recorded. |
+| `tokens` | One model call: uncached input, cache reads, cache writes, output; the `model` that served it (it can differ from the session's: a subagent on another model, a switch mid-session; pi qualifies it with the provider, `opencode-go/deepseek-v4.1-flash`), and the `agent` that made it. `cost` is what the call cost in USD when the harness reports a positive amount (pi's `usage.cost.total`), and `cost_from_provider` says whether the provider reported that amount itself rather than the harness estimating it (pi's `cost.totalFromProvider`); both are absent otherwise. Messages the harness made up (`<synthetic>`) aren't calls and aren't recorded. |
 | `read` | A file or part of one was read: path, line range, bytes returned, and how (`Read`, `cat`, `sed`). |
 | `search` | A search: tool or program, pattern, where, bytes returned. |
 | `edit` | A file was changed: path, and how (`Edit`, `sed -i`, `cat >`). |
@@ -43,8 +43,12 @@ line holds one search, and only when it numbered lines (`-n`) or listed files (`
 or a wicket run's `runs/<run>/state/pi/sessions/`), recursively when given a directory. A `user`
 message is a prompt, so it starts a task; pi writes a tool's result as a `toolResult` message, not a
 user one. Each assistant message is one model call: its `usage.input`, `usage.cacheRead`,
-`usage.cacheWrite` and `usage.output` are counted once, and its `model` (else the latest
-`model_change`) is the call's model. `read`, `write`, `edit` and `bash` map as Claude Code's tools do;
+`usage.cacheWrite` and `usage.output` are counted once, and its model (else the latest
+`model_change`) is the call's model, qualified by its provider (`opencode-go/deepseek-v4.1-flash`
+from `model_change.provider` and `modelId`, or the message's `provider` and `model`). Its
+`usage.cost.total`, when above zero, is recorded as `cost` with `usage.cost.totalFromProvider` as
+`cost_from_provider` (whether the provider reported it rather than pi estimating it). `read`,
+`write`, `edit` and `bash` map as Claude Code's tools do;
 `grep`, `find` and `ls` are searches; `bash` goes through the same shell reading, checks included.
 Paths and checkouts are read as for Claude Code, and a directory given to `--harness pi` is searched
 recursively because pi keeps each working directory's sessions under its own directory.
@@ -86,7 +90,8 @@ column per field and a row per record in arrival order, with views per kind: `re
 `hook`, `transcript` (from `fp mine sessions --into-db`, which replaces a session's earlier
 mining), or an import's name. If the database is busy for more than 200 ms, or can't be
 written, a hook appends to `spill.jsonl` beside it instead, and the next hook that reaches the
-database moves those records in.
+database moves those records in. The `cost` and `cost_from_provider` fields on `tokens`
+records are in JSON records now, and not stored in the database yet.
 
 ```sh
 fp db stats                                   # what is stored

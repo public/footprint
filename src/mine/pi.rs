@@ -3,8 +3,10 @@
 //!
 //! - A task begins at each `user` message: pi writes tool results as `toolResult` messages, so
 //!   a user message is a prompt a person typed.
-//! - `model_change` sets the model; an assistant message can name another (a subagent or a
-//!   switch), and its `usage` counts once per response, however many tool calls it holds.
+//! - `model_change` sets the provider and model; an assistant message can name another (a
+//!   subagent or a switch), and its `usage` counts once per response, however many tool calls
+//!   it holds. A model is recorded provider-qualified (`opencode-go/deepseek-v4.1-flash`),
+//!   and a positive `usage.cost.total` with whether the provider reported it.
 //! - Tool calls map as Claude Code's do: `read`, `write`, `edit` and `bash` directly; `grep`,
 //!   `find` and `ls` are searches; `bash` goes through `shell::classify`. A result's text is the
 //!   bytes that came back into context.
@@ -62,17 +64,26 @@ pub fn mine_mapped(transcript: &Path, maps: &[PathMap]) -> Result<Option<Vec<Eve
             .iter()
             .find_map(|e| {
                 if e.get("type").and_then(Value::as_str) == Some("model_change") {
-                    e.get("modelId").and_then(Value::as_str)
+                    qualified(
+                        e.get("provider").and_then(Value::as_str),
+                        e.get("modelId").and_then(Value::as_str),
+                    )
                 } else {
                     None
                 }
             })
             .or_else(|| {
-                lines
-                    .iter()
-                    .find_map(|e| e.pointer("/message/model").and_then(Value::as_str))
-            })
-            .map(str::to_owned),
+                lines.iter().find_map(|e| {
+                    let message = e.get("message")?;
+                    qualified(
+                        message.get("provider").and_then(Value::as_str),
+                        message
+                            .get("responseModel")
+                            .and_then(Value::as_str)
+                            .or_else(|| message.get("model").and_then(Value::as_str)),
+                    )
+                })
+            }),
         at: lines
             .iter()
             .find(|e| e.get("type").and_then(Value::as_str) == Some("session"))
@@ -87,6 +98,7 @@ pub fn mine_mapped(transcript: &Path, maps: &[PathMap]) -> Result<Option<Vec<Eve
             Some("model_change") => {
                 if let Some(model) = e.get("modelId").and_then(Value::as_str) {
                     walker.model = Some(model.to_owned());
+                    walker.provider = e.get("provider").and_then(Value::as_str).map(str::to_owned);
                 }
             }
             Some("message")
@@ -205,6 +217,18 @@ fn canonical(name: &str, input: &Value) -> (String, Value) {
     }
 }
 
+/// A model qualified by its provider (`provider/model`), when both are known. A model that
+/// already starts with its provider isn't qualified twice.
+fn qualified(provider: Option<&str>, model: Option<&str>) -> Option<String> {
+    let provider = provider.filter(|p| !p.is_empty());
+    let model = model.filter(|m| !m.is_empty())?;
+    match provider {
+        Some(p) if model.starts_with(&format!("{p}/")) => Some(model.to_owned()),
+        Some(p) => Some(format!("{p}/{model}")),
+        None => Some(model.to_owned()),
+    }
+}
+
 /// A tool call waiting for its result.
 struct Pending {
     name: String,
@@ -221,6 +245,8 @@ struct Walker<'a> {
     task: usize,
     /// Whether a user message has started the first task.
     started: bool,
+    /// The provider the last `model_change` set.
+    provider: Option<String>,
     /// The model the last `model_change` set.
     model: Option<String>,
     pending: HashMap<String, Pending>,
@@ -236,6 +262,7 @@ impl<'a> Walker<'a> {
             checkouts,
             task: 0,
             started: false,
+            provider: None,
             model: None,
             pending: HashMap::new(),
             counted: HashSet::new(),
@@ -253,11 +280,18 @@ impl<'a> Walker<'a> {
             .unwrap_or_else(|| self.repo.to_path_buf());
         match message.get("role").and_then(Value::as_str) {
             Some("assistant") => {
-                let model = message
-                    .get("model")
+                let provider = message
+                    .get("provider")
                     .and_then(Value::as_str)
-                    .map(str::to_owned)
-                    .or_else(|| self.model.clone());
+                    .or(self.provider.as_deref());
+                let model = qualified(
+                    provider,
+                    message
+                        .get("responseModel")
+                        .and_then(Value::as_str)
+                        .or_else(|| message.get("model").and_then(Value::as_str))
+                        .or(self.model.as_deref()),
+                );
                 let request = e
                     .get("id")
                     .and_then(Value::as_str)
@@ -269,6 +303,16 @@ impl<'a> Walker<'a> {
                         .is_none_or(|r| self.counted.insert(r.clone()))
                 {
                     let n = |k: &str| usage.get(k).and_then(Value::as_u64).unwrap_or(0);
+                    let cost = usage
+                        .pointer("/cost/total")
+                        .and_then(Value::as_f64)
+                        .filter(|c| *c > 0.0);
+                    let cost_from_provider = cost.map(|_| {
+                        usage
+                            .pointer("/cost/totalFromProvider")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false)
+                    });
                     out.push(Event::Tokens {
                         agent: None,
                         model,
@@ -278,6 +322,8 @@ impl<'a> Walker<'a> {
                         cache_read: n("cacheRead"),
                         cache_write: n("cacheWrite"),
                         output: n("output"),
+                        cost,
+                        cost_from_provider,
                     });
                 }
                 for block in claude::content(message) {
@@ -368,11 +414,14 @@ mod tests {
             let Some(usage) = message.get("usage") else {
                 continue;
             };
-            let model = message
-                .get("model")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown")
-                .to_owned();
+            let model = qualified(
+                message.get("provider").and_then(Value::as_str),
+                message
+                    .get("responseModel")
+                    .and_then(Value::as_str)
+                    .or_else(|| message.get("model").and_then(Value::as_str)),
+            )
+            .unwrap_or_else(|| "unknown".into());
             let n = |k: &str| usage.get(k).and_then(Value::as_u64).unwrap_or(0);
             let t = out.entry(model).or_default();
             t[0] += n("input");
@@ -415,7 +464,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(session.0, "pi");
-        assert_eq!(session.1, Some("deepseek-v4.1-flash"));
+        assert_eq!(session.1, Some("opencode-go/deepseek-v4.1-flash"));
         // One task for the prompt, not for each tool result.
         assert_eq!(
             events
@@ -524,7 +573,10 @@ mod tests {
             .collect();
         assert_eq!(
             tokens,
-            [("first", 1, [10, 20, 3, 4]), ("second", 1, [5, 6, 0, 7])]
+            [
+                ("p/first", 1, [10, 20, 3, 4]),
+                ("p/second", 1, [5, 6, 0, 7])
+            ]
         );
         // Both tool calls of the first response were read, not lost when the second came.
         assert_eq!(
@@ -657,6 +709,80 @@ mod tests {
                 .collect()
         };
         assert_eq!(activity(&pi_events), activity(&claude_events));
+    }
+
+    #[test]
+    fn provider_qualified_model_and_cost_come_from_the_session() {
+        let dir = temp("cost");
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        std::fs::write(repo.join("src/a.rs"), "fn a() {}\n").unwrap();
+        let cwd = repo.to_string_lossy();
+        let fixture = dir.join("session.jsonl");
+        std::fs::write(
+            &fixture,
+            include_str!("../../tests/fixtures/pi/opencode-go-cost.jsonl")
+                .replace("/work/repo", &cwd),
+        )
+        .unwrap();
+        let events = mine(&fixture).unwrap().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let session = events
+            .iter()
+            .find_map(|e| match e {
+                Event::Session { harness, model, .. } => Some((harness.as_str(), model.as_deref())),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(session, ("pi", Some("opencode-go/deepseek-v4.1-flash")));
+
+        let tokens: Vec<(Option<&str>, Option<f64>, Option<bool>)> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Tokens {
+                    model,
+                    cost,
+                    cost_from_provider,
+                    ..
+                } => Some((model.as_deref(), *cost, *cost_from_provider)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            tokens,
+            [
+                (
+                    Some("opencode-go/deepseek-v4.1-flash"),
+                    Some(0.0123),
+                    Some(true)
+                ),
+                (
+                    Some("opencode-go/deepseek-v4.1-flash"),
+                    Some(0.004),
+                    Some(false)
+                ),
+                (Some("opencode-go/deepseek-v4.1-flash"), None, None),
+            ]
+        );
+        let first = events
+            .iter()
+            .find(|e| matches!(e, Event::Tokens { cost: Some(_), .. }))
+            .unwrap();
+        let json = serde_json::to_string(first).unwrap();
+        assert!(json.contains(r#""cost":0.0123"#), "{json}");
+        assert!(json.contains(r#""cost_from_provider":true"#), "{json}");
+        // The zero-cost response leaves both fields out.
+        let last = events
+            .iter()
+            .rev()
+            .find(|e| matches!(e, Event::Tokens { .. }))
+            .unwrap();
+        let json = serde_json::to_string(last).unwrap();
+        assert!(!json.contains(r#""cost""#), "{json}");
+        assert!(!json.contains("cost_from_provider"), "{json}");
+        assert!(events.iter().any(|e| matches!(e, Event::Edit { .. })));
     }
 
     #[test]
