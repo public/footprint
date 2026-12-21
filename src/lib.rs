@@ -27,6 +27,7 @@ pub mod passes;
 pub mod plan;
 pub mod priors;
 pub mod project;
+pub mod reading;
 pub mod report;
 pub mod resolve;
 pub mod review;

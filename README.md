@@ -16,6 +16,7 @@ fp calibrate             # tune fp's research priors to this repository's histor
 fp validate              # walk history a week at a time: do the verdicts predict later fixes?
 fp show src/store.rs     # one file: what it depends on, what uses it, its reach
 fp couple A B            # how likely two branches are to interfere (a merge queue's input)
+fp show src/store.rs src/api.rs   # what to read first to change them, then each one
 fp check --max-cognitive 50 --findings cycle   # exit 1 past limits or on findings
 fp --json > overview.json # the same overview, and every metric, for programs
 fp --exclude third_party/ --exclude 'experiments/**'   # leave vendored code out
@@ -217,9 +218,11 @@ checked out and measured once, and SZZ runs once (both serve every period); use 
 `--since` to bound a large repository, as stepping by week only repeats the filtering and the
 correlations.
 
-**`fp show <file>`** measures the repository around the file (the nearest
-directory with `.git`, or `--root`) and prints the overview's findings about
-it, its size, complexity, coupling and git history, the files it depends on and the files that depend on it, every
+**`fp show <file>...`** measures the repository around the files a change will
+touch (the nearest directory with `.git`, or `--root`) and starts with **read
+these first**: the files to read before the change, best first, with why
+(`--read-first N`, 10 by default). Then for each file it prints the overview's
+findings about it, its size, complexity, coupling and git history, the files it depends on and the files that depend on it, every
 other file within reach, and its functions with their cognitive and
 cyclomatic complexity, tokens, imported/local names and definition span.
 `--json` gives the same for a program.
@@ -315,9 +318,20 @@ tables) and CI's commands in every forge's workflow directory (`.<forge>/workflo
 
 Before changing files, `fp plan FILE...` says whether to consider refactoring them first,
 what else the change will likely need and where to test it, in a few lines; `--where` and
-`--why` drill down. For everything about one file, `fp show <file>` says what else is worth reading: the
-files under "depends on" are what its code calls into, "used by" is what a
-change can break, and the reach is the upper bound. Its functions table points
+`--why` drill down. Then `fp show <files>` says what to read first. The list is
+the files the changed ones depend on and the files that depend on them,
+ordered by what agents actually read when making changes (measured with `fp
+mine reads` on agent sessions): files linked to several of the changed files,
+files that both use and are used by one, files in the same package or
+directory, and large files come first; files only two edges away are left
+out, since agents seldom read them. In those sessions the order put about 40%
+of the files agents went on to read in the top five, against 12% for plain
+dependency order: top-5 precision on wicket's sessions, as `fp mine reads` prints
+it in its comparison of orderings (the rule is `reading::rule`); the same
+comparison on footprint's and microforge's sessions gave a larger gain, whose
+numbers the fp-k19 study did not record. For each file,
+"depends on" is what its code calls into, "used by" is what a change can break,
+and the reach is the upper bound. Its functions table points
 at the ones most entangled with other files (high imported/local) or hardest
 to follow (cognitive). `fp check` with the project's limits is a cheap gate
 before pushing: it reads a 900-file repository in about half a second.

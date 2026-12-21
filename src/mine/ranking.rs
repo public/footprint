@@ -9,56 +9,14 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
-use std::path::Path;
 
 use serde::Serialize;
 
 use crate::project::Project;
+pub use crate::reading::{Candidate, rule};
 
-/// One file on a task's reading list, not changed by it.
-#[derive(Clone, Debug, Serialize)]
-pub struct Candidate {
-    /// Which task (index in the report's tasks).
-    pub task: usize,
-    pub path: String,
-    /// 1: a changed file depends on it directly; 2: within two edges; 0: neither.
-    pub hop: u8,
-    /// It depends on a changed file directly.
-    pub dependent: bool,
-    /// How many changed files it is a direct dependency or dependent of.
-    pub links: usize,
-    pub same_dir: bool,
-    pub same_package: bool,
-    pub tokens: u64,
-    pub afferent: usize,
-    pub is_test: bool,
-    /// `lib.rs`, `mod.rs`, `main.rs`, `__init__.py`, `index.ts`: a module's root.
-    pub module_root: bool,
-    pub read: bool,
-}
-
-/// The package directory a path is in: what comes before `/src/`, `/tests/` or `/benches/`,
-/// else its directory.
-fn package(path: &str) -> &str {
-    for marker in ["/src/", "/tests/", "/benches/", "/examples/"] {
-        if let Some(i) = path.find(marker) {
-            return &path[..i];
-        }
-    }
-    Path::new(path)
-        .parent()
-        .and_then(|p| p.to_str())
-        .unwrap_or("")
-}
-
-fn dir(path: &str) -> &str {
-    Path::new(path)
-        .parent()
-        .and_then(|p| p.to_str())
-        .unwrap_or("")
-}
-
-/// The candidates of one task: `edited` and `read` are file indexes in `p`.
+/// The candidates of one task, labelled with what it read: `edited` and `read` are file
+/// indexes in `p`, `rel` their paths relative to the repository root.
 pub fn candidates(
     p: &Project,
     rel: &[String],
@@ -67,54 +25,12 @@ pub fn candidates(
     read: &BTreeSet<usize>,
     hops: usize,
 ) -> Vec<Candidate> {
-    let mut hop1 = BTreeSet::new();
-    let mut within = BTreeSet::new();
-    let mut dependents = BTreeSet::new();
-    let mut links: HashMap<usize, usize> = HashMap::new();
-    for &e in edited {
-        let direct: BTreeSet<usize> = p.graph.files[e].dependencies.iter().copied().collect();
-        let deps_of: BTreeSet<usize> = p.graph.dependents(e).into_iter().collect();
-        for &c in direct.union(&deps_of) {
-            *links.entry(c).or_default() += 1;
-        }
-        hop1.extend(direct);
-        within.extend(p.graph.reach(e, hops));
-        dependents.extend(deps_of);
-    }
-    let dirs: BTreeSet<&str> = edited.iter().map(|&e| dir(&rel[e])).collect();
-    let packages: BTreeSet<&str> = edited.iter().map(|&e| package(&rel[e])).collect();
-    within
-        .union(&dependents)
-        .filter(|c| !edited.contains(c))
-        .map(|&c| {
-            let path = &rel[c];
-            let name = Path::new(path)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("");
-            Candidate {
-                task,
-                path: path.clone(),
-                hop: if hop1.contains(&c) {
-                    1
-                } else if within.contains(&c) {
-                    2
-                } else {
-                    0
-                },
-                dependent: dependents.contains(&c),
-                links: links.get(&c).copied().unwrap_or(0),
-                same_dir: dirs.contains(dir(path)),
-                same_package: packages.contains(package(path)),
-                tokens: p.files[c].code_tokens,
-                afferent: p.graph.files[c].afferent,
-                is_test: p.files[c].is_test,
-                module_root: matches!(
-                    name,
-                    "lib.rs" | "mod.rs" | "main.rs" | "__init__.py" | "index.ts" | "index.tsx"
-                ),
-                read: read.contains(&c),
-            }
+    crate::reading::candidates(p, rel, edited, hops)
+        .into_iter()
+        .map(|mut c| {
+            c.task = task;
+            c.read = read.contains(&c.id);
+            c
         })
         .collect()
 }
@@ -193,33 +109,6 @@ fn score(c: &Candidate, model: &(Counts, f64, f64)) -> f64 {
         let p_read = (r + 1.0) / (read + 2.0);
         let p_unread = (n - r + 1.0) / (unread + 2.0);
         s += (p_read / p_unread).ln();
-    }
-    s
-}
-
-/// A fixed score for a candidate, from what wicket's agents read (read rates per feature):
-/// files linked to several changed files, files that are both a dependency and a dependent,
-/// files in the same package or directory and large files first; files only two edges away
-/// last.
-pub fn rule(c: &Candidate) -> f64 {
-    let mut s = 0.0;
-    if c.links > 1 {
-        s += 1.5;
-    }
-    if c.hop == 1 && c.dependent {
-        s += 1.5;
-    }
-    if c.same_package {
-        s += 1.0;
-    }
-    if c.same_dir {
-        s += 0.5;
-    }
-    if c.tokens >= 5000 {
-        s += 1.0;
-    }
-    if c.hop == 2 && !c.dependent {
-        s -= 1.5;
     }
     s
 }

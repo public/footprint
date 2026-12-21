@@ -36,6 +36,9 @@ pub struct Shown<'a> {
     /// What the repository's test selection runs when it changes, and the selection modelled.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selected: Option<(&'static str, crate::selection::Selected)>,
+    /// What to read before changing it, best first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub read_first: Vec<crate::reading::ReadFirst>,
     /// The overview's findings about it.
     pub findings: Vec<&'a crate::overview::Finding>,
 }
@@ -110,6 +113,7 @@ pub fn shown<'a>(files: &'a [FileMetrics], graph: &'a Graph, id: usize) -> Shown
         history: None,
         hidden_with: None,
         findings: Vec::new(),
+        read_first: Vec::new(),
         selected: None,
     }
 }
@@ -125,11 +129,34 @@ fn display(path: &str) -> &str {
         .unwrap_or(path)
 }
 
+/// "Read these first": the files to read before a change, with why.
+pub fn read_first_text(list: &[crate::reading::ReadFirst], changing: &[&str]) -> String {
+    let mut out = String::new();
+    if list.is_empty() {
+        return out;
+    }
+    let names: Vec<&str> = changing.iter().map(|p| display(p)).collect();
+    let _ = writeln!(out, "read these first, to change {}:", names.join(", "));
+    for r in list {
+        let _ = writeln!(
+            out,
+            "  {:<48} {:>7} tokens  {}",
+            display(&r.path),
+            r.code_tokens,
+            r.why
+        );
+    }
+    out
+}
+
 /// The same as text, paths relative to the working directory.
 pub fn text(s: &Shown<'_>) -> String {
     let f = s.file;
     let g = s.graph;
-    let mut out = String::new();
+    let mut out = read_first_text(&s.read_first, &[f.path.as_str()]);
+    if !out.is_empty() {
+        out.push('\n');
+    }
     let _ = writeln!(out, "{} ({})", display(&f.path), f.language.name());
     let _ = writeln!(
         out,
