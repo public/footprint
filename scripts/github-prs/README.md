@@ -85,6 +85,40 @@ agent changes only and human changes only:
 and prints one line per repository (changes, matched, agent share) before the table. The JSON
 table adds `files` (the row files read) to the same fields a single run writes.
 
+## Testing lint rules
+
+`lint-rules` tests ast-grep rules against what happened to the changes in a `fp calibrate --dump`,
+the way the comment analyses do. It needs Python 3's standard library and the `ast-grep` CLI
+(`cargo install ast-grep --locked`); the rules are read from the directories given on the command
+line, never copied into footprint.
+
+```sh
+# 1. Hit counts per change: changed code files after the change, at most one line per change.
+scripts/github-prs/lint-rules scan DUMP.jsonl CLONE RULE_DIR [RULE_DIR ...] --out HITS.jsonl
+
+# 2. Join hits to the join --out rows and test them within project x size quartile:
+scripts/github-prs/lint-rules analyse ROWS_DIR HITS_DIR
+scripts/github-prs/lint-rules analyse ROWS_DIR HITS_DIR --json > analysis.json
+
+# Self-test (skips with a message if ast-grep is not on PATH):
+python3 scripts/github-prs/lint-rules --self-test
+```
+
+`scan` writes one JSON line per change: `{"change", "rules": {RULE_ID: {"in_files": N,
+"introduced": N}}}`. `in_files` counts all ast-grep matches in the change's code files after the
+change; `introduced` counts matches on lines the first-parent diff added. It writes every
+applicable rule (zeros included), skips `*-disabled` directories and rules whose language has
+no file in the change, lists unparseable rules once on stderr and skips them, prints progress
+on stderr, and appends only changes not already in `HITS.jsonl` (so reruns resume).
+
+`analyse` joins hits to rows by `change` and, for rules with at least 30 joined changes having
+an introduced hit (and separately, a hit in the files), computes Mantel-Haenszel risk ratios and
+95% intervals (Greenland-Robins variance, shared with `comments/uncommented` in `mh.py`) over
+project × `patch_lines` quartile strata for `fixed_later` and `changes_requested`, all changes
+and `agent`/`human` changes apart; null outcomes are left out. Each row carries its two-sided p
+and Benjamini-Hochberg q over all tests. The text table is sorted by q and ends with the rules
+no change hit; `--json` writes every row plus rule hit counts and the no-hit list.
+
 ## Older pipeline
 
 - `program/prs.py` and `manifest.yaml`: fetch pull requests, issues and comment counts through

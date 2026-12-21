@@ -1,0 +1,966 @@
+#!/usr/bin/env python3
+"""Scan ast-grep rules over fp calibrate dumps and test the rules against later outcomes.
+
+    lint-rules scan DUMP.jsonl CLONE RULE_DIR [RULE_DIR ...] --out HITS.jsonl
+    lint-rules analyse ROWS_DIR HITS_DIR [--json]
+    lint-rules --self-test
+
+`scan` takes each dump change's changed code files after the change into a pid-keyed scratch
+directory, runs ast-grep over them with the rules in RULE_DIRs (skipping *-disabled dirs and
+rules whose language is absent from the change), and appends one JSON line per change:
+
+    {"change": COMMIT, "rules": {RULE_ID: {"in_files": N, "introduced": N}}}
+
+`rules` holds every applicable rule (zeros included); `introduced` counts matches on lines the
+first-parent diff added. Rules that fail to parse are listed once on stderr and skipped.
+Already-written changes are skipped on a rerun.
+
+`analyse` joins HITS_DIR to join --out rows in ROWS_DIR by change and reports Mantel-Haenszel
+risk ratios over project x size-quartile strata for fixed_later and changes_requested, all
+changes and agent/human apart, for introduced hits and for hits in the changed files (rules
+with at least 30 exposed changes in that analysis). q is Benjamini-Hochberg over all tests.
+"""
+
+import argparse
+import contextlib
+import glob
+import io
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from collections import defaultdict
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from mh import benjamini_hochberg, mantel_haenszel
+
+THRESHOLD = 30
+OUTCOMES = ("fixed_later", "changes_requested")
+GROUPS = ("all", "agent", "human")
+EXPOSURES = ("introduced", "in_files")
+
+# ast-grep's supported languages, their aliases and extensions (ast-grep-language 0.51).
+_LANGUAGE_TABLE = [
+    ("bash", ["bash"], ["bash", "bats", "cgi", "command", "env", "fcgi", "ksh", "sh", "tmux", "tool", "zsh"]),
+    ("c", ["c"], ["c", "h"]),
+    ("cpp", ["cc", "c++", "cpp", "cxx"], ["cc", "hpp", "cpp", "c++", "hh", "cxx", "cu", "ino"]),
+    ("csharp", ["cs", "csharp"], ["cs"]),
+    ("css", ["css"], ["css", "scss"]),
+    ("dart", ["dart"], ["dart"]),
+    ("elixir", ["ex", "elixir"], ["ex", "exs"]),
+    ("go", ["go", "golang"], ["go"]),
+    ("haskell", ["hs", "haskell"], ["hs"]),
+    ("hcl", ["hcl"], ["hcl", "nomad", "tf", "tfvars", "workflow"]),
+    ("html", ["html"], ["html", "htm", "xhtml"]),
+    ("java", ["java"], ["java"]),
+    ("javascript", ["javascript", "js", "jsx"], ["cjs", "js", "mjs", "jsx"]),
+    ("json", ["json"], ["json"]),
+    ("kotlin", ["kotlin", "kt"], ["kt", "ktm", "kts"]),
+    ("lua", ["lua"], ["lua"]),
+    ("markdown", ["markdown", "md"], ["markdown", "md"]),
+    ("nix", ["nix"], ["nix"]),
+    ("php", ["php"], ["php"]),
+    ("python", ["py", "python"], ["py", "py3", "pyi", "bzl", "bazel"]),
+    ("ruby", ["rb", "ruby"], ["rb", "rbw", "gemspec"]),
+    ("rust", ["rs", "rust"], ["rs"]),
+    ("scala", ["scala"], ["scala", "sc", "sbt"]),
+    ("solidity", ["sol", "solidity"], ["sol"]),
+    ("swift", ["swift"], ["swift"]),
+    ("tsx", ["tsx"], ["tsx"]),
+    ("typescript", ["ts", "typescript"], ["ts", "cts", "mts"]),
+    ("yaml", ["yaml", "yml"], ["yaml", "yml"]),
+    ("zig", ["zig"], ["zig"]),
+]
+LANGUAGE_ALIASES = {}
+EXT_LANGUAGE = {}
+for _canonical, _aliases, _exts in _LANGUAGE_TABLE:
+    for _a in [_canonical] + _aliases:
+        LANGUAGE_ALIASES.setdefault(_a.lower(), _canonical)
+    for _e in _exts:
+        EXT_LANGUAGE.setdefault(_e.lower(), _canonical)
+
+
+def canonical_language(value):
+    if not value:
+        return None
+    return LANGUAGE_ALIASES.get(value.strip().lower())
+
+
+def language_of_path(path):
+    ext = os.path.splitext(path)[1].lower().lstrip(".")
+    return EXT_LANGUAGE.get(ext) if ext else None
+
+
+def git(repo, args):
+    proc = subprocess.run(["git", "-C", repo] + args, capture_output=True)
+    if proc.returncode != 0:
+        raise RuntimeError(
+            "git %s: %s" % (" ".join(args), proc.stderr.decode("utf-8", "replace").strip())
+        )
+    return proc.stdout.decode("utf-8", "replace")
+
+
+def yaml_comment_strip(text):
+    quote = None
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if quote:
+            if ch == "\\" and quote == '"':
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+        else:
+            if ch in "'\"":
+                quote = ch
+            elif ch == "#" and (i == 0 or text[i - 1].isspace()):
+                return text[:i].rstrip()
+        i += 1
+    return text.rstrip()
+
+
+def yaml_scalar(text):
+    text = yaml_comment_strip(text.strip())
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in "'\"":
+        if text[0] == '"':
+            try:
+                return json.loads(text)
+            except Exception:
+                return text[1:-1]
+        return text[1:-1].replace("''", "'")
+    return text
+
+
+def rule_metadata(path):
+    meta = {}
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if not line or line[0] in " \t\r\n#":
+                    continue
+                m = re.match(r"^([A-Za-z0-9_-]+)\s*:\s*(.*)$", line)
+                if not m:
+                    continue
+                key = m.group(1)
+                if key in ("id", "language") and key not in meta:
+                    meta[key] = yaml_scalar(m.group(2))
+                if "id" in meta and "language" in meta:
+                    break
+    except OSError:
+        pass
+    return meta
+
+
+def discover_rule_files(rule_dirs):
+    files = []
+    seen = set()
+    for top in rule_dirs:
+        top = os.path.abspath(top)
+        if not os.path.isdir(top):
+            raise RuntimeError("not a rule directory: %s" % top)
+        if top.rstrip(os.sep).endswith("-disabled"):
+            continue
+        for dirpath, dirnames, filenames in os.walk(top):
+            dirnames[:] = sorted(
+                d for d in dirnames
+                if not d.endswith("-disabled") and d not in (".git", "__pycache__")
+            )
+            for name in sorted(filenames):
+                if not name.lower().endswith((".yml", ".yaml")):
+                    continue
+                if name in ("sgconfig.yml", "sgconfig.yaml") or name.startswith("."):
+                    continue
+                path = os.path.join(dirpath, name)
+                real = os.path.realpath(path)
+                if real in seen:
+                    continue
+                seen.add(real)
+                files.append(path)
+    return files
+
+
+def prepare_rules(rule_dirs, ast_grep, scratch, log):
+    """Copy valid rules into a scratch rule dir and check they load.
+
+    Returns (rules, rules_dir). Rules that fail ast-grep's own loading are removed and listed
+    once on stderr through `log`. The probe config lives in the probe tree so its project root
+    is the directory being scanned.
+    """
+    files = discover_rule_files(rule_dirs)
+    rules_dir = os.path.join(scratch, "rules")
+    probe_dir = os.path.join(scratch, "probe")
+    os.makedirs(rules_dir, exist_ok=True)
+    os.makedirs(probe_dir, exist_ok=True)
+    config = os.path.join(probe_dir, "sgconfig.yml")
+    with open(config, "w", encoding="utf-8") as f:
+        f.write("ruleDirs:\n  - %s\n" % json.dumps(rules_dir))
+
+    entries = []
+    ids = {}
+    for i, path in enumerate(files):
+        meta = rule_metadata(path)
+        rid = meta.get("id") or os.path.splitext(os.path.basename(path))[0]
+        if rid in ids:
+            log("lint-rules: skipping rule %s: duplicate rule id %s (already in %s)\n"
+                % (path, rid, ids[rid]))
+            continue
+        ids[rid] = path
+        dest = os.path.join(rules_dir, "rule_%04d.yml" % i)
+        shutil.copyfile(path, dest)
+        entries.append({
+            "path": path,
+            "id": rid,
+            "language": canonical_language(meta.get("language")),
+            "link": dest,
+        })
+
+    while entries:
+        proc = subprocess.run(
+            [ast_grep, "scan", "--config", config, "--json=stream", "--color=never", probe_dir],
+            capture_output=True, text=True,
+        )
+        if proc.returncode == 0:
+            break
+        err = proc.stderr.strip()
+        mentioned = []
+        for entry in entries:
+            for p in (entry["link"], os.path.realpath(entry["link"]),
+                      os.path.abspath(entry["path"]), os.path.realpath(entry["path"])):
+                if p and p in err:
+                    mentioned.append(entry)
+                    break
+        if not mentioned:
+            for m in re.finditer(r"Cannot parse rule (.+)", err):
+                p = m.group(1).strip()
+                for entry in entries:
+                    if (p == entry["link"] or p == entry["path"]
+                            or os.path.realpath(p) == os.path.realpath(entry["link"])):
+                        mentioned.append(entry)
+                        break
+        if not mentioned:
+            if "Duplicate rule id" in err:
+                mentioned = [entries[-1]]
+            else:
+                raise RuntimeError("ast-grep could not load rules:\n%s" % err)
+        entry = mentioned[-1]
+        entries.remove(entry)
+        try:
+            os.remove(entry["link"])
+        except OSError:
+            pass
+        reason = " ".join(err.split())
+        reason = reason.replace(entry["link"], "").replace(entry["path"], "").strip(" :")
+        log("lint-rules: skipping rule %s: %s\n" % (entry["path"], reason))
+
+    return entries, rules_dir
+
+
+def unquote_git_path(path):
+    if len(path) >= 2 and path[0] == '"' and path[-1] == '"':
+        inner = path[1:-1]
+        out = bytearray()
+        i = 0
+        while i < len(inner):
+            ch = inner[i]
+            if ch != "\\":
+                out.extend(ch.encode("utf-8"))
+                i += 1
+                continue
+            i += 1
+            if i >= len(inner):
+                break
+            esc = inner[i]
+            simple = {"n": 10, "t": 9, "r": 13, "\\": 92, '"': 34, "a": 7, "b": 8, "f": 12, "v": 11}
+            if esc in simple:
+                out.append(simple[esc])
+                i += 1
+            elif esc in "01234567":
+                j = i
+                while j < len(inner) and j < i + 3 and inner[j] in "01234567":
+                    j += 1
+                out.append(int(inner[i:j], 8))
+                i = j
+            else:
+                out.extend(esc.encode("utf-8"))
+                i += 1
+        return out.decode("utf-8", "replace")
+    return path
+
+
+def parse_diff(diff_text):
+    """Map each file after the change to the 1-based line numbers the diff added."""
+    files = {}
+    current = None
+    in_hunk = False
+    hunk_re = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+    for line in diff_text.splitlines():
+        if line.startswith("diff --git "):
+            current = None
+            in_hunk = False
+            continue
+        if not in_hunk and line.startswith("+++ "):
+            raw = line[4:]
+            if raw.endswith("\t"):
+                raw = raw[:-1]
+            if raw == "/dev/null":
+                current = None
+            else:
+                path = unquote_git_path(raw)
+                if path.startswith("b/"):
+                    path = path[2:]
+                current = path
+                files.setdefault(path, set())
+            continue
+        if current is not None and line.startswith("@@ "):
+            m = hunk_re.match(line)
+            if m:
+                start = int(m.group(1))
+                count = int(m.group(2)) if m.group(2) is not None else 1
+                if count > 0:
+                    files[current].update(range(start, start + count))
+                in_hunk = True
+        elif in_hunk:
+            # Hunk content lines may look like headers (e.g. an added line starting "++ ");
+            # they are consumed here until the next file or hunk header.
+            continue
+    return files
+
+
+def first_parent_diff(clone, commit):
+    parent = subprocess.run(
+        ["git", "-C", clone, "rev-parse", "--verify", "--quiet", commit + "^1"],
+        capture_output=True, text=True,
+    )
+    if parent.returncode == 0:
+        return git(clone, [
+            "diff", "--unified=0", "--no-renames", "--no-color", "--no-ext-diff",
+            "--src-prefix=a/", "--dst-prefix=b/", parent.stdout.strip(), commit,
+        ])
+    return git(clone, [
+        "diff-tree", "--root", "-p", "--unified=0", "--no-renames", "--no-color",
+        "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", commit,
+    ])
+
+
+def safe_scratch_path(root, rel):
+    rel = rel.replace("\\", "/")
+    norm = os.path.normpath(rel)
+    if os.path.isabs(norm) or norm == ".." or norm.startswith(".." + os.sep):
+        return None
+    return os.path.join(root, norm)
+
+
+def write_change_files(clone, commit, files, code_dir):
+    """Write each changed code file's after-state into code_dir; return path -> (added, lang)."""
+    written = {}
+    for path, added in files.items():
+        lang = language_of_path(path)
+        if lang is None:
+            continue
+        proc = subprocess.run(
+            ["git", "-C", clone, "show", "%s:%s" % (commit, path)],
+            capture_output=True,
+        )
+        if proc.returncode != 0:
+            continue
+        dest = safe_scratch_path(code_dir, path)
+        if dest is None:
+            continue
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        with open(dest, "wb") as f:
+            f.write(proc.stdout)
+        written[path] = (added, lang)
+    return written
+
+
+def scan_change(clone, commit, rules, rules_dir, ast_grep, scratch, code_dir):
+    if os.path.exists(code_dir):
+        shutil.rmtree(code_dir)
+    os.makedirs(code_dir)
+    files = parse_diff(first_parent_diff(clone, commit))
+    written = write_change_files(clone, commit, files, code_dir)
+    langs = {lang for _, lang in written.values()}
+    applicable = [r for r in rules if r["language"] in langs]
+    counts = {r["id"]: {"in_files": 0, "introduced": 0} for r in applicable}
+    if applicable and written:
+        config_name = ".lint-rules-sgconfig.yml"
+        suffix = 0
+        while config_name in written:
+            suffix += 1
+            config_name = ".lint-rules-sgconfig-%d.yml" % suffix
+        config = os.path.join(code_dir, config_name)
+        with open(config, "w", encoding="utf-8") as f:
+            f.write("ruleDirs:\n  - %s\n" % json.dumps(rules_dir))
+        ids = sorted(counts)
+        pattern = "^(?:%s)$" % "|".join(re.escape(rid) for rid in ids)
+        proc = subprocess.run(
+            [ast_grep, "scan", "--config", config, "--filter", pattern,
+             "--no-ignore", "hidden", "--json=stream", "--color=never", "."],
+            cwd=code_dir, capture_output=True, text=True,
+        )
+        err = proc.stderr.strip()
+        if proc.returncode not in (0, 1) or (
+                proc.returncode == 1 and "error(s) found in code" not in err):
+            raise RuntimeError("ast-grep scan failed for %s: %s" % (commit, err))
+        for line in proc.stdout.splitlines():
+            if not line.strip():
+                continue
+            hit = json.loads(line)
+            rid = hit.get("ruleId")
+            if rid not in counts:
+                continue
+            raw_file = hit.get("file", "")
+            if os.path.isabs(raw_file):
+                rel = os.path.relpath(raw_file, code_dir)
+            else:
+                rel = os.path.normpath(raw_file)
+            rel = rel.replace(os.sep, "/")
+            if rel not in written:
+                continue
+            counts[rid]["in_files"] += 1
+            added, _ = written.get(rel, (set(), None))
+            line_no = hit.get("range", {}).get("start", {}).get("line", -1) + 1
+            if line_no in added:
+                counts[rid]["introduced"] += 1
+    return {"change": commit, "rules": {rid: counts[rid] for rid in sorted(counts)}}
+
+
+def dump_changes(path):
+    out = []
+    seen = set()
+    with open(path, encoding="utf-8") as f:
+        for lineno, line in enumerate(f, 1):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError as e:
+                raise RuntimeError("%s:%d: %s" % (path, lineno, e))
+            change = row.get("change")
+            if not isinstance(change, str) or not change:
+                raise RuntimeError("%s:%d: no change commit" % (path, lineno))
+            if change not in seen:
+                seen.add(change)
+                out.append(change)
+    return out
+
+
+def load_existing_hits(path):
+    if not os.path.exists(path):
+        return set()
+    with open(path, "rb") as f:
+        data = f.read()
+    if data and not data.endswith(b"\n"):
+        cut = data.rfind(b"\n") + 1
+        os.truncate(path, cut)
+        data = data[:cut]
+    seen = set()
+    for line in data.decode("utf-8", "replace").splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        change = row.get("change")
+        if isinstance(change, str):
+            seen.add(change)
+    return seen
+
+
+def cmd_scan(dump_path, clone, rule_dirs, out_path):
+    changes = dump_changes(dump_path)
+    existing = load_existing_hits(out_path)
+    pending = [c for c in changes if c not in existing]
+    if existing:
+        sys.stderr.write(
+            "lint-rules: skipped %d changes already in %s\n"
+            % (len(changes) - len(pending), out_path)
+        )
+        sys.stderr.flush()
+    if not pending:
+        return 0
+    ast_grep = shutil.which("ast-grep")
+    if not ast_grep:
+        sys.stderr.write("lint-rules: ast-grep not found on PATH\n")
+        return 1
+    parent = os.path.dirname(os.path.abspath(out_path))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    needs_newline = False
+    if os.path.exists(out_path) and os.path.getsize(out_path) > 0:
+        with open(out_path, "rb") as f:
+            f.seek(-1, os.SEEK_END)
+            needs_newline = f.read(1) != b"\n"
+
+    scratch = os.path.join(tempfile.gettempdir(), "lint-rules-%d" % os.getpid())
+    if os.path.exists(scratch):
+        shutil.rmtree(scratch)
+    os.makedirs(scratch)
+    try:
+        def log(message):
+            sys.stderr.write(message)
+            sys.stderr.flush()
+
+        rules, rules_dir = prepare_rules(rule_dirs, ast_grep, scratch, log)
+        code_dir = os.path.join(scratch, "code")
+        total = len(pending)
+        with open(out_path, "a", encoding="utf-8") as out:
+            if needs_newline:
+                out.write("\n")
+            for i, change in enumerate(pending, 1):
+                row = scan_change(clone, change, rules, rules_dir, ast_grep, scratch, code_dir)
+                out.write(json.dumps(row, separators=(",", ":")) + "\n")
+                out.flush()
+                print("lint-rules: %d/%d %s %d rules"
+                      % (i, total, change[:12], len(row["rules"])),
+                      file=sys.stderr, flush=True)
+        return 0
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def read_jsonl_files(dir_path, suffix):
+    paths = sorted(glob.glob(os.path.join(dir_path, "*" + suffix)))
+    if not paths and suffix != ".jsonl":
+        paths = sorted(glob.glob(os.path.join(dir_path, "*.jsonl")))
+    rows = []
+    for path in paths:
+        with open(path, encoding="utf-8") as f:
+            for lineno, line in enumerate(f, 1):
+                if not line.strip():
+                    continue
+                try:
+                    rows.append(json.loads(line))
+                except json.JSONDecodeError as e:
+                    raise RuntimeError("%s:%d: %s" % (path, lineno, e))
+    return rows
+
+
+def finite_or_none(value):
+    return value if value is not None and math.isfinite(value) else None
+
+
+def analyse_data(rows, hits_rows):
+    hits_by_change = {}
+    rules_seen = set()
+    for h in hits_rows:
+        change = h.get("change")
+        if isinstance(change, str):
+            hits_by_change[change] = h
+        for rid in (h.get("rules") or {}):
+            rules_seen.add(rid)
+
+    summaries = {}
+    for rid in sorted(rules_seen):
+        introduced = in_files = 0
+        for h in hits_rows:
+            counts = (h.get("rules") or {}).get(rid) or {}
+            if (counts.get("introduced") or 0) > 0:
+                introduced += 1
+            if (counts.get("in_files") or 0) > 0:
+                in_files += 1
+        summaries[rid] = {"rule": rid, "introduced_changes": introduced,
+                          "in_files_changes": in_files}
+
+    joined = []
+    for row in rows:
+        if not isinstance(row.get("change"), str):
+            continue
+        joined.append((row, (hits_by_change.get(row["change"]) or {}).get("rules") or {}))
+
+    # A rule qualifies for an exposure definition when at least 30 joined changes have a hit;
+    # all/agent/human and each outcome are then reported for it (outcome-null rows left out).
+    qualifying = set()
+    for rid in rules_seen:
+        for exposure in EXPOSURES:
+            exposed_total = 0
+            for _, hit_rules in joined:
+                counts = hit_rules.get(rid) or {}
+                if (counts.get(exposure) or 0) > 0:
+                    exposed_total += 1
+            if exposed_total >= THRESHOLD:
+                qualifying.add((rid, exposure))
+
+    tests = []
+    for rid, exposure in sorted(qualifying):
+        for outcome in OUTCOMES:
+            for group in GROUPS:
+                subset = []
+                for row, hit_rules in joined:
+                    if group == "agent" and row.get("author") != "agent":
+                        continue
+                    if group == "human" and row.get("author") != "human":
+                        continue
+                    value = row.get(outcome)
+                    if value is None:
+                        continue
+                    counts = hit_rules.get(rid) or {}
+                    exposed = (counts.get(exposure) or 0) > 0
+                    subset.append((row, bool(value), exposed))
+                exposed_changes = sum(1 for _, _, e in subset if e)
+                unexposed_changes = len(subset) - exposed_changes
+                if exposed_changes == 0 or unexposed_changes == 0:
+                    continue
+                cases_exposed = sum(1 for _, out, e in subset if e and out)
+                cases_unexposed = sum(1 for _, out, e in subset if not e and out)
+                by_repo = defaultdict(list)
+                for item in subset:
+                    by_repo[item[0].get("repo")].append(item)
+                strata = []
+                for repo in sorted(by_repo, key=lambda x: (x is None, x or "")):
+                    items = by_repo[repo]
+
+                    def size_key(item):
+                        values = item[0].get("values") or {}
+                        return (values.get("patch_lines") or 0,
+                                values.get("code_files_changed") or 0)
+
+                    items.sort(key=size_key)
+                    q = len(items) / 4.0
+                    cells = defaultdict(lambda: [0, 0, 0, 0])
+                    for i, (_, out, exposed) in enumerate(items):
+                        cell = cells[min(3, int(i / q))]
+                        if exposed:
+                            cell[0] += 1 if out else 0
+                            cell[1] += 1
+                        else:
+                            cell[2] += 1 if out else 0
+                            cell[3] += 1
+                    for cell in cells.values():
+                        if cell[1] and cell[3]:
+                            strata.append(tuple(cell))
+                res = mantel_haenszel(strata)
+                rr = finite_or_none(res["rr"])
+                lo = finite_or_none(res["lo"])
+                hi = finite_or_none(res["hi"])
+                p = finite_or_none(res["p"])
+                tests.append({
+                    "rule": rid,
+                    "exposure": exposure,
+                    "outcome": outcome,
+                    "group": group,
+                    "exposed_changes": exposed_changes,
+                    "unexposed_changes": unexposed_changes,
+                    "exposed_events": cases_exposed,
+                    "unexposed_events": cases_unexposed,
+                    "strata": len(strata),
+                    "risk_ratio": rr,
+                    "ci_low": lo,
+                    "ci_high": hi,
+                    "p": p,
+                    "q": None,
+                })
+    finite_idx = [i for i, t in enumerate(tests) if t["p"] is not None]
+    qs = benjamini_hochberg([tests[i]["p"] for i in finite_idx])
+    for i, q in zip(finite_idx, qs):
+        tests[i]["q"] = q
+    tests.sort(key=lambda t: (
+        t["q"] is None, t["q"] if t["q"] is not None else 2.0,
+        t["rule"], t["exposure"], t["outcome"], t["group"],
+    ))
+    no_hit = sorted(rid for rid, s in summaries.items() if s["in_files_changes"] == 0)
+    return {
+        "threshold": THRESHOLD,
+        "rules": [summaries[rid] for rid in sorted(summaries)],
+        "rows": tests,
+        "no_hit": no_hit,
+    }
+
+
+def text_report(analysis):
+    lines = []
+    header = "{:<28} {:<10} {:<18} {:<5} {:>9} {:>9} {:>7} {:>15} {:>7} {:>7}".format(
+        "rule", "exposure", "outcome", "group", "with", "without", "RR", "95% CI", "p", "q"
+    )
+    lines.append(header)
+    for t in analysis["rows"]:
+        def rate(events, total):
+            return "%d/%d" % (events, total)
+
+        def num(x, fmt):
+            return "-" if x is None else format(x, fmt)
+
+        ci = "-"
+        if t["ci_low"] is not None and t["ci_high"] is not None:
+            ci = "%.2f-%.2f" % (t["ci_low"], t["ci_high"])
+        lines.append("{:<28} {:<10} {:<18} {:<5} {:>9} {:>9} {:>7} {:>15} {:>7} {:>7}".format(
+            t["rule"], t["exposure"], t["outcome"], t["group"],
+            rate(t["exposed_events"], t["exposed_changes"]),
+            rate(t["unexposed_events"], t["unexposed_changes"]),
+            num(t["risk_ratio"], ".2f"),
+            ci,
+            num(t["p"], ".3g"),
+            num(t["q"], ".3g"),
+        ))
+    if not analysis["rows"]:
+        lines.append("no rule had at least %d exposed changes with a comparison group"
+                     % analysis["threshold"])
+    lines.append("")
+    lines.append("no change hit: " + (", ".join(analysis["no_hit"]) if analysis["no_hit"] else "(none)"))
+    return "\n".join(lines) + "\n"
+
+
+def cmd_analyse(rows_dir, hits_dir, json_mode):
+    rows = read_jsonl_files(rows_dir, ".rows.jsonl")
+    hits = read_jsonl_files(hits_dir, ".jsonl")
+    analysis = analyse_data(rows, hits)
+    if json_mode:
+        print(json.dumps(analysis, indent=2, sort_keys=True))
+    else:
+        sys.stdout.write(text_report(analysis))
+    return 0
+
+
+def selftest():
+    if not shutil.which("ast-grep"):
+        raise RuntimeError("self-test needs ast-grep on PATH; not found")
+    checks = 0
+
+    def check(cond, what):
+        nonlocal checks
+        if not cond:
+            raise AssertionError(what)
+        checks += 1
+
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = os.path.join(tmp, "repo")
+        os.makedirs(repo)
+        env = dict(
+            os.environ,
+            GIT_AUTHOR_NAME="Test Dev", GIT_AUTHOR_EMAIL="test@example.com",
+            GIT_COMMITTER_NAME="Test Dev", GIT_COMMITTER_EMAIL="test@example.com",
+        )
+
+        def run(args, cwd=repo):
+            proc = subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True)
+            if proc.returncode != 0:
+                raise RuntimeError("%s: %s" % (" ".join(args), proc.stderr))
+            return proc.stdout.strip()
+
+        run(["git", "init", "-q", "-b", "main"])
+        with open(os.path.join(repo, "a.py"), "w") as f:
+            f.write("print('old')\n")
+        run(["git", "add", "a.py"])
+        run(["git", "commit", "-q", "-m", "base"])
+        with open(os.path.join(repo, "a.py"), "a") as f:
+            f.write("print('new')\n")
+        for rel, text in [
+            ("a b.py", "print('space')\n"),
+            ("caf\u00e9.py", "print('unicode')\n"),
+            (".github/ci/check.py", "print('hidden')\n"),
+            ("src/keep.py", "print('keep')\n"),
+            ("src/ignored/skip.py", "print('skip')\n"),
+            ("other/lib.py", "print('other')\n"),
+        ]:
+            path = os.path.join(repo, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+        run(["git", "add", "-A"])
+        run(["git", "commit", "-q", "-m", "add print"])
+        c2 = run(["git", "rev-parse", "HEAD"])
+        with open(os.path.join(repo, "b.py"), "w") as f:
+            f.write("x = 1\n")
+        run(["git", "add", "b.py"])
+        run(["git", "commit", "-q", "-m", "add b"])
+        c3 = run(["git", "rev-parse", "HEAD"])
+
+        rules_dir = os.path.join(tmp, "rules")
+        os.makedirs(rules_dir)
+        with open(os.path.join(rules_dir, "no-print.yml"), "w") as f:
+            f.write("id: no-print\nlanguage: Python\nrule:\n  pattern: print($$$ARGS)\n"
+                    "message: no print\nseverity: warning\n")
+        with open(os.path.join(rules_dir, "ts-only.yml"), "w") as f:
+            f.write("id: ts-only\nlanguage: TypeScript\nrule:\n  pattern: console.log($$$ARGS)\n"
+                    "message: no console\nseverity: warning\n")
+        with open(os.path.join(rules_dir, "src-only.yml"), "w") as f:
+            f.write("id: src-only\nlanguage: Python\nrule:\n  pattern: print($$$ARGS)\n"
+                    "message: src only\nseverity: warning\n"
+                    "files:\n  - src/**\nignores:\n  - src/ignored/**\n")
+        disabled = os.path.join(rules_dir, "old-disabled")
+        os.makedirs(disabled)
+        with open(os.path.join(disabled, "disabled.yml"), "w") as f:
+            f.write("id: disabled-rule\nlanguage: Python\nrule:\n  pattern: print($$$ARGS)\n"
+                    "message: disabled\nseverity: warning\n")
+
+        dump = os.path.join(tmp, "dump.jsonl")
+        with open(dump, "w") as f:
+            f.write(json.dumps({"change": c2, "fixed_later": False, "time": 1,
+                                "values": {}}) + "\n")
+        hits = os.path.join(tmp, "hits.jsonl")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = main(["lint-rules", "scan", dump, repo, rules_dir, "--out", hits])
+        check(code == 0, "scan exits 0")
+        out_rows = [json.loads(line) for line in open(hits) if line.strip()]
+        check(len(out_rows) == 1, "scan writes one row per change")
+        hit_rules = out_rows[0]["rules"]
+        check("no-print" in hit_rules and hit_rules["no-print"]["in_files"] == 8
+              and hit_rules["no-print"]["introduced"] == 7,
+              "hits in files and introduced lines counted right, including space, non-ASCII "
+              "and hidden paths")
+        check(hit_rules.get("src-only") == {"in_files": 1, "introduced": 1},
+              "rule files/ignores globs anchor to the scanned tree")
+        check("ts-only" not in hit_rules, "rule for an absent language skipped")
+        check("disabled-rule" not in hit_rules, "disabled directory skipped")
+
+        # Resume: a second change in the dump is scanned, the first is skipped.
+        with open(dump, "a") as f:
+            f.write(json.dumps({"change": c3, "fixed_later": False, "time": 2,
+                                "values": {}}) + "\n")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = main(["lint-rules", "scan", dump, repo, rules_dir, "--out", hits])
+        check(code == 0 and "skipped 1" in err.getvalue(), "resume skips done changes")
+        out_rows = [json.loads(line) for line in open(hits) if line.strip()]
+        check(len(out_rows) == 2, "resume appends only the new change")
+        check(out_rows[1]["rules"].get("no-print") == {"in_files": 0, "introduced": 0},
+              "applicable rule with no hit is written as zeros")
+        before = open(hits).read()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = main(["lint-rules", "scan", dump, repo, rules_dir, "--out", hits])
+        check(code == 0 and "skipped 2" in err.getvalue() and open(hits).read() == before,
+              "fully done resume leaves hits untouched")
+
+        # A rule that fails to parse is listed once on stderr and the rest still scan.
+        mixed = os.path.join(tmp, "mixed-rules")
+        os.makedirs(mixed)
+        shutil.copyfile(os.path.join(rules_dir, "no-print.yml"),
+                        os.path.join(mixed, "no-print.yml"))
+        with open(os.path.join(mixed, "broken.yml"), "w") as f:
+            f.write("id: broken\nlanguage: Python\nrule:\n  pattern: \"print(\"\n"
+                    "message: broken\nseverity: warning\n")
+        mixed_hits = os.path.join(tmp, "mixed-hits.jsonl")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = main(["lint-rules", "scan", dump, repo, mixed, "--out", mixed_hits])
+        text = err.getvalue()
+        check(code == 0, "scan survives a bad rule")
+        check(text.count(os.path.join(mixed, "broken.yml")) == 1
+              and "skipping rule" in text,
+              "bad rule listed once on stderr")
+        check(len([l for l in open(mixed_hits) if l.strip()]) == 2,
+              "valid rule still scans beside bad rule")
+
+        # Mantel-Haenszel ratio and Greenland-Robins interval by hand.
+        res = mantel_haenszel([(4, 10, 2, 20), (3, 8, 1, 12)])
+        num = 4 * 20 / 30 + 3 * 12 / 20
+        den = 2 * 10 / 30 + 1 * 8 / 20
+        p_sum = (10 * 20 * (4 + 2) - 4 * 2 * 30) / 30 ** 2 + \
+                (8 * 12 * (3 + 1) - 3 * 1 * 20) / 20 ** 2
+        se = math.sqrt(p_sum / (num * den))
+        check(abs(res["rr"] - 67 / 16) < 1e-12, "Mantel-Haenszel ratio by hand")
+        check(abs(res["lo"] - (67 / 16) * math.exp(-1.96 * se)) < 1e-12
+              and abs(res["hi"] - (67 / 16) * math.exp(1.96 * se)) < 1e-12,
+              "Mantel-Haenszel interval by hand")
+
+        # Benjamini-Hochberg on known p values.
+        qs = benjamini_hochberg([0.01, 0.04, 0.03, 0.002, 0.5])
+        expect_q = [0.025, 0.05, 0.05, 0.01, 0.5]
+        check(all(abs(a - b) < 1e-12 for a, b in zip(qs, expect_q)),
+              "Benjamini-Hochberg q on known p values")
+
+        # Analysis: eligibility threshold, no-hit list, and joined rows.
+        rows_dir = os.path.join(tmp, "rows")
+        hits_dir = os.path.join(tmp, "hits")
+        os.makedirs(rows_dir)
+        os.makedirs(hits_dir)
+        rows = []
+        hit_rows = []
+        for i in range(60):
+            change = "change-%02d" % i
+            exposed = i % 2 == 0
+            rows.append({
+                "repo": "owner/proj", "change": change,
+                "author": "agent" if i % 3 == 0 else "human",
+                "fixed_later": True if (exposed and i % 4 == 0) or (not exposed and i % 20 == 1) else False,
+                "changes_requested": None if i % 10 == 0 else bool(exposed and i % 8 == 0),
+                "values": {"patch_lines": float(i), "code_files_changed": 1.0},
+            })
+            hit_rows.append({
+                "change": change,
+                "rules": {
+                    "hit-rule": {"in_files": 1 if exposed else 0,
+                                 "introduced": 1 if exposed else 0},
+                    "few-rule": {"in_files": 1 if i < 5 and exposed else 0,
+                                 "introduced": 1 if i < 5 and exposed else 0},
+                    "zero-rule": {"in_files": 0, "introduced": 0},
+                },
+            })
+        with open(os.path.join(rows_dir, "proj.rows.jsonl"), "w") as f:
+            for r in rows:
+                f.write(json.dumps(r) + "\n")
+        with open(os.path.join(hits_dir, "proj.hits.jsonl"), "w") as f:
+            for r in hit_rows:
+                f.write(json.dumps(r) + "\n")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = main(["lint-rules", "analyse", rows_dir, hits_dir, "--json"])
+        check(code == 0, "analyse exits 0")
+        analysis = json.loads(buf.getvalue())
+        check(any(t["rule"] == "hit-rule" and t["exposure"] == "introduced"
+                  and t["outcome"] == "fixed_later" and t["group"] == "all"
+                  and t["q"] is not None for t in analysis["rows"]),
+              "analyse reports a qualifying rule")
+        check(not any(t["rule"] == "few-rule" for t in analysis["rows"]),
+              "rule with under 30 exposed changes is left out")
+        check("zero-rule" in analysis["no_hit"] and "hit-rule" not in analysis["no_hit"],
+              "analyse lists rules no change hit")
+        qvals = [t["q"] for t in analysis["rows"] if t["q"] is not None]
+        check(qvals and qvals == sorted(qvals)
+              and analysis["rows"][0]["q"] == qvals[0],
+              "analyse rows are sorted by q")
+        check(any(t["rule"] == "hit-rule" and t["exposure"] == "introduced"
+                  and t["outcome"] == "fixed_later" and t["group"] == "human"
+                  for t in analysis["rows"]),
+              "analyse reports agent/human separately")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = main(["lint-rules", "analyse", rows_dir, hits_dir])
+        shown = buf.getvalue()
+        check(code == 0 and "no change hit:" in shown and "zero-rule" in shown
+              and "hit-rule" in shown, "analyse text output")
+
+    print("self-test: ok (%d checks)" % checks)
+
+
+def main(argv):
+    args = list(argv[1:])
+    if "--self-test" in args:
+        if not shutil.which("ast-grep"):
+            print("lint-rules: --self-test needs ast-grep on PATH; not found", file=sys.stderr)
+            return 1
+        selftest()
+        return 0
+    if not args:
+        print(__doc__, file=sys.stderr)
+        return 2
+    command = args[0]
+    if command == "scan":
+        parser = argparse.ArgumentParser(prog="lint-rules scan")
+        parser.add_argument("dump")
+        parser.add_argument("clone")
+        parser.add_argument("rule_dirs", nargs="+")
+        parser.add_argument("--out", required=True)
+        ns = parser.parse_args(args[1:])
+        return cmd_scan(ns.dump, ns.clone, ns.rule_dirs, ns.out)
+    if command == "analyse":
+        parser = argparse.ArgumentParser(prog="lint-rules analyse")
+        parser.add_argument("rows_dir")
+        parser.add_argument("hits_dir")
+        parser.add_argument("--json", action="store_true")
+        ns = parser.parse_args(args[1:])
+        return cmd_analyse(ns.rows_dir, ns.hits_dir, ns.json)
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
