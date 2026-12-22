@@ -59,6 +59,7 @@ fn git(repo: &Path, args: &[&str]) -> Result<String> {
     let out = Command::new("git")
         .arg("-C")
         .arg(repo)
+        .args(["-c", "core.quotePath=false"])
         .args(args)
         .output()?;
     if !out.status.success() {
@@ -179,11 +180,14 @@ fn reviews(repo: &Path, prefix: &str) -> Result<Vec<Review>> {
     )?;
     let mut thread_specs: Vec<(usize, String)> = Vec::new();
     for (i, r) in refs.iter().enumerate() {
-        let names =
-            git(repo, &["ls-tree", "--name-only", &format!("{r}:threads")]).unwrap_or_default();
+        let names = git(
+            repo,
+            &["ls-tree", "-z", "--name-only", &format!("{r}:threads")],
+        )
+        .unwrap_or_default();
         thread_specs.extend(
-            names
-                .lines()
+            crate::gitpath::nul_text(&names)
+                .into_iter()
                 .filter(|n| n.ends_with(".json"))
                 .map(|n| (i, format!("{r}:threads/{n}"))),
         );
@@ -460,17 +464,12 @@ pub fn changes(repo: &Path, refs: &Refs, bugs: &BTreeSet<String>) -> Result<Vec<
         if sha.is_empty() || prev.is_empty() {
             continue;
         }
-        let numstat = git(repo, &["diff", "--numstat", &prev, &sha]).unwrap_or_default();
+        let numstat = git(repo, &["diff", "--numstat", "-z", &prev, &sha]).unwrap_or_default();
         let mut files = Vec::new();
         let mut lines = 0usize;
-        for l in numstat.lines() {
-            let mut p = l.split('\t');
-            let (a, d, f) = (p.next(), p.next(), p.next());
-            lines += a.and_then(|x| x.parse::<usize>().ok()).unwrap_or(0)
-                + d.and_then(|x| x.parse::<usize>().ok()).unwrap_or(0);
-            if let Some(f) = f {
-                files.push(f.to_owned());
-            }
+        for entry in crate::gitpath::numstat_z(&numstat) {
+            lines += entry.added.unwrap_or(0) as usize + entry.deleted.unwrap_or(0) as usize;
+            files.push(entry.path);
         }
         merged.push(Change {
             branch: s("ref").trim_start_matches("refs/heads/").to_owned(),

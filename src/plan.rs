@@ -822,23 +822,24 @@ pub fn pickup(repo: &Path) -> anyhow::Result<Option<String>> {
         &format!("--grep={family}"),
         "--max-count=300",
         "--name-only",
+        "-z",
         "--format=",
     ])
     .unwrap_or_default();
-    let mut touched: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut touched: BTreeMap<String, usize> = BTreeMap::new();
     let mut family_paths: std::collections::BTreeSet<String> = Default::default();
-    for path in log.lines().filter(|l| !l.is_empty()) {
-        family_paths.insert(path.to_owned());
-        let Some((language, _)) = crate::lang::Language::of(Path::new(path)) else {
+    for path in crate::gitpath::nul_text(&log) {
+        family_paths.insert(path.clone());
+        let Some((language, _)) = crate::lang::Language::of(Path::new(&path)) else {
             continue;
         };
-        if tests.is_test_file(language, Path::new(path)) || !top.join(path).exists() {
+        if tests.is_test_file(language, Path::new(&path)) || !top.join(&path).exists() {
             continue;
         }
         *touched.entry(path).or_default() += 1;
     }
-    let mut top_files: Vec<(&str, usize)> = touched.into_iter().collect();
-    top_files.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    let mut top_files: Vec<(String, usize)> = touched.into_iter().collect();
+    top_files.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     let mut out = format!(
         "fp: starting {issue}. Before editing, run `fp plan FILE...` on the files you expect to change\n    (FILE:START-END or FILE#function for the part): it says whether to refactor first, what else\n    will likely change, and where to test.\n"
     );

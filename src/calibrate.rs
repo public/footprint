@@ -348,6 +348,7 @@ fn git(repo: &Path, args: &[&str]) -> Result<String> {
     let out = Command::new("git")
         .arg("-C")
         .arg(repo)
+        .args(["-c", "core.quotePath=false"])
         .args(args)
         .output()
         .context("running git")?;
@@ -600,10 +601,11 @@ fn reads_change(
     (commit, parent, _): &(String, String, i64),
     max_files: usize,
 ) -> Result<bool> {
-    let files = git(repo, &["diff", "--name-only", parent, commit])?;
-    let n = files.lines().count();
+    let files = git(repo, &["diff", "--name-only", "-z", parent, commit])?;
+    let files = crate::gitpath::nul_text(&files);
+    let n = files.len();
     let reads = |f: &str| crate::lang::Language::of(Path::new(f)).is_some();
-    Ok(n > 0 && n <= max_files && files.lines().any(reads))
+    Ok(n > 0 && n <= max_files && files.iter().any(|f| reads(f)))
 }
 
 /// The change `commit` against `parent` as a task to measure at `parent`, and its own commits;
@@ -1666,6 +1668,50 @@ mod tests {
                 .iter()
                 .all(|c| c.values.values["code_files_changed"] > 0.0)
         );
+    }
+
+    #[test]
+    fn non_ascii_and_space_names_are_measured_from_their_own_commits() {
+        let dir = std::env::temp_dir().join(format!("fp-odd-names-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = |args: &[&str]| {
+            git(
+                &dir,
+                &[&["-c", "user.name=t", "-c", "user.email=t@t"], args].concat(),
+            )
+            .unwrap()
+        };
+        run(&["init", "-q"]);
+        std::fs::write(dir.join("caf\u{e9}.py"), "def a():\n    return 1\n").unwrap();
+        std::fs::write(dir.join("with space.py"), "def b():\n    return 2\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-q", "-m", "one"]);
+        std::fs::write(
+            dir.join("caf\u{e9}.py"),
+            "def a():\n    return 1\n\n\ndef c(x):\n    return x\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("with space.py"),
+            "def b():\n    return 2\n\n\ndef d(y):\n    return y\n",
+        )
+        .unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-q", "-m", "two"]);
+        let all = first_parent_changes(&dir).unwrap();
+        let tasks: Vec<_> = all
+            .iter()
+            .map(|c| change_task_for_code(&dir, c).unwrap())
+            .collect();
+        let changes = measure_tasks(&dir, &tasks, &mut |_, _, _| {}).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(changes.len(), 1);
+        let change = &changes[0];
+        assert_eq!(change.values.values.get("code_files_changed"), Some(&2.0));
+        let mut files: Vec<&str> = change.values.files.keys().map(String::as_str).collect();
+        files.sort();
+        assert_eq!(files, ["caf\u{e9}.py", "with space.py"]);
     }
 
     #[test]

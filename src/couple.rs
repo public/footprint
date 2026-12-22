@@ -153,6 +153,8 @@ pub fn change_of(repo: &Path, base: &str, branch: &str) -> Result<Change> {
     let diff = git(
         repo,
         &[
+            "-c",
+            "core.quotePath=false",
             "diff",
             "-U0",
             "--no-renames",
@@ -177,10 +179,10 @@ fn parse_diff(diff: &str) -> BTreeMap<String, Vec<(usize, usize)>> {
     let mut old: Option<String> = None;
     for line in diff.lines() {
         if let Some(rest) = line.strip_prefix("--- ") {
-            old = rest.strip_prefix("a/").map(str::to_owned);
+            old = crate::gitpath::header_path(rest, 'a');
         } else if let Some(rest) = line.strip_prefix("+++ ") {
             // `/dev/null` on the new side: a deleted file, named by the old side.
-            current = rest.strip_prefix("b/").map(str::to_owned).or(old.take());
+            current = crate::gitpath::header_path(rest, 'b').or(old.take());
             if let Some(f) = &current {
                 files.entry(f.clone()).or_default();
             }
@@ -748,6 +750,14 @@ mod tests {
         assert_eq!(files["src/a.rs"], [(3, 4), (10, 10)]);
         assert_eq!(files["new.rs"], [(0, 0)]);
         assert_eq!(files["gone.rs"], [(1, 3)]);
+    }
+
+    #[test]
+    fn diff_headers_keep_non_ascii_and_space_names() {
+        let diff = "diff --git a/caf\u{e9}.py b/caf\u{e9}.py\n--- a/caf\u{e9}.py\n+++ b/caf\u{e9}.py\n@@ -0,0 +1 @@\n+x\ndiff --git a/with space.py b/with space.py\n--- a/with space.py\t\n+++ b/with space.py\t\n@@ -0,0 +1 @@\n+y\n";
+        let files = parse_diff(diff);
+        assert_eq!(files["caf\u{e9}.py"], [(0, 0)]);
+        assert_eq!(files["with space.py"], [(0, 0)]);
     }
 
     #[test]

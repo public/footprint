@@ -97,8 +97,7 @@ pub fn patched_files(patch: &str) -> Vec<String> {
     let mut out: Vec<String> = patch
         .lines()
         .filter_map(|l| l.strip_prefix("diff --git "))
-        .filter_map(|l| l.split(" b/").nth(1))
-        .map(|p| p.trim().to_owned())
+        .filter_map(crate::gitpath::diff_git_path)
         .collect();
     out.sort();
     out.dedup();
@@ -332,6 +331,7 @@ fn git(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
     let out = Command::new("git")
         .arg("-C")
         .arg(repo)
+        .args(["-c", "core.quotePath=false"])
         .args(args)
         .output()?;
     if !out.status.success() {
@@ -346,14 +346,11 @@ fn git(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
 
 impl<'a> Tree<'a> {
     fn new(repo: &'a Path, commit: &str) -> Result<Self> {
-        let names = git(repo, &["ls-tree", "-r", "--name-only", commit])?;
+        let names = git(repo, &["ls-tree", "-r", "-z", "--name-only", commit])?;
         Ok(Tree {
             repo,
             commit: commit.to_owned(),
-            files: String::from_utf8_lossy(&names)
-                .lines()
-                .map(str::to_owned)
-                .collect(),
+            files: crate::gitpath::nul_paths(&names).into_iter().collect(),
             lines: HashMap::new(),
         })
     }

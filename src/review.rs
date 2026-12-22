@@ -93,6 +93,7 @@ pub(crate) fn git(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
     let out = Command::new("git")
         .arg("-C")
         .arg(repo)
+        .args(["-c", "core.quotePath=false"])
         .args(args)
         .output()
         .context("running git")?;
@@ -112,26 +113,34 @@ type Change = (String, Option<Vec<u8>>, Option<Vec<u8>>);
 
 /// The changed paths and their contents before and after.
 fn changes(repo: &Path, against: &Against) -> Result<Vec<Change>> {
-    let (base, mut names) = match against {
+    let (base, names) = match against {
         Against::Staged => (
             "HEAD".to_owned(),
-            git(
+            crate::gitpath::nul_paths(&git(
                 repo,
-                &["diff", "--cached", "--name-only", "--no-renames", "HEAD"],
-            )?,
+                &[
+                    "diff",
+                    "--cached",
+                    "--name-only",
+                    "-z",
+                    "--no-renames",
+                    "HEAD",
+                ],
+            )?),
         ),
         Against::WorkingTree(base) => {
-            let mut n = git(repo, &["diff", "--name-only", "--no-renames", base])?;
-            n.extend(git(repo, &["ls-files", "--others", "--exclude-standard"])?);
+            let mut n = crate::gitpath::nul_paths(&git(
+                repo,
+                &["diff", "--name-only", "-z", "--no-renames", base],
+            )?);
+            n.extend(crate::gitpath::nul_paths(&git(
+                repo,
+                &["ls-files", "-z", "--others", "--exclude-standard"],
+            )?));
             (base.clone(), n)
         }
     };
-    names.retain(|&b| b != b'\r');
-    let names: BTreeSet<String> = String::from_utf8_lossy(&names)
-        .lines()
-        .filter(|l| !l.is_empty())
-        .map(str::to_owned)
-        .collect();
+    let names: BTreeSet<String> = names.into_iter().filter(|l| !l.is_empty()).collect();
     let mut out = Vec::new();
     for name in names {
         if crate::lang::Language::of(Path::new(&name)).is_none() {
@@ -151,22 +160,30 @@ fn changes(repo: &Path, against: &Against) -> Result<Vec<Change>> {
 /// untracked files when reviewing the working tree.
 fn changed_names(repo: &Path, against: &Against) -> Result<Vec<String>> {
     let raw = match against {
-        Against::Staged => git(
+        Against::Staged => crate::gitpath::nul_paths(&git(
             repo,
-            &["diff", "--cached", "--name-only", "--no-renames", "HEAD"],
-        )?,
+            &[
+                "diff",
+                "--cached",
+                "--name-only",
+                "-z",
+                "--no-renames",
+                "HEAD",
+            ],
+        )?),
         Against::WorkingTree(base) => {
-            let mut n = git(repo, &["diff", "--name-only", "--no-renames", base])?;
-            n.extend(git(repo, &["ls-files", "--others", "--exclude-standard"])?);
+            let mut n = crate::gitpath::nul_paths(&git(
+                repo,
+                &["diff", "--name-only", "-z", "--no-renames", base],
+            )?);
+            n.extend(crate::gitpath::nul_paths(&git(
+                repo,
+                &["ls-files", "-z", "--others", "--exclude-standard"],
+            )?));
             n
         }
     };
-    let names: BTreeSet<String> = String::from_utf8_lossy(&raw)
-        .lines()
-        .map(|l| l.trim_end_matches('\r'))
-        .filter(|l| !l.is_empty())
-        .map(str::to_owned)
-        .collect();
+    let names: BTreeSet<String> = raw.into_iter().filter(|l| !l.is_empty()).collect();
     Ok(names.into_iter().collect())
 }
 
@@ -189,11 +206,11 @@ fn added_lines_for_guidance(repo: &Path, against: &Against) -> Result<Vec<String
         }
     }
     if let Against::WorkingTree(_) = against {
-        let untracked = git(repo, &["ls-files", "--others", "--exclude-standard"])?;
-        for name in String::from_utf8_lossy(&untracked)
-            .lines()
-            .filter(|l| !l.is_empty())
-        {
+        let untracked = crate::gitpath::nul_paths(&git(
+            repo,
+            &["ls-files", "-z", "--others", "--exclude-standard"],
+        )?);
+        for name in untracked.iter().filter(|l| !l.is_empty()) {
             if let Ok(bytes) = std::fs::read(repo.join(name)) {
                 let text = String::from_utf8_lossy(&bytes);
                 lines.extend(text.lines().map(str::to_owned));
@@ -430,17 +447,13 @@ fn merge_base(repo: &Path, base: &str) -> Result<String> {
 /// Lines the change adds and removes, in every file (git's numstat; binary files count 0).
 fn changed_lines(repo: &Path, against: &Against) -> usize {
     let out = match against {
-        Against::Staged => git(repo, &["diff", "--cached", "--numstat", "HEAD"]),
-        Against::WorkingTree(base) => git(repo, &["diff", "--numstat", base]),
+        Against::Staged => git(repo, &["diff", "--cached", "--numstat", "-z", "HEAD"]),
+        Against::WorkingTree(base) => git(repo, &["diff", "--numstat", "-z", base]),
     };
-    String::from_utf8_lossy(&out.unwrap_or_default())
-        .lines()
-        .map(|l| {
-            let mut f = l.split('\t');
-            let a: usize = f.next().and_then(|n| n.parse().ok()).unwrap_or(0);
-            let d: usize = f.next().and_then(|n| n.parse().ok()).unwrap_or(0);
-            a + d
-        })
+    let text = String::from_utf8_lossy(&out.unwrap_or_default()).into_owned();
+    crate::gitpath::numstat_z(&text)
+        .iter()
+        .map(|e| (e.added.unwrap_or(0) + e.deleted.unwrap_or(0)) as usize)
         .sum()
 }
 

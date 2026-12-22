@@ -8,6 +8,7 @@ pub mod config;
 pub mod couple;
 pub mod db;
 pub mod events;
+mod gitpath;
 pub mod graph;
 pub mod guidance;
 pub mod hazards;

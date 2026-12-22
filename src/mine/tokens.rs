@@ -128,7 +128,7 @@ pub fn patch_hunks(patch: &str) -> BTreeMap<String, Vec<(usize, usize)>> {
     let mut current: Option<String> = None;
     for l in patch.lines() {
         if let Some(rest) = l.strip_prefix("diff --git ") {
-            current = rest.split(" b/").nth(1).map(|p| p.trim().to_owned());
+            current = crate::gitpath::diff_git_path(rest);
         } else if let Some(h) = l.strip_prefix("@@ -")
             && let Some(p) = &current
         {
@@ -150,7 +150,7 @@ pub(crate) fn patch_lines_by_file(patch: &str) -> BTreeMap<String, (String, Stri
     let mut current: Option<String> = None;
     for l in patch.lines() {
         if let Some(rest) = l.strip_prefix("diff --git ") {
-            current = rest.split(" b/").nth(1).map(|p| p.trim().to_owned());
+            current = crate::gitpath::diff_git_path(rest);
         } else if l.starts_with("+++") || l.starts_with("---") {
         } else if let Some(p) = &current
             && let Some(first) = l.chars().next()
@@ -263,7 +263,7 @@ pub fn patch_changes(patch: &str) -> BTreeMap<String, usize> {
     let mut current: Option<String> = None;
     for l in patch.lines() {
         if let Some(rest) = l.strip_prefix("diff --git ") {
-            current = rest.split(" b/").nth(1).map(|p| p.trim().to_owned());
+            current = crate::gitpath::diff_git_path(rest);
             if let Some(p) = &current {
                 out.entry(p.clone()).or_default();
             }
@@ -285,7 +285,7 @@ pub fn patch_new_lines(patch: &str) -> BTreeMap<String, BTreeSet<usize>> {
     let mut new = 0usize;
     for l in patch.lines() {
         if let Some(rest) = l.strip_prefix("diff --git ") {
-            current = rest.split(" b/").nth(1).map(|p| p.trim().to_owned());
+            current = crate::gitpath::diff_git_path(rest);
         } else if let Some(h) = l.strip_prefix("@@ -") {
             new = h
                 .split(" +")
@@ -318,7 +318,7 @@ pub fn patch_old_lines(patch: &str) -> BTreeMap<String, BTreeSet<usize>> {
     let mut old = 0usize;
     for l in patch.lines() {
         if let Some(rest) = l.strip_prefix("diff --git ") {
-            current = rest.split(" b/").nth(1).map(|p| p.trim().to_owned());
+            current = crate::gitpath::diff_git_path(rest);
         } else if let Some(h) = l.strip_prefix("@@ -") {
             old = h
                 .split([',', ' '])
@@ -987,6 +987,22 @@ mod tests {
         let lines = patch_lines_by_file(patch);
         assert_eq!(lines["x.py"].0, "b\nc\nd\ne\nf\n");
         assert_eq!(lines["x.py"].1, "c\nd\nf\n");
+    }
+
+    #[test]
+    fn patch_paths_keep_non_ascii_and_spaces() {
+        let plain = "diff --git a/caf\u{e9}.py b/caf\u{e9}.py\n--- a/caf\u{e9}.py\n+++ b/caf\u{e9}.py\n@@ -0,0 +1 @@\n+x = 1\n";
+        let quoted = "diff --git \"a/caf\\303\\251.py\" \"b/caf\\303\\251.py\"\n--- \"a/caf\\303\\251.py\"\n+++ \"b/caf\\303\\251.py\"\n@@ -0,0 +1 @@\n+x = 1\n";
+        let spaced = "diff --git a/with space.py b/with space.py\n--- a/with space.py\t\n+++ b/with space.py\t\n@@ -0,0 +1 @@\n+x = 1\n";
+        for (patch, path) in [
+            (plain, "caf\u{e9}.py"),
+            (quoted, "caf\u{e9}.py"),
+            (spaced, "with space.py"),
+        ] {
+            assert_eq!(patch_changes(patch).get(path), Some(&1));
+            assert!(patch_lines_by_file(patch).contains_key(path));
+            assert!(patch_hunks(patch).contains_key(path));
+        }
     }
 
     #[test]

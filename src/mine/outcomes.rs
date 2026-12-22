@@ -244,7 +244,13 @@ pub fn base_metrics(repo: &Path, changes: &[Change]) -> HashMap<String, BaseMetr
             let out = std::process::Command::new("git")
                 .arg("-C")
                 .arg(repo)
-                .args(["diff", &c.previous_main, &c.merged])
+                .args([
+                    "-c",
+                    "core.quotePath=false",
+                    "diff",
+                    &c.previous_main,
+                    &c.merged,
+                ])
                 .output()
                 .ok()?;
             out.status.success().then(|| Task {

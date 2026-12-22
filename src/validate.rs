@@ -815,13 +815,12 @@ fn auc(scores: &[(f64, bool)]) -> Option<f64> {
 fn changed_files(repo: &Path, parent: &str, commit: &str) -> Result<Vec<review::ChangedFile>> {
     let names = git(
         repo,
-        &["diff", "--name-only", "--no-renames", parent, commit],
+        &["diff", "--name-only", "-z", "--no-renames", parent, commit],
     )?;
     let mut out = Vec::new();
-    let names: BTreeSet<String> = String::from_utf8_lossy(&names)
-        .lines()
+    let names: BTreeSet<String> = crate::gitpath::nul_paths(&names)
+        .into_iter()
         .filter(|l| !l.is_empty())
-        .map(str::to_owned)
         .collect();
     for name in names {
         if crate::lang::Language::of(Path::new(&name)).is_none() {
@@ -838,6 +837,7 @@ fn git(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
     let out = Command::new("git")
         .arg("-C")
         .arg(repo)
+        .args(["-c", "core.quotePath=false"])
         .args(args)
         .output()
         .context("running git")?;
