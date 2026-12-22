@@ -138,6 +138,39 @@ fn identical_copies_in_several_runs_and_a_second_night_count_once() {
 }
 
 #[test]
+fn unchanged_copies_are_skipped_without_reading_them() {
+    let l = Loop::new("stamp");
+    let text = session(&l.cwd, 3);
+    l.copy("run_a", &text);
+    l.copy("run_b", &text);
+    let first = l.mine();
+    assert!(first.contains("stored 1, unchanged 1,"), "{first}");
+
+    // Same size, different content, mtime restored: if a copy were read it would be a
+    // conflict; the ledger's recorded size and mtime leave it unread and unchanged.
+    let other = text.replace("\"src/a.rs\"", "\"src/b.rs\"");
+    assert_eq!(other.len(), text.len());
+    for run in ["run_a", "run_b"] {
+        let path = l
+            .runs
+            .join(run)
+            .join("state/pi/sessions/--cwd--/2026-12-09T12-00-00_s.jsonl");
+        let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+        std::fs::write(&path, &other).unwrap();
+        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_modified(mtime).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), mtime);
+    }
+    let second = l.mine();
+    assert!(second.contains("stored 0, unchanged 2,"), "{second}");
+    assert!(!second.contains("fp: conflict:"), "{second}");
+    assert_eq!(
+        (l.rows("read"), l.rows("edit"), l.rows("tokens")),
+        (1, 1, 3)
+    );
+}
+
+#[test]
 fn a_longer_copy_from_a_later_run_replaces_and_an_older_one_is_skipped() {
     let l = Loop::new("grown");
     l.copy("run_a", &session(&l.cwd, 1));

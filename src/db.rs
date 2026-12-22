@@ -265,18 +265,7 @@ pub fn replace_sessions_then(
     sessions.sort_unstable();
     sessions.dedup();
     for s in sessions {
-        tx.execute(
-            "DELETE FROM events WHERE source = ?1 AND session = ?2",
-            params![source, s],
-        )?;
-        if source == "transcript" {
-            for kind in MINED_KINDS {
-                tx.execute(
-                    "DELETE FROM events WHERE source = 'hook' AND session = ?1 AND kind = ?2",
-                    params![s, kind],
-                )?;
-            }
-        }
+        delete_session(&tx, source, s)?;
     }
     insert_all(&tx, source, events)?;
     then(&tx)?;
@@ -284,53 +273,146 @@ pub fn replace_sessions_then(
     Ok(())
 }
 
-fn insert_all(tx: &rusqlite::Transaction<'_>, source: &str, events: &[Event]) -> Result<()> {
-    let mut insert = tx.prepare_cached(
-        "INSERT INTO events (source, session, kind, task, at, path, start_line, end_line, bytes,
-            via, pattern, program, input, cache_read, cache_write, output, commit_sha, dirty,
-            harness, repo, model, version, changed, lines, passed, branch, agent, failed, error,
-            cost, cost_from_provider, omitted)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-            ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32)",
+fn delete_session(conn: &Connection, source: &str, session: &str) -> Result<()> {
+    conn.execute(
+        "DELETE FROM events WHERE source = ?1 AND session = ?2",
+        params![source, session],
     )?;
-    for e in events {
-        let r = Row::from(e);
-        insert.execute(params![
-            source,
-            r.session,
-            r.kind,
-            r.task,
-            r.at,
-            r.path,
-            r.start_line,
-            r.end_line,
-            r.bytes,
-            r.via,
-            r.pattern,
-            r.program,
-            r.input,
-            r.cache_read,
-            r.cache_write,
-            r.output,
-            r.commit,
-            r.dirty,
-            r.harness,
-            r.repo,
-            r.model,
-            r.version,
-            r.changed,
-            r.lines,
-            r.passed,
-            r.branch,
-            r.agent,
-            r.failed,
-            r.error,
-            r.cost,
-            r.cost_from_provider,
-            r.omitted,
-        ])?;
+    if source == "transcript" {
+        for kind in MINED_KINDS {
+            conn.execute(
+                "DELETE FROM events WHERE source = 'hook' AND session = ?1 AND kind = ?2",
+                params![session, kind],
+            )?;
+        }
     }
     Ok(())
+}
+
+const INSERT_EVENT: &str =
+    "INSERT INTO events (source, session, kind, task, at, path, start_line, end_line, bytes,
+    via, pattern, program, input, cache_read, cache_write, output, commit_sha, dirty,
+    harness, repo, model, version, changed, lines, passed, branch, agent, failed, error,
+    cost, cost_from_provider, omitted)
+ VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
+    ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32)";
+
+fn insert_event(insert: &mut rusqlite::Statement<'_>, source: &str, e: &Event) -> Result<()> {
+    let r = Row::from(e);
+    insert.execute(params![
+        source,
+        r.session,
+        r.kind,
+        r.task,
+        r.at,
+        r.path,
+        r.start_line,
+        r.end_line,
+        r.bytes,
+        r.via,
+        r.pattern,
+        r.program,
+        r.input,
+        r.cache_read,
+        r.cache_write,
+        r.output,
+        r.commit,
+        r.dirty,
+        r.harness,
+        r.repo,
+        r.model,
+        r.version,
+        r.changed,
+        r.lines,
+        r.passed,
+        r.branch,
+        r.agent,
+        r.failed,
+        r.error,
+        r.cost,
+        r.cost_from_provider,
+        r.omitted,
+    ])?;
+    Ok(())
+}
+
+fn insert_all(tx: &rusqlite::Transaction<'_>, source: &str, events: &[Event]) -> Result<()> {
+    let mut insert = tx.prepare_cached(INSERT_EVENT)?;
+    for e in events {
+        insert_event(&mut insert, source, e)?;
+    }
+    Ok(())
+}
+
+/// Best effort: the error that made the caller roll back is the one worth reporting.
+fn rollback(conn: &Connection) {
+    if let Err(e) = conn.execute_batch("ROLLBACK") {
+        eprintln!("fp: rolling back: {e}");
+    }
+}
+
+/// A session's rows being replaced one record at a time, in one transaction: for streaming a
+/// session's records into the database without holding all of them in memory.
+pub struct SessionWriter<'a> {
+    conn: &'a Connection,
+    stmt: Option<rusqlite::Statement<'a>>,
+    source: String,
+}
+
+impl<'a> SessionWriter<'a> {
+    /// Begin replacing `source`'s rows for `session`; commits on `finish`, rolls back if
+    /// dropped before it.
+    pub fn start(conn: &'a Connection, source: &str, session: &str) -> Result<SessionWriter<'a>> {
+        conn.execute_batch("BEGIN IMMEDIATE")?;
+        let started = (|| -> Result<rusqlite::Statement<'a>> {
+            delete_session(conn, source, session)?;
+            Ok(conn.prepare(INSERT_EVENT)?)
+        })();
+        match started {
+            Ok(stmt) => Ok(SessionWriter {
+                conn,
+                stmt: Some(stmt),
+                source: source.to_owned(),
+            }),
+            Err(e) => {
+                rollback(conn);
+                Err(e)
+            }
+        }
+    }
+
+    pub fn insert(&mut self, e: &Event) -> Result<()> {
+        let stmt = self.stmt.as_mut().context("session writer is closed")?;
+        insert_event(stmt, &self.source, e)
+    }
+
+    /// Run `then` in the same transaction, then commit.
+    pub fn finish(mut self, then: impl FnOnce(&Connection) -> Result<()>) -> Result<()> {
+        drop(self.stmt.take());
+        if let Err(e) = then(self.conn) {
+            rollback(self.conn);
+            return Err(e);
+        }
+        if let Err(e) = self.conn.execute_batch("COMMIT") {
+            rollback(self.conn);
+            return Err(e.into());
+        }
+        Ok(())
+    }
+
+    pub fn rollback(mut self) {
+        drop(self.stmt.take());
+        rollback(self.conn);
+    }
+}
+
+impl Drop for SessionWriter<'_> {
+    fn drop(&mut self) {
+        if self.stmt.is_some() {
+            drop(self.stmt.take());
+            rollback(self.conn);
+        }
+    }
 }
 
 fn has_column(conn: &Connection, column: &str) -> Result<bool> {

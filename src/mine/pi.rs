@@ -31,69 +31,117 @@ pub fn mine(transcript: &Path) -> Result<Option<Vec<Event>>> {
 
 /// As `mine`, with the transcript's paths mapped to this machine's first.
 pub fn mine_mapped(transcript: &Path, maps: &[PathMap]) -> Result<Option<Vec<Event>>> {
+    let mut out = Vec::new();
+    let found = mine_mapped_into(transcript, maps, &mut |e| {
+        out.push(e);
+        Ok(())
+    })?;
+    Ok(found.then_some(out))
+}
+
+/// As `mine_mapped`, sending each record to `emit` as its transcript line is read instead of
+/// holding the session in memory. Returns whether the session ran in a git repository.
+pub fn mine_mapped_into(
+    transcript: &Path,
+    maps: &[PathMap],
+    emit: &mut dyn FnMut(Event) -> Result<()>,
+) -> Result<bool> {
     let session = transcript
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("unknown")
         .to_owned();
-    let named_most = claude::most_named(transcript, maps);
-    let lines = claude::read_lines(transcript, maps)?;
-    let Some(cwd) = lines
-        .iter()
-        .find_map(|e| e.get("cwd").and_then(Value::as_str))
-    else {
-        return Ok(None);
+    let Some(cwd) = claude::find_cwd(transcript, maps)? else {
+        return Ok(false);
     };
-    let checkouts = learn_checkouts(cwd, &lines);
+
+    // Before any path is placed: the worktrees the session added, the mapped checkout the
+    // records name most before path rewriting, and session metadata.
+    let mut checkouts = Checkouts::default();
+    let mut named_counts = vec![0usize; maps.len()];
+    let mut model_change: Option<String> = None;
+    let mut message_model: Option<String> = None;
+    let mut first_line_seen = false;
+    let mut first_at: Option<String> = None;
+    // `Some` once the first `session` line is seen; its timestamp may be absent.
+    let mut session_at: Option<Option<String>> = None;
+    claude::each_line(transcript, |line| {
+        for (i, m) in maps.iter().enumerate() {
+            named_counts[i] += line.matches(&m.from).count();
+        }
+        let Ok(mut e) = serde_json::from_str::<Value>(line) else {
+            return Ok(true);
+        };
+        if !maps.is_empty() {
+            claude::map_value(&mut e, maps);
+        }
+        if !first_line_seen {
+            first_line_seen = true;
+            first_at = e
+                .get("timestamp")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+        }
+        if e.get("type").and_then(Value::as_str) == Some("session") && session_at.is_none() {
+            session_at = Some(
+                e.get("timestamp")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            );
+        }
+        if model_change.is_none() && e.get("type").and_then(Value::as_str) == Some("model_change") {
+            model_change = qualified(
+                e.get("provider").and_then(Value::as_str),
+                e.get("modelId").and_then(Value::as_str),
+            );
+        }
+        if message_model.is_none()
+            && let Some(message) = e.get("message")
+        {
+            message_model = qualified(
+                message.get("provider").and_then(Value::as_str),
+                message
+                    .get("responseModel")
+                    .and_then(Value::as_str)
+                    .or_else(|| message.get("model").and_then(Value::as_str)),
+            );
+        }
+        learn_checkouts_line(&mut checkouts, &cwd, &e);
+        Ok(true)
+    })?;
+
+    let named_most = maps
+        .iter()
+        .zip(named_counts)
+        .filter(|(_, n)| *n > 0)
+        .max_by_key(|(_, n)| *n)
+        .map(|(m, _)| m.to.clone());
     let Some(repo) = checkouts
-        .locate(Path::new(cwd), ".")
+        .locate(Path::new(&cwd), ".")
         .or_else(|| checkouts.locate(Path::new(named_most.as_deref()?), "."))
         .map(|p| p.root)
     else {
-        return Ok(None);
+        return Ok(false);
+    };
+    let at = match session_at {
+        Some(timestamp) => timestamp,
+        None => first_at,
     };
 
-    let mut out = vec![Event::Session {
+    let mut sink = claude::Sink::new(emit);
+    sink.send(Event::Session {
         version: EVENTS_VERSION,
         session: session.clone(),
         harness: "pi".into(),
         repo: Some(repo.to_string_lossy().into_owned()),
         commit: None,
         dirty: None,
-        model: lines
-            .iter()
-            .find_map(|e| {
-                if e.get("type").and_then(Value::as_str) == Some("model_change") {
-                    qualified(
-                        e.get("provider").and_then(Value::as_str),
-                        e.get("modelId").and_then(Value::as_str),
-                    )
-                } else {
-                    None
-                }
-            })
-            .or_else(|| {
-                lines.iter().find_map(|e| {
-                    let message = e.get("message")?;
-                    qualified(
-                        message.get("provider").and_then(Value::as_str),
-                        message
-                            .get("responseModel")
-                            .and_then(Value::as_str)
-                            .or_else(|| message.get("model").and_then(Value::as_str)),
-                    )
-                })
-            }),
-        at: lines
-            .iter()
-            .find(|e| e.get("type").and_then(Value::as_str) == Some("session"))
-            .or_else(|| lines.first())
-            .and_then(|e| e.get("timestamp").and_then(Value::as_str))
-            .map(str::to_owned),
-    }];
+        model: model_change.or(message_model),
+        at,
+    })?;
 
     let mut walker = Walker::new(&session, &repo, &checkouts);
-    for e in &lines {
+    claude::each_value(transcript, maps, |e| {
         match e.get("type").and_then(Value::as_str) {
             Some("model_change") => {
                 if let Some(model) = e.get("modelId").and_then(Value::as_str) {
@@ -112,32 +160,30 @@ pub fn mine_mapped(transcript: &Path, maps: &[PathMap]) -> Result<Option<Vec<Eve
                     .get("timestamp")
                     .and_then(Value::as_str)
                     .map(str::to_owned);
-                out.push(Event::Task {
+                sink.send(Event::Task {
                     session: session.clone(),
                     task: walker.task,
                     at,
                     commit: None,
-                });
+                })?;
             }
-            Some("message") => walker.message(e, &mut out),
+            Some("message") => {
+                let mut batch = Vec::new();
+                walker.message(&e, &mut batch);
+                for event in batch {
+                    sink.send(event)?;
+                }
+            }
             _ => {}
         }
-    }
-
-    // A checkout record each time a task's edits move to another checkout, as for Claude Code.
-    let mut last: HashMap<usize, String> = HashMap::new();
-    out.retain(|e| match e {
-        Event::Checkout { task, root, .. } => {
-            last.insert(*task, root.clone()).as_ref() != Some(root)
-        }
-        _ => true,
-    });
-    out.push(Event::End {
+        Ok(true)
+    })?;
+    sink.send(Event::End {
         session,
         commit: None,
         changed: Vec::new(),
-    });
-    Ok(Some(out))
+    })?;
+    Ok(true)
 }
 
 /// Every `.jsonl` session under `dir`, recursively: pi keeps them in a directory named for the
@@ -164,29 +210,25 @@ pub fn transcripts(dir: &Path) -> Result<Vec<PathBuf>> {
     Ok(out)
 }
 
-/// The worktrees a session added, from every bash call it made, before any path is placed.
-fn learn_checkouts(session_cwd: &str, lines: &[Value]) -> Checkouts {
-    let mut checkouts = Checkouts::default();
-    for e in lines {
-        if e.get("type").and_then(Value::as_str) != Some("message")
-            || e.pointer("/message/role").and_then(Value::as_str) != Some("assistant")
+/// The worktrees a line added, if it is an assistant bash call, before any path is placed.
+fn learn_checkouts_line(checkouts: &mut Checkouts, session_cwd: &str, e: &Value) {
+    if e.get("type").and_then(Value::as_str) != Some("message")
+        || e.pointer("/message/role").and_then(Value::as_str) != Some("assistant")
+    {
+        return;
+    }
+    let cwd = Path::new(e.get("cwd").and_then(Value::as_str).unwrap_or(session_cwd));
+    let Some(message) = e.get("message") else {
+        return;
+    };
+    for block in claude::content(message) {
+        if block.get("type").and_then(Value::as_str) == Some("toolCall")
+            && block.get("name").and_then(Value::as_str) == Some("bash")
+            && let Some(command) = block.pointer("/arguments/command").and_then(Value::as_str)
         {
-            continue;
-        }
-        let cwd = Path::new(e.get("cwd").and_then(Value::as_str).unwrap_or(session_cwd));
-        let Some(message) = e.get("message") else {
-            continue;
-        };
-        for block in claude::content(message) {
-            if block.get("type").and_then(Value::as_str) == Some("toolCall")
-                && block.get("name").and_then(Value::as_str) == Some("bash")
-                && let Some(command) = block.pointer("/arguments/command").and_then(Value::as_str)
-            {
-                checkouts.learn(cwd, command);
-            }
+            checkouts.learn(cwd, command);
         }
     }
-    checkouts
 }
 
 /// A pi tool call in the shape the records' shared tool reader takes: Claude Code's tool names

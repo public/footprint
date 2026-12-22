@@ -580,45 +580,142 @@ fn transcripts_of(args: &SessionsArgs) -> Result<Vec<PathBuf>> {
     Ok(transcripts)
 }
 
+/// The session a transcript file holds, as mining names it.
+fn session_id(transcript: &Path) -> String {
+    transcript
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("unknown")
+        .to_owned()
+}
+
 fn sessions(args: SessionsArgs, out: &mut impl Write) -> Result<()> {
     let transcripts = transcripts_of(&args)?;
-    let mut conn = if args.into_db {
+    let conn = if args.into_db {
         Some(args.db.open()?)
     } else {
         None
     };
+    let source = args.source.as_deref().unwrap_or("transcript");
     let mut tally = Tally::default();
     for transcript in transcripts {
-        let copy = match (&args.source, conn.as_ref()) {
-            (Some(source), Some(conn)) => match consult(args.remine, source, conn, &transcript)? {
-                Ok(copy) => Some(copy),
-                Err(verdict) => {
-                    tally.turned_away(verdict, &transcript);
-                    continue;
-                }
-            },
-            _ => None,
-        };
-        let mined = match args.harness.as_str() {
-            "pi" => pi::mine_mapped(&transcript, &args.map_path)?,
-            _ => claude::mine_mapped(&transcript, &args.map_path)?,
-        };
-        match mined {
-            Some(mut events) => match conn.as_mut() {
-                Some(conn) => {
-                    let source = args.source.as_deref().unwrap_or("transcript");
-                    if store(conn, source, &transcript, copy.as_ref(), &mut events)? {
-                        tally.stored += 1;
-                    } else {
-                        tally.busy += 1;
+        let session = session_id(&transcript);
+        match conn.as_ref() {
+            Some(conn) => {
+                let decision = if args.source.is_some() {
+                    ledger::decide(conn, source, &session, &transcript, args.remine)?
+                } else {
+                    ledger::decide_replace(conn, source, &session, &transcript)?
+                };
+                let ready = match decision {
+                    ledger::Decision::Mine(ready) => ready,
+                    ledger::Decision::Left(verdict) => {
+                        tally.turned_away(verdict, &transcript);
+                        continue;
                     }
-                }
-                None => footprint::events::write(&events, out)?,
-            },
-            None => tally.skipped += 1,
+                };
+                mine_into_db(
+                    conn,
+                    source,
+                    &transcript,
+                    &session,
+                    &args,
+                    &ready,
+                    &mut tally,
+                )?;
+            }
+            None => mine_to_stdout(&args, &transcript, out, &mut tally)?,
         }
     }
     tally.report(conn.is_some(), args.source.is_some());
+    Ok(())
+}
+
+/// Stream a session's records into the database in one transaction, with its ledger entry.
+fn mine_into_db(
+    conn: &rusqlite::Connection,
+    source: &str,
+    transcript: &Path,
+    session: &str,
+    args: &SessionsArgs,
+    ready: &ledger::Ready,
+    tally: &mut Tally,
+) -> Result<()> {
+    let mut writer: Option<footprint::db::SessionWriter<'_>> = None;
+    let mined = {
+        let drop_patterns = args.source.is_some();
+        let mut emit = |mut e: footprint::events::Event| -> Result<()> {
+            if drop_patterns {
+                e.drop_pattern();
+            }
+            if writer.is_none() {
+                writer = Some(footprint::db::SessionWriter::start(conn, source, session)?);
+            }
+            writer.as_mut().expect("session writer").insert(&e)
+        };
+        match args.harness.as_str() {
+            "pi" => pi::mine_mapped_into(transcript, &args.map_path, &mut emit),
+            _ => claude::mine_mapped_into(transcript, &args.map_path, &mut emit),
+        }
+    };
+    match mined {
+        Ok(true) => {
+            // The session record is the first event, so the writer is open.
+            let writer = writer.take().expect("a mined session");
+            let whole = match ready.still_whole(transcript) {
+                Ok(whole) => whole,
+                Err(e) => {
+                    writer.rollback();
+                    return Err(e);
+                }
+            };
+            if !whole {
+                writer.rollback();
+                tally.busy += 1;
+                return Ok(());
+            }
+            let run = ledger::run_of(transcript);
+            writer.finish(|tx| ledger::record_ready(tx, source, session, run.as_deref(), ready))?;
+            tally.stored += 1;
+        }
+        Ok(false) => {
+            if let Some(writer) = writer.take() {
+                writer.rollback();
+            }
+            tally.skipped += 1;
+        }
+        Err(e) => {
+            if let Some(writer) = writer.take() {
+                writer.rollback();
+            }
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+/// Stream a session's records as JSON lines to standard output.
+fn mine_to_stdout(
+    args: &SessionsArgs,
+    transcript: &Path,
+    out: &mut impl Write,
+    tally: &mut Tally,
+) -> Result<()> {
+    let mined = {
+        let mut emit = |e: footprint::events::Event| -> Result<()> {
+            footprint::events::write(std::slice::from_ref(&e), out)?;
+            Ok(())
+        };
+        match args.harness.as_str() {
+            "pi" => pi::mine_mapped_into(transcript, &args.map_path, &mut emit),
+            _ => claude::mine_mapped_into(transcript, &args.map_path, &mut emit),
+        }
+    };
+    match mined {
+        Ok(true) => {}
+        Ok(false) => tally.skipped += 1,
+        Err(e) => return Err(e),
+    }
     Ok(())
 }
 
@@ -650,7 +747,7 @@ impl Tally {
         }
     }
 
-    /// Count a copy that `consult` turned away, by what the ledger said of it.
+    /// Count a copy that the ledger turned away, by what it said of it.
     fn turned_away(&mut self, verdict: ledger::Verdict, transcript: &Path) {
         match verdict {
             ledger::Verdict::Unchanged => self.unchanged += 1,
@@ -664,70 +761,6 @@ impl Tally {
             }
         }
     }
-}
-
-/// What the ledger says of this copy of a session: the copy, to mine it, or the verdict that
-/// leaves it (an equal, older or conflicting copy).
-fn consult(
-    remine: bool,
-    source: &str,
-    conn: &rusqlite::Connection,
-    transcript: &Path,
-) -> Result<std::result::Result<ledger::Copy, ledger::Verdict>> {
-    let copy = ledger::Copy::read(transcript)?;
-    let verdict = if remine {
-        ledger::Verdict::New
-    } else {
-        ledger::judge(conn, source, &session_id(transcript), &copy)?
-    };
-    Ok(match verdict {
-        ledger::Verdict::New | ledger::Verdict::Extends => Ok(copy),
-        left => Err(left),
-    })
-}
-
-/// The session a transcript file holds, as mining names it.
-fn session_id(transcript: &Path) -> String {
-    transcript
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("unknown")
-        .to_owned()
-}
-
-/// Store a session's records; with a `copy`, names and counts only, and its ledger entry in the
-/// same transaction. False when the file changed under the read (the next night's copy is whole).
-fn store(
-    conn: &mut rusqlite::Connection,
-    source: &str,
-    transcript: &Path,
-    copy: Option<&ledger::Copy>,
-    events: &mut [footprint::events::Event],
-) -> Result<bool> {
-    let Some(copy) = copy else {
-        footprint::db::replace_sessions(conn, source, events)?;
-        return Ok(true);
-    };
-    if !copy_is_whole(transcript, copy) {
-        return Ok(false);
-    }
-    // A search's pattern is free text.
-    for e in events.iter_mut() {
-        e.drop_pattern();
-    }
-    let (session, run) = (session_id(transcript), ledger::run_of(transcript));
-    footprint::db::replace_sessions_then(conn, source, events, |tx| {
-        ledger::record(tx, source, &session, run.as_deref(), copy)
-    })?;
-    Ok(true)
-}
-
-/// Whether the file still starts with the copy that was judged (it may have grown since).
-fn copy_is_whole(path: &Path, copy: &ledger::Copy) -> bool {
-    ledger::Copy::read(path).is_ok_and(|now| {
-        now.lines() >= copy.lines()
-            && now.prefix_hash(copy.lines()) == copy.prefix_hash(copy.lines())
-    })
 }
 
 fn trajectories(args: TrajectoriesArgs, out: &mut impl Write) -> Result<()> {

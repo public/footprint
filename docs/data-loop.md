@@ -108,10 +108,15 @@ assumed to hold the others.
 * **Key**: `(source, session)` where `source` is `box` and `session` is pi's session file stem
   (`<ts>_<uuid>`: what `mine_mapped` already uses), which is unique across machines. Not the run
   id: one session spans runs, and one run can hold several sessions.
-* **Ledger**: a table `mined(source, session, first_run, lines, bytes, prefix_sha256, mined_at)` in
-  `footprint.db`, written in the same transaction as the events. `lines` is the number of JSONL
-  lines mined and `prefix_sha256` the hash of those lines.
+* **Ledger**: a table `mined(source, session, first_run, lines, bytes, prefix_sha256, mined_at,
+  copies)` in `footprint.db`, written in the same transaction as the events. `lines` is the
+  number of JSONL lines mined and `prefix_sha256` the hash of those lines. `copies` records, by
+  path, the size and modification time of each copy the ledger has judged (and whether it was
+  current or older), so an unchanged copy needs no read at all; a modified copy is hashed from
+  its complete lines, read line by line.
 * **Mining a copy** with `n` lines whose first `lines` lines hash to `prefix_sha256`:
+  * its path, size and modification time were recorded and are unchanged: skip it (`unchanged`
+    or `older`, as recorded) without reading it;
   * not in the ledger: mine it;
   * `n > lines` and the first `lines` lines hash to `prefix_sha256` (an extension, the usual
     case): replace the session's rows (`db::replace_sessions` already deletes and inserts in one
@@ -137,7 +142,9 @@ assumed to hold the others.
   section 1 counts them; if forks are common a bead builds the rule (an `already` set of entry
   ids in `pi::mine_mapped`) with a fork fixture.
 * Idempotence follows: running the nightly job twice, or over every run directory each night,
-  changes nothing the second time (`stored 0, unchanged N`).
+  changes nothing the second time (`stored 0, unchanged N`), and reads none of the unchanged
+  transcript files. The miner reads other transcripts line by line and streams their records,
+  keeping memory independent of a session's size.
 
 ## 3. Privacy: names and counts only
 

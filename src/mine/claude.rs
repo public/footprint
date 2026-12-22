@@ -15,6 +15,8 @@
 //!   started.
 
 use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -74,21 +76,8 @@ fn map_text(text: &str, maps: &[PathMap]) -> String {
     out
 }
 
-/// The `to` of the mapping whose `from` the transcript names most often, if any.
-pub(crate) fn most_named(transcript: &Path, maps: &[PathMap]) -> Option<String> {
-    if maps.is_empty() {
-        return None;
-    }
-    let text = std::fs::read_to_string(transcript).ok()?;
-    maps.iter()
-        .map(|m| (text.matches(&m.from).count(), &m.to))
-        .filter(|(n, _)| *n > 0)
-        .max_by_key(|(n, _)| *n)
-        .map(|(_, to)| to.clone())
-}
-
 /// `value` with every string in it mapped by `map_text`.
-fn map_value(value: &mut Value, maps: &[PathMap]) {
+pub(crate) fn map_value(value: &mut Value, maps: &[PathMap]) {
     match value {
         Value::String(s) => {
             if maps.iter().any(|m| s.contains(&m.from)) {
@@ -101,6 +90,58 @@ fn map_value(value: &mut Value, maps: &[PathMap]) {
     }
 }
 
+/// Call `f` with each line of `path`, reusing the line buffer; `f` returns whether to
+/// continue. A line that doesn't parse (a partly written last line) is skipped by
+/// `each_value`.
+pub(crate) fn each_line(path: &Path, mut f: impl FnMut(&str) -> Result<bool>) -> Result<()> {
+    let file = File::open(path).with_context(|| format!("reading {}", path.display()))?;
+    let mut reader = BufReader::new(file);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let n = reader
+            .read_line(&mut line)
+            .with_context(|| format!("reading {}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        if !f(&line)? {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Call `f` with each JSON value of `path`, with mapped paths; stops when `f` returns false.
+pub(crate) fn each_value(
+    path: &Path,
+    maps: &[PathMap],
+    mut f: impl FnMut(Value) -> Result<bool>,
+) -> Result<()> {
+    each_line(path, |line| {
+        let Ok(mut v) = serde_json::from_str::<Value>(line) else {
+            return Ok(true);
+        };
+        if !maps.is_empty() {
+            map_value(&mut v, maps);
+        }
+        f(v)
+    })
+}
+
+/// The first `cwd` a transcript names, mapped, if it names one.
+pub(crate) fn find_cwd(transcript: &Path, maps: &[PathMap]) -> Result<Option<String>> {
+    let mut cwd = None;
+    each_value(transcript, maps, |e| {
+        if let Some(found) = e.get("cwd").and_then(Value::as_str) {
+            cwd = Some(found.to_owned());
+            return Ok(false);
+        }
+        Ok(true)
+    })?;
+    Ok(cwd)
+}
+
 /// Records for one session transcript and its subagents. `None` when the session didn't run
 /// inside a git repository.
 pub fn mine(transcript: &Path) -> Result<Option<Vec<Event>>> {
@@ -109,134 +150,225 @@ pub fn mine(transcript: &Path) -> Result<Option<Vec<Event>>> {
 
 /// As `mine`, with the transcript's paths mapped to this machine's first.
 pub fn mine_mapped(transcript: &Path, maps: &[PathMap]) -> Result<Option<Vec<Event>>> {
+    let mut out = Vec::new();
+    let found = mine_mapped_into(transcript, maps, &mut |e| {
+        out.push(e);
+        Ok(())
+    })?;
+    Ok(found.then_some(out))
+}
+
+/// As `mine_mapped`, sending each record to `emit` as its transcript line is read instead of
+/// holding the session in memory. Returns whether the session ran in a git repository.
+pub fn mine_mapped_into(
+    transcript: &Path,
+    maps: &[PathMap],
+    emit: &mut dyn FnMut(Event) -> Result<()>,
+) -> Result<bool> {
     let session = transcript
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("unknown")
         .to_owned();
-    // Which mapped checkout the records name most, before the paths are rewritten: the
-    // session's repository when it ran outside any (a box's `/workspace`, above its checkout).
-    let named_most = most_named(transcript, maps);
-    let lines = read_lines(transcript, maps)?;
-    let Some(cwd) = lines
-        .iter()
-        .find_map(|e| e.get("cwd").and_then(Value::as_str))
-    else {
-        return Ok(None);
+    let Some(cwd) = find_cwd(transcript, maps)? else {
+        return Ok(false);
     };
-    let subagents = subagent_transcripts(transcript, maps)?;
-    let checkouts = learn_checkouts(cwd, &lines, &subagents);
+    let subagents = subagent_paths(transcript)?;
+
+    // Before any path is placed: the worktrees the session and its subagents added, in order
+    // (a subagent may work in a worktree its session added later in the file); the mapped
+    // checkout the records name most, before path rewriting (the session's repository when it
+    // ran outside any, a box's `/workspace` above its checkout); session metadata and prompts;
+    // and the subagents' start time and id.
+    let mut checkouts = Checkouts::default();
+    let mut named_counts = vec![0usize; maps.len()];
+    let mut model: Option<String> = None;
+    let mut at: Option<String> = None;
+    let mut task_starts: Vec<(String, usize)> = Vec::new();
+    let mut has_human_prompt = false;
+    each_line(transcript, |line| {
+        for (i, m) in maps.iter().enumerate() {
+            named_counts[i] += line.matches(&m.from).count();
+        }
+        let Ok(mut e) = serde_json::from_str::<Value>(line) else {
+            return Ok(true);
+        };
+        if !maps.is_empty() {
+            map_value(&mut e, maps);
+        }
+        if model.is_none()
+            && let Some(m) = e.pointer("/message/model").and_then(Value::as_str)
+        {
+            model = Some(m.to_owned());
+        }
+        if at.is_none()
+            && let Some(t) = e.get("timestamp").and_then(Value::as_str)
+        {
+            at = Some(t.to_owned());
+        }
+        learn_checkouts_line(&mut checkouts, &cwd, &e);
+        if is_human_prompt(&e) {
+            has_human_prompt = true;
+            let task = task_starts.len();
+            let when = e
+                .get("timestamp")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .unwrap_or_default();
+            task_starts.push((when, task));
+        }
+        Ok(true)
+    })?;
+
+    struct Subagent {
+        path: PathBuf,
+        started: String,
+        agent: Option<String>,
+    }
+    let mut subagent_info = Vec::with_capacity(subagents.len());
+    for path in subagents {
+        let mut started: Option<String> = None;
+        let mut agent: Option<String> = None;
+        each_value(&path, maps, |e| {
+            if started.is_none()
+                && let Some(t) = e.get("timestamp").and_then(Value::as_str)
+            {
+                started = Some(t.to_owned());
+            }
+            if agent.is_none()
+                && let Some(id) = e.get("agentId").and_then(Value::as_str)
+            {
+                agent = Some(id.to_owned());
+            }
+            learn_checkouts_line(&mut checkouts, &cwd, &e);
+            Ok(true)
+        })?;
+        subagent_info.push(Subagent {
+            path,
+            started: started.unwrap_or_default(),
+            agent,
+        });
+    }
+
+    let named_most = maps
+        .iter()
+        .zip(named_counts)
+        .filter(|(_, n)| *n > 0)
+        .max_by_key(|(_, n)| *n)
+        .map(|(m, _)| m.to.clone());
     let Some(repo) = checkouts
-        .locate(Path::new(cwd), ".")
+        .locate(Path::new(&cwd), ".")
         .or_else(|| checkouts.locate(Path::new(named_most.as_deref()?), "."))
         .map(|p| p.root)
     else {
-        return Ok(None);
+        return Ok(false);
     };
 
-    let mut out = vec![Event::Session {
+    let mut sink = Sink::new(emit);
+    sink.send(Event::Session {
         version: EVENTS_VERSION,
         session: session.clone(),
         harness: "claude-code".into(),
         repo: Some(repo.to_string_lossy().into_owned()),
         commit: None,
         dirty: None,
-        model: lines.iter().find_map(|e| {
-            e.pointer("/message/model")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        }),
-        at: lines.iter().find_map(|e| {
-            e.get("timestamp")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        }),
-    }];
+        model,
+        at: at.clone(),
+    })?;
 
     let mut walker = Walker::new(&session, &repo, &checkouts);
-    let mut task_starts: Vec<(String, usize)> = Vec::new();
     // A harness's stream (`claude -p --output-format stream-json`, as boxes run it) has no
     // prompt record: the prompt went in on the command line. The session is one task, from
     // its first record.
-    if !lines.iter().any(is_human_prompt) {
-        let at = lines
-            .iter()
-            .find_map(|e| e.get("timestamp").and_then(Value::as_str))
-            .map(str::to_owned);
+    if !has_human_prompt {
         task_starts.push((at.clone().unwrap_or_default(), 0));
-        out.push(Event::Task {
+        sink.send(Event::Task {
             session: session.clone(),
             task: 0,
             at,
             commit: None,
-        });
+        })?;
     }
-    for e in &lines {
-        if is_human_prompt(e) {
-            walker.task = task_starts.len();
-            let at = e
+    let mut next_task = 0usize;
+    each_value(transcript, maps, |e| {
+        if is_human_prompt(&e) {
+            walker.task = next_task;
+            let when = e
                 .get("timestamp")
                 .and_then(Value::as_str)
                 .map(str::to_owned);
-            if let Some(at) = &at {
-                task_starts.push((at.clone(), walker.task));
-            } else {
-                task_starts.push((String::new(), walker.task));
-            }
-            out.push(Event::Task {
+            sink.send(Event::Task {
                 session: session.clone(),
-                task: walker.task,
-                at,
+                task: next_task,
+                at: when,
                 commit: None,
-            });
-            continue;
+            })?;
+            next_task += 1;
+            return Ok(true);
         }
-        walker.event(e, &mut out);
-    }
+        let mut batch = Vec::new();
+        walker.event(&e, &mut batch);
+        for event in batch {
+            sink.send(event)?;
+        }
+        Ok(true)
+    })?;
 
-    for lines in &subagents {
-        let started = lines
-            .iter()
-            .find_map(|e| e.get("timestamp").and_then(Value::as_str))
-            .unwrap_or("");
+    for sub in &subagent_info {
         // The task running when it started: the last prompt at or before then.
         walker.task = task_starts
             .iter()
             .rev()
-            .find(|(at, _)| at.as_str() <= started)
+            .find(|(at, _)| at.as_str() <= sub.started.as_str())
             .map_or(0, |(_, t)| *t);
-        let from = out.len();
-        for e in lines {
-            walker.event(e, &mut out);
-        }
-        // Each subagent transcript is one subagent's: its records name it.
-        let id = lines
-            .iter()
-            .find_map(|e| e.get("agentId").and_then(Value::as_str));
-        for e in &mut out[from..] {
-            e.set_agent(id);
-        }
+        each_value(&sub.path, maps, |e| {
+            let mut batch = Vec::new();
+            walker.event(&e, &mut batch);
+            for mut event in batch {
+                // Each subagent transcript is one subagent's: its records name it.
+                event.set_agent(sub.agent.as_deref());
+                sink.send(event)?;
+            }
+            Ok(true)
+        })?;
     }
 
-    // A checkout record each time a task's edits move to another checkout, so the records
-    // between say which branch the task was working on.
-    let mut last: HashMap<usize, String> = HashMap::new();
-    out.retain(|e| match e {
-        Event::Checkout { task, root, .. } => {
-            last.insert(*task, root.clone()).as_ref() != Some(root)
-        }
-        _ => true,
-    });
-    out.push(Event::End {
+    sink.send(Event::End {
         session,
         commit: None,
         changed: Vec::new(),
-    });
-    Ok(Some(out))
+    })?;
+    Ok(true)
 }
 
-/// The lines of each subagent transcript of a session, in file name order.
-fn subagent_transcripts(transcript: &Path, maps: &[PathMap]) -> Result<Vec<Vec<Value>>> {
+/// Sends records to the caller, dropping a checkout record when the task is already in that
+/// checkout, so the records between say which branch the task was working on.
+pub(crate) struct Sink<'a> {
+    last: HashMap<usize, String>,
+    emit: &'a mut dyn FnMut(Event) -> Result<()>,
+}
+
+impl<'a> Sink<'a> {
+    pub(crate) fn new(emit: &'a mut dyn FnMut(Event) -> Result<()>) -> Sink<'a> {
+        Sink {
+            last: HashMap::new(),
+            emit,
+        }
+    }
+
+    pub(crate) fn send(&mut self, e: Event) -> Result<()> {
+        if let Event::Checkout { task, root, .. } = &e {
+            if self.last.get(task) == Some(root) {
+                return Ok(());
+            }
+            self.last.insert(*task, root.clone());
+        }
+        (self.emit)(e)
+    }
+}
+
+/// The subagent transcripts of a session, in file name order.
+fn subagent_paths(transcript: &Path) -> Result<Vec<PathBuf>> {
     let dir = transcript.with_extension("").join("subagents");
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return Ok(Vec::new());
@@ -247,45 +379,23 @@ fn subagent_transcripts(transcript: &Path, maps: &[PathMap]) -> Result<Vec<Vec<V
         .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
         .collect();
     paths.sort();
-    paths.iter().map(|p| read_lines(p, maps)).collect()
+    Ok(paths)
 }
 
-/// The worktrees a session and its subagents added, from every shell command they ran, in
-/// order, before any path is placed (a subagent may work in a worktree its session added
-/// later in the file).
-fn learn_checkouts(session_cwd: &str, lines: &[Value], subagents: &[Vec<Value>]) -> Checkouts {
-    let mut checkouts = Checkouts::default();
-    for e in lines.iter().chain(subagents.iter().flatten()) {
-        if e.get("type").and_then(Value::as_str) != Some("assistant") {
-            continue;
-        }
-        let cwd = Path::new(e.get("cwd").and_then(Value::as_str).unwrap_or(session_cwd));
-        for block in e.get("message").map(content).into_iter().flatten() {
-            if block.get("type").and_then(Value::as_str) == Some("tool_use")
-                && block.get("name").and_then(Value::as_str) == Some("Bash")
-                && let Some(command) = block.pointer("/input/command").and_then(Value::as_str)
-            {
-                checkouts.learn(cwd, command);
-            }
+/// The worktrees a line added, if it is an assistant shell call.
+fn learn_checkouts_line(checkouts: &mut Checkouts, session_cwd: &str, e: &Value) {
+    if e.get("type").and_then(Value::as_str) != Some("assistant") {
+        return;
+    }
+    let cwd = Path::new(e.get("cwd").and_then(Value::as_str).unwrap_or(session_cwd));
+    for block in e.get("message").map(content).into_iter().flatten() {
+        if block.get("type").and_then(Value::as_str) == Some("tool_use")
+            && block.get("name").and_then(Value::as_str) == Some("Bash")
+            && let Some(command) = block.pointer("/input/command").and_then(Value::as_str)
+        {
+            checkouts.learn(cwd, command);
         }
     }
-    checkouts
-}
-
-pub(crate) fn read_lines(path: &Path, maps: &[PathMap]) -> Result<Vec<Value>> {
-    let text =
-        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-    // A line that doesn't parse (a partly written last line) is skipped.
-    Ok(text
-        .lines()
-        .filter_map(|l| serde_json::from_str(l).ok())
-        .map(|mut v| {
-            if !maps.is_empty() {
-                map_value(&mut v, maps);
-            }
-            v
-        })
-        .collect())
 }
 
 /// The nearest directory at or above `dir` with a `.git`.
