@@ -12,4 +12,4 @@ jobs:
       - name: clippy
         run: cargo clippy --offline --locked --all-targets -- -D warnings
       - name: tests
-        run: cargo test --offline --locked
+        run: sh scripts/ci/prior-failures-test.sh

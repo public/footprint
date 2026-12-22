@@ -35,6 +35,10 @@ cargo test --offline --locked
 cargo fmt --check
 ```
 
+The test step runs `scripts/ci/prior-failures-test.sh`: with `MF_PRIOR_FAILURES` (a JSON Lines file of
+this job's earlier failed tests) it runs those first, then the rest; with `MF_BISECT=1` it stops after
+them if any still failed, else runs the rest. Unset or empty, it is plain `cargo test --offline --locked`.
+
 ## Research
 
 Research notes are `docs/research/NN-*.md`. External datasets are pinned mf packages, each a
