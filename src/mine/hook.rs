@@ -498,13 +498,17 @@ fn response_bytes(response: &Value) -> u64 {
     }
 }
 
+/// A `git -C repo` command for the hook. Every git the hook runs goes through here: with
+/// `GIT_OPTIONAL_LOCKS=0` they never take the index lock for an opportunistic refresh, so
+/// they can't make the agent's own `git commit` fail on a held lock.
+fn git_command(repo: &Path) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.env("GIT_OPTIONAL_LOCKS", "0").arg("-C").arg(repo);
+    cmd
+}
+
 fn git(repo: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(args)
-        .output()
-        .ok()?;
+    let out = git_command(repo).args(args).output().ok()?;
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
@@ -593,9 +597,7 @@ fn hashes(repo: &Path, paths: Vec<String>) -> Dirty {
         return out;
     }
     let hashed = (|| {
-        let mut child = Command::new("git")
-            .arg("-C")
-            .arg(repo)
+        let mut child = git_command(repo)
             .args(["hash-object", "--stdin-paths"])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
@@ -1174,6 +1176,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(reads["a"], vec![1; N]);
         assert_eq!(reads["b"], vec![0; N]);
+    }
+
+    #[test]
+    fn the_hooks_git_commands_do_not_take_optional_locks() {
+        let cmd = git_command(Path::new("."));
+        let env: Vec<_> = cmd.get_envs().collect();
+        assert!(env.contains(&(
+            std::ffi::OsStr::new("GIT_OPTIONAL_LOCKS"),
+            Some(std::ffi::OsStr::new("0"))
+        )));
+        // The one helper is the only place the hook starts git outside tests.
+        let source = include_str!("hook.rs");
+        let code = source.split("#[cfg(test)]").next().unwrap();
+        assert_eq!(code.matches("Command::new(\"git\")").count(), 1);
     }
 
     #[test]
