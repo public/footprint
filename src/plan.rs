@@ -148,6 +148,9 @@ pub struct Plan {
     /// Why the repository's committed calibration may no longer describe it, if so.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stale_calibration: Option<String>,
+    /// Where the agent findings come from, when from a published summary and not a database.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agents: Option<crate::activity_fetch::SummaryInfo>,
     /// Project guidance blocks fired by the files this plan names, in configuration order.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub guidance: Vec<crate::guidance::Fired>,
@@ -392,6 +395,7 @@ pub fn plan(
         code_files,
         with_partners,
         stale_calibration,
+        agents: project.agents.as_ref().and_then(|a| a.summary.clone()),
         guidance: project.guidance.fired_paths(&match_paths),
     })
 }
@@ -593,6 +597,9 @@ pub fn text(p: &Plan, detail: Detail) -> String {
         "change    {}{wider}. Agents fail and are fixed later more as a change spans more code files\n          (SWE-bench: 42% at one, 72% at two): settle the list before starting.",
         count(p.code_files, "code file")
     );
+    if let Some(info) = &p.agents {
+        let _ = writeln!(out, "agents    {}", info.text());
+    }
     if let Some(why) = &p.stale_calibration {
         let _ = writeln!(out, "calibration  {why}");
     }
@@ -913,6 +920,7 @@ mod tests {
             code_files: 1,
             with_partners: 1,
             stale_calibration: None,
+            agents: None,
             guidance: Vec::new(),
         };
         let said = text(&p, Detail::default());
@@ -950,6 +958,7 @@ mod tests {
                 code_files: 1,
                 with_partners: 1,
                 stale_calibration: None,
+                agents: None,
                 guidance: Vec::new(),
             };
             text(&p, Detail::default())
@@ -962,6 +971,7 @@ mod tests {
             code_files: 1,
             with_partners: 1,
             stale_calibration: None,
+            agents: None,
             guidance: Vec::new(),
         };
         let said = text(&p, Detail::default());
@@ -1007,6 +1017,7 @@ mod tests {
             code_files: 1,
             with_partners: 1,
             stale_calibration: None,
+            agents: None,
             guidance: Vec::new(),
         };
         let said = text(

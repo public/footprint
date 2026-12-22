@@ -40,6 +40,14 @@ struct Several<'a> {
     files: Vec<show::Shown<'a>>,
 }
 
+/// Where the agent findings come from, when from a published summary and not a database.
+fn agents_line(project: &Project, out: &mut impl Write) -> Result<()> {
+    if let Some(info) = project.agents.as_ref().and_then(|a| a.summary.as_ref()) {
+        writeln!(out, "agents    {}\n", info.text())?;
+    }
+    Ok(())
+}
+
 pub fn run(args: ShowArgs, out: &mut impl Write) -> Result<()> {
     for file in &args.files {
         if !file.is_file() {
@@ -116,6 +124,7 @@ pub fn run(args: ShowArgs, out: &mut impl Write) -> Result<()> {
             if !head.is_empty() {
                 writeln!(out, "{head}")?;
             }
+            agents_line(&project, out)?;
             for (n, s) in shown.iter().enumerate() {
                 if n > 0 {
                     writeln!(out)?;

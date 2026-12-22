@@ -105,6 +105,7 @@ pub fn build_calibrated(
             commits,
             agent_sessions: agents.map(|a| a.sessions),
             agent_tasks: agents.map(|a| a.tasks),
+            agent_summary: agents.and_then(|a| a.summary.clone()),
         },
         overall: overall(files, graph, &code),
         findings: found,

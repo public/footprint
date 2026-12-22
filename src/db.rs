@@ -492,6 +492,9 @@ pub struct RepoActivity {
     pub files: std::collections::HashMap<String, FileActivity>,
     /// Per file, each task that changed it with known lines: the lines it changed there and
     /// the lines it read there (ranged reads, not search hits).
+    /// Set when this came from a published summary, not the database.
+    #[serde(skip)]
+    pub summary: Option<crate::activity_fetch::SummaryInfo>,
     #[serde(skip)]
     pub focus: std::collections::HashMap<String, Vec<TaskFocus>>,
 }

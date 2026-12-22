@@ -178,7 +178,9 @@ impl Project {
             _ => None,
         };
         let agents = match (&repo, &options.agents_db) {
-            (Some(repo), Some(db)) => agent_activity(db, repo),
+            (Some(repo), Some(db)) if db.is_file() => agent_activity(db, repo),
+            // No database here (a box): the repository's published summary, if there is one.
+            (Some(repo), Some(_)) => summary_activity(repo),
             _ => None,
         };
         let models = options
@@ -272,6 +274,14 @@ impl Project {
             .filter(|f| &f.path == path)
             .collect()
     }
+}
+
+/// What the published summary says agents did in `repo`, when there is a fresh one.
+fn summary_activity(repo: &Path) -> Option<RepoActivity> {
+    let repo = crate::mine::checkouts::repository(&crate::resolve::normalise(
+        &std::path::absolute(repo).ok()?,
+    ));
+    crate::activity_fetch::load(&repo).map(|(activity, _)| activity)
 }
 
 /// What agents did in `repo` (the repository a worktree belongs to, for a worktree), if the

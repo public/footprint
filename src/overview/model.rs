@@ -320,6 +320,9 @@ pub struct Measured {
     /// Agent sessions and tasks recorded for this repository, if any.
     pub agent_sessions: Option<u64>,
     pub agent_tasks: Option<u64>,
+    /// Set when they come from a published summary rather than the database: which, and its age.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_summary: Option<crate::activity_fetch::SummaryInfo>,
 }
 
 /// Totals for the whole project.

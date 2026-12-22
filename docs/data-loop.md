@@ -232,14 +232,14 @@ the box image has `tar` but no `zstd`, and the file is at most 128 KiB, so compr
 The manifest is `{"package","version","repo","format","bytes","sha256"}`, `bytes` and `sha256`
 being `activity.json`'s. (`pin`'s `PACKAGE.tar.zst` layout is for the research datasets.)
 
-In a box, when there is no local DB (`~/.local/share/footprint/footprint.db`) fp:
+In a box, when there is no local DB (`~/.local/share/footprint/footprint.db`, or `$XDG_DATA_HOME`'s) fp:
 
 1. reads `$XDG_CACHE_HOME/footprint/activity-REPO.json` when it is under 24 hours old;
 2. else, with `mf` on the PATH and the repository's name known (the `origin` remote's last
    path segment), lists the versions with `mf --json package list fp-activity-R` (a JSON array, newest first, each
    with `version`, `pinned`, `created` and `files[]` of `name`, `size`, `sha256`: checked against
    `mf --json package list fp-main` on 2026-12-22), takes the newest and
-   downloads, as `scripts/datasets/get` does, with a 5 s timeout each:
+   downloads, as `scripts/datasets/get` does, within 5 s for the whole fetch (`mf` is killed past it):
    `mf package download fp-activity-R VERSION activity.manifest.json -o DIR/activity.manifest.json` and
    `mf package download fp-activity-R VERSION activity.json -o DIR/activity.json` (mf checks the
    download against its sha256); it also checks `bytes` and `sha256` against the manifest and
@@ -247,9 +247,14 @@ In a box, when there is no local DB (`~/.local/share/footprint/footprint.db`) fp
 3. on any failure (no mf, no token or forge, a 403 because the zone has no reach, no package, a bad hash, a manifest `format`/`version` it doesn't know, a bigger
    `version`) it does as it does today and says nothing more than one line on stderr in
    `--verbose`.
+   Failure is silent (fp-xej.4 prints nothing, not even with `--verbose`) and is remembered for 10
+   minutes (`activity-REPO.failed` in the cache), so fp in a hook doesn't ask again on every call.
+   `FP_ACTIVITY=off` skips the summary entirely (the A/B control arm); `FP_MF` names another `mf`
+   (tests).
 
-fp says the age: `agents: from the activity summary of 2026-12-22 (1 day old, 90 days to
-2026-12-21)`; over 7 days old it says it is stale and doesn't rank by it. With a local DB the DB
+fp says the age, in the overview's first line, in `fp plan` and in `fp show` (`agents    from the
+activity summary of 2026-12-22 (1 day old, 2026-09-23 to 2026-12-21)`), and in `--json` as
+`measured.agent_summary` / `agents`; a summary over 7 days old (or from the future, or of a newer `version`) is not used at all, so fp is as without one. With a local DB the DB
 wins and the summary is not read. `--no-agents` leaves it out as it does the DB. Output with no
 summary is byte for byte what it is today.
 

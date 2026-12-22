@@ -25,6 +25,9 @@ pub fn text(o: &Overview, files: usize) -> String {
     {
         sources.push(format!("{s} agent sessions ({t} tasks)"));
     }
+    if let Some(info) = &m.agent_summary {
+        sources.push(format!("agents {}", info.text()));
+    }
     let _ = writeln!(out, "{}: {}", o.repo, sources.join(", "));
 
     let mut paths: Vec<&str> = Vec::new();
