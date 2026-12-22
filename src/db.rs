@@ -206,12 +206,41 @@ pub fn open(path: &Path, busy: Duration) -> Result<Connection> {
 }
 
 /// Add records from `source`, in one transaction.
+///
+/// A session the miner has already recorded from its transcript counts once: the hook's
+/// reads, searches, edits, checks and runs of it are dropped (see `MINED_KINDS`).
 pub fn append(conn: &mut Connection, source: &str, events: &[Event]) -> Result<()> {
     let tx = conn.transaction()?;
+    if source == "hook" {
+        let mined = |session: &str| -> Result<bool> {
+            Ok(tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM events WHERE session = ?1 AND source = 'transcript')",
+                [session],
+                |r| r.get(0),
+            )?)
+        };
+        let kept: Vec<Event> = events
+            .iter()
+            .filter(|e| {
+                !(MINED_KINDS.contains(&Row::from(*e).kind.as_str())
+                    && mined(e.session()).unwrap_or(false))
+            })
+            .cloned()
+            .collect();
+        insert_all(&tx, source, &kept)?;
+        tx.commit()?;
+        return Ok(());
+    }
     insert_all(&tx, source, events)?;
     tx.commit()?;
     Ok(())
 }
+
+/// What a transcript records whole, and so what the hook's records of a mined session give
+/// way to: a session recorded by the hook and then mined counts once, for every reader.
+/// Records only the hook has (task ends, checkouts) stay. A version 1 session's task ends
+/// then fall back to the heuristic for files changed, as the edits they matched are gone.
+const MINED_KINDS: [&str; 5] = ["read", "search", "edit", "check", "run"];
 
 /// Replace whatever `source` had recorded for each session in `events` with `events`: for
 /// re-mining transcripts, which gives whole sessions again.
@@ -225,6 +254,14 @@ pub fn replace_sessions(conn: &mut Connection, source: &str, events: &[Event]) -
             "DELETE FROM events WHERE source = ?1 AND session = ?2",
             params![source, s],
         )?;
+        if source == "transcript" {
+            for kind in MINED_KINDS {
+                tx.execute(
+                    "DELETE FROM events WHERE source = 'hook' AND session = ?1 AND kind = ?2",
+                    params![s, kind],
+                )?;
+            }
+        }
     }
     insert_all(&tx, source, events)?;
     tx.commit()?;
@@ -1184,6 +1221,67 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM reads", [], |r| r.get(0))
             .unwrap();
         assert_eq!(reads, 2);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_session_from_the_hook_and_the_miner_counts_once() {
+        let path = temp_db("twice");
+        let mut conn = open(&path, Duration::from_millis(200)).unwrap();
+        let session = |harness: &str| Event::Session {
+            version: crate::events::EVENTS_VERSION,
+            session: "s1".into(),
+            harness: harness.into(),
+            repo: Some("/r".into()),
+            commit: None,
+            dirty: None,
+            model: None,
+            at: None,
+        };
+        let read = Event::Read {
+            agent: None,
+            session: "s1".into(),
+            task: 0,
+            repo: None,
+            path: "a.rs".into(),
+            start_line: None,
+            end_line: None,
+            bytes: Some(10),
+            via: "read".into(),
+        };
+        let failed = Event::Edit {
+            agent: None,
+            session: "s1".into(),
+            task: 0,
+            repo: None,
+            path: "a.rs".into(),
+            start_line: None,
+            end_line: None,
+            via: "Edit".into(),
+            failed: true,
+            error: Some("not unique".into()),
+        };
+        let hooked = [session("claude-code"), read.clone(), failed.clone()];
+        append(&mut conn, "hook", &hooked).unwrap();
+        let reads = |conn: &Connection| repo_activity(conn, "/r").unwrap().files["a.rs"].reads;
+        assert_eq!(reads(&conn), 1);
+        assert_eq!(failed_edits(&conn, "/r").unwrap()["a.rs"], 1);
+        replace_sessions(
+            &mut conn,
+            "transcript",
+            &[session("claude-code"), read, failed],
+        )
+        .unwrap();
+        assert_eq!(failed_edits(&conn, "/r").unwrap()["a.rs"], 1);
+        assert_eq!(export(&conn, None, Some("hook")).unwrap().len(), 1);
+        // Hook calls that arrive after the session was mined add nothing of those kinds.
+        append(&mut conn, "hook", &hooked[1..]).unwrap();
+        assert_eq!(export(&conn, None, Some("hook")).unwrap().len(), 1);
+        assert_eq!(failed_edits(&conn, "/r").unwrap()["a.rs"], 1);
+        let activity = repo_activity(&conn, "/r").unwrap();
+        assert_eq!(activity.files["a.rs"].reads, 1);
+        assert_eq!(activity.files["a.rs"].read_bytes, 10);
+        assert_eq!(activity.sessions, 1);
         let _ = std::fs::remove_file(&path);
     }
 

@@ -87,6 +87,10 @@ pub fn handle(input: &str, dir: &Path) -> Result<()> {
     let cwd = PathBuf::from(s("cwd").unwrap_or("."));
     std::fs::create_dir_all(dir.join("state"))?;
     let state_path = dir.join("state").join(format!("{session}.state"));
+    // Parallel tool calls of one session run their hooks at once: one at a time reads and
+    // writes the session's state, or a call would read another's half-written file and start
+    // over. The lock is released when the call ends.
+    let _lock = lock_state(&state_path)?;
     let mut state: State = std::fs::read_to_string(&state_path)
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
@@ -236,8 +240,30 @@ pub fn handle(input: &str, dir: &Path) -> Result<()> {
             e.set_agent(Some(id));
         }
     }
-    std::fs::write(&state_path, serde_json::to_string(&state)?)?;
+    write_state(&state_path, &state)?;
     store(dir, &out)
+}
+
+/// Take the session's state lock, waiting for a call that holds it. It is held as long as the
+/// returned file is open.
+fn lock_state(state_path: &Path) -> Result<std::fs::File> {
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(state_path.with_extension("lock"))?;
+    file.lock()?;
+    Ok(file)
+}
+
+/// Replace the state file whole: a reader never sees half of one.
+fn write_state(state_path: &Path, state: &State) -> Result<()> {
+    let tmp = state_path.with_extension(format!("tmp{}", std::process::id()));
+    std::fs::write(&tmp, serde_json::to_string(state)?)?;
+    std::fs::rename(&tmp, state_path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })?;
+    Ok(())
 }
 
 /// Remember the checkouts a tool call touched, other than the session's, with the commit
@@ -318,7 +344,10 @@ fn store(dir: &Path, events: &[Event]) -> Result<()> {
     let spill = dir.join("spill.jsonl");
     let stored = crate::db::open(&db, BUSY).and_then(|mut conn| {
         crate::db::append(&mut conn, "hook", events)?;
-        import_spilled(dir, &mut conn)
+        // These records are in: a spill that can't be moved in now waits for the next call,
+        // and must not make them spill too (they would be recorded twice).
+        let _ = import_spilled(dir, &mut conn);
+        Ok(())
     });
     if stored.is_err() {
         let mut file = std::fs::OpenOptions::new()
@@ -1091,6 +1120,60 @@ mod tests {
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(all.len(), sample.len());
+    }
+
+    #[test]
+    fn parallel_calls_of_two_sessions_are_recorded_for_their_own_task() {
+        let root = std::env::temp_dir().join(format!("fp-hook-par-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let repo = root.join("repo");
+        let events = root.join("events");
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        git_in(&repo, &["init", "-q"]);
+        std::fs::write(repo.join("src/a.rs"), "fn a() {}\n").unwrap();
+        git_in(&repo, &["add", "-A"]);
+        git_in(&repo, &["commit", "-q", "-m", "1"]);
+        let cwd = repo.to_string_lossy().into_owned();
+        let call = |v: serde_json::Value| handle(&v.to_string(), &events).unwrap();
+        // Session "a" is in its second task (1), "b" in its first (0).
+        for (session, prompts) in [("a", 2), ("b", 1)] {
+            for _ in 0..prompts {
+                call(serde_json::json!({"session_id":session,"cwd":cwd,
+                    "hook_event_name":"UserPromptSubmit","prompt":"x"}));
+            }
+        }
+        const N: usize = 20;
+        std::thread::scope(|scope| {
+            for i in 0..N {
+                for session in ["a", "b"] {
+                    let (cwd, events) = (&cwd, &events);
+                    scope.spawn(move || {
+                        let v = serde_json::json!({"session_id":session,"cwd":cwd,
+                            "hook_event_name":"PostToolUse","tool_name":"Read",
+                            "tool_input":{"file_path":format!("{cwd}/src/a.rs"),"i":i},
+                            "tool_response":{"content":"fn a() {}"}});
+                        handle(&v.to_string(), events).unwrap();
+                    });
+                }
+            }
+        });
+        // A call that found the database busy spilled its records: bring them in.
+        store(&events, &[]).unwrap();
+        let conn = crate::db::open(
+            &events.join("footprint.db"),
+            std::time::Duration::from_secs(5),
+        )
+        .unwrap();
+        let mut reads = std::collections::HashMap::<String, Vec<usize>>::new();
+        for e in crate::db::export(&conn, None, None).unwrap() {
+            if let Event::Read { session, task, .. } = e {
+                reads.entry(session).or_default().push(task);
+            }
+        }
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(reads["a"], vec![1; N]);
+        assert_eq!(reads["b"], vec![0; N]);
     }
 
     #[test]
