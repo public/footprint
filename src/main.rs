@@ -63,6 +63,10 @@ enum Command {
     /// The store of agent activity records (a SQLite database; see docs/events.md).
     #[command(subcommand)]
     Db(cmd::db::DbCommand),
+    /// The per-repository summary of what agents did, for boxes with no database
+    /// (docs/data-loop.md).
+    #[command(subcommand)]
+    Activity(cmd::activity::ActivityCommand),
 }
 
 fn main() -> ExitCode {

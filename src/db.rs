@@ -427,7 +427,7 @@ pub fn export_model(
 /// else when the session's previous task end there didn't name it and it isn't named by
 /// most (more than half, of three or more) of the session's task ends from the first that
 /// names it. Every file named by a later version counts.
-const IN_REPO: &str = "
+pub(crate) const IN_REPO: &str = "
     WITH s AS (SELECT DISTINCT session, source, repo, version FROM events WHERE kind = 'session'),
     e AS (
         SELECT events.*, COALESCE(events.repo, s.repo) AS in_repo, s.version AS records_version

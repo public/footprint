@@ -1,5 +1,6 @@
 //! fp's commands, one module each; main.rs parses and dispatches.
 
+pub mod activity;
 pub mod calibrate;
 pub mod check;
 pub mod couple;
@@ -101,5 +102,6 @@ pub fn dispatch(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Some(Command::Db(command)) => done(db::run(command, out)),
+        Some(Command::Activity(command)) => done(activity::run(command, out)),
     }
 }

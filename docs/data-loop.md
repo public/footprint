@@ -264,19 +264,16 @@ each of wicket, microforge and footprint.
 
 Publishing needs an owner token for `R`, so it runs on home1, not in a box.
 
-**Retention.** Versions are published unpinned (never `mf package pin`; this is why `fp-loop-out`
-calls `mf package upload` and not `scripts/datasets/pin`, which pins). Unpinned versions expire
-on mf's own schedule. Each version is at most 128 KiB (section 4) plus a manifest, so a year of
-nightly versions is under 50 MB per repository; the plan is:
-
-1. fp-xej.3 reads mf's expiry for unpinned versions (`mf package list fp-activity-R` shows what is
-   kept) and states it here.
-2. After publishing, `fp-loop-out` deletes versions older than 14 days with `mf package delete` (refused only for pinned
-   versions; it also clears an upload cut short); if that proves unusable, fp-xej.3 asks mf for per-package keep-last-N (N = 14) and until
-   then relies on the expiry. Nothing here depends on old versions: fp reads only the newest.
-3. If expiry were longer than 30 days and mf had neither, the job publishes under a fixed
-   version name that is overwritten, if mf allows it; otherwise the bead reports back rather than
-   piling up on the object store.
+**Retention (decided).** Versions are published unpinned (never `mf package pin`; this is why
+`fp-loop-out` calls `mf package upload` and not `scripts/datasets/pin`, which pins). mf's own
+expiry of unpinned versions is a server setting a box can't read, so the job does not rely on it:
+after publishing, `fp-loop-out` lists the package (`mf --json package list`, newest first) and
+deletes every unpinned version past the newest `FP_LOOP_KEEP` (14) with `mf package delete`
+(owner; pinned versions are refused and are not tried). That also gives the same-day rule below a
+second use: a failed upload's partial version is deleted at once. Each version is at most
+128 KiB plus a manifest, so 14 of them are under 2 MB per repository. Nothing depends on old
+versions: fp reads only the newest. If mf later grows keep-last-N per package, the loop in the
+script goes; nothing else changes.
 
 **Install on home1** (the operator does it, as root, from a footprint checkout at the merged commit):
 
@@ -292,15 +289,23 @@ fp --version                                                           # fp-main
 systemctl daemon-reload && systemctl enable --now fp-loop-in.timer
 systemctl start fp-loop-in.service && journalctl -u fp-loop-in -n 5     # first run now
 systemctl list-timers 'fp-loop-*'
-# OUT (fp-xej.3) adds, with its own files:
-#   useradd --system -g fp-loop fp-loop
-#   install -m 0600 -o fp-loop /path/to/owner-token /etc/fp-loop/token   # MF_TOKEN_FILE, read by OUT only
-#   fp-loop-out, fp-loop-out.service, fp-loop-out.timer
+# OUT (fp-xej.3): the owner token, the unit's environment, the script and its units
+getent passwd fp-loop >/dev/null || useradd --system -g fp-loop -M -s /usr/sbin/nologin fp-loop
+install -m 0600 -o fp-loop -g fp-loop /path/to/owner-token /etc/fp-loop/token
+printf 'MF_TOKEN_FILE=/etc/fp-loop/token\nMF_URL=https://home1.local:20000\n' > /etc/fp-loop/env
+chmod 0640 /etc/fp-loop/env && chgrp fp-loop /etc/fp-loop/env       # add MF_CA_FILE=... if the forge needs it
+install -m 0755 scripts/loop/fp-loop-out /usr/local/bin/
+install -m 0644 scripts/loop/fp-loop-out.service scripts/loop/fp-loop-out.timer /etc/systemd/system/
+command -v jq mf fp                                                   # all three on fp-loop's PATH
+systemctl daemon-reload && systemctl enable --now fp-loop-out.timer
+systemctl start fp-loop-out.service && journalctl -u fp-loop-out -n 5
+mf --json -R REPO package list fp-activity-NAME | jq '.[0]'           # the first package
 ```
 
-Section 7 shows the two scripts; fp-xej.3 ships them with the systemd units (`OnCalendar=02:10`
-and `03:00`, `Persistent=true`, `User=root` for IN, which reads run directories, and the token only
-in OUT's `EnvironmentFile`).
+The token must have owner rights on every repository in `/etc/fp-loop/repos`. `fp-loop-out.service`
+runs as `fp-loop` with `EnvironmentFile=/etc/fp-loop/env` and the timer is `OnCalendar=*-*-* 03:00`
+(`Persistent=true`); IN is `User=root` because it reads the run directories, and the token is only
+in OUT's environment.
 
 ## 6. Measurement plan
 
@@ -377,33 +382,27 @@ conflicts C, busy B` (busy: a file that changed while it was read, left for the 
 unit fails on a non-zero exit, and on exit 3 for a conflict. `--since DAYS` by file mtime is for if
 the directory ever gets big.
 
-OUT, 03:00 (`fp-loop-out.timer`, `OnCalendar=*-*-* 03:00`; `fp activity export` is fp-xej.3's command):
+OUT, 03:00 (`fp-loop-out.timer`, `OnCalendar=*-*-* 03:00`): `scripts/loop/fp-loop-out`
+(fp-xej.3) runs `fp activity export --repo PATH --name NAME --db "$DB" --days 90 -o DIR` for each line
+of `/etc/fp-loop/repos`, which writes `activity.json` and `activity.manifest.json` (nothing, and
+no package, when the repository had no activity in the window), then publishes them:
 
 ```sh
-# /usr/local/bin/fp-loop-out
-set -u
-DB=/var/lib/fp-loop/footprint.db
-day=$(date -u +%F)
-out=$(mktemp -d)
-bad=0
-while read -r name repo path; do
-  fp activity export --repo "$path" --name "$name" --db "$DB" --days 90 -o "$out/$name" || { bad=1; continue; }
-  [ -s "$out/$name/activity.json" ] || continue      # no activity in the period: no package
-  # the store is the repository's own (option a): -R, not whatever the clone's origin says
-  mf --json -R "$repo" package list "fp-activity-$name" 2>/dev/null \
-     | jq -e --arg v "$day" 'any(.[]; .version == $v)' >/dev/null && continue   # rerun the same day
-  mf -R "$repo" package upload "fp-activity-$name" "$day" \
-     "$out/$name/activity.json" "$out/$name/activity.manifest.json" || bad=1
-done < /etc/fp-loop/repos
-rm -rf "$out"
-exit $bad
+mf --json -R "$repo" package list "fp-activity-$name"        # has today's version? then keep it
+mf -R "$repo" package upload "fp-activity-$name" "$day" activity.json activity.manifest.json
+mf -R "$repo" package delete "fp-activity-$name" "$old"      # each unpinned version past the newest 14
 ```
 
-Versions are left unpinned so they expire (section 5, retention). `fp activity export` writes the
-manifest beside `activity.json`. `-R "$repo"` puts each package in its own repository's store; the
-token (`MF_TOKEN_FILE`) needs owner rights on every repository listed, and the operator confirms
-that when installing. **A second run on one day** (a retry, a manual run, a catch-up) finds the version
-with `mf --json package list` and skips the upload (files never change once uploaded): harmless, and
-the first run of the day wins. A failed export or upload sets the exit status to 1 after the
-other repositories were tried; the unit fails (see above). The previous night's package is still the newest,
-and fp says how old it is.
+`-R "$repo"` puts each package in its own repository's store; the token (`MF_TOKEN_FILE`) needs
+owner rights on every repository listed. Versions are left unpinned and pruned by the script
+(section 5, retention). **A second run on one day** (a retry, a manual run, a catch-up) finds the
+version with `mf --json package list` and keeps the first upload (files never change once
+uploaded). A failed export or upload leaves the others to run and exits 1, so the unit fails (see
+above); a failed upload's partial version is deleted. The previous night's package is still the
+newest, and fp says how old it is.
+
+`fp activity export` (src/activity.rs) reads `footprint.db` read-only and writes section 4's
+file: the tasks that began in the window, counts per file of the repository's current tree
+(`git ls-tree HEAD`), the files with most tasks first, cut to 500 files and 128 KiB. The test
+`tests/activity_export.rs` checks that the file has exactly the allowlisted keys and none of the
+session's contents, arguments, patterns, errors or ids, and that it covers the stated period.
