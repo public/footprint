@@ -31,6 +31,7 @@ pub mod reading;
 pub mod report;
 pub mod resolve;
 pub mod review;
+pub mod sanitize;
 pub mod selection;
 pub mod show;
 pub mod splits;

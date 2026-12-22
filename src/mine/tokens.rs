@@ -727,13 +727,13 @@ fn measure_at<'a>(
     let dir = match dir_of(repo) {
         Ok(d) => d,
         Err(e) => {
-            eprintln!("fp: {repo}: {e:#}");
+            crate::sanitize::eprintln(format_args!("fp: {repo}: {e:#}"));
             return ts.len();
         }
     };
     let tree = super::join::scratch_tree(scratch);
     if let Err(e) = super::join::export(&dir, commit, &tree) {
-        eprintln!("fp: {repo} {commit}: {e:#}");
+        crate::sanitize::eprintln(format_args!("fp: {repo} {commit}: {e:#}"));
         remove_tree(&tree);
         return ts.len();
     }
@@ -749,7 +749,7 @@ fn measure_at<'a>(
     let p = match loaded {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("fp: {repo} {commit}: {e:#}");
+            crate::sanitize::eprintln(format_args!("fp: {repo} {commit}: {e:#}"));
             remove_tree(&tree);
             return ts.len();
         }
@@ -774,7 +774,7 @@ fn remove_tree(tree: &Path) {
     match std::fs::remove_dir_all(tree) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => eprintln!("fp: removing {}: {e}", tree.display()),
+        Err(e) => crate::sanitize::eprintln(format_args!("fp: removing {}: {e}", tree.display())),
     }
 }
 

@@ -635,18 +635,18 @@ struct Tally {
 impl Tally {
     fn report(&self, into_db: bool, ledger: bool) {
         if into_db && ledger {
-            eprintln!(
+            footprint::sanitize::eprintln(format_args!(
                 "fp: stored {}, unchanged {}, older {}, conflicts {}, busy {}",
                 self.stored, self.unchanged, self.older, self.conflicts, self.busy
-            );
+            ));
         } else if into_db {
-            eprintln!("fp: stored {} session(s)", self.stored);
+            footprint::sanitize::eprintln(format_args!("fp: stored {} session(s)", self.stored));
         }
         if self.skipped > 0 {
-            eprintln!(
+            footprint::sanitize::eprintln(format_args!(
                 "fp: skipped {} session(s) that didn't run in a git repository",
                 self.skipped
-            );
+            ));
         }
     }
 
@@ -657,10 +657,10 @@ impl Tally {
             ledger::Verdict::Older => self.older += 1,
             _ => {
                 self.conflicts += 1;
-                eprintln!(
+                footprint::sanitize::eprintln(format_args!(
                     "fp: conflict: {} has the id of a mined session and different content; left out",
                     transcript.display()
-                );
+                ));
             }
         }
     }
@@ -784,12 +784,12 @@ fn trajectories(args: TrajectoriesArgs, out: &mut impl Write) -> Result<()> {
             _ => footprint::events::write(&m.events, out)?,
         }
     }
-    eprintln!(
+    footprint::sanitize::eprintln(format_args!(
         "fp: {rows} trajectories, {sessions} session(s) from {} instance(s); {dropped} path(s) outside the checkout dropped",
         kept.len()
-    );
+    ));
     for (why, n) in skipped {
-        eprintln!("fp: skipped {n}: {why}");
+        footprint::sanitize::eprintln(format_args!("fp: skipped {n}: {why}"));
     }
     Ok(())
 }
@@ -849,7 +849,10 @@ fn reads(args: ReadsArgs, out: &mut impl Write) -> Result<()> {
             &args.exclude,
             args.hops,
             |done, of| {
-                eprint!("\rfp: {name}: measured {done}/{of} snapshots");
+                eprint!(
+                    "\rfp: {}: measured {done}/{of} snapshots",
+                    footprint::sanitize::escaped(&name)
+                );
             },
         )?;
         eprintln!();
@@ -889,7 +892,10 @@ fn context(args: ContextArgs, out: &mut impl Write) -> Result<()> {
             &gold,
             args.ranged_only,
             |done, of| {
-                eprint!("\rfp: {name}: measured {done}/{of} snapshots");
+                eprint!(
+                    "\rfp: {}: measured {done}/{of} snapshots",
+                    footprint::sanitize::escaped(&name)
+                );
             },
         )?);
         eprintln!();
@@ -952,7 +958,7 @@ fn shell_eval(args: ShellEvalArgs, out: &mut impl Write) -> Result<()> {
             continue;
         }
         let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
-            eprintln!("fp: {}: not JSON", f.display());
+            footprint::sanitize::eprintln(format_args!("fp: {}: not JSON", f.display()));
             continue;
         };
         if let Some(r) = shell_eval::mini_swe_agent(&label, &v) {
@@ -1087,9 +1093,9 @@ fn outcomes(args: OutcomesArgs, out: &mut impl Write) -> Result<()> {
         let (since, until) = (args.since.as_deref(), args.until.as_deref());
         outcomes::into_db(&mut conn, &repo.to_string_lossy(), &rows, since, until)?;
     }
-    eprintln!(
+    footprint::sanitize::eprintln(format_args!(
         "fp: only branches that merged have rows; branches that never merged are left out until \
          the forge records them (mf-em5)"
-    );
+    ));
     Ok(())
 }

@@ -71,7 +71,7 @@ fn main() -> ExitCode {
         // The reader went away (`fp show x | head`): not a failure.
         Err(e) if broken_pipe(&e) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("fp: {e:#}");
+            footprint::sanitize::eprintln(format_args!("fp: {e:#}"));
             ExitCode::from(2)
         }
     }
@@ -79,7 +79,7 @@ fn main() -> ExitCode {
 
 fn run() -> Result<ExitCode> {
     let cli = Cli::parse();
-    let mut out = std::io::stdout().lock();
+    let mut out = footprint::sanitize::Escaped::new(std::io::stdout().lock());
     cmd::dispatch(cli, &mut out)
 }
 

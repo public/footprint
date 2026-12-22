@@ -210,7 +210,9 @@ fn confine_globs(mut block: GuidanceBlock, label: &str) -> Option<GuidanceBlock>
     block.paths.retain(|g| {
         let ok = crate::config::is_confined(g.trim_start_matches('/'));
         if !ok {
-            eprintln!("warning: {label}: paths glob {g:?} is outside the repository; skipped");
+            crate::sanitize::eprintln(format_args!(
+                "warning: {label}: paths glob {g:?} is outside the repository; skipped"
+            ));
         }
         ok
     });

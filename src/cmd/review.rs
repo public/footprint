@@ -40,7 +40,7 @@ pub fn run(args: ReviewArgs, out: &mut impl Write) {
     if let Err(e) = review(&args, out)
         && !args.hint
     {
-        eprintln!("fp review: {e:#}");
+        footprint::sanitize::eprintln(format_args!("fp review: {e:#}"));
     }
 }
 

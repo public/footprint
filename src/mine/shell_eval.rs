@@ -578,7 +578,7 @@ pub fn evaluate(
         let mut tree = match Tree::new(&dir, commit) {
             Ok(t) => t,
             Err(e) => {
-                eprintln!("fp: {}: {e}", run.instance);
+                crate::sanitize::eprintln(format_args!("fp: {}: {e}", run.instance));
                 continue;
             }
         };

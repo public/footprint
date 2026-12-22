@@ -138,7 +138,11 @@ pub fn run(command: DbCommand, out: &mut impl Write) -> Result<()> {
             } else {
                 footprint::db::append(&mut conn, &args.source, &events)?;
             }
-            eprintln!("fp: imported {} record(s) as {}", events.len(), args.source);
+            footprint::sanitize::eprintln(format_args!(
+                "fp: imported {} record(s) as {}",
+                events.len(),
+                args.source
+            ));
         }
         DbCommand::Export(args) => {
             let conn = args.db.open_read()?;

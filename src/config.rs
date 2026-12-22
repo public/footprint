@@ -277,14 +277,18 @@ pub fn is_confined(rel: &str) -> bool {
 /// by `..`, or (once it exists) resolves through a symlink to somewhere outside.
 pub fn confine(root: &Path, rel: &str, what: &str) -> Option<PathBuf> {
     if !is_confined(rel) {
-        eprintln!("warning: {what} {rel:?} is outside the repository; skipped");
+        crate::sanitize::eprintln(format_args!(
+            "warning: {what} {rel:?} is outside the repository; skipped"
+        ));
         return None;
     }
     let path = root.join(rel);
     if let (Ok(real), Ok(base)) = (path.canonicalize(), root.canonicalize())
         && !real.starts_with(&base)
     {
-        eprintln!("warning: {what} {rel:?} resolves outside the repository; skipped");
+        crate::sanitize::eprintln(format_args!(
+            "warning: {what} {rel:?} resolves outside the repository; skipped"
+        ));
         return None;
     }
     Some(path)
