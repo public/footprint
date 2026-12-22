@@ -285,7 +285,7 @@ pub fn epoch_secs(t: &str) -> Option<i64> {
         n(14..16)?,
         n(17..19)?,
     );
-    Some(crate::validate::days_from_civil(y, mo, d) * 86_400 + h * 3600 + mi * 60 + s)
+    Some(crate::calibrate::days_from_civil(y, mo, d) * 86_400 + h * 3600 + mi * 60 + s)
 }
 
 /// Tie the audit log's queue drops and `main_broken_by` events to the changes. A drop belongs to

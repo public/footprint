@@ -7,7 +7,8 @@ use std::path::PathBuf;
 use anyhow::Result;
 use clap::Args;
 use footprint::calibrate::{
-    self, AUTO_FALLBACK_DAYS, MIN_FIX_PAIRS, MIN_LOCAL_CHANGES, Options, Window, WindowChoice,
+    self, AUTO_FALLBACK_DAYS, DEFAULT_PER_WEEK, MIN_FIX_PAIRS, MIN_LOCAL_CHANGES, Options, Window,
+    WindowChoice,
 };
 use footprint::priors;
 
@@ -16,7 +17,8 @@ pub struct CalibrateArgs {
     /// The repository (default: the one the current directory is in).
     #[arg(long)]
     root: Option<PathBuf>,
-    /// The most recent changes on the default branch to measure.
+    /// The most recent changes on the default branch to measure (unless --since/--per-week
+    /// sample a span instead).
     #[arg(long, default_value_t = 1000)]
     max_changes: usize,
     /// Print what it found without writing the file.
@@ -37,6 +39,15 @@ pub struct CalibrateArgs {
     /// the window replaces it.
     #[arg(long)]
     date_control: bool,
+    /// First day of the span to measure (YYYY-MM-DD): sample the span from there to HEAD at
+    /// --per-week changes a week instead of measuring the newest --max-changes changes.
+    #[arg(long)]
+    since: Option<String>,
+    /// At most this many changes measured per calendar week of the sampled span, chosen evenly
+    /// by commit order; given alone, samples all of history. Default with --since: the same 25
+    /// as fp validate.
+    #[arg(long)]
+    per_week: Option<usize>,
 }
 
 pub fn run(args: CalibrateArgs, out: &mut impl Write) -> Result<()> {
@@ -49,11 +60,16 @@ pub fn run(args: CalibrateArgs, out: &mut impl Write) -> Result<()> {
     anyhow::ensure!(top.status.success(), "not in a git repository");
     let repo = PathBuf::from(String::from_utf8_lossy(&top.stdout).trim());
     let window = Window::parse(&args.window).map_err(anyhow::Error::msg)?;
+    let per_week = args
+        .per_week
+        .or_else(|| args.since.as_ref().map(|_| DEFAULT_PER_WEEK));
     let options = Options {
         max_changes: args.max_changes,
         dump: args.dump.clone(),
         window,
         date_control: args.date_control.then_some(true),
+        since: args.since,
+        per_week,
         ..Options::default()
     };
     let c = calibrate::calibrate(&repo, &options, |what, done, of| {

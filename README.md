@@ -159,7 +159,15 @@ change that only adds files counts, and an edit is scored by the code it leaves,
 scores it), or at the parent when none of its code files exist there, as when it only deletes
 them; later fixes from `fp mine szz`; each finding's metric against being fixed later,
 beyond the change's code files, packages and lines) and writes `footprint.calibration.json` at
-the repository's root, to be committed so everyone working on it shares it.
+the repository's root, to be committed so everyone working on it shares it. By default it
+measures the newest `--max-changes` (1,000) changes; on a long history `--since YYYY-MM-DD` and
+`--per-week N` sample the span from that day to HEAD instead, measuring at most N changes per
+calendar week (25 by default; `--per-week` alone samples all of history), chosen evenly by
+commit order within the week. SZZ's fix pairs still come from every commit, so each measured
+change's later-fix outcome is unchanged. `--dump FILE` writes every measured change's measures,
+date and outcome as JSON lines for research on metrics the priors don't cover (changes still
+inside the window are kept with `fixed_later` null and `observed` false); a dump with zero
+judged changes fails with a non-zero exit and says so.
 
 A change needs time to be fixed, so each gets the same window of it: `--window` (default
 `auto`) is the 75th percentile of the history's own fix delays in days (the median would drop

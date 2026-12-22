@@ -363,7 +363,8 @@ fn git(repo: &Path, args: &[&str]) -> Result<String> {
 
 /// Options for `calibrate`.
 pub struct Options {
-    /// The most recent changes to measure (older ones are left out).
+    /// The most recent changes to measure (older ones are left out), when `--since`/`--per-week`
+    /// are not sampling a span.
     pub max_changes: usize,
     /// Changes touching more files than this are left out (sweeping changes).
     pub max_files: usize,
@@ -375,6 +376,12 @@ pub struct Options {
     /// Hold the change's date as a control; `None` holds it only when no window applies (the
     /// window replaces it).
     pub date_control: Option<bool>,
+    /// First day of the span to measure (`YYYY-MM-DD`), sampling it at `per_week` changes a
+    /// week instead of measuring the newest `max_changes` changes.
+    pub since: Option<String>,
+    /// At most this many changes measured per calendar week of the sampled span; `None` measures
+    /// the newest `max_changes` changes unless `since` is given.
+    pub per_week: Option<usize>,
 }
 
 impl Default for Options {
@@ -385,6 +392,8 @@ impl Default for Options {
             dump: None,
             window: Window::Auto,
             date_control: None,
+            since: None,
+            per_week: None,
         }
     }
 }
@@ -968,10 +977,39 @@ pub fn calibrate(
     options: &Options,
     mut progress: impl FnMut(&str, usize, usize),
 ) -> Result<Calibration> {
-    let measured = Measured::load(repo, options.max_changes, options.max_files, &mut progress)?;
+    let measured = if options.per_week.is_some() || options.since.is_some() {
+        let per_week = options.per_week.unwrap_or(DEFAULT_PER_WEEK);
+        let since = match &options.since {
+            Some(text) => Some(parse_day(text).map_err(anyhow::Error::msg)?),
+            None => None,
+        };
+        Measured::load_span(
+            repo,
+            since,
+            per_week,
+            None,
+            options.max_files,
+            &mut progress,
+        )?
+    } else {
+        Measured::load(repo, options.max_changes, options.max_files, &mut progress)?
+    };
     let as_of = measured.as_of(None, options);
     if let Some(path) = &options.dump {
         write_dump(path, &measured, &as_of, options)?;
+        if as_of.rows.is_empty() {
+            let why = match as_of.window_days {
+                Some(w) => format!(
+                    "none of the {} measured changes is a code change at least {w:.1} days old; use an earlier --since or a shorter --window",
+                    measured.changes.len()
+                ),
+                None => format!(
+                    "none of the {} measured changes changes code",
+                    measured.changes.len()
+                ),
+            };
+            bail!("dump {} has zero judged changes: {why}", path.display());
+        }
     }
     if as_of.rows.len() < MIN_CHANGES {
         bail!(
@@ -1110,6 +1148,8 @@ fn write_dump(path: &Path, measured: &Measured, as_of: &AsOf, options: &Options)
         &Options {
             window: Window::None,
             dump: None,
+            since: None,
+            per_week: None,
             ..*options
         },
     );
@@ -1145,6 +1185,52 @@ fn new_names_p75(rows: &[&TaskCode]) -> Option<f64> {
         .collect();
     r.sort_by(f64::total_cmp);
     r.get(r.len() * 3 / 4).copied()
+}
+
+/// The start of the UTC day `YYYY-MM-DD`, in Unix seconds.
+pub fn parse_day(text: &str) -> Result<i64, String> {
+    let text = text.trim();
+    let bad = || format!("{text}: not a date (YYYY-MM-DD)");
+    let parts: Vec<&str> = text.split('-').collect();
+    let [y, m, d] = parts.as_slice() else {
+        return Err(bad());
+    };
+    let num = |s: &str| s.parse::<i64>().map_err(|_| bad());
+    let (y, m, d) = (num(y)?, num(m)?, num(d)?);
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || y < 1970 {
+        return Err(bad());
+    }
+    let time = days_from_civil(y, m, d) * 86_400;
+    if civil(time) != (y, m, d) {
+        return Err(format!("{text}: no such date"));
+    }
+    Ok(time)
+}
+
+/// Days from 1970-01-01 to a civil date (Howard Hinnant's algorithm).
+pub(crate) fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = if m > 2 { m - 3 } else { m + 9 };
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// The civil date `(year, month, day)` of a Unix time, in UTC.
+pub(crate) fn civil(t: i64) -> (i64, i64, i64) {
+    let days = t.div_euclid(86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (y + i64::from(m <= 2), m, d)
 }
 
 /// A Unix time as a UTC date, `YYYY-MM-DD`.

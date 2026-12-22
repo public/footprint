@@ -20,7 +20,10 @@ use std::process::Command;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::calibrate::{DEFAULT_PER_WEEK, MIN_CHANGES, Measured, Options as CalOptions, Window};
+use crate::calibrate::{
+    DEFAULT_PER_WEEK, MIN_CHANGES, Measured, Options as CalOptions, Window, civil, days_from_civil,
+    parse_day,
+};
 use crate::overview::Purpose;
 use crate::{priors, review};
 
@@ -788,56 +791,10 @@ pub fn month_start(month: &str) -> i64 {
     Period::Month.bound(month).unwrap_or(0)
 }
 
-/// The start of the UTC day `YYYY-MM-DD`, in Unix seconds.
-fn parse_day(text: &str) -> Result<i64, String> {
-    let text = text.trim();
-    let bad = || format!("{text}: not a date (YYYY-MM-DD)");
-    let parts: Vec<&str> = text.split('-').collect();
-    let [y, m, d] = parts.as_slice() else {
-        return Err(bad());
-    };
-    let num = |s: &str| s.parse::<i64>().map_err(|_| bad());
-    let (y, m, d) = (num(y)?, num(m)?, num(d)?);
-    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || y < 1970 {
-        return Err(bad());
-    }
-    let time = days_from_civil(y, m, d) * 86_400;
-    if civil(time) != (y, m, d) {
-        return Err(format!("{text}: no such date"));
-    }
-    Ok(time)
-}
-
 /// `YYYY-MM-DD` for a Unix time.
 fn date_of(t: i64) -> String {
     let (y, m, d) = civil(t);
     format!("{y:04}-{m:02}-{d:02}")
-}
-
-/// Days from 1970-01-01 to a civil date (Howard Hinnant's algorithm).
-pub(crate) fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = if m > 2 { m - 3 } else { m + 9 };
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
-/// The civil date `(year, month, day)` of a Unix time, in UTC.
-fn civil(t: i64) -> (i64, i64, i64) {
-    let days = t.div_euclid(86_400);
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    (y + i64::from(m <= 2), m, d)
 }
 
 /// The report as text: the total first (all three modes), then a line per period for the

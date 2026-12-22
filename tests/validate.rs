@@ -842,3 +842,111 @@ fn a_span_is_sampled_per_week_and_validates_where_newest_changes_would_skip() {
         old.skipped
     );
 }
+
+/// `fp calibrate --dump --since ... --per-week N` samples the span from the date to HEAD, at
+/// most N changes per calendar week chosen evenly by commit order, and the dump keeps changes
+/// still inside the window unjudged. A dump with zero judged changes fails with a clear message.
+#[test]
+fn calibrate_dump_samples_since_and_per_week_and_fails_on_zero_judged() {
+    let repo = span_fixture();
+    let dir = std::env::temp_dir().join(format!("fp-cal-dump-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("dump.jsonl");
+    let run = |path: &Path, since: &str| {
+        Command::new(env!("CARGO_BIN_EXE_fp"))
+            .env("XDG_DATA_HOME", env!("CARGO_TARGET_TMPDIR"))
+            .args([
+                "calibrate",
+                "--root",
+                repo.to_str().unwrap(),
+                "--dry-run",
+                "--dump",
+                path.to_str().unwrap(),
+                "--since",
+                since,
+                "--per-week",
+                "3",
+            ])
+            .output()
+            .unwrap()
+    };
+
+    let out = run(&path, "2026-03-02");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let rows: Vec<serde_json::Value> = std::fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    // The fixture starts Monday 2026-01-05 with ten changes a week for 40 weeks; from
+    // 2026-03-02 (week 8) at 3 a week gives 32 weeks' worth, 96 rows.
+    let start = BASE + 4 * DAY;
+    let since = start + 8 * 7 * DAY;
+    assert_eq!(rows.len(), 96);
+    let mut weeks: std::collections::BTreeMap<i64, Vec<i64>> = std::collections::BTreeMap::new();
+    for r in &rows {
+        let time = r["time"].as_i64().unwrap();
+        assert!(time >= since, "change before --since: {r}");
+        let week = (time - start).div_euclid(7 * DAY);
+        weeks
+            .entry(week)
+            .or_default()
+            .push(time - (start + week * 7 * DAY));
+    }
+    assert_eq!(
+        weeks.keys().copied().collect::<Vec<_>>(),
+        (8..40).collect::<Vec<_>>()
+    );
+    for offsets in weeks.values() {
+        // Indices 1, 5 and 8 of each week's ten changes, chosen evenly by commit order.
+        let mut offsets = offsets.clone();
+        offsets.sort();
+        assert_eq!(offsets, vec![12 * 3_600, 2 * DAY + 12 * 3_600, 4 * DAY]);
+    }
+    // No fix pairs, so auto's 60-day window leaves the last weeks unjudged, not dropped.
+    let head = start + 40 * 7 * DAY + 2 * DAY;
+    let mut judged = 0;
+    for r in &rows {
+        let old = (head - r["time"].as_i64().unwrap()) as f64 / DAY as f64 >= 60.0;
+        assert_eq!(r["observed"], old, "{r}");
+        assert_eq!(r["fixed_later"].is_boolean(), old, "{r}");
+        judged += usize::from(old);
+    }
+    assert!(
+        judged >= 30,
+        "calibration needs enough judged changes: {judged}"
+    );
+    assert!(judged < rows.len());
+
+    // Every measured change still inside a long window: zero judged changes fails loudly.
+    let zero = dir.join("zero.jsonl");
+    let week = week_fixture();
+    let out = Command::new(env!("CARGO_BIN_EXE_fp"))
+        .env("XDG_DATA_HOME", env!("CARGO_TARGET_TMPDIR"))
+        .args([
+            "calibrate",
+            "--root",
+            week.path.to_str().unwrap(),
+            "--dry-run",
+            "--window",
+            "1000",
+            "--dump",
+            zero.to_str().unwrap(),
+            "--since",
+            "2026-01-01",
+            "--per-week",
+            "3",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "zero judged changes must fail");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("zero judged changes"), "{err}");
+    assert!(err.contains("--window"), "{err}");
+    std::fs::remove_dir_all(&dir).ok();
+}
