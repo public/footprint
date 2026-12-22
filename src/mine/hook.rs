@@ -3,7 +3,7 @@
 //! Configured for `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop` and `SessionEnd`,
 //! it reads the hook's JSON on standard input and adds records to the database in `<dir>`
 //! (`footprint.db`, see `crate::db`), as source `hook`. When the database is busy for more
-//! than a moment, or can't be written, the records go to `<dir>/spill.jsonl` instead, and the
+//! than a moment, or can't be written, the records go to a `<dir>/spill.*.jsonl` file instead, and the
 //! next call that reaches the database moves them in. It records what transcripts don't: the commit and dirty state when
 //! the session and each task began, and the files each task changed, in the session's
 //! checkout and in every other checkout the task's tool calls touched. A task's changed files
@@ -341,7 +341,6 @@ fn other_task_ends(state: &State, session: &str, task: usize) -> Vec<Event> {
 /// spilled records in once it can.
 fn store(dir: &Path, events: &[Event]) -> Result<()> {
     let db = dir.join("footprint.db");
-    let spill = dir.join("spill.jsonl");
     let stored = crate::db::open(&db, BUSY).and_then(|mut conn| {
         crate::db::append(&mut conn, "hook", events)?;
         // These records are in: a spill that can't be moved in now waits for the next call,
@@ -350,19 +349,45 @@ fn store(dir: &Path, events: &[Event]) -> Result<()> {
         Ok(())
     });
     if stored.is_err() {
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&spill)?;
-        let mut buf = Vec::new();
-        crate::events::write(events, &mut buf)?;
-        file.write_all(&buf)?;
+        spill_events(dir, events)?;
     }
     Ok(())
 }
 
-/// The files holding records that couldn't be stored: `spill.jsonl` and `spill.<pid>.jsonl`
-/// (an import that failed after taking the file). `spill.bad.jsonl` is not among them.
+/// Write records to a spill file of their own, complete before anyone can list it: written
+/// under a name the listing ignores, then renamed. No call ever appends to a spill file or
+/// writes one in view, so an import can never read half of one or lose what is added to it.
+fn spill_events(dir: &Path, events: &[Event]) -> Result<()> {
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let unique = format!(
+        "{}.{nanos}.{}",
+        std::process::id(),
+        N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+    let writing = dir.join(format!("spill.{unique}.tmp"));
+    let mut buf = Vec::new();
+    crate::events::write(events, &mut buf)?;
+    std::fs::write(&writing, buf)?;
+    std::fs::rename(&writing, dir.join(format!("spill.{unique}.jsonl")))?;
+    Ok(())
+}
+
+/// Take the lock for moving spilled records in, held as long as the returned file is open:
+/// `None` when another call holds it (it takes every spilled file, so this one needn't wait).
+fn import_lock(dir: &Path) -> Result<Option<std::fs::File>> {
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("spill.lock"))?;
+    Ok(file.try_lock().is_ok().then_some(file))
+}
+
+/// The files holding records that couldn't be stored: `spill.<pid>.<time>.<n>.jsonl` (one per
+/// call that spilled; `spill.jsonl` and `spill.<pid>.jsonl` are older fp's names). `spill.bad.jsonl` is not among them.
 fn spill_files(dir: &Path) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
         .into_iter()
@@ -374,8 +399,9 @@ fn spill_files(dir: &Path) -> Vec<PathBuf> {
                 n == "spill.jsonl"
                     || n.strip_prefix("spill.")
                         .and_then(|r| r.strip_suffix(".jsonl"))
-                        .is_some_and(|pid| {
-                            !pid.is_empty() && pid.chars().all(|c| c.is_ascii_digit())
+                        .is_some_and(|id| {
+                            id.split('.')
+                                .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
                         })
             })
         })
@@ -386,18 +412,17 @@ fn spill_files(dir: &Path) -> Vec<PathBuf> {
 
 /// Move every spilled record into the database. A line that isn't a record is kept in
 /// `spill.bad.jsonl`, with a note line before it saying where it came from, and the good
-/// lines go in regardless. The spill file goes only once its good lines are in.
+/// lines go in regardless. The spill file goes only once its good lines are in; a failed
+/// import leaves it for the next call.
 fn import_spilled(dir: &Path, conn: &mut rusqlite::Connection) -> Result<()> {
+    // Another call is importing: it takes them all. Only one call at a time reads a spill
+    // file and removes it, so no record goes in twice.
+    let Some(_lock) = import_lock(dir)? else {
+        return Ok(());
+    };
     for file in spill_files(dir) {
-        // Take the file before reading it, so two hooks never both move it in. It is taken
-        // under this process's name: if the import fails the file stays so, and the next call
-        // picks it up as a stranded `spill.<pid>.jsonl`.
-        let own = dir.join(format!("spill.{}.jsonl", std::process::id()));
-        if file != own && std::fs::rename(&file, &own).is_err() {
-            continue;
-        }
         let imported = (|| -> Result<()> {
-            let text = String::from_utf8_lossy(&std::fs::read(&own)?).into_owned();
+            let text = String::from_utf8_lossy(&std::fs::read(&file)?).into_owned();
             let mut good = Vec::new();
             let mut bad = Vec::new();
             for line in text.lines().filter(|l| !l.trim().is_empty()) {
@@ -427,7 +452,7 @@ fn import_spilled(dir: &Path, conn: &mut rusqlite::Connection) -> Result<()> {
             Ok(())
         })();
         match imported {
-            Ok(()) => std::fs::remove_file(&own)?,
+            Ok(()) => std::fs::remove_file(&file)?,
             Err(e) => return Err(e),
         }
     }
@@ -1111,12 +1136,12 @@ mod tests {
         let started = std::time::Instant::now();
         store(&dir, &sample[..3]).unwrap();
         assert!(started.elapsed() < std::time::Duration::from_secs(2));
-        assert!(dir.join("spill.jsonl").exists());
+        assert_eq!(spill_files(&dir).len(), 1);
         holder.execute_batch("ROLLBACK").unwrap();
         drop(holder);
         // The next write reaches the database and brings the spilled records with it.
         store(&dir, &sample[3..]).unwrap();
-        assert!(!dir.join("spill.jsonl").exists());
+        assert!(spill_files(&dir).is_empty());
         let conn = crate::db::open(&db, BUSY).unwrap();
         let all = crate::db::export(&conn, None, None).unwrap();
         drop(conn);
@@ -1190,6 +1215,36 @@ mod tests {
         let source = include_str!("hook.rs");
         let code = source.split("#[cfg(test)]").next().unwrap();
         assert_eq!(code.matches("Command::new(\"git\")").count(), 1);
+    }
+
+    #[test]
+    fn a_spill_is_imported_by_one_call_at_a_time_and_only_once() {
+        let dir = std::env::temp_dir().join(format!("fp-hook-once-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sample =
+            crate::events::parse(include_str!("../../tests/fixtures/events/sample.jsonl")).unwrap();
+        spill_events(&dir, &sample[..3]).unwrap();
+        spill_events(&dir, &sample[3..5]).unwrap();
+        assert_eq!(spill_files(&dir).len(), 2);
+        // Another call is importing: this one stores its own records and leaves the spill.
+        let importing = import_lock(&dir).unwrap().unwrap();
+        store(&dir, &sample[5..6]).unwrap();
+        assert_eq!(spill_files(&dir).len(), 2);
+        drop(importing);
+        // Calls racing to import: every record goes in once.
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| store(&dir, &[]).unwrap());
+            }
+        });
+        let conn = crate::db::open(&dir.join("footprint.db"), BUSY).unwrap();
+        let all = crate::db::export(&conn, None, None).unwrap();
+        drop(conn);
+        let left = spill_files(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(all.len(), 6);
+        assert!(left.is_empty(), "{left:?}");
     }
 
     #[test]
