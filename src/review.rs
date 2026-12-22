@@ -216,7 +216,7 @@ fn measured(
 /// The branches past which a function stands out: the repository's top 1% (at least 10), as
 /// the overview's complex_function has it.
 pub fn complex_threshold(project: &Project) -> u64 {
-    let mut v: Vec<u64> = project
+    let v: Vec<u64> = project
         .files
         .iter()
         .filter(|f| !f.is_test)
@@ -224,6 +224,11 @@ pub fn complex_threshold(project: &Project) -> u64 {
         .filter(|g| !g.is_test)
         .map(|g| g.cyclomatic)
         .collect();
+    complex_threshold_of(v)
+}
+
+/// The branches past which a function stands out, from the branches of every function.
+pub fn complex_threshold_of(mut v: Vec<u64>) -> u64 {
     v.sort_unstable();
     let i = ((v.len() as f64) * 0.99).floor() as usize;
     v.get(i.min(v.len().saturating_sub(1)))

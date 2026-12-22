@@ -10,6 +10,25 @@ the eleven GitHub projects of the `*-text` packages (14,775 changes on main, 12,
 their pull requests; `fp calibrate --dump` and `scripts/github-prs/join`), agent and human
 changes apart.*
 
+**Correction (fp-erh).** "Eleven projects" holds for the review outcomes, not for later fixes.
+A later fix is judged only for a change older than the project's fix window (`fp calibrate`
+leaves the younger ones unjudged), so a dump of a busy project's newest changes can have none
+old enough. As reported by the 2026-12-22 code review from the `github-outcomes` 2026-12-19 row
+files (not rechecked here: the package could not be unpacked in this box), **later fixes are
+judged for six projects only: Beads, Filmcraft, Lightcraft, PhotoCraft, VectorCraft and Prefect
+(6,421 of the 14,775 changes; Prefect 556)**. MLflow, VS Code, Bun, orca and SolidCraft have
+no judged later-fix outcome: each dump ended with "only 0 changes with code to calibrate from",
+because its newest 300 to 2,000 changes were all younger than the fix window. Note 23 found the
+same for Bun, VS Code, MLflow (windows of months: VS Code 191 days, Prefect 217, Bun 177 against
+1,000 changes spanning weeks); this note's longer dumps did judge Prefect and VectorCraft. Of the
+six, five also supplied priors (notes 19 and 20), so the later-fix cells are in sample for them:
+Prefect is the only one the priors never used. There the reviewed numbers show no effect beyond
+size for swallowed errors, config gates, branches, database calls or restating comments (all
+within about 0.08 of zero), so the pooled restating-comments row below is not out-of-sample
+support. Read the later-fix cells as six projects (Prefect alone independent), not eleven. The
+per-project counts judged come with the rerun, fp-7ow.14. Wicket's later-fix cells are one
+project (282 changes).
+
 **Question (Alex).** People claim agents' comments make code worse ("slop"). Does commented
 code cost agents more or go wrong more, and do changes that add comments?
 
@@ -61,6 +80,8 @@ and +0.21, comment share +0.24 and +0.25).
 
 ## The eleven GitHub projects
 
+(Later fixes: six projects only; see the correction above.)
+
 Each project's recent changes on main (2,000; Bun and VS Code 1,000, orca 300), measured by
 `fp calibrate --dump` (changes still inside the fix window kept, with their later fixes unjudged)
 and joined to their pull requests, reviews and review comments (`scripts/github-prs/join`).
@@ -94,7 +115,7 @@ outcomes.
   +0.16). The join first counted those replies as reviewers' comments (15,787 of them against
   about 3,900 by reviewers) and GitHub stores each as a COMMENTED review; reviewer outcomes now
   leave the PR's author out, and `author_replies` is its own outcome.
-- **Restating comments go with later fixes, for humans as much as agents** (+0.07, +0.08): the one
+- **Restating comments go with later fixes, for humans as much as agents** (on the projects judged) (+0.07, +0.08): the one
   comment measure with a cost, and not an AI one. On wicket they went with agents' cost instead.
 - **Comment-heavy agent changes were fixed later less** (−0.07), the opposite of the claim.
 - **Uncommented code shows no cost** (`scripts/github-prs/comments/uncommented`; Mantel-Haenszel

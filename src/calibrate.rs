@@ -15,7 +15,7 @@
 //! the date control (the change's date held as a covariate), which stays behind
 //! `--date-control` for histories where the window doesn't apply.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -398,12 +398,14 @@ impl Default for Options {
     }
 }
 
-/// The first-parent commits of HEAD, newest first, as (commit, parent, author time): a merge or
-/// squash commit is a whole pull request, a commit on a linear history one change.
-fn first_parent_changes(repo: &Path) -> Result<Vec<(String, String, i64)>> {
+/// The first-parent commits of HEAD, newest first, as (commit, parent, landing time): a merge or
+/// squash commit is a whole pull request, a commit on a linear history one change. Its time is
+/// when it landed on the branch (committer time), not when its code was written: a fix written
+/// before a cutoff and merged after it was not known at the cutoff.
+pub(crate) fn first_parent_changes(repo: &Path) -> Result<Vec<(String, String, i64)>> {
     let log = git(
         repo,
-        &["log", "--first-parent", "--format=%H %P %at", "HEAD"],
+        &["log", "--first-parent", "--format=%H %P %ct", "HEAD"],
     )?;
     Ok(log
         .lines()
@@ -417,6 +419,41 @@ fn first_parent_changes(repo: &Path) -> Result<Vec<(String, String, i64)>> {
             Some((parts[0].to_owned(), parts[1].to_owned(), time))
         })
         .collect())
+}
+
+/// When each commit reachable from HEAD landed on its first-parent history: a first-parent
+/// commit at its own committer time, a commit of a merged branch at the merge's. A commit's
+/// author time says when it was written, which can be long before anyone had it. Commits not
+/// reachable from HEAD are not in the map.
+pub(crate) fn landing_times(repo: &Path) -> Result<HashMap<String, i64>> {
+    let all = git(repo, &["log", "--format=%H %ct %P", "HEAD"])?;
+    let mut parents: HashMap<&str, (i64, Vec<&str>)> = HashMap::new();
+    for line in all.lines() {
+        let mut parts = line.split(' ');
+        let (Some(commit), Some(time)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        parents.insert(commit, (time.parse().unwrap_or(0), parts.collect()));
+    }
+    let first = git(repo, &["rev-list", "--first-parent", "HEAD"])?;
+    let mut landed: HashMap<String, i64> = HashMap::new();
+    // Oldest first: a commit belongs to the earliest first-parent commit that reaches it.
+    for tip in first.lines().rev() {
+        let Some(&(time, _)) = parents.get(tip) else {
+            continue;
+        };
+        let mut stack = vec![tip];
+        while let Some(commit) = stack.pop() {
+            if landed.contains_key(commit) {
+                continue;
+            }
+            landed.insert(commit.to_owned(), time);
+            if let Some((_, ps)) = parents.get(commit) {
+                stack.extend(ps.iter().copied());
+            }
+        }
+    }
+    Ok(landed)
 }
 
 /// One (inducing change, fix) pair SZZ found, with when each landed (Unix seconds).
@@ -453,15 +490,17 @@ fn fix_pairs(repo: &Path, progress: &mut impl FnMut(&str, usize, usize)) -> Resu
     let commits = crate::mine::git::mine(repo, &options)?;
     let inducing =
         crate::mine::szz::mine(repo, &commits, |d, of| progress("blaming fixes", d, of))?;
+    // When each side landed, not when it was written.
+    let landed = landing_times(repo)?;
     let mut seen: HashSet<(String, String)> = HashSet::new();
     let mut out = Vec::new();
     for i in inducing.into_iter().filter(|i| i.most_recent) {
         if seen.insert((i.inducing.clone(), i.fix.clone())) {
             out.push(FixPair {
+                inducing_time: landed.get(&i.inducing).copied().unwrap_or(i.inducing_time),
+                fix_time: landed.get(&i.fix).copied().unwrap_or(i.fix_time),
                 inducing: i.inducing,
-                inducing_time: i.inducing_time,
                 fix: i.fix,
-                fix_time: i.fix_time,
             });
         }
     }
@@ -505,7 +544,7 @@ pub const DEFAULT_PER_WEEK: usize = 25;
 pub struct MeasuredChange {
     pub commit: String,
     pub parent: String,
-    /// Author time, Unix seconds.
+    /// Landing time (committer time of the first-parent commit), Unix seconds.
     pub time: i64,
     /// Its own commits: itself, or a merged branch's.
     pub own: Vec<String>,
@@ -721,7 +760,7 @@ impl Measured {
         progress: &mut impl FnMut(&str, usize, usize),
     ) -> Result<Measured> {
         let head = git(repo, &["rev-parse", "HEAD"])?.trim().to_owned();
-        let head_time: i64 = git(repo, &["log", "-1", "--format=%at", "HEAD"])?
+        let head_time: i64 = git(repo, &["log", "-1", "--format=%ct", "HEAD"])?
             .trim()
             .parse()
             .context("reading HEAD's date")?;
@@ -774,7 +813,7 @@ impl Measured {
             bail!("--per-week must be at least 1");
         }
         let head = git(repo, &["rev-parse", "HEAD"])?.trim().to_owned();
-        let head_time: i64 = git(repo, &["log", "-1", "--format=%at", "HEAD"])?
+        let head_time: i64 = git(repo, &["log", "-1", "--format=%ct", "HEAD"])?
             .trim()
             .parse()
             .context("reading HEAD's date")?;
@@ -1475,6 +1514,103 @@ mod tests {
         assert!(always.always && always.ratio.is_none());
         assert_eq!(by("Migrations").fired, 0);
         assert_eq!(ratios.len(), 4);
+    }
+
+    /// A repository with a side branch whose commit was written (authored) in 2020 and merged
+    /// in 2021: (repo, the side commit, the merge).
+    fn repo_with_late_merge(name: &str) -> (PathBuf, String, String) {
+        let dir = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = |args: &[&str], at: &str| {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(&dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .env("GIT_AUTHOR_DATE", at)
+                .env("GIT_COMMITTER_DATE", at)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}");
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        run(&["init", "-q", "-b", "main"], "2020-01-01T00:00:00Z");
+        std::fs::write(dir.join("a.py"), "def a():\n    return 1\n").unwrap();
+        run(&["add", "."], "2020-01-01T00:00:00Z");
+        run(&["commit", "-q", "-m", "base"], "2020-01-01T00:00:00Z");
+        run(&["checkout", "-q", "-b", "side"], "2020-01-02T00:00:00Z");
+        std::fs::write(dir.join("b.py"), "def b():\n    return 2\n").unwrap();
+        run(&["add", "."], "2020-01-02T00:00:00Z");
+        run(&["commit", "-q", "-m", "side"], "2020-01-02T00:00:00Z");
+        let side = run(&["rev-parse", "HEAD"], "2020-01-02T00:00:00Z");
+        run(&["checkout", "-q", "main"], "2020-01-03T00:00:00Z");
+        std::fs::write(dir.join("c.py"), "def c():\n    return 3\n").unwrap();
+        run(&["add", "."], "2020-01-03T00:00:00Z");
+        run(&["commit", "-q", "-m", "main"], "2020-01-03T00:00:00Z");
+        run(
+            &["merge", "-q", "--no-ff", "-m", "merge side", "side"],
+            "2021-06-01T00:00:00Z",
+        );
+        let merge = run(&["rev-parse", "HEAD"], "2021-06-01T00:00:00Z");
+        (dir, side, merge)
+    }
+
+    #[test]
+    fn a_commit_lands_when_its_branch_was_merged_not_when_it_was_written() {
+        let (dir, side, merge) = repo_with_late_merge("fp-landing");
+        let landed = landing_times(&dir).unwrap();
+        let changes = first_parent_changes(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let merged_at = 1_622_505_600; // 2021-06-01T00:00:00Z
+        assert_eq!(landed[&side], merged_at);
+        assert_eq!(landed[&merge], merged_at);
+        // The first-parent change that merged it is dated by the merge, too.
+        assert_eq!(changes[0].0, merge);
+        assert_eq!(changes[0].2, merged_at);
+        // A commit on the first-parent line lands at its own time.
+        assert_eq!(changes[1].2, 1_578_009_600); // 2020-01-03
+    }
+
+    #[test]
+    fn a_fix_written_before_the_cutoff_but_landed_after_it_is_unknown_at_the_cutoff() {
+        let change = |commit: &str, time: i64| {
+            let mut values = TaskCode::default();
+            values.values.insert("code_files_changed", 1.0);
+            MeasuredChange {
+                commit: commit.to_owned(),
+                parent: String::new(),
+                time,
+                own: vec![commit.to_owned()],
+                values,
+            }
+        };
+        // The fix was authored at 50 (before the cutoff, 100) and landed at 150; pairs carry
+        // the landing time.
+        let measured = Measured {
+            head: String::new(),
+            head_time: 1_000 * 86_400,
+            history_from: 0,
+            span_from: 0,
+            span_changes: 1,
+            changes: vec![change("bad", 0)],
+            pairs: vec![FixPair {
+                inducing: "bad".into(),
+                inducing_time: 0,
+                fix: "fix".into(),
+                fix_time: 150 * 86_400,
+            }],
+        };
+        let options = Options {
+            window: Window::None,
+            ..Options::default()
+        };
+        let at = |day: i64| {
+            let as_of = measured.as_of(Some(day * 86_400), &options);
+            as_of.rows.iter().map(|(_, f)| *f).collect::<Vec<_>>()
+        };
+        assert_eq!(at(100), vec![false], "landed after the cutoff: not known");
+        assert_eq!(at(200), vec![true]);
     }
 
     #[test]

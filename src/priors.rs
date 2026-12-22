@@ -269,6 +269,51 @@ pub fn later_fixed(kind: &str) -> Option<&'static Strength> {
     all().get(&(kind.to_owned(), "later_fixed".to_owned()))
 }
 
+/// Whether a study's source is one of `exclude`: its text contains the name, ignoring case
+/// (`--exclude-source "note 19"`, `Beads`).
+pub fn is_excluded(source: &str, exclude: &[String]) -> bool {
+    let source = source.to_lowercase();
+    exclude
+        .iter()
+        .any(|name| source.contains(&name.trim().to_lowercase()))
+}
+
+/// The names in `exclude` that match no study's source in priors.toml (a typo would otherwise
+/// leave the study in without a word).
+pub fn unknown_sources(exclude: &[String]) -> Vec<&str> {
+    exclude
+        .iter()
+        .filter(|name| {
+            let one = std::slice::from_ref(*name);
+            !all()
+                .values()
+                .flat_map(|s| &s.evidence)
+                .any(|e| is_excluded(&e.source, one))
+        })
+        .map(String::as_str)
+        .collect()
+}
+
+/// `strength` pooled again without the studies from `exclude`.
+fn without(strength: &Strength, exclude: &[String]) -> Strength {
+    if exclude.is_empty() {
+        return strength.clone();
+    }
+    let evidence: Vec<Evidence> = strength
+        .evidence
+        .iter()
+        .filter(|e| !is_excluded(&e.source, exclude))
+        .cloned()
+        .collect();
+    let (mean, sd) = pooled(&evidence);
+    Strength {
+        mean,
+        sd,
+        evidence,
+        ..strength.clone()
+    }
+}
+
 /// Of `kinds`, those that decide verdicts here (`decides_in`) but that fp can't vouch for in a
 /// file of `language`: no study of their later fixes measured code in that language, and this
 /// repository's calibration doesn't cover them. A finding whose studies record no language is
@@ -331,6 +376,15 @@ impl PurposeStrength {
 
 /// A finding's pooled strength for a purpose over `outcomes`, if a study measured one of them.
 pub fn purpose_strength(kind: &str, outcomes: &[&'static str]) -> Option<PurposeStrength> {
+    purpose_strength_without(kind, outcomes, &[])
+}
+
+/// `purpose_strength` without the studies from `exclude` (`is_excluded`).
+pub fn purpose_strength_without(
+    kind: &str,
+    outcomes: &[&'static str],
+    exclude: &[String],
+) -> Option<PurposeStrength> {
     let mut sources = Vec::new();
     let mut measured = Vec::new();
     for outcome in outcomes {
@@ -338,7 +392,7 @@ pub fn purpose_strength(kind: &str, outcomes: &[&'static str]) -> Option<Purpose
             let studies: Vec<Evidence> = strength
                 .evidence
                 .iter()
-                .filter(|e| e.n > 0)
+                .filter(|e| e.n > 0 && !is_excluded(&e.source, exclude))
                 .cloned()
                 .collect();
             if !studies.is_empty() {
@@ -381,15 +435,25 @@ pub fn purpose_in(
     purpose: Purpose,
     cal: Option<&crate::calibrate::Calibration>,
 ) -> Option<PurposeStrength> {
+    purpose_in_without(kind, purpose, cal, &[])
+}
+
+/// `purpose_in` without the studies from `exclude` (`is_excluded`).
+pub fn purpose_in_without(
+    kind: &str,
+    purpose: Purpose,
+    cal: Option<&crate::calibrate::Calibration>,
+    exclude: &[String],
+) -> Option<PurposeStrength> {
     let outcomes = outcomes(purpose);
     let calibrated = cal.is_some_and(|c| c.get(kind).is_some());
     if !calibrated || !outcomes.contains(&"later_fixed") {
-        return purpose_strength(kind, outcomes);
+        return purpose_strength_without(kind, outcomes, exclude);
     }
     let mut parts: Vec<(f64, f64)> = Vec::new();
     let mut sources = Vec::new();
     let mut measured = Vec::new();
-    if let Some(c) = combined(kind, cal) {
+    if let Some(c) = combined_without(kind, cal, exclude) {
         parts.push((c.mean, c.sd));
         let later: Vec<Evidence> = c
             .research
@@ -408,7 +472,7 @@ pub fn purpose_in(
         .copied()
         .filter(|o| *o != "later_fixed")
         .collect();
-    if let Some(s) = purpose_strength(kind, &rest) {
+    if let Some(s) = purpose_strength_without(kind, &rest, exclude) {
         parts.push((s.mean, s.sd));
         measured.extend(s.outcomes);
         sources.extend(s.sources);
@@ -430,9 +494,19 @@ pub fn decides_in(
     deciding: &[Purpose],
     cal: Option<&crate::calibrate::Calibration>,
 ) -> bool {
-    deciding
-        .iter()
-        .any(|&purpose| purpose_in(kind, purpose, cal).is_some_and(|strength| strength.confident()))
+    decides_in_without(kind, deciding, cal, &[])
+}
+
+/// `decides_in` without the studies from `exclude` (`is_excluded`).
+pub fn decides_in_without(
+    kind: &str,
+    deciding: &[Purpose],
+    cal: Option<&crate::calibrate::Calibration>,
+    exclude: &[String],
+) -> bool {
+    deciding.iter().any(|&purpose| {
+        purpose_in_without(kind, purpose, cal, exclude).is_some_and(|s| s.confident())
+    })
 }
 
 /// Whether a finding's own history alone (the calibration's estimate for it, with no research)
@@ -550,7 +624,16 @@ impl Combined {
 /// A finding's strength for later fixes in a repository with calibration `cal`, if the
 /// research measured it.
 pub fn combined(kind: &str, cal: Option<&crate::calibrate::Calibration>) -> Option<Combined> {
-    let research = later_fixed(kind)?.clone();
+    combined_without(kind, cal, &[])
+}
+
+/// `combined` without the studies from `exclude` (`is_excluded`).
+pub fn combined_without(
+    kind: &str,
+    cal: Option<&crate::calibrate::Calibration>,
+    exclude: &[String],
+) -> Option<Combined> {
+    let research = without(later_fixed(kind)?, exclude);
     let here = cal.and_then(|c| c.get(kind)).cloned();
     let (mean, sd) = match &here {
         Some(l) if l.se > 0.0 && research.sd > 0.0 => {
@@ -621,6 +704,35 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn leaving_a_source_out_pools_the_rest_and_a_missing_name_is_unknown() {
+        let all_of = purpose_strength("swallowed_errors", &["later_fixed"]).unwrap();
+        let none: Vec<String> = Vec::new();
+        let same = purpose_strength_without("swallowed_errors", &["later_fixed"], &none).unwrap();
+        assert_eq!(all_of.sources.len(), same.sources.len());
+        let left = vec!["note 19".to_owned()];
+        let less = purpose_strength_without("swallowed_errors", &["later_fixed"], &left).unwrap();
+        assert_eq!(less.sources.len(), all_of.sources.len() - 1);
+        assert!(
+            less.sources
+                .iter()
+                .all(|e| !e.source.starts_with("note 19"))
+        );
+        let strength = without(later_fixed("swallowed_errors").unwrap(), &left);
+        assert_eq!(strength.evidence.len(), less.sources.len());
+        // Every study excluded: nothing to decide a verdict.
+        let every: Vec<String> = ["note 19", "note 20", "note 21"].map(String::from).to_vec();
+        assert!(!decides_in_without(
+            "swallowed_errors",
+            &[Purpose::Rework],
+            None,
+            &every
+        ));
+        assert!(unknown_sources(&left).is_empty());
+        assert_eq!(unknown_sources(&["nope".to_owned()]), ["nope"]);
+        assert!(is_excluded("Note 19: Beads (Go)", &["beads".to_owned()]));
+    }
 
     #[test]
     fn priors_parse_and_every_kind_is_a_finding() {

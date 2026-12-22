@@ -199,6 +199,10 @@ pub struct Options {
     pub since: Option<String>,
     /// At most this many changes measured per calendar week of the span.
     pub per_week: usize,
+    /// Prior sources to leave out of the research and combined verdicts (`--exclude-source`):
+    /// a study whose source text contains one of these, ignoring case, is not pooled. For
+    /// validating on a project that supplied priors.
+    pub exclude_sources: Vec<String>,
 }
 
 impl Default for Options {
@@ -210,6 +214,7 @@ impl Default for Options {
             max_changes: None,
             since: None,
             per_week: DEFAULT_PER_WEEK,
+            exclude_sources: Vec::new(),
         }
     }
 }
@@ -359,6 +364,9 @@ pub struct Report {
     pub head: String,
     /// The step of the walk.
     pub period_kind: Period,
+    /// The prior sources left out (`--exclude-source`).
+    #[serde(default)]
+    pub excluded_sources: Vec<String>,
     /// The span whose changes were measured.
     pub span: Span,
     pub periods: Vec<PeriodRow>,
@@ -390,6 +398,13 @@ pub fn validate(
     if options.per_week == 0 {
         anyhow::bail!("--per-week must be at least 1");
     }
+    let unknown = priors::unknown_sources(&options.exclude_sources);
+    if !unknown.is_empty() {
+        anyhow::bail!(
+            "--exclude-source {}: no source in priors.toml has that in its name",
+            unknown.join(", ")
+        );
+    }
     let measured = match options.max_changes {
         Some(max) => Measured::load(repo, max, CalOptions::default().max_files, &mut progress)?,
         None => Measured::load_span(
@@ -405,18 +420,10 @@ pub fn validate(
         window: Window::Auto,
         ..CalOptions::default()
     };
-    // The repository's top-1% branches, as `fp review` takes it today.
-    let complex = {
-        let project = crate::project::Project::load(
-            &[repo.to_path_buf()],
-            &crate::project::Options {
-                history: false,
-                agents_db: None,
-                ..crate::project::Options::default()
-            },
-        )?;
-        review::complex_threshold(&project)
-    };
+    // The repository's top-1% branches, as `fp review` would have had them at each period's
+    // start (never today's: that would leak the future into the verdicts).
+    let landings = crate::calibrate::first_parent_changes(repo)?;
+    let mut thresholds = Thresholds::new();
 
     let head_start = period.start_of(measured.head_time);
     let from = match from_bound {
@@ -476,6 +483,7 @@ pub fn validate(
             continue;
         };
         let window = cal.window_days;
+        let complex = thresholds.before(repo, &landings, start)?;
         let mut rows = Vec::new();
         for change in &measured.changes {
             if change.time < start || change.time >= end {
@@ -494,6 +502,7 @@ pub fn validate(
                 &added,
                 &cal,
                 purposes,
+                &options.exclude_sources,
                 fixed_later,
             ));
         }
@@ -523,6 +532,7 @@ pub fn validate(
     Ok(Report {
         head: measured.head,
         period_kind: period,
+        excluded_sources: options.exclude_sources.clone(),
         span: Span {
             from: date_of(measured.span_from),
             to: date_of(measured.head_time),
@@ -534,6 +544,66 @@ pub fn validate(
         total,
         changes,
     })
+}
+
+/// The newest first-parent commit that had landed before `start`, from `changes` (newest
+/// first, as `calibrate::first_parent_changes` gives them).
+fn last_landed_before(changes: &[(String, String, i64)], start: i64) -> Option<&str> {
+    changes.iter().find(|c| c.2 < start).map(|c| c.0.as_str())
+}
+
+/// The complexity threshold (`review::complex_threshold`) of the code as it was before each
+/// period: measured from the tree of the last commit that had landed by then. Trees are
+/// exported to a scratch directory, one at a time, and measured with one cache, so a file
+/// unchanged between periods is measured once.
+struct Thresholds {
+    cache: std::sync::Arc<crate::walk::Cache>,
+    scratch: std::path::PathBuf,
+    done: BTreeMap<String, u64>,
+}
+
+impl Thresholds {
+    fn new() -> Thresholds {
+        Thresholds {
+            cache: std::sync::Arc::default(),
+            scratch: std::env::temp_dir().join(format!("fp-validate-{}", std::process::id())),
+            done: BTreeMap::new(),
+        }
+    }
+
+    /// The threshold from the code before `start`; the floor (10) before any code landed.
+    fn before(
+        &mut self,
+        repo: &Path,
+        changes: &[(String, String, i64)],
+        start: i64,
+    ) -> Result<u64> {
+        let Some(commit) = last_landed_before(changes, start) else {
+            return Ok(review::complex_threshold_of(Vec::new()));
+        };
+        if let Some(&t) = self.done.get(commit) {
+            return Ok(t);
+        }
+        let tree = crate::mine::join::scratch_tree(&self.scratch);
+        let threshold = (|| {
+            crate::mine::join::export(repo, commit, &tree)?;
+            let project = crate::project::Project::load(
+                std::slice::from_ref(&tree),
+                &crate::project::Options {
+                    history: false,
+                    agents_db: None,
+                    cache: Some(self.cache.clone()),
+                    ..crate::project::Options::default()
+                },
+            )?;
+            Ok::<u64, anyhow::Error>(review::complex_threshold(&project))
+        })();
+        let _ = std::fs::remove_dir_all(&tree);
+        let _ = std::fs::remove_dir(&self.scratch);
+        let threshold = threshold.with_context(|| format!("measuring {commit}"))?;
+        self.done.insert(commit.to_owned(), threshold);
+        Ok(threshold)
+    }
 }
 
 /// A skipped period's reason, with which flag would help: an earlier `--since` when the span
@@ -580,17 +650,22 @@ fn change_row(
     added: &[review::Added],
     cal: &crate::calibrate::Calibration,
     purposes: &[Purpose],
+    exclude: &[String],
     fixed_later: bool,
 ) -> ChangeRow {
     let decides = |kind: &str, mode: Mode| match mode {
-        Mode::Research => priors::decides_in(kind, purposes, None),
+        Mode::Research => priors::decides_in_without(kind, purposes, None, exclude),
         Mode::Calibration => priors::here_confident(kind, Some(cal)),
-        Mode::Combined => priors::decides_in(kind, purposes, Some(cal)),
+        Mode::Combined => priors::decides_in_without(kind, purposes, Some(cal), exclude),
     };
     let strength = |kind: &str, mode: Mode| match mode {
-        Mode::Research => priors::purpose_in(kind, Purpose::Rework, None).map(|s| s.mean),
+        Mode::Research => {
+            priors::purpose_in_without(kind, Purpose::Rework, None, exclude).map(|s| s.mean)
+        }
         Mode::Calibration => cal.get(kind).map(|l| l.estimate),
-        Mode::Combined => priors::purpose_in(kind, Purpose::Rework, Some(cal)).map(|s| s.mean),
+        Mode::Combined => {
+            priors::purpose_in_without(kind, Purpose::Rework, Some(cal), exclude).map(|s| s.mean)
+        }
     };
     // The kinds that fired on this change, once each.
     let fired: BTreeSet<&str> = added.iter().map(|a| a.kind).collect();
@@ -821,6 +896,13 @@ pub fn text(r: &Report) -> String {
         "span {} to {}: {} changes, {} measured",
         r.span.from, r.span.to, r.span.changes, r.span.measured
     );
+    if !r.excluded_sources.is_empty() {
+        let _ = writeln!(
+            out,
+            "prior sources left out: {}",
+            r.excluded_sources.join(", ")
+        );
+    }
     if r.total.flagged_periods.is_empty() {
         let _ = writeln!(out);
     } else {
@@ -941,6 +1023,87 @@ pub fn text(r: &Report) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `branches` ifs in one Python function.
+    fn function(name: &str, branches: usize) -> String {
+        let mut code = format!("def {name}(x):\n");
+        for i in 0..branches {
+            code.push_str(&format!("    if x == {i}:\n        return {i}\n"));
+        }
+        code.push_str("    return -1\n");
+        code
+    }
+
+    #[test]
+    fn the_threshold_is_computed_only_from_commits_before_the_period() {
+        let dir = std::env::temp_dir().join(format!("fp-threshold-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let commit = |file: &str, code: String, at: &str| {
+            std::fs::write(dir.join(file), code).unwrap();
+            for args in [vec!["add", "."], vec!["commit", "-q", "-m", file]] {
+                let out = Command::new("git")
+                    .arg("-C")
+                    .arg(&dir)
+                    .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                    .args(args)
+                    .env("GIT_AUTHOR_DATE", at)
+                    .env("GIT_COMMITTER_DATE", at)
+                    .output()
+                    .unwrap();
+                assert!(out.status.success());
+            }
+        };
+        let init = Command::new("git")
+            .arg("-C")
+            .arg(&dir)
+            .args(["init", "-q", "-b", "main"])
+            .status()
+            .unwrap();
+        assert!(init.success());
+        commit("README", "notes\n".into(), "2025-12-01T12:00:00Z");
+        // 2026-01-05: a function of 13 branches. 2026-03-02: one of 41 lands.
+        commit("a.py", function("a", 12), "2026-01-05T12:00:00Z");
+        commit("b.py", function("b", 40), "2026-03-02T12:00:00Z");
+        let landings = crate::calibrate::first_parent_changes(&dir).unwrap();
+        let day = |text: &str| parse_day(text).unwrap();
+        let mut thresholds = Thresholds::new();
+        let mut at = |text: &str| thresholds.before(&dir, &landings, day(text)).unwrap();
+        // Before any code: the floor.
+        assert_eq!(at("2026-01-05"), 10);
+        // The week after the first commit: only `a` was there.
+        assert_eq!(at("2026-01-12"), 13);
+        // The week of `b`'s commit starts before it landed: still `a` alone.
+        assert_eq!(at("2026-03-02"), 13);
+        // After it: `b` counts, and today's threshold is no longer the first period's.
+        assert_eq!(at("2026-03-09"), 41);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_last_commit_before_a_period_is_the_newest_that_had_landed() {
+        let changes = vec![
+            ("c".to_owned(), "b".to_owned(), 300),
+            ("b".to_owned(), "a".to_owned(), 200),
+            ("a".to_owned(), "z".to_owned(), 100),
+        ];
+        assert_eq!(last_landed_before(&changes, 250), Some("b"));
+        assert_eq!(last_landed_before(&changes, 200), Some("a"));
+        assert_eq!(last_landed_before(&changes, 100), None);
+    }
+
+    #[test]
+    fn an_unknown_excluded_source_is_refused() {
+        let dir = std::env::temp_dir();
+        let options = Options {
+            exclude_sources: vec!["no such study".into()],
+            ..Options::default()
+        };
+        let err = validate(&dir, &options, |_, _, _| {})
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("no such study"), "{err}");
+    }
 
     #[test]
     fn months_weeks_and_bounds_round_trip() {

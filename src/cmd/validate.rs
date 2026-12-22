@@ -36,6 +36,12 @@ pub struct ValidateArgs {
     /// Measure only the newest N changes instead of sampling the span per week.
     #[arg(long)]
     max_changes: Option<usize>,
+    /// Leave a prior source out of the research and combined verdicts, so the project can be
+    /// validated out of sample when it supplied priors: any source in priors.toml whose name
+    /// contains this text, ignoring case ("note 19", "Beads"). Repeat for more. An unknown
+    /// name is an error.
+    #[arg(long = "exclude-source", value_name = "SOURCE")]
+    exclude_source: Vec<String>,
     /// Write the whole report to this file as JSON: every validated change, its period, its
     /// verdict under each mode, its findings and whether it was fixed later, and every
     /// period's statistics under each mode.
@@ -60,6 +66,7 @@ pub fn run(args: ValidateArgs, out: &mut impl Write) -> Result<()> {
         max_changes: args.max_changes,
         since: args.since.clone(),
         per_week: args.per_week,
+        exclude_sources: args.exclude_source.clone(),
     };
     let report = validate::validate(&repo, &options, |what, done, of| {
         if of > 0 {

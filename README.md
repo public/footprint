@@ -221,8 +221,23 @@ its strength as a score (a change scores that period's strength where the findin
 where it didn't). Periods with fewer than 20 changes are pooled into the total and flagged.
 `--json FILE` writes the span, every validated change (its period, its verdict in each mode, the
 findings that fired with their strengths, whether it was fixed later) and every period's
-statistics under each mode. It is slow on big histories: each measured change is
-checked out and measured once, and SZZ runs once (both serve every period); use `--per-week` and
+statistics under each mode.
+
+Dates are when a change *landed*, not when it was written: a change's time is its first-parent
+commit's committer time (the merge's, for a merged branch), and a fix's is the time of the
+first-parent commit that brought it in, so a fix written before a period but merged after it is
+not known at the period's start. The "complex function" threshold (the top 1% of branches, at
+least 10) each period's verdicts use is measured from the code as of the last commit that had
+landed before the period, never from today's. `fp calibrate` dates its changes and fixes the
+same way.
+
+`--exclude-source SOURCE` (repeatable) leaves prior studies out of the research and combined
+verdicts (not out of the calibration, which is the repository's own): any source in `priors.toml`
+whose name contains the text, ignoring case (`--exclude-source "note 19"`, `--exclude-source
+beads`). Use it to validate on a project that supplied priors, so its changes are not judged by
+priors fitted to them; a name that matches no source is an error, and the report lists what
+was left out. It is slow on big histories: each measured change is
+checked out and measured once, one tree per period is measured for the threshold, and SZZ runs once (both serve every period); use `--per-week` and
 `--since` to bound a large repository, as stepping by week only repeats the filtering and the
 correlations.
 

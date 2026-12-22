@@ -622,6 +622,28 @@ fn a_month_is_judged_with_only_what_was_known_before_it() {
     assert!(report.total.flagged_periods.is_empty());
     assert!(report.total.stats.modes.combined.consider.rate > 0.99);
     assert!(report.total.stats.modes.combined.fine.rate < 0.1);
+
+    // Leaving out every source of the later-fix priors: the research alone has nothing to
+    // say, so it calls every change fine, while the repository's own calibration is untouched.
+    let left = validate::validate(
+        repo,
+        &Options {
+            period: Period::Month,
+            from: Some("2026-04".into()),
+            to: Some("2026-04".into()),
+            max_changes: Some(1000),
+            exclude_sources: ["note 19", "note 20", "note 21"].map(String::from).to_vec(),
+            ..Options::default()
+        },
+        &mut |_: &str, _: usize, _: usize| {},
+    )
+    .unwrap();
+    let modes = &left.periods[0].stats.modes;
+    assert_eq!(modes.research.consider.changes, 0, "{:?}", modes.research);
+    assert_eq!(modes.research.fine.changes, 26);
+    assert_eq!(modes.calibration.consider.changes, 14);
+    assert_eq!(left.excluded_sources.len(), 3);
+    assert!(validate::text(&left).contains("prior sources left out: note 19"));
 }
 
 /// `fp validate --json` writes the whole report, and it reads back as the report it was.
