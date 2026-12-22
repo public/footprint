@@ -558,11 +558,14 @@ fn changed_since(repo: &Path, commit: Option<&str>) -> Vec<String> {
     let Some(commit) = commit else {
         return Vec::new();
     };
-    let mut files: Vec<String> = git(repo, &["diff", "--name-only", commit])
+    // NUL-separated, so a name with spaces, quotes or non-ASCII characters is kept as it is.
+    let mut files: Vec<String> = git(repo, &["diff", "--name-only", "-z", commit])
         .into_iter()
-        .chain(git(repo, &["ls-files", "--others", "--exclude-standard"]))
-        .flat_map(|s| s.lines().map(str::to_owned).collect::<Vec<_>>())
-        .filter(|l| !l.is_empty())
+        .chain(git(
+            repo,
+            &["ls-files", "--others", "--exclude-standard", "-z"],
+        ))
+        .flat_map(|s| crate::gitpath::nul_text(&s))
         .collect();
     files.sort();
     files.dedup();
@@ -696,7 +699,16 @@ fn changed_lines(repo: &Path, commit: Option<&str>) -> Vec<crate::events::Change
     };
     git(
         repo,
-        &["diff", "-U0", "--no-color", "--no-ext-diff", "-M", commit],
+        &[
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "-U0",
+            "--no-color",
+            "--no-ext-diff",
+            "-M",
+            commit,
+        ],
     )
     .map(|d| parse_changed_lines(&d))
     .unwrap_or_default()
@@ -711,9 +723,10 @@ fn parse_changed_lines(diff: &str) -> Vec<crate::events::ChangedLines> {
         Some((a.parse().ok()?, b.parse().ok()?))
     };
     for line in diff.lines() {
-        if let Some(path) = line.strip_prefix("+++ b/") {
+        if let Some(rest) = line.strip_prefix("+++ ") {
+            // A deleted file (`/dev/null`) has no new side: its hunks are dropped below.
             out.push(crate::events::ChangedLines {
-                path: path.to_owned(),
+                path: crate::gitpath::header_path(rest, 'b').unwrap_or_default(),
                 ..Default::default()
             });
         } else if let Some(rest) = line.strip_prefix("@@ -")
@@ -732,7 +745,7 @@ fn parse_changed_lines(diff: &str) -> Vec<crate::events::ChangedLines> {
             }
         }
     }
-    out.retain(|f| !f.old.is_empty());
+    out.retain(|f| !f.old.is_empty() && !f.path.is_empty());
     out
 }
 
@@ -1332,6 +1345,58 @@ mod tests {
         drop(conn);
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(ends, [(MAX_UNLINED, 250 - MAX_UNLINED)]);
+    }
+
+    #[test]
+    fn non_ascii_and_spaced_names_are_recorded_as_they_are() {
+        let root = std::env::temp_dir().join(format!("fp-hook-names-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let repo = root.join("repo");
+        let events = root.join("events");
+        std::fs::create_dir_all(&repo).unwrap();
+        git_in(&repo, &["init", "-q"]);
+        for f in ["caf\u{e9}.rs", "with space.rs", "q\"uote.rs"] {
+            std::fs::write(repo.join(f), "a\nb\n").unwrap();
+        }
+        git_in(&repo, &["add", "-A"]);
+        git_in(&repo, &["commit", "-q", "-m", "1"]);
+        let cwd = repo.to_string_lossy().into_owned();
+        let call = |name: &str| {
+            let v = serde_json::json!({"session_id":"n","cwd":cwd,"hook_event_name":name});
+            handle(&v.to_string(), &events).unwrap();
+        };
+        call("UserPromptSubmit");
+        for f in ["caf\u{e9}.rs", "with space.rs", "q\"uote.rs"] {
+            std::fs::write(repo.join(f), "a\nc\n").unwrap();
+        }
+        std::fs::write(repo.join("na\u{ef}ve new.rs"), "x\n").unwrap();
+        call("Stop");
+        let conn = crate::db::open(&events.join("footprint.db"), BUSY).unwrap();
+        let ends: Vec<(Vec<String>, Vec<String>)> = crate::db::export(&conn, Some("n"), None)
+            .unwrap()
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::TaskEnd { changed, lines, .. } => {
+                    Some((changed, lines.into_iter().map(|l| l.path).collect()))
+                }
+                _ => None,
+            })
+            .collect();
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&root);
+        let v = |s: &[&str]| s.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            ends,
+            [(
+                v(&[
+                    "caf\u{e9}.rs",
+                    "na\u{ef}ve new.rs",
+                    "q\"uote.rs",
+                    "with space.rs"
+                ]),
+                v(&["caf\u{e9}.rs", "q\"uote.rs", "with space.rs"])
+            )]
+        );
     }
 
     #[test]
