@@ -414,7 +414,7 @@ pub fn run(command: MineCommand, out: &mut impl Write) -> Result<()> {
             lines(out, rows)
         }
         MineCommand::Loops(args) => {
-            let conn = args.db.open()?;
+            let conn = args.db.open_read()?;
             let repos = if args.repos.is_empty() {
                 vec![PathBuf::from(".")]
             } else {
@@ -652,7 +652,7 @@ fn trajectories(args: TrajectoriesArgs, out: &mut impl Write) -> Result<()> {
 }
 
 fn agents(args: AgentsArgs, out: &mut impl Write) -> Result<()> {
-    let conn = args.db.open()?;
+    let conn = args.db.open_read()?;
     let repos = if args.repos.is_empty() {
         vec![PathBuf::from(".")]
     } else {
@@ -683,7 +683,7 @@ fn agents(args: AgentsArgs, out: &mut impl Write) -> Result<()> {
 }
 
 fn reads(args: ReadsArgs, out: &mut impl Write) -> Result<()> {
-    let conn = args.db.open()?;
+    let conn = args.db.open_read()?;
     let repos = if args.repos.is_empty() {
         vec![PathBuf::from(".")]
     } else {
@@ -722,7 +722,7 @@ fn reads(args: ReadsArgs, out: &mut impl Write) -> Result<()> {
 }
 
 fn context(args: ContextArgs, out: &mut impl Write) -> Result<()> {
-    let conn = args.db.open()?;
+    let conn = args.db.open_read()?;
     let mut gold = std::collections::HashMap::new();
     for line in std::fs::read_to_string(&args.gold)?.lines() {
         if line.trim().is_empty() {
@@ -884,7 +884,7 @@ fn waste(args: WasteArgs, out: &mut impl Write) -> Result<()> {
     };
     let mut changes = waste::changes(&args.repo, &refs, &bugs)?;
     if args.costs {
-        let conn = args.db.open()?;
+        let conn = args.db.open_read()?;
         waste::attach_costs(&mut changes, &waste::branch_costs(&conn)?);
     }
     // History too: the file metrics every change is scored on include history's.

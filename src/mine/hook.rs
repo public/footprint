@@ -318,15 +318,7 @@ fn store(dir: &Path, events: &[Event]) -> Result<()> {
     let spill = dir.join("spill.jsonl");
     let stored = crate::db::open(&db, BUSY).and_then(|mut conn| {
         crate::db::append(&mut conn, "hook", events)?;
-        // Take the spill file before reading it, so two hooks never both move it in.
-        let taken = dir.join(format!("spill.{}.jsonl", std::process::id()));
-        if std::fs::rename(&spill, &taken).is_ok() {
-            let text = std::fs::read_to_string(&taken)?;
-            let spilled = crate::events::parse(&text)?;
-            crate::db::append(&mut conn, "hook", &spilled)?;
-            std::fs::remove_file(&taken)?;
-        }
-        Ok(())
+        import_spilled(dir, &mut conn)
     });
     if stored.is_err() {
         let mut file = std::fs::OpenOptions::new()
@@ -338,6 +330,117 @@ fn store(dir: &Path, events: &[Event]) -> Result<()> {
         file.write_all(&buf)?;
     }
     Ok(())
+}
+
+/// The files holding records that couldn't be stored: `spill.jsonl` and `spill.<pid>.jsonl`
+/// (an import that failed after taking the file). `spill.bad.jsonl` is not among them.
+fn spill_files(dir: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                n == "spill.jsonl"
+                    || n.strip_prefix("spill.")
+                        .and_then(|r| r.strip_suffix(".jsonl"))
+                        .is_some_and(|pid| {
+                            !pid.is_empty() && pid.chars().all(|c| c.is_ascii_digit())
+                        })
+            })
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+/// Move every spilled record into the database. A line that isn't a record is kept in
+/// `spill.bad.jsonl`, with a note line before it saying where it came from, and the good
+/// lines go in regardless. The spill file goes only once its good lines are in.
+fn import_spilled(dir: &Path, conn: &mut rusqlite::Connection) -> Result<()> {
+    for file in spill_files(dir) {
+        // Take the file before reading it, so two hooks never both move it in. It is taken
+        // under this process's name: if the import fails the file stays so, and the next call
+        // picks it up as a stranded `spill.<pid>.jsonl`.
+        let own = dir.join(format!("spill.{}.jsonl", std::process::id()));
+        if file != own && std::fs::rename(&file, &own).is_err() {
+            continue;
+        }
+        let imported = (|| -> Result<()> {
+            let text = String::from_utf8_lossy(&std::fs::read(&own)?).into_owned();
+            let mut good = Vec::new();
+            let mut bad = Vec::new();
+            for line in text.lines().filter(|l| !l.trim().is_empty()) {
+                match serde_json::from_str::<Event>(line) {
+                    Ok(e) => good.push(e),
+                    Err(e) => bad.push((line, e.to_string())),
+                }
+            }
+            crate::db::append(conn, "hook", &good)?;
+            if !bad.is_empty() {
+                let mut aside = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(dir.join("spill.bad.jsonl"))?;
+                writeln!(
+                    aside,
+                    "# {} line(s) of {} that are not records, set aside {}",
+                    bad.len(),
+                    file.file_name().and_then(|n| n.to_str()).unwrap_or("spill"),
+                    now()
+                )?;
+                for (line, why) in bad {
+                    writeln!(aside, "# {why}")?;
+                    writeln!(aside, "{line}")?;
+                }
+            }
+            Ok(())
+        })();
+        match imported {
+            Ok(()) => std::fs::remove_file(&own)?,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// Records waiting in spill files, and since when (the earliest record's time, else the
+/// oldest file's modification). `None` when nothing is spilled.
+pub fn spill_report(dir: &Path) -> Option<(usize, String)> {
+    let mut records = 0;
+    let mut since: Option<String> = None;
+    for file in spill_files(dir) {
+        let Ok(text) = std::fs::read_to_string(&file) else {
+            continue;
+        };
+        let mut file_since = None;
+        for line in text.lines().filter(|l| !l.trim().is_empty()) {
+            records += 1;
+            if file_since.is_none() {
+                file_since = serde_json::from_str::<Value>(line)
+                    .ok()
+                    .and_then(|v| v.get("at").and_then(Value::as_str).map(str::to_owned));
+            }
+        }
+        if file_since.is_none() {
+            file_since = std::fs::metadata(&file)
+                .and_then(|m| m.modified())
+                .ok()
+                .map(|t| {
+                    let secs = t
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_secs());
+                    date_of(secs)
+                });
+        }
+        if let Some(f) = file_since
+            && since.as_ref().is_none_or(|s| f < *s)
+        {
+            since = Some(f);
+        }
+    }
+    (records > 0).then(|| (records, since.unwrap_or_default()))
 }
 
 /// A session id usable as a file name.
@@ -549,7 +652,13 @@ fn parse_changed_lines(diff: &str) -> Vec<crate::events::ChangedLines> {
 fn now() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64);
+        .map_or(0, |d| d.as_secs());
+    date_of(secs)
+}
+
+/// A time as `YYYY-MM-DDTHH:MM:SSZ`.
+fn date_of(secs: u64) -> String {
+    let secs = secs as i64;
     let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
     // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
     let z = days + 719_468;
@@ -1050,5 +1159,78 @@ mod tests {
         );
         drop(conn);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn task_line(session: &str, at: &str) -> String {
+        format!("{{\"kind\":\"task\",\"session\":\"{session}\",\"task\":1,\"at\":\"{at}\"}}")
+    }
+
+    #[test]
+    fn a_malformed_spill_line_is_set_aside_and_the_rest_imported() {
+        let dir = std::env::temp_dir().join(format!("fp-hook-bad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = format!(
+            "{}\nthis is not json\n{}\n",
+            task_line("a", "2026-12-21T11:33:00Z"),
+            task_line("b", "2026-12-21T11:34:00Z")
+        );
+        std::fs::write(dir.join("spill.jsonl"), text).unwrap();
+        store(&dir, &[]).unwrap();
+        let conn = crate::db::open(&dir.join("footprint.db"), BUSY).unwrap();
+        let all = crate::db::export(&conn, None, None).unwrap();
+        assert_eq!(all.len(), 2);
+        assert!(!dir.join("spill.jsonl").exists());
+        let bad = std::fs::read_to_string(dir.join("spill.bad.jsonl")).unwrap();
+        assert!(bad.contains("this is not json"));
+        assert!(bad.starts_with("# 1 line(s)"));
+        assert!(!bad.contains("\"session\":\"a\""));
+        // The set-aside file is not itself re-imported or reported as waiting.
+        assert!(spill_report(&dir).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_stranded_spill_file_of_a_failed_import_is_imported() {
+        let dir = std::env::temp_dir().join(format!("fp-hook-stranded-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("spill.424242.jsonl"),
+            format!("{}\n", task_line("c", "2026-12-21T11:35:00Z")),
+        )
+        .unwrap();
+        store(&dir, &[]).unwrap();
+        let conn = crate::db::open(&dir.join("footprint.db"), BUSY).unwrap();
+        assert_eq!(crate::db::export(&conn, None, None).unwrap().len(), 1);
+        assert!(!dir.join("spill.424242.jsonl").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_stale_spill_is_reported_with_its_size_and_start() {
+        let dir = std::env::temp_dir().join(format!("fp-hook-report-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(spill_report(&dir).is_none());
+        std::fs::write(
+            dir.join("spill.jsonl"),
+            format!(
+                "{}\n{}\n",
+                task_line("a", "2026-12-21T11:33:00Z"),
+                task_line("b", "2026-12-21T12:00:00Z")
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("spill.7.jsonl"),
+            format!("{}\n", task_line("c", "2026-12-21T11:00:00Z")),
+        )
+        .unwrap();
+        assert_eq!(
+            spill_report(&dir),
+            Some((3, "2026-12-21T11:00:00Z".to_owned()))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

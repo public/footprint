@@ -354,7 +354,7 @@ pub fn load(db: &std::path::Path, repo: &std::path::Path) -> Option<ModelReport>
     if !db.is_file() {
         return None;
     }
-    let conn = crate::db::open(db, std::time::Duration::from_secs(2)).ok()?;
+    let conn = crate::db::open_read(db, std::time::Duration::from_secs(2)).ok()?;
     let repo = std::fs::canonicalize(repo).ok()?;
     let mut stmt = conn
         .prepare("SELECT row FROM outcomes WHERE repo = ?1 ORDER BY merged_at")

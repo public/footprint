@@ -64,6 +64,23 @@ impl DbPath {
         footprint::db::open(&path, Duration::from_secs(10))
     }
 
+    /// The database's path, from `--db` or the default.
+    pub fn path(&self) -> Option<PathBuf> {
+        self.db.clone().or_else(footprint::db::default_path)
+    }
+
+    /// Open the database to read it, without upgrading its layout. A missing database at an
+    /// explicit or default path is created empty, as `open` does.
+    pub fn open_read(&self) -> Result<rusqlite::Connection> {
+        let Some(path) = self.db.clone().or_else(footprint::db::default_path) else {
+            bail!("no database path: pass --db");
+        };
+        if !path.exists() {
+            return footprint::db::open(&path, Duration::from_secs(10));
+        }
+        footprint::db::open_read(&path, Duration::from_secs(10))
+    }
+
     /// Open the database if there is one: an explicit `--db` (created if absent, as `open`),
     /// else the default path only when it already exists.
     pub fn open_if_exists(&self) -> Result<Option<rusqlite::Connection>> {
@@ -73,7 +90,10 @@ impl DbPath {
         if self.db.is_none() && !path.exists() {
             return Ok(None);
         }
-        Ok(Some(footprint::db::open(&path, Duration::from_secs(10))?))
+        Ok(Some(footprint::db::open_read(
+            &path,
+            Duration::from_secs(10),
+        )?))
     }
 }
 
@@ -121,7 +141,7 @@ pub fn run(command: DbCommand, out: &mut impl Write) -> Result<()> {
             eprintln!("fp: imported {} record(s) as {}", events.len(), args.source);
         }
         DbCommand::Export(args) => {
-            let conn = args.db.open()?;
+            let conn = args.db.open_read()?;
             let events = footprint::db::export_model(
                 &conn,
                 args.session.as_deref(),
@@ -131,7 +151,7 @@ pub fn run(command: DbCommand, out: &mut impl Write) -> Result<()> {
             footprint::events::write(&events, out)?;
         }
         DbCommand::Stats(args) => {
-            let conn = args.open()?;
+            let conn = args.open_read()?;
             writeln!(
                 out,
                 "{:<12} {:<10} {:>9} {:>9}",
@@ -140,10 +160,21 @@ pub fn run(command: DbCommand, out: &mut impl Write) -> Result<()> {
             for (source, kind, n, sessions) in footprint::db::stats(&conn)? {
                 writeln!(out, "{source:<12} {kind:<10} {n:>9} {sessions:>9}")?;
             }
+            let dir = args.path().and_then(|p| p.parent().map(Path::to_path_buf));
+            if let Some((records, since)) =
+                dir.and_then(|d| footprint::mine::hook::spill_report(&d))
+            {
+                writeln!(
+                    out,
+                    "\nspilled, not in the database: {records} record(s) since {since} \
+                     (the hook couldn't store them; the next hook that reaches the database \
+                     moves them in)"
+                )?;
+            }
         }
         DbCommand::Branches(args) => branches(args, out)?,
         DbCommand::Models(args) => {
-            let rows = footprint::models::model_activity(&args.db.open()?)?;
+            let rows = footprint::models::model_activity(&args.db.open_read()?)?;
             if args.json {
                 for r in &rows {
                     writeln!(out, "{}", serde_json::to_string(r)?)?;
@@ -188,7 +219,7 @@ struct Row {
 
 fn branches(args: BranchesArgs, out: &mut impl Write) -> Result<()> {
     let config = footprint::config::Config::load(Path::new("."), args.config.as_deref())?;
-    let conn = args.db.open()?;
+    let conn = args.db.open_read()?;
     let mut rows: Vec<Row> = Vec::new();
     for a in footprint::branches::branch_activity(&conn)? {
         let issue = config.beads.issue_of(&a.branch).map(str::to_owned);

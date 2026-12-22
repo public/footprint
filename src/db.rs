@@ -21,6 +21,46 @@ use crate::events::Event;
 /// Version of the table layout, kept in `PRAGMA user_version`.
 pub const SCHEMA_VERSION: i64 = 8;
 
+/// The oldest layout whose fp can still write to a database at this fp's layout (recorded in
+/// the database as `min_writer`). A change that only adds columns leaves it alone; raise it to
+/// the new layout for any change an older writer would corrupt or misread.
+pub const WRITES_FROM: i64 = 8;
+
+/// Open an existing database to read it: the layout is never upgraded, and nothing is created.
+/// A layout newer than this fp's is readable (its changes since are added columns or views); an
+/// older one is refused, since reading it needs the upgrade a writer does.
+pub fn open_read(path: &Path, busy: Duration) -> Result<Connection> {
+    let conn = Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .with_context(|| format!("opening {}", path.display()))?;
+    conn.busy_timeout(busy)?;
+    let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if version < SCHEMA_VERSION {
+        anyhow::bail!(
+            "{} has table layout {version}; this fp reads {SCHEMA_VERSION} (a writer upgrades it)",
+            path.display()
+        );
+    }
+    Ok(conn)
+}
+
+/// The oldest layout that may write to the database, or 0 if it doesn't say.
+fn min_writer(conn: &Connection) -> Result<i64> {
+    let table: bool = conn.query_row(
+        "SELECT count(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = 'layout'",
+        [],
+        |r| r.get(0),
+    )?;
+    if !table {
+        return Ok(0);
+    }
+    Ok(conn
+        .query_row("SELECT min_writer FROM layout", [], |r| r.get(0))
+        .unwrap_or(0))
+}
+
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY,
@@ -58,6 +98,12 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS events_session ON events (session, source, task);
 CREATE INDEX IF NOT EXISTS events_path ON events (path) WHERE path IS NOT NULL;
+";
+
+/// The oldest layout that may write, one row.
+const LAYOUT: &str = "
+CREATE TABLE IF NOT EXISTS layout (min_writer INTEGER NOT NULL);
+INSERT INTO layout SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM layout);
 ";
 
 /// The views per kind. Recreated whenever the layout version changes.
@@ -130,13 +176,31 @@ pub fn open(path: &Path, busy: Duration) -> Result<Connection> {
                 add.push_str(&format!("ALTER TABLE events ADD COLUMN {column} {kind};"));
             }
         }
-        conn.execute_batch(&format!("BEGIN; {SCHEMA} {add} {VIEWS} COMMIT;"))?;
+        conn.execute_batch(&format!(
+            "BEGIN; {SCHEMA} {add} {VIEWS} {LAYOUT} \
+             UPDATE layout SET min_writer = {WRITES_FROM}; COMMIT;"
+        ))?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-    } else if version != SCHEMA_VERSION {
-        anyhow::bail!(
-            "{} has table layout {version}; this fp knows {SCHEMA_VERSION}",
-            path.display()
-        );
+    } else {
+        let oldest = min_writer(&conn)?;
+        if version > SCHEMA_VERSION && oldest > SCHEMA_VERSION {
+            anyhow::bail!(
+                "{} has table layout {version}, which only fp {oldest} or newer can write; this fp knows {SCHEMA_VERSION}",
+                path.display()
+            );
+        }
+        if version > SCHEMA_VERSION && oldest == 0 {
+            anyhow::bail!(
+                "{} has table layout {version}; this fp knows {SCHEMA_VERSION}",
+                path.display()
+            );
+        }
+        if version == SCHEMA_VERSION && oldest == 0 {
+            // Made by an fp before the record existed.
+            conn.execute_batch(&format!(
+                "BEGIN; {LAYOUT} UPDATE layout SET min_writer = {WRITES_FROM}; COMMIT;"
+            ))?;
+        }
     }
     Ok(conn)
 }
@@ -1606,8 +1670,72 @@ mod tests {
         {
             let conn = open(&path, Duration::from_millis(200)).unwrap();
             conn.pragma_update(None, "user_version", 99).unwrap();
+            conn.execute("UPDATE layout SET min_writer = 99", [])
+                .unwrap();
         }
         assert!(open(&path, Duration::from_millis(200)).is_err());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_read_only_open_leaves_the_layout_alone() {
+        let path = temp_db("readonly");
+        {
+            let conn = open(&path, Duration::from_millis(200)).unwrap();
+            conn.pragma_update(None, "user_version", 9).unwrap();
+        }
+        let conn = open_read(&path, Duration::from_millis(200)).unwrap();
+        let v: i64 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, 9);
+        drop(conn);
+        // An older layout is refused, not upgraded.
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.pragma_update(None, "user_version", 6).unwrap();
+        }
+        assert!(open_read(&path, Duration::from_millis(200)).is_err());
+        let conn = Connection::open(&path).unwrap();
+        let v: i64 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, 6);
+        assert!(open_read(&path.with_extension("none"), Duration::from_millis(200)).is_err());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn an_older_writer_may_write_where_a_newer_layout_only_added_columns() {
+        let path = temp_db("older-writer");
+        {
+            let conn = open(&path, Duration::from_millis(200)).unwrap();
+            conn.execute_batch("ALTER TABLE events ADD COLUMN extra TEXT;")
+                .unwrap();
+            conn.pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+                .unwrap();
+        }
+        let mut conn = open(&path, Duration::from_millis(200)).unwrap();
+        let event = Event::Task {
+            session: "s".into(),
+            task: 1,
+            at: None,
+            commit: None,
+        };
+        append(&mut conn, "hook", &[event]).unwrap();
+        let v: i64 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, SCHEMA_VERSION + 1);
+        drop(conn);
+        // A change an older writer would get wrong: the layout names who may write.
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute("UPDATE layout SET min_writer = ?1", [SCHEMA_VERSION + 1])
+                .unwrap();
+        }
+        let err = open(&path, Duration::from_millis(200)).unwrap_err();
+        assert!(err.to_string().contains("only fp"), "{err}");
         let _ = std::fs::remove_file(&path);
     }
 }

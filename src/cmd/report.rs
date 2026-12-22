@@ -60,7 +60,7 @@ fn models(args: ModelsArgs, out: &mut impl Write) -> Result<()> {
         Some(path) => model_report::parse_rows(&std::fs::read_to_string(path)?)?,
         None => {
             let repo = args.repo.as_ref().map(std::fs::canonicalize).transpose()?;
-            let conn = args.db.open()?;
+            let conn = args.db.open_read()?;
             let Ok(mut stmt) = conn.prepare(
                 "SELECT row FROM outcomes WHERE (?1 IS NULL OR repo = ?1) ORDER BY merged_at",
             ) else {

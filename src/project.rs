@@ -276,7 +276,7 @@ fn agent_activity(db: &Path, repo: &Path) -> Option<RepoActivity> {
     if !db.is_file() {
         return None;
     }
-    let conn = crate::db::open(db, Duration::from_secs(2)).ok()?;
+    let conn = crate::db::open_read(db, Duration::from_secs(2)).ok()?;
     // Agents' records name the repository, not the worktree they worked in.
     let repo = crate::mine::checkouts::repository(&crate::resolve::normalise(
         &std::path::absolute(repo).ok()?,
