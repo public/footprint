@@ -657,23 +657,53 @@ mod tests {
 
     #[test]
     fn a_real_history() {
-        // This repository's own history: its first commit added the crate.
-        let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
-        if !repo.join(".git").exists() {
-            return;
-        }
+        // A small repository of its own, so the test never fetches blobs from a partial clone's
+        // promisor remote (which fails when the forge answers 503).
+        let dir = std::env::temp_dir().join(format!("fp-real-history-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(&dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "-q"]);
+        std::fs::write(dir.join("src/main.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(dir.join("Cargo.lock"), "# lock\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "feat: first"]);
+        let first_commit = git(&["rev-parse", "HEAD"]);
+        std::fs::write(
+            dir.join("src/main.rs"),
+            "fn main() {\n    println!(\"hi\");\n}\n",
+        )
+        .unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "feat: later"]);
+
         let options = Options {
             max_files: 50,
             exclude: Vec::new(),
             log_args: Vec::new(),
         };
-        let commits = mine(repo, &options).unwrap();
+        let commits = mine(&dir, &options).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(commits.len(), 2);
         let first = commits.last().unwrap();
         assert!(first.parent.is_empty());
-        let paths: Vec<&str> = first.files.iter().map(|f| f.path.as_str()).collect();
-        assert!(paths.contains(&"src/main.rs"));
-        // Cargo.lock is no one's edit.
-        assert!(!paths.contains(&"Cargo.lock"));
+        assert_eq!(commits[0].parent, first_commit);
+        for commit in &commits {
+            let paths: Vec<&str> = commit.files.iter().map(|f| f.path.as_str()).collect();
+            assert!(paths.contains(&"src/main.rs"), "{paths:?}");
+            // Cargo.lock is no one's edit.
+            assert!(!paths.contains(&"Cargo.lock"), "{paths:?}");
+        }
         let main = first
             .files
             .iter()

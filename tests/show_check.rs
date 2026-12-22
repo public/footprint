@@ -90,6 +90,7 @@ fn the_binary_exits_1_past_limits_and_0_within() {
             "--root",
             root,
             "--json",
+            "--no-history",
         ])
         .output()
         .unwrap();
