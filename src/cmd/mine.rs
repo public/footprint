@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 use clap::{Args, Subcommand};
-use footprint::mine::{agents, claude, git, join, openhands, pi, report};
+use footprint::mine::{agents, claude, git, join, ledger, openhands, pi, report};
 
 use super::db::DbPath;
 
@@ -180,6 +180,16 @@ pub struct SessionsArgs {
     /// instead of printing them.
     #[arg(long)]
     into_db: bool,
+    /// Record under this source (default `transcript`) and count each session once, however
+    /// many copies of its transcript there are: a copy equal to what was mined, or shorter,
+    /// changes nothing; a longer one that starts with it replaces the session's rows; one that
+    /// differs is reported and left out. Search patterns are not stored. For a nightly job
+    /// over the run directories of agents' boxes (docs/data-loop.md); needs `--into-db`.
+    #[arg(long, value_name = "NAME", requires = "into_db")]
+    source: Option<String>,
+    /// With `--source`: mine every copy again, whatever was mined before.
+    #[arg(long, requires = "source")]
+    remine: bool,
     /// Read the transcripts' paths under FROM as under TO on this machine (FROM=TO;
     /// repeatable): for agents that worked in a box or a cloud session, such as
     /// `/workspace/app=/home/me/src/app`.
@@ -535,7 +545,10 @@ fn lines<T: serde::Serialize>(out: &mut impl Write, items: Vec<T>) -> Result<()>
     Ok(())
 }
 
-fn sessions(args: SessionsArgs, out: &mut impl Write) -> Result<()> {
+/// The transcript files `args` name, a directory's in order; with `--source`, the copies of
+/// one session together, the largest first: it is mined once and the others are then the same
+/// or older, whatever order the run directories list in.
+fn transcripts_of(args: &SessionsArgs) -> Result<Vec<PathBuf>> {
     let mut transcripts = Vec::new();
     for path in &args.paths {
         if path.is_dir() {
@@ -555,36 +568,166 @@ fn sessions(args: SessionsArgs, out: &mut impl Write) -> Result<()> {
             transcripts.push(path.clone());
         }
     }
+    if args.source.is_some() {
+        let key = |p: &PathBuf| {
+            (
+                p.file_stem().map(|s| s.to_os_string()),
+                std::cmp::Reverse(std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)),
+            )
+        };
+        transcripts.sort_by_cached_key(key);
+    }
+    Ok(transcripts)
+}
+
+fn sessions(args: SessionsArgs, out: &mut impl Write) -> Result<()> {
+    let transcripts = transcripts_of(&args)?;
     let mut conn = if args.into_db {
         Some(args.db.open()?)
     } else {
         None
     };
-    let mut skipped = 0;
-    let mut stored = 0;
+    let mut tally = Tally::default();
     for transcript in transcripts {
+        let copy = match (&args.source, conn.as_ref()) {
+            (Some(source), Some(conn)) => match consult(args.remine, source, conn, &transcript)? {
+                Ok(copy) => Some(copy),
+                Err(verdict) => {
+                    tally.turned_away(verdict, &transcript);
+                    continue;
+                }
+            },
+            _ => None,
+        };
         let mined = match args.harness.as_str() {
             "pi" => pi::mine_mapped(&transcript, &args.map_path)?,
             _ => claude::mine_mapped(&transcript, &args.map_path)?,
         };
         match mined {
-            Some(events) => match conn.as_mut() {
+            Some(mut events) => match conn.as_mut() {
                 Some(conn) => {
-                    footprint::db::replace_sessions(conn, "transcript", &events)?;
-                    stored += 1;
+                    let source = args.source.as_deref().unwrap_or("transcript");
+                    if store(conn, source, &transcript, copy.as_ref(), &mut events)? {
+                        tally.stored += 1;
+                    } else {
+                        tally.busy += 1;
+                    }
                 }
                 None => footprint::events::write(&events, out)?,
             },
-            None => skipped += 1,
+            None => tally.skipped += 1,
         }
     }
-    if conn.is_some() {
-        eprintln!("fp: stored {stored} session(s)");
-    }
-    if skipped > 0 {
-        eprintln!("fp: skipped {skipped} session(s) that didn't run in a git repository");
-    }
+    tally.report(conn.is_some(), args.source.is_some());
     Ok(())
+}
+
+#[derive(Default)]
+struct Tally {
+    stored: usize,
+    unchanged: usize,
+    older: usize,
+    conflicts: usize,
+    busy: usize,
+    skipped: usize,
+}
+
+impl Tally {
+    fn report(&self, into_db: bool, ledger: bool) {
+        if into_db && ledger {
+            eprintln!(
+                "fp: stored {}, unchanged {}, older {}, conflicts {}, busy {}",
+                self.stored, self.unchanged, self.older, self.conflicts, self.busy
+            );
+        } else if into_db {
+            eprintln!("fp: stored {} session(s)", self.stored);
+        }
+        if self.skipped > 0 {
+            eprintln!(
+                "fp: skipped {} session(s) that didn't run in a git repository",
+                self.skipped
+            );
+        }
+    }
+
+    /// Count a copy that `consult` turned away, by what the ledger said of it.
+    fn turned_away(&mut self, verdict: ledger::Verdict, transcript: &Path) {
+        match verdict {
+            ledger::Verdict::Unchanged => self.unchanged += 1,
+            ledger::Verdict::Older => self.older += 1,
+            _ => {
+                self.conflicts += 1;
+                eprintln!(
+                    "fp: conflict: {} has the id of a mined session and different content; left out",
+                    transcript.display()
+                );
+            }
+        }
+    }
+}
+
+/// What the ledger says of this copy of a session: the copy, to mine it, or the verdict that
+/// leaves it (an equal, older or conflicting copy).
+fn consult(
+    remine: bool,
+    source: &str,
+    conn: &rusqlite::Connection,
+    transcript: &Path,
+) -> Result<std::result::Result<ledger::Copy, ledger::Verdict>> {
+    let copy = ledger::Copy::read(transcript)?;
+    let verdict = if remine {
+        ledger::Verdict::New
+    } else {
+        ledger::judge(conn, source, &session_id(transcript), &copy)?
+    };
+    Ok(match verdict {
+        ledger::Verdict::New | ledger::Verdict::Extends => Ok(copy),
+        left => Err(left),
+    })
+}
+
+/// The session a transcript file holds, as mining names it.
+fn session_id(transcript: &Path) -> String {
+    transcript
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("unknown")
+        .to_owned()
+}
+
+/// Store a session's records; with a `copy`, names and counts only, and its ledger entry in the
+/// same transaction. False when the file changed under the read (the next night's copy is whole).
+fn store(
+    conn: &mut rusqlite::Connection,
+    source: &str,
+    transcript: &Path,
+    copy: Option<&ledger::Copy>,
+    events: &mut [footprint::events::Event],
+) -> Result<bool> {
+    let Some(copy) = copy else {
+        footprint::db::replace_sessions(conn, source, events)?;
+        return Ok(true);
+    };
+    if !copy_is_whole(transcript, copy) {
+        return Ok(false);
+    }
+    // A search's pattern is free text.
+    for e in events.iter_mut() {
+        e.drop_pattern();
+    }
+    let (session, run) = (session_id(transcript), ledger::run_of(transcript));
+    footprint::db::replace_sessions_then(conn, source, events, |tx| {
+        ledger::record(tx, source, &session, run.as_deref(), copy)
+    })?;
+    Ok(true)
+}
+
+/// Whether the file still starts with the copy that was judged (it may have grown since).
+fn copy_is_whole(path: &Path, copy: &ledger::Copy) -> bool {
+    ledger::Copy::read(path).is_ok_and(|now| {
+        now.lines() >= copy.lines()
+            && now.prefix_hash(copy.lines()) == copy.prefix_hash(copy.lines())
+    })
 }
 
 fn trajectories(args: TrajectoriesArgs, out: &mut impl Write) -> Result<()> {

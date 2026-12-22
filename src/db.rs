@@ -245,6 +245,17 @@ const MINED_KINDS: [&str; 5] = ["read", "search", "edit", "check", "run"];
 /// Replace whatever `source` had recorded for each session in `events` with `events`: for
 /// re-mining transcripts, which gives whole sessions again.
 pub fn replace_sessions(conn: &mut Connection, source: &str, events: &[Event]) -> Result<()> {
+    replace_sessions_then(conn, source, events, |_| Ok(()))
+}
+
+/// As `replace_sessions`, and `then` runs in the same transaction (a ledger entry that must
+/// stand or fall with the rows).
+pub fn replace_sessions_then(
+    conn: &mut Connection,
+    source: &str,
+    events: &[Event],
+    then: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<()>,
+) -> Result<()> {
     let tx = conn.transaction()?;
     let mut sessions: Vec<&str> = events.iter().map(Event::session).collect();
     sessions.sort_unstable();
@@ -264,6 +275,7 @@ pub fn replace_sessions(conn: &mut Connection, source: &str, events: &[Event]) -
         }
     }
     insert_all(&tx, source, events)?;
+    then(&tx)?;
     tx.commit()?;
     Ok(())
 }

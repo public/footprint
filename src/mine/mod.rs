@@ -7,6 +7,7 @@ pub mod context;
 pub mod git;
 pub mod hook;
 pub mod join;
+pub mod ledger;
 pub mod loops;
 pub mod openhands;
 pub mod outcomes;

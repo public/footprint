@@ -243,6 +243,13 @@ impl Event {
         }
     }
 
+    /// Forget what a search looked for (free text); the search itself stays.
+    pub fn drop_pattern(&mut self) {
+        if let Event::Search { pattern, .. } = self {
+            *pattern = None;
+        }
+    }
+
     pub fn session(&self) -> &str {
         match self {
             Event::Session { session, .. }

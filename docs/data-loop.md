@@ -116,22 +116,26 @@ assumed to hold the others.
   * `n > lines` and the first `lines` lines hash to `prefix_sha256` (an extension, the usual
     case): replace the session's rows (`db::replace_sessions` already deletes and inserts in one
     transaction) and update the ledger;
-  * `n <= lines` and the copy is a prefix of what was mined (an older copy, a re-run of an old
-    run directory): skip, change nothing;
-  * not a prefix either way (same id, different content): keep what is mined, count it as a
-    `conflict` in the job's summary line, and log the two names. Never merge.
-  Within one night's run the copies of a session are grouped by id and tried longest first, each
+  * `n == lines` and the hash is equal (a copy of what was mined, the common case of a failed
+    wake): skip, change nothing (`unchanged`);
+  * `n < lines` (an older copy, a run directory from before the last wake): skip (`older`). Only
+    the hash of all `lines` lines is kept, so a shorter copy is not checked against it; it can't
+    change what is stored;
+  * `n >= lines` and the first `lines` lines don't hash to `prefix_sha256` (same id, different
+    content): keep what is mined, count a `conflict` in the job's summary line, log the file's
+    name on stderr, and make the job exit 3. Never merge.
+  Within one night's run the copies of a session are grouped by id and tried largest file first, each
   by the rules above against what the ledger holds, so the order the directories are listed in
   never matters, and the identical copies cost one hash each.
   A partly written last line (a session still running when archived) is ignored: only complete
   lines count, so the next, longer copy extends it.
 * **Forks**: pi's `/fork` and `/tree` write a new file (new id, `parentSession` set) that starts
-  with a copy of the parent's entries. Counted naively, the prefix is counted twice. Rule:
-  an entry is attributed to the first file (by header timestamp) that holds its entry `id`; a
-  fork's mining skips entries whose ids the parent holds (the parent's rows stay). The IN bead
-  implements this in `mine_mapped` (an `already: &HashSet<String>` of entry ids) and tests it
-  with a fork fixture; the operator's output (the `parentSession` field above) says how common
-  forks are.
+  with a copy of the parent's entries. Counted naively, the prefix is counted twice. The rule
+  (an entry belongs to the first file, by header timestamp, that holds its entry `id`; a fork's
+  mining skips entries the parent holds) is **not built in fp-xej.2**: no fork has been
+  observed yet, and the counts are only inflated by a fork's shared prefix. The `jq` line in
+  section 1 counts them; if forks are common a bead builds the rule (an `already` set of entry
+  ids in `pi::mine_mapped`) with a fork fixture.
 * Idempotence follows: running the nightly job twice, or over every run directory each night,
   changes nothing the second time (`stored 0, unchanged N`).
 
@@ -274,17 +278,24 @@ nightly versions is under 50 MB per repository; the plan is:
    version name that is overwritten, if mf allows it; otherwise the bead reports back rather than
    piling up on the object store.
 
-**Install on home1** (once this merges and fp-xej.2/.3 land; the operator does it):
+**Install on home1** (the operator does it, as root, from a footprint checkout at the merged commit):
 
 ```sh
-install -m 0755 scripts/loop/fp-loop-in scripts/loop/fp-loop-out /usr/local/bin/
+# IN (fp-xej.2): the script, its units, the repositories file and the database directory
+getent group fp-loop >/dev/null || groupadd --system fp-loop
+install -m 0755 scripts/loop/fp-loop-in /usr/local/bin/
 install -m 0644 scripts/loop/fp-loop-in.service scripts/loop/fp-loop-in.timer \
-                scripts/loop/fp-loop-out.service scripts/loop/fp-loop-out.timer /etc/systemd/system/
+                'scripts/loop/fp-loop-fail@.service' /etc/systemd/system/
 install -d -m 0755 /etc/fp-loop && $EDITOR /etc/fp-loop/repos          # NAME REPO PATH per line
-install -m 0600 -o fp-loop /path/to/owner-token /etc/fp-loop/token    # MF_TOKEN_FILE, read by OUT only
 install -d -m 2775 -o root -g fp-loop /var/lib/fp-loop                    # the DB: setgid, group fp-loop
-systemctl daemon-reload && systemctl enable --now fp-loop-in.timer fp-loop-out.timer
+fp --version                                                           # fp-main from mf, on root's PATH
+systemctl daemon-reload && systemctl enable --now fp-loop-in.timer
+systemctl start fp-loop-in.service && journalctl -u fp-loop-in -n 5     # first run now
 systemctl list-timers 'fp-loop-*'
+# OUT (fp-xej.3) adds, with its own files:
+#   useradd --system -g fp-loop fp-loop
+#   install -m 0600 -o fp-loop /path/to/owner-token /etc/fp-loop/token   # MF_TOKEN_FILE, read by OUT only
+#   fp-loop-out, fp-loop-out.service, fp-loop-out.timer
 ```
 
 Section 7 shows the two scripts; fp-xej.3 ships them with the systemd units (`OnCalendar=02:10`
@@ -356,11 +367,15 @@ maps=$(while read -r name _ path; do printf -- '--map-path /workspace/%s=%s ' "$
 fp mine sessions --harness pi --into-db --db "$DB" --source box $maps "$RUNS"/*/state/pi/sessions
 ```
 
-`--source box` and the ledger are fp-xej.2's work (today's command lacks `--source` and always
-replaces, which is right for a single copy and wrong for the copies above). Run files last 3 days,
-so the job mines every run directory each night: idempotent by section 2, and bounded by what the
-node keeps. It prints `stored N, unchanged M, conflicts K, runs R` on its last line; the unit fails on a
-non-zero exit. fp-xej.2 adds `--since DAYS` by file mtime if the directory ever gets big.
+This is `scripts/loop/fp-loop-in` (fp-xej.2), which also reads the maps from
+`/etc/fp-loop/repos`, takes `FP_LOOP_RUNS`, `FP_LOOP_DB` and `FP_LOOP_REPOS` from the environment
+for a test, treats no run directories as fine and drops to `umask 0002` for the database. `--source box` turns the ledger
+on (section 2) and drops search patterns (section 3); `--remine` mines every copy again, for a
+new fp that reads more. Run files last 3 days, so the job mines every run directory each night:
+idempotent, and bounded by what the node keeps. It prints `fp: stored N, unchanged M, older K,
+conflicts C, busy B` (busy: a file that changed while it was read, left for the next night); the
+unit fails on a non-zero exit, and on exit 3 for a conflict. `--since DAYS` by file mtime is for if
+the directory ever gets big.
 
 OUT, 03:00 (`fp-loop-out.timer`, `OnCalendar=*-*-* 03:00`; `fp activity export` is fp-xej.3's command):
 

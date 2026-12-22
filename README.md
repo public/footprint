@@ -442,6 +442,7 @@ fp mine report a.jsonl b.jsonl c.jsonl  # which metrics predict spread beyond si
 fp mine sessions TRANSCRIPTS > events.jsonl   # what agents read and edited
 fp mine sessions --harness pi ~/.pi/agent/sessions > events.jsonl   # pi's own sessions
 fp mine sessions --into-db TRANSCRIPTS        # the same, into the database
+fp mine sessions --harness pi --into-db --source box RUNS/*/state/pi/sessions   # each session once, however many copies (docs/data-loop.md)
 fp mine trajectories --format openhands --repos CLONES --instances INSTANCES.jsonl \
     --checkout-alias /testbed --checkout-alias /repo \
     --into-db swe-gym TRAJECTORIES.jsonl      # published benchmark runs (SWE-bench's paths)
