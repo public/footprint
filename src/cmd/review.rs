@@ -52,7 +52,9 @@ fn review(args: &ReviewArgs, out: &mut impl Write) -> anyhow::Result<()> {
         .output()?;
     anyhow::ensure!(top.status.success(), "not in a git repository");
     let repo = PathBuf::from(String::from_utf8_lossy(&top.stdout).trim());
-    let project = Project::load(std::slice::from_ref(&repo), &args.load.options(true))?;
+    let mut options = args.load.options(true);
+    options.splits = false;
+    let project = Project::load(std::slice::from_ref(&repo), &options)?;
     let against = if args.staged {
         Against::Staged
     } else {

@@ -73,6 +73,7 @@ impl Load {
                 None
             },
             cache: None,
+            splits: true,
         }
     }
 }

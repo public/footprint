@@ -80,7 +80,9 @@ fn quiet(command: &str, seconds: u32, when: &str) -> String {
     format!(
         "fp_hook_status=$?\n\
          if {when} && command -v fp >/dev/null 2>&1; then\n\
-         \x20 if command -v timeout >/dev/null 2>&1; then timeout {seconds} {command} 2>/dev/null\n\
+         \x20 if command -v timeout >/dev/null 2>&1; then\n\
+         \x20 \x20 timeout {seconds} {command} 2>/dev/null\n\
+         \x20 \x20 if [ $? -eq 124 ]; then echo \"fp: timed out after {seconds}s; advice skipped\"; fi\n\
          \x20 else {command} 2>/dev/null; fi\n\
          fi\n\
          (exit $fp_hook_status)\n"
@@ -162,4 +164,42 @@ fn set(
         std::fs::set_permissions(&file, p)?;
     }
     Ok(file)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn a_timed_out_hook_command_says_so_and_keeps_the_hooks_status() {
+        let dir = std::env::temp_dir().join(format!("fp-githook-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let fake = bin.join("fp");
+        std::fs::write(&fake, "#!/bin/sh\nsleep 5\n").unwrap();
+        let mut perms = std::fs::metadata(&fake).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fake, perms).unwrap();
+        let path = format!(
+            "{}:{}",
+            bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        // A check earlier in the hook fails, then the advice section times out.
+        let script = format!("false\n{}", quiet("fp review --staged --hint", 1, "true"));
+        let out = std::process::Command::new("sh")
+            .args(["-c", &script])
+            .env("PATH", path)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "the earlier check still fails");
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(
+            said.lines().collect::<Vec<_>>(),
+            ["fp: timed out after 1s; advice skipped"]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

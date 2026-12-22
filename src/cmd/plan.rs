@@ -63,7 +63,9 @@ pub fn run(args: PlanArgs, out: &mut impl Write) -> Result<()> {
     let root = args
         .root
         .unwrap_or_else(|| show::root_for(&targets[0].path));
-    let project = Project::load(&[root], &args.load.options(true))?;
+    let mut options = args.load.options(true);
+    options.splits = false;
+    let project = Project::load(&[root], &options)?;
     let cwd = std::env::current_dir()?;
     let shown = |p: &str| -> String {
         let abs = std::path::absolute(p).unwrap_or_else(|_| PathBuf::from(p));

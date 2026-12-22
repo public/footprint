@@ -39,6 +39,9 @@ pub struct Options {
     /// Measurements of unchanged files to reuse, and fill, when loading many versions of one
     /// project (`fp mine tokens`).
     pub cache: Option<std::sync::Arc<crate::walk::Cache>>,
+    /// Read each file's split points from its git history (see `crate::splits`). Off for
+    /// commands that don't show the overview: it is slow on a cold cache.
+    pub splits: bool,
 }
 
 impl Default for Options {
@@ -53,6 +56,7 @@ impl Default for Options {
             config: None,
             test_timings: None,
             cache: None,
+            splits: true,
         }
     }
 }
@@ -163,7 +167,7 @@ impl Project {
             _ => (None, None),
         };
         let splits = match (&repo, &history) {
-            (Some(repo), Some(h)) => {
+            (Some(repo), Some(h)) if options.splits => {
                 let root = crate::resolve::normalise(&std::path::absolute(repo)?);
                 let rel = crate::overview::relative_to(&root);
                 let changes: Vec<u32> = h.iter().map(|x| x.changes).collect();

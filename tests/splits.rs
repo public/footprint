@@ -61,3 +61,75 @@ fn groups_that_never_change_together() {
     assert!(footprint::splits::split(&dir, "m.py", &[], 3).is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[cfg(unix)]
+#[test]
+fn plan_and_review_skip_the_split_analysis_but_the_overview_runs_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let base = std::env::temp_dir().join(format!("fp-splits-cli-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let dir = base.join("repo");
+    std::fs::create_dir_all(&dir).unwrap();
+    git(&dir, &["init", "-q", "-b", "main"]);
+    // Enough tokens and changes that the split analysis looks at the file.
+    let body = "def big():\n".to_owned()
+        + &(0..1500)
+            .map(|i| format!("    x{i} = {i}\n"))
+            .collect::<String>();
+    for n in 0..6 {
+        let text = format!("{body}    changed = {n}\n");
+        std::fs::write(dir.join("big.py"), text).unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-q", "-m", &format!("change {n}")]);
+    }
+    let real_git = String::from_utf8_lossy(
+        &Command::new("sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .trim()
+    .to_owned();
+    let bin = base.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let wrapper = bin.join("git");
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nseen=0\nfor a in \"$@\"; do\n  if [ \"$a\" = \"log\" ]; then seen=1; fi\n  if [ \"$a\" = \"-U0\" ] && [ \"$seen\" = \"1\" ]; then : > \"$FP_SPLIT_MARKER\"; fi\ndone\nexec {real_git} \"$@\"\n"
+        ),
+    )
+    .unwrap();
+    let mut perms = std::fs::metadata(&wrapper).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&wrapper, perms).unwrap();
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let marker = base.join("split-ran");
+    let fp = env!("CARGO_BIN_EXE_fp");
+    let run = |args: &[&str]| {
+        let _ = std::fs::remove_file(&marker);
+        let out = Command::new(fp)
+            .current_dir(&dir)
+            .env("PATH", &path)
+            .env("FP_SPLIT_MARKER", &marker)
+            .env("XDG_DATA_HOME", base.join("xdg"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "fp {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        marker.exists()
+    };
+    assert!(!run(&["plan", "big.py"]), "plan ran the split analysis");
+    assert!(!run(&["review"]), "review ran the split analysis");
+    assert!(run(&[]), "the overview did not run the split analysis");
+    let _ = std::fs::remove_dir_all(&base);
+}
