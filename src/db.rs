@@ -979,7 +979,7 @@ impl From<&Event> for Row {
             } => {
                 r.kind = "run".into();
                 r.task = n(*task);
-                r.program = Some(program.clone());
+                r.program = Some(crate::events::program_name(program));
                 r.bytes = bytes.and_then(u);
             }
             Event::Check {
@@ -992,7 +992,7 @@ impl From<&Event> for Row {
                 r.kind = "check".into();
                 r.task = n(*task);
                 r.via = Some(check.clone());
-                r.program = Some(program.clone());
+                r.program = Some(crate::events::program_name(program));
                 r.passed = Some(i64::from(*passed));
             }
             Event::Checkout {

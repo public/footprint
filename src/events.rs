@@ -273,18 +273,82 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
+/// The bare program name of a recorded command: the basename of its first word, after
+/// leading environment assignments and the wrappers `env`, `sudo`, `nice`, `nohup`, `time`,
+/// `command`, `exec`, `xargs` and `timeout` (with their flags). Arguments, paths and
+/// assignments (which can carry secrets) are never kept. A `tool:name` stays as it is; a word
+/// with anything but name characters is recorded as `unknown`.
+pub fn program_name(command: &str) -> String {
+    let trimmed = command.trim();
+    if let Some(tool) = trimmed.strip_prefix("tool:")
+        && is_name(tool)
+    {
+        return trimmed.to_owned();
+    }
+    let mut words = trimmed.split_whitespace().peekable();
+    while let Some(w) = words.peek().copied() {
+        let w = w.trim_matches(['"', '\'']);
+        let assignment = w.split_once('=').is_some_and(|(k, _)| {
+            !k.is_empty() && k.chars().all(|c| c.is_alphanumeric() || c == '_')
+        });
+        if assignment
+            || w.starts_with('-')
+            || matches!(
+                w,
+                "env" | "sudo" | "nice" | "nohup" | "time" | "command" | "exec" | "xargs"
+            )
+        {
+            words.next();
+        } else if w == "timeout" {
+            words.next();
+            while let Some(f) = words.next_if(|f| f.starts_with('-')) {
+                if matches!(f, "-s" | "-k" | "--signal" | "--kill-after") {
+                    words.next();
+                }
+            }
+            words.next();
+        } else {
+            break;
+        }
+    }
+    let first = words.next().unwrap_or("").trim_matches(['"', '\'']);
+    let base = first.rsplit('/').next().unwrap_or(first);
+    if is_name(base) {
+        base.to_owned()
+    } else {
+        "unknown".to_owned()
+    }
+}
+
+fn is_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '+' | '-' | ':' | '@'))
+}
+
+impl Event {
+    /// The record with its program fields (`run`, `check`) reduced to the program name.
+    pub fn confined(mut self) -> Event {
+        if let Event::Run { program, .. } | Event::Check { program, .. } = &mut self {
+            *program = program_name(program);
+        }
+        self
+    }
+}
+
 /// Read records from JSON lines, skipping blank lines.
 pub fn parse(text: &str) -> serde_json::Result<Vec<Event>> {
     text.lines()
         .filter(|l| !l.trim().is_empty())
-        .map(serde_json::from_str)
+        .map(|l| serde_json::from_str::<Event>(l).map(Event::confined))
         .collect()
 }
 
 /// Write records as JSON lines.
 pub fn write(events: &[Event], out: &mut impl std::io::Write) -> std::io::Result<()> {
     for e in events {
-        serde_json::to_writer(&mut *out, e)?;
+        serde_json::to_writer(&mut *out, &e.clone().confined())?;
         out.write_all(b"\n")?;
     }
     Ok(())
@@ -293,6 +357,45 @@ pub fn write(events: &[Event], out: &mut impl std::io::Write) -> std::io::Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn programs_are_bare_names() {
+        for (given, want) in [
+            ("cargo test --all", "cargo"),
+            ("/usr/bin/cargo", "cargo"),
+            ("FOO=secret BAR=x ./target/debug/tool --token abc", "tool"),
+            ("sudo -E env A=1 pytest tests/", "pytest"),
+            ("timeout -s KILL 5 make test", "make"),
+            ("tool:Task", "tool:Task"),
+            ("", "unknown"),
+            ("$(curl evil)", "unknown"),
+            ("A=b", "unknown"),
+        ] {
+            assert_eq!(program_name(given), want, "{given}");
+        }
+    }
+
+    #[test]
+    fn written_and_parsed_records_hold_only_the_program() {
+        let e = Event::Run {
+            session: "s".into(),
+            task: 0,
+            program: "FOO=hunter2 curl -H secret https://x".into(),
+            bytes: None,
+        };
+        let mut out = Vec::new();
+        write(&[e], &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(
+            !text.contains("hunter2") && !text.contains("secret"),
+            "{text}"
+        );
+        let raw = r#"{"kind":"check","session":"s","task":0,"check":"test","program":"cargo test /home/me/x","passed":true}"#;
+        match &parse(raw).unwrap()[0] {
+            Event::Check { program, .. } => assert_eq!(program, "cargo"),
+            other => panic!("{other:?}"),
+        }
+    }
 
     const SAMPLE: &str = include_str!("../tests/fixtures/events/sample.jsonl");
 

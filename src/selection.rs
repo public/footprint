@@ -242,7 +242,11 @@ pub fn select(
 /// (`[selection]` in `footprint.toml`), else found. A determinator rules file is found by what
 /// it holds (`[[path-rule]]` tables), wherever it is; `nextest` with `rdeps(` in CI's files.
 fn detect(root: &Path, config: &crate::config::Selection) -> (&'static str, Option<String>) {
-    let rules = config.rules.clone().or_else(|| find_rules(root));
+    let rules = config
+        .rules
+        .clone()
+        .filter(|r| crate::config::confine(root, r, "[selection] rules").is_some())
+        .or_else(|| find_rules(root));
     let ci = || {
         ci_files(root, &config.ci).into_iter().find_map(|script| {
             let text = std::fs::read_to_string(&script).ok()?;
@@ -275,6 +279,7 @@ fn find_rules(root: &Path) -> Option<String> {
         let p = entry.path();
         if p.extension().is_some_and(|e| e == "toml")
             && p.file_name().is_some_and(|n| n != "Cargo.toml")
+            && crate::config::resolves_inside(root, p)
             && std::fs::read_to_string(p).is_ok_and(|t| t.contains("[[path-rule]]"))
         {
             found.push((p.components().count(), p.to_path_buf()));
@@ -312,7 +317,9 @@ fn ci_files(root: &Path, extra: &[String]) -> Vec<PathBuf> {
     }
     let mut out = Vec::new();
     for e in extra {
-        let p = root.join(e);
+        let Some(p) = crate::config::confine(root, e, "[selection] ci") else {
+            continue;
+        };
         if p.is_dir() {
             dirs.push(p);
         } else if p.is_file() {
@@ -335,6 +342,8 @@ fn ci_files(root: &Path, extra: &[String]) -> Vec<PathBuf> {
             out.push(root.join(file));
         }
     }
+    // A listed file may be a symlink out of the repository: never read it.
+    out.retain(|p| crate::config::resolves_inside(root, p));
     out
 }
 
@@ -755,5 +764,36 @@ mod timing_tests {
         assert_eq!(s.len(), 2);
         assert!((s["wicket-core"] - 1.0).abs() < 1e-9);
         assert!((s["wicket-cli"] - 2.0).abs() < 1e-9);
+    }
+}
+
+#[cfg(test)]
+mod confine_tests {
+    use super::*;
+
+    #[test]
+    fn configured_selection_paths_outside_the_repository_are_not_read() {
+        let tmp = std::env::temp_dir().join(format!("fp-sel-confine-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let repo = tmp.join("repo");
+        std::fs::create_dir_all(repo.join("ci")).unwrap();
+        std::fs::create_dir_all(tmp.join("out")).unwrap();
+        std::fs::write(tmp.join("out/ci.sh"), "cargo nextest run -E 'rdeps(x)'").unwrap();
+        std::fs::write(repo.join("ci/in.sh"), "echo hi").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(tmp.join("out/ci.sh"), repo.join("ci/link.sh")).unwrap();
+        let extra = vec![
+            tmp.join("out").to_string_lossy().into_owned(),
+            "../out".to_owned(),
+            "ci/../../out/ci.sh".to_owned(),
+        ];
+        let found = ci_files(&repo, &extra);
+        assert_eq!(found, vec![repo.join("ci/in.sh")]);
+        let config = crate::config::Selection {
+            rules: Some("../out/rules.toml".into()),
+            ..Default::default()
+        };
+        assert_eq!(detect(&repo, &config), ("cargo-test", None));
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -237,7 +237,7 @@ fn commands(line: &str) -> Vec<(Command, Vec<String>)> {
         let Some(words) = command_words(words) else {
             continue;
         };
-        let program = words[0].rsplit('/').next().unwrap_or(&words[0]).to_owned();
+        let program = crate::events::program_name(&words[0]);
         let (args, redirects) = split_redirects(&words[1..]);
         let cmd = Command {
             program,

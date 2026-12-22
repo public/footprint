@@ -56,10 +56,14 @@ impl Rules {
         let mut blocks = Vec::new();
         for (i, block) in config.blocks.iter().enumerate() {
             let label = inline_label(block, i);
-            blocks.push(compile(block.clone(), &label)?);
+            if let Some(block) = confine_globs(block.clone(), &label) {
+                blocks.push(compile(block, &label)?);
+            }
         }
         for file in &config.files {
-            let path = root.join(file);
+            let Some(path) = crate::config::confine(root, file, "guidance file") else {
+                continue;
+            };
             let text = std::fs::read_to_string(&path)
                 .with_context(|| format!("reading guidance file {}", path.display()))?;
             for raw in parse_markdown(&text, file)? {
@@ -75,7 +79,9 @@ impl Rules {
                     name_or_position(&block, raw.line),
                     file
                 );
-                blocks.push(compile(block, &label)?);
+                if let Some(block) = confine_globs(block, &label) {
+                    blocks.push(compile(block, &label)?);
+                }
             }
         }
         Ok(Rules { blocks })
@@ -196,6 +202,23 @@ fn name_or_position(block: &GuidanceBlock, line: usize) -> String {
     } else {
         format!("{title:?} at line {line}")
     }
+}
+
+/// Drop the `paths` globs that leave the repository (`../x`, `a/../../x`), with a warning.
+fn confine_globs(mut block: GuidanceBlock, label: &str) -> Option<GuidanceBlock> {
+    let had = !block.paths.is_empty();
+    block.paths.retain(|g| {
+        let ok = crate::config::is_confined(g.trim_start_matches('/'));
+        if !ok {
+            eprintln!("warning: {label}: paths glob {g:?} is outside the repository; skipped");
+        }
+        ok
+    });
+    // A block whose only trigger was dropped would never fire: skip it, not an error.
+    if had && block.paths.is_empty() && block.diff.is_none() && !block.always {
+        return None;
+    }
+    Some(block)
 }
 
 fn compile(block: GuidanceBlock, label: &str) -> Result<Block> {
@@ -386,6 +409,60 @@ mod tests {
             root,
         )
         .unwrap()
+    }
+
+    fn blk(title: &str, paths: &[&str], always: bool) -> GuidanceBlock {
+        GuidanceBlock {
+            title: title.into(),
+            text: "t".into(),
+            paths: paths.iter().map(|p| (*p).to_owned()).collect(),
+            diff: None,
+            always,
+        }
+    }
+
+    #[test]
+    fn guidance_files_and_globs_outside_the_repository_are_skipped() {
+        let tmp = std::env::temp_dir().join(format!("fp-guidance-confine-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let repo = tmp.join("repo");
+        std::fs::create_dir_all(repo.join("docs")).unwrap();
+        let secret = "## Leak\n<!-- trigger: {\"always\": true} -->\nSECRET\n";
+        std::fs::write(tmp.join("outside.md"), secret).unwrap();
+        std::fs::write(
+            repo.join("docs/ok.md"),
+            "## Fine\n<!-- trigger: {\"always\": true} -->\nok\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(tmp.join("outside.md"), repo.join("docs/link.md")).unwrap();
+        let abs = tmp.join("outside.md").to_string_lossy().into_owned();
+        let mut files = vec![
+            abs,
+            "../outside.md".to_owned(),
+            "docs/../../outside.md".to_owned(),
+            "docs/link.md".to_owned(),
+            "docs/ok.md".to_owned(),
+        ];
+        files.dedup();
+        let rules = Rules::load(
+            &crate::config::Guidance {
+                files,
+                blocks: vec![
+                    blk("Up", &["../x/*.rs"], false),
+                    blk("Mixed", &["../x/*.rs", "src/**", "/lib/*.rs"], false),
+                ],
+            },
+            &repo,
+        )
+        .unwrap();
+        let titles: Vec<String> = rules.titles().into_iter().map(|(t, _)| t).collect();
+        assert_eq!(titles, ["Mixed", "Fine"]);
+        let fired = |p: &str| rules.fired_paths(&[p.to_owned()]).len();
+        assert_eq!(fired("src/a/b.rs"), 2);
+        assert_eq!(fired("lib/a.rs"), 2);
+        assert_eq!(fired("x/a.rs"), 1);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

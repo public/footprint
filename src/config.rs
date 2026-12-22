@@ -243,6 +243,62 @@ pub struct Guidance {
     pub blocks: Vec<GuidanceBlock>,
 }
 
+/// Whether a configured relative path stays inside the repository: not absolute, and no
+/// `..` that leaves the root once normalised.
+pub fn is_confined(rel: &str) -> bool {
+    use std::path::Component;
+    let path = Path::new(rel);
+    if rel.starts_with('/') || rel.starts_with('\\') || path.is_absolute() {
+        return false;
+    }
+    let mut depth = 0usize;
+    for part in rel.split(['/', '\\']) {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if depth == 0 {
+                    return false;
+                }
+                depth -= 1;
+            }
+            _ => depth += 1,
+        }
+    }
+    path.components().all(|c| {
+        matches!(
+            c,
+            Component::Normal(_) | Component::CurDir | Component::ParentDir
+        )
+    })
+}
+
+/// A configured file or directory under `root`, if it stays inside the repository: the
+/// joined path, or `None` with a warning naming `what` when it is absolute, leaves the root
+/// by `..`, or (once it exists) resolves through a symlink to somewhere outside.
+pub fn confine(root: &Path, rel: &str, what: &str) -> Option<PathBuf> {
+    if !is_confined(rel) {
+        eprintln!("warning: {what} {rel:?} is outside the repository; skipped");
+        return None;
+    }
+    let path = root.join(rel);
+    if let (Ok(real), Ok(base)) = (path.canonicalize(), root.canonicalize())
+        && !real.starts_with(&base)
+    {
+        eprintln!("warning: {what} {rel:?} resolves outside the repository; skipped");
+        return None;
+    }
+    Some(path)
+}
+
+/// Whether an existing file reached from `root` resolves inside it (for files found by
+/// listing a directory, whose entries may be symlinks).
+pub fn resolves_inside(root: &Path, path: &Path) -> bool {
+    match (path.canonicalize(), root.canonicalize()) {
+        (Ok(real), Ok(base)) => real.starts_with(base),
+        _ => false,
+    }
+}
+
 /// One guidance block: its text and what fires it.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]

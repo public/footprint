@@ -303,7 +303,10 @@ over added lines, from `git diff -U0`, untracked files included), or `always`. `
 markdown files (from the repository root) whose blocks are guarded by pi-lens's
 `<!-- trigger: {json} -->` lines, each with the nearest heading above as its title and text up
 to the next trigger or heading; pi-lens's `docs/defect-shapes.md` loads unchanged. A block with
-no trigger, or a bad regex or glob, is an error naming it. `fp plan FILE...` shows the blocks
+no trigger, or a bad regex or glob, is an error naming it. Configured paths stay inside the
+repository: a guidance file or `[selection]` path that is absolute, leaves the root by `..` or
+resolves through a symlink to outside it is skipped with a warning and never read, and a `paths`
+glob with such a `..` is dropped the same way (a leading `/` anchors a glob at the root). `fp plan FILE...` shows the blocks
 the file list fires; `fp review` shows those fired by changed paths or added lines; both in
 full (and under `guidance` in `--json`). The pre-commit hint prints only the titles of
 change-triggered blocks (never always blocks), pointing at `fp review --staged`; the pickup hint
