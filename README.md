@@ -128,8 +128,8 @@ new configuration gates, files that usually change with a changed file but aren'
 change, how many code files it spans, and a change bringing in more names its files didn't use
 than the repository's changes usually do for their size (the 75th percentile per changed line
 from `fp calibrate`, else wicket's; research note 22) are notes. `--staged` reviews what `git commit`
-would record; otherwise the working tree, new files included, against `--base` (default
-`HEAD`; `origin/main` for a whole branch). Its text comes in two tiers, as `fp plan`'s: *act on
+would record; otherwise the working tree, new files included, against its merge base with
+`--base` (default `HEAD`; `origin/main` for a whole branch). Its text comes in two tiers, as `fp plan`'s: *act on
 this*, what decides the verdict and the cost lines; *for reference*, the notes as counts per
 file and the change's partners left out and code files in one line, with the command that
 lists them in full (`--all`). Then *not vouched for*: a changed file fp couldn't parse (a

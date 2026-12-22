@@ -431,6 +431,73 @@ fn fp_review_reports_what_a_staged_change_added_and_never_fails() {
     let _ = std::fs::remove_dir_all(&outside);
 }
 
+/// `fp review --base` compares with the merge base, not the base branch's moving tip.
+#[test]
+fn fp_review_base_diffs_from_the_merge_base_not_the_base_tip() {
+    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("review-merge-base");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let git = |args: &[&str]| {
+        let ok = Command::new("git")
+            .current_dir(&root)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap()
+            .status
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    // The fork point has a discarded error in a.py.
+    std::fs::write(
+        root.join("a.py"),
+        "def g():\n    try:\n        return 1\n    except Exception:\n        pass\n",
+    )
+    .unwrap();
+    git(&["add", "a.py"]);
+    git(&["commit", "-q", "-m", "base"]);
+    // The branch adds its own discarded error in branch.py.
+    git(&["checkout", "-q", "-b", "branch"]);
+    std::fs::write(
+        root.join("branch.py"),
+        "def h():\n    try:\n        return 2\n    except Exception:\n        pass\n",
+    )
+    .unwrap();
+    git(&["add", "branch.py"]);
+    git(&["commit", "-q", "-m", "branch change"]);
+    // Meanwhile main fixes a.py. Diffing against main's tip would blame the branch for
+    // putting the old error back.
+    git(&["checkout", "-q", "main"]);
+    std::fs::write(root.join("a.py"), "def g():\n    return 1\n").unwrap();
+    git(&["add", "a.py"]);
+    git(&["commit", "-q", "-m", "fix a"]);
+    git(&["checkout", "-q", "branch"]);
+    let out = Command::new(env!("CARGO_BIN_EXE_fp"))
+        .env("XDG_DATA_HOME", env!("CARGO_TARGET_TMPDIR"))
+        .current_dir(&root)
+        .args(["review", "--base", "main"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("branch.py"), "{said}");
+    assert!(said.contains("discards an error"), "{said}");
+    assert!(!said.contains("a.py"), "{said}");
+}
+
 /// A clean change fp can vouch for keeps the pre-commit hint silent.
 #[test]
 fn a_clean_vouched_change_keeps_the_pre_commit_hint_silent() {

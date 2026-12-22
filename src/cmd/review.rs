@@ -15,7 +15,8 @@ pub struct ReviewArgs {
     /// Review what `git commit` would record (the index against HEAD), not the working tree.
     #[arg(long, conflicts_with = "base")]
     staged: bool,
-    /// Review the working tree against this commit (a branch's base, say `origin/main`).
+    /// Review the working tree against the commit it shares with this one (its merge base
+    /// with HEAD; a branch's base, say `origin/main`).
     #[arg(long, default_value = "HEAD")]
     base: String,
     /// For a git hook: print nothing when there is nothing to say, and never an error.

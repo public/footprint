@@ -21,7 +21,8 @@ use crate::testcode::TestRules;
 /// What to compare.
 #[derive(Clone, Debug)]
 pub enum Against {
-    /// The working tree (and untracked files) against a commit.
+    /// The working tree (and untracked files) against the commit it shares with this base
+    /// (`git merge-base <base> HEAD`).
     WorkingTree(String),
     /// The index against HEAD: what `git commit` would record.
     Staged,
@@ -415,6 +416,17 @@ pub fn added_of(
     added
 }
 
+/// The commit at which `repo` forked from `base`: `git merge-base base HEAD`.
+fn merge_base(repo: &Path, base: &str) -> Result<String> {
+    let out = git(repo, &["merge-base", base, "HEAD"])?;
+    let sha = String::from_utf8_lossy(&out).trim().to_owned();
+    anyhow::ensure!(
+        !sha.is_empty(),
+        "git merge-base {base} HEAD: no common ancestor"
+    );
+    Ok(sha)
+}
+
 /// Lines the change adds and removes, in every file (git's numstat; binary files count 0).
 fn changed_lines(repo: &Path, against: &Against) -> usize {
     let out = match against {
@@ -549,6 +561,15 @@ pub fn review(
     against: &Against,
     show: &dyn Fn(&str) -> String,
 ) -> Result<Review> {
+    // A branch is reviewed from where it forked, not from the base branch's moving tip.
+    let resolved;
+    let against = match against {
+        Against::WorkingTree(base) => {
+            resolved = Against::WorkingTree(merge_base(repo, base)?);
+            &resolved
+        }
+        Against::Staged => against,
+    };
     let config = &project.config;
     let tests = crate::testcode::TestRules::new(&config.tests)?.with_typing(&config.typing)?;
     let guidance_paths = changed_names(repo, against)?;
