@@ -157,7 +157,7 @@ pub fn analyse(
     let mut changes: Vec<Change> = Vec::new();
     let total = by_commit.len();
     for (n, (commit, tasks)) in by_commit.iter().enumerate() {
-        let tree = scratch.join(commit);
+        let tree = super::join::scratch_tree(&scratch);
         super::join::export(repo, commit, &tree)?;
         let loaded = Project::load(
             std::slice::from_ref(&tree),

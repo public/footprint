@@ -731,7 +731,7 @@ fn measure_at<'a>(
             return ts.len();
         }
     };
-    let tree = scratch.join(commit);
+    let tree = super::join::scratch_tree(scratch);
     if let Err(e) = super::join::export(&dir, commit, &tree) {
         eprintln!("fp: {repo} {commit}: {e:#}");
         remove_tree(&tree);

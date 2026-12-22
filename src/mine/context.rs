@@ -197,7 +197,7 @@ pub fn analyse(
     let mut skipped = 0;
     let total = by_commit.len();
     for (n, (commit, tasks)) in by_commit.iter().enumerate() {
-        let tree = scratch.join(commit);
+        let tree = super::join::scratch_tree(&scratch);
         if super::join::export(repo, commit, &tree).is_err() {
             skipped += tasks.len();
             let _ = std::fs::remove_dir_all(&tree);

@@ -228,13 +228,66 @@ pub struct Options {
     pub log_args: Vec<String>,
 }
 
+/// A commit's header as NUL-separated fields behind a marker. Git commit messages can't hold
+/// NUL, so message bytes can't end a field or start a record.
+const LOG_FORMAT: &str = "--format=%x00fp-commit%x00%H%x00%P%x00%at%x00%ae%x00%s%x00%b%x00";
+const MARKER: &str = "fp-commit";
+
+/// A full object id: 40 (SHA-1) or 64 (SHA-256) lowercase hex digits.
+pub(crate) fn is_object_id(id: &str) -> bool {
+    matches!(id.len(), 40 | 64) && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+struct RawCommit {
+    commit: String,
+    parents: Vec<String>,
+    time: i64,
+    email: String,
+    subject: String,
+    body: String,
+    changes: Vec<FileChange>,
+}
+
+/// Read `git log -z --numstat` output made with `LOG_FORMAT`. Records start at the marker
+/// token in header position; a record whose commit or parent isn't an object id is dropped.
+fn parse_log(text: &str) -> Vec<RawCommit> {
+    let mut out = Vec::new();
+    let mut tokens = text.split('\0').peekable();
+    while let Some(token) = tokens.next() {
+        if token != MARKER {
+            continue;
+        }
+        let mut field = || tokens.next().unwrap_or("");
+        let commit = field().to_owned();
+        let parents: Vec<String> = field().split_whitespace().map(str::to_owned).collect();
+        let time = field().parse().unwrap_or(0);
+        let email = field().to_owned();
+        let subject = field().to_owned();
+        let body = field().to_owned();
+        let changes = numstat_entries(&mut tokens);
+        if !is_object_id(&commit) || !parents.iter().all(|p| is_object_id(p)) {
+            continue;
+        }
+        out.push(RawCommit {
+            commit,
+            parents,
+            time,
+            email,
+            subject,
+            body,
+            changes,
+        });
+    }
+    out
+}
+
 /// Every commit reachable from HEAD (or as `log_args` say), newest first.
 pub fn mine(repo: &Path, options: &Options) -> Result<Vec<CommitRecord>> {
     let output = Command::new("git")
         .arg("-C")
         .arg(repo)
         .args(["log", "-z", "-M", "--numstat"])
-        .arg("--format=%x1e%H%x1f%P%x1f%at%x1f%ae%x1f%s%x1f%b%x1f")
+        .arg(LOG_FORMAT)
         .args(&options.log_args)
         .output()
         .context("running git log")?;
@@ -249,15 +302,17 @@ pub fn mine(repo: &Path, options: &Options) -> Result<Vec<CommitRecord>> {
     let mut modules = Modules::new(repo);
 
     let mut out = Vec::new();
-    for chunk in text.split('\x1e').filter(|c| !c.is_empty()) {
-        let mut fields = chunk.splitn(7, '\x1f');
-        let commit = fields.next().unwrap_or("").to_owned();
-        let parents: Vec<&str> = fields.next().unwrap_or("").split_whitespace().collect();
-        let time = fields.next().unwrap_or("0").parse().unwrap_or(0);
-        let email = fields.next().unwrap_or("");
-        let subject = fields.next().unwrap_or("");
-        let body = fields.next().unwrap_or("");
-        let changes = parse_numstat(fields.next().unwrap_or(""));
+    for raw in parse_log(&text) {
+        let RawCommit {
+            commit,
+            parents,
+            time,
+            email,
+            subject,
+            body,
+            changes,
+        } = raw;
+        let (subject, body, email) = (subject.as_str(), body.as_str(), email.as_str());
 
         let files: Vec<FileChange> = changes
             .into_iter()
@@ -282,7 +337,7 @@ pub fn mine(repo: &Path, options: &Options) -> Result<Vec<CommitRecord>> {
         out.push(CommitRecord {
             kind: "commit",
             commit,
-            parent: parents.first().copied().unwrap_or("").to_owned(),
+            parent: parents.first().cloned().unwrap_or_default(),
             time,
             author: email.to_owned(),
             skipped,
@@ -296,15 +351,29 @@ pub fn mine(repo: &Path, options: &Options) -> Result<Vec<CommitRecord>> {
 
 /// The file entries after a commit's header: `added\tdeleted\tpath\0`, or for a rename
 /// `added\tdeleted\t\0old\0new\0`; binary files have `-` counts.
+#[cfg(test)]
 fn parse_numstat(body: &str) -> Vec<FileChange> {
+    numstat_entries(&mut body.split('\0').peekable())
+}
+
+/// Entries up to the next header marker. Only a token where an entry starts can be a marker:
+/// the paths of a rename are taken by position, whatever they are called.
+fn numstat_entries<'a>(
+    tokens: &mut std::iter::Peekable<impl Iterator<Item = &'a str>>,
+) -> Vec<FileChange> {
     let mut out = Vec::new();
-    let mut tokens = body.split('\0').map(|t| t.trim_start_matches('\n'));
-    while let Some(token) = tokens.next() {
+    while let Some(&raw) = tokens.peek() {
+        let token = raw.trim_start_matches('\n');
         let mut parts = token.splitn(3, '\t');
         let (Some(added), Some(deleted), Some(path)) = (parts.next(), parts.next(), parts.next())
         else {
+            if token == MARKER {
+                break;
+            }
+            tokens.next();
             continue;
         };
+        tokens.next();
         let count = |s: &str| s.parse::<u64>().ok();
         let (path, renamed_from) = if path.is_empty() {
             let old = tokens.next().unwrap_or("").to_owned();
@@ -477,6 +546,95 @@ mod tests {
         assert_eq!((files[1].added, files[1].deleted), (None, None));
         assert_eq!(files[2].path, "new/b.rs");
         assert_eq!(files[2].renamed_from.as_deref(), Some("old/b.rs"));
+    }
+
+    const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    #[test]
+    fn object_ids_are_40_or_64_lowercase_hex() {
+        assert!(is_object_id(A));
+        assert!(is_object_id(&"0f".repeat(32)));
+        for bad in [
+            "",
+            "../../x",
+            &A[..39],
+            &"a".repeat(41),
+            &A.to_uppercase(),
+            &format!("{}/", &A[..39]),
+            &format!("{}\n", &A[..39]),
+            &"g".repeat(40),
+        ] {
+            assert!(!is_object_id(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn records_with_bad_ids_are_dropped() {
+        let rec = |c: &str, p: &str| format!("\0{MARKER}\0{c}\0{p}\01\0e@x\0s\0b\0\n1\t0\ta.rs\0");
+        let text = [rec(A, B), rec("../../x", B), rec(A, "../../x"), rec(B, "")].concat();
+        let got = parse_log(&text);
+        let ids: Vec<&str> = got.iter().map(|c| c.commit.as_str()).collect();
+        assert_eq!(ids, [A, B]);
+        assert_eq!(got[0].changes.len(), 1);
+    }
+
+    #[test]
+    fn message_bytes_cannot_make_records_and_a_path_cannot_make_a_header() {
+        let msg = format!("hi\x1e{B}\x1f../../x\x1f1\x1fe\x1fs\x1fb\x1f");
+        let text =
+            format!("\0{MARKER}\0{A}\0\01\0e@x\0{msg}\0{msg}\0\n2\t0\t\0{MARKER}\0{MARKER}\0\0");
+        let got = parse_log(&text);
+        assert_eq!(got.len(), 1);
+        assert_eq!((got[0].commit.as_str(), got[0].parents.len()), (A, 0));
+        assert_eq!(got[0].changes[0].path, MARKER);
+        assert_eq!(got[0].changes[0].renamed_from.as_deref(), Some(MARKER));
+    }
+
+    #[test]
+    fn a_forged_message_in_a_real_repository_yields_only_real_commits() {
+        let dir = std::env::temp_dir().join(format!("fp-forged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(&dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "-q"]);
+        std::fs::write(dir.join("a.rs"), "fn a() {}\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "one"]);
+        std::fs::write(dir.join("a.rs"), "fn a() {}\nfn b() {}\n").unwrap();
+        git(&["add", "."]);
+        let msg = format!("evil\x1e{B}\x1f{A}\x1f1\x1fe\x1fs\x1fb\x1f\n\x1e{A}\x1f../../x\x1f");
+        git(&["commit", "-q", "-m", &msg]);
+        let options = Options {
+            max_files: 50,
+            exclude: Vec::new(),
+            log_args: Vec::new(),
+        };
+        let commits = mine(&dir, &options).unwrap();
+        let real: Vec<String> = git(&["log", "--format=%H"])
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        let got: Vec<String> = commits.iter().map(|c| c.commit.clone()).collect();
+        assert_eq!(got, real);
+        assert!(
+            commits
+                .iter()
+                .all(|c| c.parent.is_empty() || is_object_id(&c.parent))
+        );
+        assert_eq!(commits[0].parent, real[1]);
+        assert_eq!(commits[0].files.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -126,7 +126,10 @@ pub fn join(
     let scratch = std::env::temp_dir().join(format!("fp-join-{}", std::process::id()));
     let mut rows = Vec::new();
     for (i, commit) in sample.iter().enumerate() {
-        let tree = scratch.join(&commit.parent);
+        if !super::git::is_object_id(&commit.parent) {
+            bail!("refusing parent id {:?}", commit.parent);
+        }
+        let tree = scratch_tree(&scratch);
         export(repo, &commit.parent, &tree)?;
         let result = rows_for(commit, &tree, options);
         let _ = std::fs::remove_dir_all(&tree);
@@ -137,8 +140,21 @@ pub fn join(
     Ok(rows)
 }
 
+/// A fresh directory name under `scratch`: a counter, never anything read from a repository.
+pub(crate) fn scratch_tree(scratch: &Path) -> std::path::PathBuf {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    scratch.join(
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            .to_string(),
+    )
+}
+
 /// Write `revision`'s tree into `dir`.
 pub(crate) fn export(repo: &Path, revision: &str, dir: &Path) -> Result<()> {
+    // A revision is an object id or a ref name; never something git would read as an option.
+    if revision.starts_with('-') || revision.contains('\0') {
+        bail!("refusing revision {revision:?}");
+    }
     std::fs::create_dir_all(dir)?;
     let mut archive = Command::new("git")
         .arg("-C")
@@ -274,5 +290,57 @@ mod tests {
         assert_eq!(spread(&items, 1), [0]);
         assert_eq!(spread(&items, 20), items);
         assert!(spread(&items, 0).is_empty());
+    }
+
+    #[test]
+    fn scratch_trees_are_counted_and_inside_scratch() {
+        let scratch = Path::new("/tmp/fp-scratch-x");
+        let (a, b) = (scratch_tree(scratch), scratch_tree(scratch));
+        assert_ne!(a, b);
+        for t in [a, b] {
+            assert_eq!(t.parent(), Some(scratch));
+            assert!(
+                t.file_name()
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .parse::<usize>()
+                    .is_ok()
+            );
+        }
+    }
+
+    #[test]
+    fn join_refuses_a_parent_that_is_not_an_id() {
+        let mut c = crate::mine::git::CommitRecord {
+            kind: "commit",
+            commit: "a".repeat(40),
+            parent: "../../x".to_owned(),
+            time: 0,
+            author: String::new(),
+            skipped: None,
+            bot: false,
+            message: Default::default(),
+            files: vec![crate::mine::git::FileChange {
+                path: "a.rs".into(),
+                renamed_from: None,
+                added: Some(1),
+                deleted: Some(0),
+                module: ".".into(),
+                language: Some(crate::lang::Language::Rust),
+            }],
+        };
+        let victim = std::env::temp_dir().join(format!("fp-join-victim-{}", std::process::id()));
+        std::fs::create_dir_all(&victim).unwrap();
+        c.parent = format!("../{}", victim.file_name().unwrap().to_string_lossy());
+        let options = Options {
+            sample: 1,
+            exclude: Vec::new(),
+            hops: 1,
+            include_bots: true,
+        };
+        assert!(join(Path::new("."), &[c], &options, |_, _| {}).is_err());
+        assert!(victim.exists());
+        let _ = std::fs::remove_dir_all(&victim);
     }
 }
