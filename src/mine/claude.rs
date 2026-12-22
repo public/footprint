@@ -423,6 +423,11 @@ impl<'a> Walker<'a> {
                     ) {
                         out.push(e);
                     }
+                    // A tool error did nothing: like the hook, it isn't a read, search,
+                    // edit or run. A failed edit and a failed check were kept above.
+                    if failed {
+                        continue;
+                    }
                     tool_events(
                         self.session,
                         self.repo,
@@ -435,9 +440,7 @@ impl<'a> Walker<'a> {
                         text.as_deref(),
                         out,
                     );
-                    if !failed {
-                        add_edit_span(out, &name, e.get("toolUseResult"));
-                    }
+                    add_edit_span(out, &name, e.get("toolUseResult"));
                 }
             }
             _ => {}
@@ -1307,6 +1310,63 @@ mod tests {
         let json = serde_json::to_string(ok).unwrap();
         assert!(!json.contains(r#""failed":"#), "{json}");
         assert!(!json.contains(r#""error":"#), "{json}");
+    }
+
+    /// Failed Read and Edit tool calls match the hook: the failed read is not a read, the
+    /// failed edit is kept as a failed edit, and successful calls keep their records.
+    #[test]
+    fn failed_reads_and_edits_are_counted_like_the_hook() {
+        let dir =
+            std::env::temp_dir().join(format!("fp-claude-failed-tools-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let fixture = dir.join("failed-tools.jsonl");
+        std::fs::write(
+            &fixture,
+            include_str!("../../tests/fixtures/claude/failed-tools.jsonl")
+                .replace("/work/repo", &repo.to_string_lossy()),
+        )
+        .unwrap();
+        let events = mine(&fixture).unwrap().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let reads: Vec<&str> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Read { path, .. } => Some(path.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reads, ["src/a.rs"]);
+        type Seen<'a> = (bool, Option<&'a str>, &'a str, Option<usize>, Option<usize>);
+        let edits: Vec<Seen> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Edit {
+                    failed,
+                    error,
+                    path,
+                    start_line,
+                    end_line,
+                    ..
+                } => Some((
+                    *failed,
+                    error.as_deref(),
+                    path.as_str(),
+                    *start_line,
+                    *end_line,
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            edits,
+            [
+                (false, None, "src/a.rs", Some(1), Some(2)),
+                (true, Some("old_string not found"), "src/b.rs", None, None),
+            ]
+        );
     }
 
     /// A Python script's reads and edits are recorded, and its output stays the run's.

@@ -1,0 +1,6 @@
+{"session_id":"s1","cwd":"/work/repo","hook_event_name":"SessionStart"}
+{"session_id":"s1","cwd":"/work/repo","hook_event_name":"UserPromptSubmit","prompt":"read and edit these files"}
+{"session_id":"s1","cwd":"/work/repo","hook_event_name":"PostToolUse","tool_name":"Read","tool_input":{"file_path":"/work/repo/src/a.rs"},"tool_response":{"content":"f();\n"}}
+{"session_id":"s1","cwd":"/work/repo","hook_event_name":"PostToolUseFailure","tool_name":"Read","tool_input":{"file_path":"/work/repo/src/missing.rs"},"error":"File does not exist."}
+{"session_id":"s1","cwd":"/work/repo","hook_event_name":"PostToolUse","tool_name":"Edit","tool_input":{"file_path":"/work/repo/src/a.rs","old_string":"f();","new_string":"g();"},"tool_response":{"structuredPatch":[{"oldStart":1,"oldLines":2,"newStart":1,"newLines":1,"lines":[]}]}}
+{"session_id":"s1","cwd":"/work/repo","hook_event_name":"PostToolUseFailure","tool_name":"Edit","tool_input":{"file_path":"/work/repo/src/b.rs","old_string":"missing","new_string":"new"},"error":"String to replace not found in file."}

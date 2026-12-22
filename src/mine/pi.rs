@@ -381,6 +381,11 @@ impl<'a> Walker<'a> {
                 ) {
                     out.push(e);
                 }
+                // A tool error did nothing: like the hook, it isn't a read, search, edit or
+                // run. A failed edit and a failed check were kept above.
+                if failed {
+                    return;
+                }
                 claude::tool_events(
                     self.session,
                     self.repo,
@@ -841,6 +846,49 @@ mod tests {
                 .all(|e| serde_json::to_string(e)
                     .unwrap()
                     .contains(r#""failed":true"#))
+        );
+    }
+
+    #[test]
+    fn failed_reads_and_edits_are_counted_like_the_hook() {
+        let dir = temp("failed-tools");
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let fixture = dir.join("failed-tools.jsonl");
+        std::fs::write(
+            &fixture,
+            include_str!("../../tests/fixtures/pi/failed-tools.jsonl")
+                .replace("/work/repo", &repo.to_string_lossy()),
+        )
+        .unwrap();
+        let events = mine(&fixture).unwrap().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let reads: Vec<&str> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Read { path, .. } => Some(path.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reads, ["src/a.rs"]);
+        let edits: Vec<(bool, Option<&str>, &str)> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Edit {
+                    failed,
+                    error,
+                    path,
+                    ..
+                } => Some((*failed, error.as_deref(), path.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            edits,
+            [
+                (false, None, "src/a.rs"),
+                (true, Some("old_string not found"), "src/b.rs"),
+            ]
         );
     }
 
