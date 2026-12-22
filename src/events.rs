@@ -184,6 +184,11 @@ pub enum Event {
         /// Files changed since the task began (from `git diff` and untracked files), when known.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         changed: Vec<String>,
+        /// How many more changed files than `changed` names: a task that creates thousands of
+        /// files (a build's output, a vendored tree) keeps the files with changed lines and a
+        /// bounded sample of the rest, and the count of the others here.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        omitted: usize,
         /// The lines changed in each changed tracked file, as `git diff -U0` gives them: line
         /// numbers only, never text.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -274,6 +279,10 @@ pub struct ChangedLines {
     pub path: String,
     pub old: Vec<(usize, usize)>,
     pub new: Vec<(usize, usize)>,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 fn is_false(b: &bool) -> bool {

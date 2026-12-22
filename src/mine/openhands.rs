@@ -229,6 +229,7 @@ pub fn mine(
             repo: None,
             commit: None,
             changed,
+            omitted: 0,
             lines: Vec::new(),
         });
     }

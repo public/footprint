@@ -19,7 +19,7 @@ use rusqlite::{Connection, params};
 use crate::events::Event;
 
 /// Version of the table layout, kept in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 8;
+pub const SCHEMA_VERSION: i64 = 9;
 
 /// The oldest layout whose fp can still write to a database at this fp's layout (recorded in
 /// the database as `min_writer`). A change that only adds columns leaves it alone; raise it to
@@ -94,10 +94,12 @@ CREATE TABLE IF NOT EXISTS events (
     failed INTEGER,
     error TEXT,
     cost REAL,
-    cost_from_provider INTEGER
+    cost_from_provider INTEGER,
+    omitted INTEGER
 );
 CREATE INDEX IF NOT EXISTS events_session ON events (session, source, task);
 CREATE INDEX IF NOT EXISTS events_path ON events (path) WHERE path IS NOT NULL;
+CREATE INDEX IF NOT EXISTS events_repo ON events (repo, kind) WHERE repo IS NOT NULL;
 ";
 
 /// The oldest layout that may write, one row.
@@ -160,7 +162,8 @@ pub fn open(path: &Path, busy: Duration) -> Result<Connection> {
         // (a check's outcome), version 5 `branch` (a checkout record's branch), version 6
         // `agent` (the subagent that made a record), version 7 `failed` and `error` on an
         // edit (a failed edit attempt and its error's kind), version 8 `cost` and
-        // `cost_from_provider` on a token record.
+        // `cost_from_provider` on a token record, version 9 `omitted` on a task end (changed
+        // files past its cap) and the index by repo.
         let mut add = String::new();
         for (column, kind) in [
             ("lines", "TEXT"),
@@ -171,6 +174,7 @@ pub fn open(path: &Path, busy: Duration) -> Result<Connection> {
             ("error", "TEXT"),
             ("cost", "REAL"),
             ("cost_from_provider", "INTEGER"),
+            ("omitted", "INTEGER"),
         ] {
             if version > 0 && !has_column(&conn, column)? {
                 add.push_str(&format!("ALTER TABLE events ADD COLUMN {column} {kind};"));
@@ -285,9 +289,9 @@ fn insert_all(tx: &rusqlite::Transaction<'_>, source: &str, events: &[Event]) ->
         "INSERT INTO events (source, session, kind, task, at, path, start_line, end_line, bytes,
             via, pattern, program, input, cache_read, cache_write, output, commit_sha, dirty,
             harness, repo, model, version, changed, lines, passed, branch, agent, failed, error,
-            cost, cost_from_provider)
+            cost, cost_from_provider, omitted)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-            ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31)",
+            ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32)",
     )?;
     for e in events {
         let r = Row::from(e);
@@ -323,6 +327,7 @@ fn insert_all(tx: &rusqlite::Transaction<'_>, source: &str, events: &[Event]) ->
             r.error,
             r.cost,
             r.cost_from_provider,
+            r.omitted,
         ])?;
     }
     Ok(())
@@ -359,7 +364,8 @@ pub fn export_model(
     let mut stmt = conn.prepare(
         "SELECT session, kind, task, at, path, start_line, end_line, bytes, via, pattern, program,
             input, cache_read, cache_write, output, commit_sha, dirty, harness, repo, model,
-            version, changed, lines, passed, branch, agent, failed, error, cost, cost_from_provider
+            version, changed, lines, passed, branch, agent, failed, error, cost, cost_from_provider,
+            omitted
          FROM events
          WHERE (?1 IS NULL OR session = ?1) AND (?2 IS NULL OR source = ?2)
            AND (?3 IS NULL OR (session, source) IN (
@@ -399,6 +405,7 @@ pub fn export_model(
             error: r.get(27)?,
             cost: r.get(28)?,
             cost_from_provider: r.get(29)?,
+            omitted: r.get(30)?,
         })
     })?;
     let mut out = Vec::new();
@@ -897,6 +904,7 @@ struct Row {
     error: Option<String>,
     cost: Option<f64>,
     cost_from_provider: Option<bool>,
+    omitted: Option<i64>,
 }
 
 fn n(v: usize) -> Option<i64> {
@@ -1064,10 +1072,12 @@ impl From<&Event> for Row {
                 repo,
                 commit,
                 changed,
+                omitted,
                 lines,
                 ..
             } => {
                 r.kind = "task_end".into();
+                r.omitted = (*omitted > 0).then_some(*omitted as i64);
                 r.repo = repo.clone();
                 r.task = n(*task);
                 r.commit = commit.clone();
@@ -1184,6 +1194,7 @@ impl Row {
                 repo: self.repo.clone(),
                 commit: self.commit.clone(),
                 changed: changed(),
+                omitted: self.omitted.unwrap_or(0).max(0) as usize,
                 lines: self
                     .lines
                     .as_deref()
@@ -1367,6 +1378,74 @@ mod tests {
                 other => Err(other),
             })
             .unwrap();
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_version_8_database_gains_the_omitted_column_and_the_repo_index() {
+        let path = temp_db("v8");
+        {
+            let conn = Connection::open(&path).unwrap();
+            // A version 8 table: no `omitted`, no index by repo.
+            conn.execute_batch(
+                &SCHEMA
+                    .replace(",\n    omitted INTEGER", "")
+                    .replace("CREATE INDEX IF NOT EXISTS events_repo ON events (repo, kind) WHERE repo IS NOT NULL;", ""),
+            )
+            .unwrap();
+            conn.execute_batch(VIEWS).unwrap();
+            conn.execute(
+                "INSERT INTO events (source, session, kind, task, changed) VALUES ('hook', 'old', 'task_end', 0, '[\"a\"]')",
+                [],
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", 8).unwrap();
+        }
+        let index = |conn: &Connection| -> i64 {
+            conn.query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'events_repo'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(index(&Connection::open(&path).unwrap()), 0);
+        let mut conn = open(&path, Duration::from_millis(200)).unwrap();
+        assert_eq!(index(&conn), 1);
+        let end = |session: &str, omitted| Event::TaskEnd {
+            session: session.into(),
+            task: 1,
+            repo: Some("/r".into()),
+            commit: None,
+            changed: vec!["b".into()],
+            omitted,
+            lines: vec![],
+        };
+        append(&mut conn, "hook", &[end("new", 4_000)]).unwrap();
+        let all = export(&conn, None, None).unwrap();
+        // The old record reads back with nothing omitted, the new one with its count.
+        assert_eq!(all.len(), 2);
+        assert!(matches!(&all[0], Event::TaskEnd { omitted: 0, .. }));
+        assert_eq!(all[1], end("new", 4_000));
+        // An older fp (layout 8, min_writer 8) still writes to this database: its insert
+        // names no `omitted`, and the record reads back with none omitted.
+        conn.execute(
+            "INSERT INTO events (source, session, kind, task, commit_sha, changed)
+             VALUES ('hook', 'older', 'task_end', 2, NULL, '[\"c\"]')",
+            [],
+        )
+        .unwrap();
+        let all = export(&conn, Some("older"), None).unwrap();
+        assert!(matches!(&all[0], Event::TaskEnd { omitted: 0, changed, .. } if changed == &["c"]));
+        // A query by repo uses the index.
+        let plan: String = conn
+            .query_row(
+                "EXPLAIN QUERY PLAN SELECT * FROM events WHERE repo = '/r' AND kind = 'task_end'",
+                [],
+                |r| r.get(3),
+            )
+            .unwrap();
+        assert!(plan.contains("events_repo"), "{plan}");
         let _ = std::fs::remove_file(&path);
     }
 
@@ -1589,6 +1668,7 @@ mod tests {
             repo: None,
             commit: None,
             changed: vec!["a.rs".into()],
+            omitted: 0,
             lines: vec![crate::events::ChangedLines {
                 path: "a.rs".into(),
                 old: vec![(3, 2)],

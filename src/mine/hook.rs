@@ -65,6 +65,8 @@ type Dirty = std::collections::BTreeMap<String, String>;
 /// More dirty files than this aren't hashed at each prompt: the task's changes are then the
 /// whole diff, as when no state was kept.
 const MAX_DIRTY: usize = 5_000;
+/// The most changed files without changed lines a task end names (see `cap_changed`).
+const MAX_UNLINED: usize = 100;
 /// A dirty file larger than this is known by its size and modification time, not hashed.
 const MAX_HASHED: u64 = 8 << 20;
 
@@ -207,12 +209,14 @@ pub fn handle(input: &str, dir: &Path) -> Result<()> {
                 state.task_commit.as_deref(),
                 state.task_dirty.as_ref(),
             );
+            let (changed, omitted) = cap_changed(changed, &lines);
             out.push(Event::TaskEnd {
                 session: session.clone(),
                 task,
                 repo: None,
                 commit: head(&repo),
                 changed,
+                omitted,
                 lines,
             });
             out.push(Event::Checkout {
@@ -311,6 +315,7 @@ fn other_task_ends(state: &State, session: &str, task: usize) -> Vec<Event> {
             let place = Checkouts::default().locate(root, ".")?;
             (place.root == root).then_some(())?;
             let (changed, lines) = task_changes(root, t.commit.as_deref(), t.dirty.as_ref());
+            let (changed, omitted) = cap_changed(changed, &lines);
             let repo = (Some(place.repo.as_path()) != session_repo)
                 .then(|| place.repo.to_string_lossy().into_owned());
             let commit = head(root);
@@ -321,6 +326,7 @@ fn other_task_ends(state: &State, session: &str, task: usize) -> Vec<Event> {
                     repo: repo.clone(),
                     commit: commit.clone(),
                     changed,
+                    omitted,
                     lines,
                 },
                 Event::Checkout {
@@ -586,6 +592,32 @@ fn task_changes(
     // A file dirty before the task has earlier changes in its diff too: no lines for it.
     lines.retain(|f| !before.contains_key(&f.path));
     (changed, lines)
+}
+
+/// A task end names every changed file that has changed lines, and no more than
+/// `MAX_UNLINED` of the others (untracked, deleted or binary files): a task that makes
+/// thousands of files (a build's output) would otherwise fill the database with their names.
+/// The sample is the first in path order; the count of those left out goes in `omitted`.
+fn cap_changed(
+    changed: Vec<String>,
+    lines: &[crate::events::ChangedLines],
+) -> (Vec<String>, usize) {
+    let with_lines: std::collections::HashSet<&str> =
+        lines.iter().map(|l| l.path.as_str()).collect();
+    let mut unlined = 0;
+    let mut kept = Vec::with_capacity(changed.len().min(MAX_UNLINED + lines.len()));
+    for path in changed {
+        if with_lines.contains(path.as_str()) {
+            kept.push(path);
+        } else if unlined < MAX_UNLINED {
+            unlined += 1;
+            kept.push(path);
+        } else {
+            unlined += 1;
+        }
+    }
+    let omitted = unlined.saturating_sub(MAX_UNLINED);
+    (kept, omitted)
 }
 
 /// The checkout's dirty files (changed since `commit`, and untracked) with their blob
@@ -1245,6 +1277,61 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(all.len(), 6);
         assert!(left.is_empty(), "{left:?}");
+    }
+
+    #[test]
+    fn a_large_untracked_list_is_stored_capped_with_its_count() {
+        let lined = |p: &str| crate::events::ChangedLines {
+            path: p.into(),
+            old: vec![(1, 1)],
+            new: vec![(1, 1)],
+        };
+        let mut changed: Vec<String> = (0..5_000).map(|i| format!("out/f{i:05}")).collect();
+        changed.push("src/a.rs".into());
+        changed.sort();
+        let (kept, omitted) = cap_changed(changed, &[lined("src/a.rs")]);
+        assert_eq!(kept.len(), MAX_UNLINED + 1);
+        assert_eq!(omitted, 5_000 - MAX_UNLINED);
+        assert!(kept.contains(&"src/a.rs".to_owned()));
+        // A small list is kept whole.
+        let few = vec!["a".to_owned(), "b".to_owned()];
+        assert_eq!(cap_changed(few.clone(), &[]), (few, 0));
+
+        // Through the hook: the database holds the sample and the count.
+        let root = std::env::temp_dir().join(format!("fp-hook-cap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let repo = root.join("repo");
+        let events = root.join("events");
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        git_in(&repo, &["init", "-q"]);
+        std::fs::write(repo.join("src/a.rs"), "fn a() {}\n").unwrap();
+        git_in(&repo, &["add", "-A"]);
+        git_in(&repo, &["commit", "-q", "-m", "1"]);
+        let cwd = repo.to_string_lossy().into_owned();
+        let call = |name: &str| {
+            let v = serde_json::json!({"session_id":"c","cwd":cwd,"hook_event_name":name});
+            handle(&v.to_string(), &events).unwrap();
+        };
+        call("UserPromptSubmit");
+        std::fs::create_dir_all(repo.join("out")).unwrap();
+        for i in 0..250 {
+            std::fs::write(repo.join(format!("out/f{i:03}")), "x").unwrap();
+        }
+        call("Stop");
+        let conn = crate::db::open(&events.join("footprint.db"), BUSY).unwrap();
+        let ends: Vec<(usize, usize)> = crate::db::export(&conn, Some("c"), None)
+            .unwrap()
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::TaskEnd {
+                    changed, omitted, ..
+                } => Some((changed.len(), omitted)),
+                _ => None,
+            })
+            .collect();
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(ends, [(MAX_UNLINED, 250 - MAX_UNLINED)]);
     }
 
     #[test]
