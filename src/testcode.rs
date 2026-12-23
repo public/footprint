@@ -259,13 +259,22 @@ fn is_test_attribute(attr: &str) -> bool {
         || inner.starts_with("cfg(any(test")
 }
 
-/// Leaf tokens under a node, comments left out.
+/// Leaf tokens under a node, comments left out. Walks an explicit stack, not recursion: a
+/// deeply nested expression would otherwise take one stack frame per level.
 fn leaves(node: Node<'_>) -> u64 {
-    if node.child_count() == 0 {
-        return u64::from(!node.kind().contains("comment"));
+    let mut count = 0u64;
+    let mut stack = vec![node];
+    while let Some(n) = stack.pop() {
+        if n.child_count() == 0 {
+            if !n.kind().contains("comment") {
+                count += 1;
+            }
+            continue;
+        }
+        let mut cursor = n.walk();
+        stack.extend(n.children(&mut cursor));
     }
-    let mut cursor = node.walk();
-    node.children(&mut cursor).map(leaves).sum()
+    count
 }
 
 #[cfg(test)]
