@@ -57,8 +57,8 @@ loading, so the cache never goes stale. It is safe to delete at any time; a dama
 
 **`fp plan FILE...`** is for an agent about to change files: for each, a verdict,
 *consider refactoring first* or *fine to change*, the reasons in a few words, the files that
-changed with it most often (its likely partners, with their share of its changes) and its
-narrowest test, then how many code files the change spans. `FILE:START-END` or
+changed with it in at least 70% of its changes (its likely partners, with their share; the rest
+with `--all`) and its narrowest test (none for a test file), then how many code files the change spans. `FILE:START-END` or
 `FILE#function` judges only the part being changed. The verdict comes from the findings fp's
 research supports: `priors.toml` holds what each study measured for each finding and outcome
 (its strength beyond a change's size and date, and how many changes it rests on), fp pools them
@@ -88,6 +88,16 @@ later-fix study of a deciding finding measured (Python and TypeScript, for now: 
 are of Rust and Go, `language` in `priors.toml`) when `fp calibrate` hasn't measured it here.
 Paths fp doesn't read (docs, scripts, data) are named once on a `not measured` line instead of
 failing the plan; the rest are planned as usual. It is advice and always exits 0.
+
+**Partners.** `fp plan` names a partner when the file has changed at least 8 times, they changed
+together in at least 4, and they were in at least 70% of its changes (`PARTNER_MIN_SHARE`);
+lower shares are behind `--all`. Measured out of sample (partners from the history before a
+commit, scored on whether it touched them) on five repositories, 12,396 cases (a sixth had
+none): a partner at 70% or more was changed with the file 64% of the time, 66% on the newer
+half of each history with the cut-off chosen on the older, against 34% for every partner shown
+before; pooled, no lower band reached one half. It still names 18% of the touched partners that fp plan named before (top 3, within the gate); touched partners outside that were not counted.
+Cases from one commit aren't independent, so the figures are less sure than their counts.
+[Research note 31](docs/research/31-partner-cutoff.md).
 
 **`fp couple A B`** says how likely two branches are to interfere, for a merge queue deciding
 what to batch, how far to speculate and where to split a failed batch. `fp couple --queue BR1

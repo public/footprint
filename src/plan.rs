@@ -149,6 +149,9 @@ pub struct Planned {
     pub expected_turns: Option<crate::priors::ExpectedTurns>,
     /// The files that changed with it most often, with the share of its changes.
     pub partners: Vec<(String, f64)>,
+    /// Its other partners, below `PARTNER_MIN_SHARE`: named only with `--all`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub weak_partners: Vec<(String, f64)>,
     /// The first line its parser found a syntax error at: past it, findings may be missing, so
     /// a clean result isn't one fp can vouch for.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -160,6 +163,9 @@ pub struct Planned {
     /// Inline tests, and the smallest test file that tests it.
     pub inline_tests: bool,
     pub test_file: Option<String>,
+    /// The file is itself a test.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub is_test: bool,
     /// Every finding about the file, for `--why`.
     #[serde(skip)]
     pub findings: Vec<Finding>,
@@ -371,16 +377,23 @@ pub fn plan(
         } else {
             Verdict::ConsiderRefactoring
         };
-        let partners: Vec<(String, f64)> = project
+        let (strong, weak): (Vec<_>, Vec<_>) = project
             .history
             .as_ref()
             .map(|h| partners_of(&h[id]).take(3).collect::<Vec<_>>())
             .unwrap_or_default()
             .into_iter()
+            .partition(|&(_, share)| share >= PARTNER_MIN_SHARE);
+        let partners: Vec<(String, f64)> = strong
+            .into_iter()
             .map(|(p, share)| {
                 partners_all.insert(p);
                 (show(&project.files[p].path), share)
             })
+            .collect();
+        let weak_partners: Vec<(String, f64)> = weak
+            .into_iter()
+            .map(|(p, share)| (show(&project.files[p].path), share))
             .collect();
         named.insert(id);
         let g = &project.graph.files[id];
@@ -400,10 +413,12 @@ pub fn plan(
                 cal.as_ref(),
             ),
             partners,
+            weak_partners,
             parse_error: f.parse_error,
             unstudied,
             inline_tests: g.inline_tests,
             test_file,
+            is_test: f.is_test,
             strengths: findings
                 .iter()
                 .filter_map(|x| {
@@ -451,6 +466,10 @@ pub fn partners_of(h: &crate::history::FileHistory) -> impl Iterator<Item = (usi
 /// How much history a file needs before fp names its partners (`partners_of`).
 pub const PARTNER_MIN_CHANGES: u32 = 8;
 pub const PARTNER_MIN_TOGETHER: u32 = 4;
+/// The share of a file's changes a partner must have been in before `fp plan` names it: the
+/// first band where, out of sample, the partner was changed with the file more often than not
+/// (README, "Partners").
+pub const PARTNER_MIN_SHARE: f64 = 0.70;
 
 /// Parse `path` again and find its hazards' lines (outside its inline tests).
 fn spots_of(path: &str) -> Option<Vec<Spot>> {
@@ -580,10 +599,14 @@ pub fn text(p: &Plan, detail: Detail) -> String {
                 where_text(&mut out, r);
             }
         }
-        if !f.partners.is_empty() {
-            let partners: Vec<String> = f
-                .partners
-                .iter()
+        let partners_shown: Vec<&(String, f64)> = f
+            .partners
+            .iter()
+            .chain(f.weak_partners.iter().filter(|_| detail.all))
+            .collect();
+        if !partners_shown.is_empty() {
+            let partners: Vec<String> = partners_shown
+                .into_iter()
                 .map(|(p, share)| format!("{p} {:.0}%", share * 100.0))
                 .collect();
             let _ = writeln!(
@@ -593,12 +616,15 @@ pub fn text(p: &Plan, detail: Detail) -> String {
             );
         }
         // Inline tests are the narrowest a file has; otherwise its smallest test file.
-        let tests = match (&f.test_file, f.inline_tests) {
-            (_, true) => "its inline tests".into(),
-            (Some(t), false) => t.clone(),
-            (None, false) => "none found: add one with the change".into(),
-        };
-        let _ = writeln!(out, "  test      {tests}");
+        // A test file is its own test: no line for it.
+        if !f.is_test {
+            let tests = match (&f.test_file, f.inline_tests) {
+                (_, true) => "its inline tests".into(),
+                (Some(t), false) => t.clone(),
+                (None, false) => "none found: add one with the change".into(),
+            };
+            let _ = writeln!(out, "  test      {tests}");
+        }
         if detail.why {
             let mut fs: Vec<&Finding> = f.findings.iter().collect();
             fs.sort_by_key(|x| x.support);
@@ -933,6 +959,97 @@ mod tests {
         assert_eq!(named, vec![(1, 0.6)]);
     }
 
+    fn planned_with(f: impl FnOnce(&mut Planned)) -> String {
+        let mut p = Planned {
+            file: "a.py".into(),
+            lines: None,
+            verdict: Verdict::FineToChange,
+            reasons: Vec::new(),
+            cost: Vec::new(),
+            expected_turns: None,
+            partners: Vec::new(),
+            weak_partners: Vec::new(),
+            parse_error: None,
+            unstudied: Vec::new(),
+            inline_tests: false,
+            test_file: Some("tests/test_a.py".into()),
+            is_test: false,
+            findings: Vec::new(),
+            strengths: BTreeMap::new(),
+        };
+        f(&mut p);
+        text(
+            &Plan {
+                not_measured: Vec::new(),
+                files: vec![p],
+                code_files: 1,
+                with_partners: 1,
+                stale_calibration: None,
+                agents: None,
+                guidance: Vec::new(),
+            },
+            Detail::default(),
+        )
+    }
+
+    #[test]
+    fn a_test_file_gets_no_test_line() {
+        assert!(planned_with(|_| {}).contains("  test      tests/test_a.py"));
+        let said = planned_with(|p| {
+            p.is_test = true;
+            p.test_file = None;
+        });
+        assert!(!said.contains("  test "), "{said}");
+    }
+
+    #[test]
+    fn partners_below_the_share_cut_off_wait_for_all() {
+        let said = planned_with(|p| {
+            p.partners = vec![("b.py".into(), 0.8)];
+            p.weak_partners = vec![("c.py".into(), 0.5)];
+        });
+        assert!(
+            said.contains("b.py 80%") && !said.contains("c.py"),
+            "{said}"
+        );
+        let all = {
+            let mut p = Plan {
+                not_measured: Vec::new(),
+                files: Vec::new(),
+                code_files: 1,
+                with_partners: 1,
+                stale_calibration: None,
+                agents: None,
+                guidance: Vec::new(),
+            };
+            p.files.push(Planned {
+                file: "a.py".into(),
+                lines: None,
+                verdict: Verdict::FineToChange,
+                reasons: Vec::new(),
+                cost: Vec::new(),
+                expected_turns: None,
+                partners: vec![("b.py".into(), 0.8)],
+                weak_partners: vec![("c.py".into(), 0.5)],
+                parse_error: None,
+                unstudied: Vec::new(),
+                inline_tests: false,
+                test_file: None,
+                is_test: false,
+                findings: Vec::new(),
+                strengths: BTreeMap::new(),
+            });
+            text(
+                &p,
+                Detail {
+                    all: true,
+                    ..Detail::default()
+                },
+            )
+        };
+        assert!(all.contains("b.py 80%, c.py 50%"), "{all}");
+    }
+
     #[test]
     fn a_purpose_that_only_advises_costs_one_line_and_never_decides() {
         let p = Plan {
@@ -960,6 +1077,8 @@ mod tests {
                 unstudied: Vec::new(),
                 inline_tests: false,
                 test_file: None,
+                is_test: false,
+                weak_partners: Vec::new(),
                 findings: Vec::new(),
                 strengths: BTreeMap::new(),
             }],
@@ -995,6 +1114,8 @@ mod tests {
             unstudied: Vec::new(),
             inline_tests: false,
             test_file: None,
+            is_test: false,
+            weak_partners: Vec::new(),
             findings: Vec::new(),
             strengths: BTreeMap::new(),
         };
@@ -1060,6 +1181,8 @@ mod tests {
                 unstudied: vec!["config_gates", "paired_state"],
                 inline_tests: false,
                 test_file: None,
+                is_test: false,
+                weak_partners: Vec::new(),
                 findings: Vec::new(),
                 strengths: BTreeMap::new(),
             }],
