@@ -12,7 +12,10 @@ use crate::measure::FileMetrics;
 #[derive(Serialize)]
 pub struct Shown<'a> {
     pub schema_version: u32,
-    pub file: &'a FileMetrics,
+    pub file: std::borrow::Cow<'a, FileMetrics>,
+    /// Functions left out of `file.functions` (the rest of the `TOP_FUNCTIONS` most complex).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub functions_omitted: usize,
     pub graph: &'a FileGraph,
     /// How many edges `reach` follows.
     pub hops: usize,
@@ -41,6 +44,42 @@ pub struct Shown<'a> {
     pub read_first: Vec<crate::reading::ReadFirst>,
     /// The overview's findings about it.
     pub findings: Vec<&'a crate::overview::Finding>,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+/// The functions `fp show` lists without `--all`.
+pub const TOP_FUNCTIONS: usize = 20;
+
+/// The functions of `f`, most complex first (then by position).
+fn by_complexity(f: &FileMetrics) -> Vec<&crate::measure::FunctionMetrics> {
+    let mut functions: Vec<_> = f.functions.iter().collect();
+    functions.sort_by(|a, b| {
+        b.cognitive
+            .cmp(&a.cognitive)
+            .then(a.start_line.cmp(&b.start_line))
+    });
+    functions
+}
+
+impl Shown<'_> {
+    /// Keep only the `TOP_FUNCTIONS` most complex functions, most complex first, and count
+    /// the rest: a large file's functions are most of what `fp show` prints.
+    pub fn limit_functions(&mut self) {
+        if self.file.functions.len() <= TOP_FUNCTIONS {
+            return;
+        }
+        let kept: Vec<_> = by_complexity(&self.file)
+            .into_iter()
+            .take(TOP_FUNCTIONS)
+            .cloned()
+            .collect();
+        let file = self.file.to_mut();
+        self.functions_omitted = file.functions.len() - kept.len();
+        file.functions = kept;
+    }
 }
 
 #[derive(Serialize)]
@@ -90,7 +129,8 @@ pub fn shown<'a>(files: &'a [FileMetrics], graph: &'a Graph, id: usize) -> Shown
         .unwrap_or_default();
     Shown {
         schema_version: crate::report::SCHEMA_VERSION,
-        file: &files[id],
+        file: std::borrow::Cow::Borrowed(&files[id]),
+        functions_omitted: 0,
         graph: &graph.files[id],
         hops: graph.hops,
         dependencies: graph.files[id]
@@ -151,7 +191,7 @@ pub fn read_first_text(list: &[crate::reading::ReadFirst], changing: &[&str]) ->
 
 /// The same as text, paths relative to the working directory.
 pub fn text(s: &Shown<'_>) -> String {
-    let f = s.file;
+    let f = &*s.file;
     let g = s.graph;
     let mut out = read_first_text(&s.read_first, &[f.path.as_str()]);
     if !out.is_empty() {
@@ -164,7 +204,7 @@ pub fn text(s: &Shown<'_>) -> String {
         f.sloc,
         f.code_tokens,
         f.test_tokens,
-        f.functions.len()
+        f.functions.len() + s.functions_omitted
     );
     let _ = writeln!(
         out,
@@ -327,13 +367,7 @@ pub fn text(s: &Shown<'_>) -> String {
             "\n{:>6} {:>6} {:>5} {:>7} {:>9} {:>6} {:>4}  function",
             "cog", "cyc", "nest", "tokens", "imp/loc", "span", "dof"
         );
-        let mut functions: Vec<_> = f.functions.iter().collect();
-        functions.sort_by(|a, b| {
-            b.cognitive
-                .cmp(&a.cognitive)
-                .then(a.start_line.cmp(&b.start_line))
-        });
-        for g in functions {
+        for g in by_complexity(f) {
             let span = g
                 .definition_span
                 .map_or_else(|| "-".to_owned(), |s| format!("{s:.0}"));
@@ -350,6 +384,13 @@ pub fn text(s: &Shown<'_>) -> String {
                 display(&f.path),
                 g.start_line,
                 g.name
+            );
+        }
+        if s.functions_omitted > 0 {
+            let _ = writeln!(
+                out,
+                "  … and {} more functions (--all lists them)",
+                s.functions_omitted
             );
         }
     }

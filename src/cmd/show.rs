@@ -25,6 +25,9 @@ pub struct ShowArgs {
     /// How many files "read these first" lists.
     #[arg(long, default_value_t = 10)]
     read_first: usize,
+    /// List every function, not the 20 most complex.
+    #[arg(long)]
+    all: bool,
     /// Print as JSON.
     #[arg(long)]
     json: bool,
@@ -85,6 +88,9 @@ pub fn run(args: ShowArgs, out: &mut impl Write) -> Result<()> {
         .iter()
         .map(|&id| {
             let mut s = show::shown(&project.files, &project.graph, id);
+            if !args.all {
+                s.limit_functions();
+            }
             s.history = project.history.as_ref().map(|h| h[id].clone());
             s.hidden_with = s
                 .history

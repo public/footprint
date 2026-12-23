@@ -1066,3 +1066,50 @@ fn fp_calibrate_writes_a_calibration_that_plan_reads() {
     let stale = plan(&["m4.py"]);
     assert_eq!(stale.matches("run fp calibrate").count(), 1, "{stale}");
 }
+
+#[test]
+fn show_lists_the_20_most_complex_functions_and_all_on_request() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("show-top-functions");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // f0 has no branches, f24 has the most.
+    let code: String = (0..25)
+        .map(|i| {
+            let body: String = (0..i)
+                .map(|j| format!("    if x == {j}:\n        return {j}\n"))
+                .collect();
+            format!("def f{i}(x):\n{body}    return x\n\n")
+        })
+        .collect();
+    let file = dir.join("m.py");
+    std::fs::write(&file, code).unwrap();
+    let run = |extra: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_fp"))
+            .env("XDG_DATA_HOME", env!("CARGO_TARGET_TMPDIR"))
+            .args(["show", "--root"])
+            .arg(&dir)
+            .arg(&file)
+            .args(extra)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let rows = |text: &str| text.lines().filter(|l| l.contains("m.py:")).count();
+    let text = run(&[]);
+    assert_eq!(rows(&text), 20);
+    assert!(text.contains("25 functions"), "{text}");
+    assert!(text.contains("and 5 more functions (--all lists them)"));
+    assert!(text.contains(" f24") && !text.contains(" f0\n"));
+    let all = run(&["--all"]);
+    assert_eq!(rows(&all), 25);
+    assert!(!all.contains("more functions"));
+
+    let json: serde_json::Value = serde_json::from_str(&run(&["--json"])).unwrap();
+    assert_eq!(json["file"]["functions"].as_array().unwrap().len(), 20);
+    assert_eq!(json["functions_omitted"], 5);
+    let json: serde_json::Value = serde_json::from_str(&run(&["--json", "--all"])).unwrap();
+    assert_eq!(json["file"]["functions"].as_array().unwrap().len(), 25);
+    assert!(json.get("functions_omitted").is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
