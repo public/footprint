@@ -9,6 +9,7 @@ pub mod githook;
 pub mod hook;
 pub mod mine;
 pub mod overview;
+pub mod pack_zst;
 pub mod plan;
 pub mod report;
 pub mod review;
@@ -104,6 +105,7 @@ pub fn dispatch(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         }
         Some(Command::Db(command)) => done(db::run(command, out)),
         Some(Command::Activity(command)) => done(activity::run(command, out)),
+        Some(Command::PackZst(args)) => done(pack_zst::run(args)),
         Some(Command::UnpackZst(args)) => done(unpack_zst::run(args)),
     }
 }

@@ -5,12 +5,12 @@
         [--licence TEXT] [--dry-run] DIR FILE...
 
 FILEs are paths relative to DIR, kept as they are inside the archive. The package gets two files:
-PACKAGE.tar.zst (the FILEs, zstd level 19) and PACKAGE.manifest.json (what it is, where it came
+PACKAGE.tar.zst (the FILEs, zstd level 19, or `fp pack-zst` when there is no zstd) and PACKAGE.manifest.json (what it is, where it came
 from, which notes use it, and each file's bytes, line count and sha256). Then the version is
 uploaded and pinned. Run inside a footprint clone with MF_TOKEN or MF_TOKEN_FILE set (and MF_CA_FILE
 for a forge with its own certificate). Add a row for it to docs/datasets.md.
 """
-import argparse, hashlib, json, os, subprocess, sys, tarfile, tempfile
+import argparse, hashlib, json, os, shutil, subprocess, sys, tarfile, tempfile
 
 def sha256(path):
     h = hashlib.sha256()
@@ -40,7 +40,11 @@ def main():
         for f in a.files:
             t.add(os.path.join(a.dir, f), arcname=f)
     archive = tar_path + ".zst"
-    subprocess.run(["zstd", "-q", "-19", "-T4", "--rm", tar_path, "-o", archive], check=True)
+    if shutil.which("zstd"):
+        subprocess.run(["zstd", "-q", "-19", "-T4", "--rm", tar_path, "-o", archive], check=True)
+    else:  # dev images carry no zstd: fp's own (hidden) encoder, a lower level, the same format
+        subprocess.run(["fp", "pack-zst", tar_path, "-o", archive], check=True)
+        os.remove(tar_path)
     manifest = {
         "package": a.package, "version": a.version, "what": a.what, "source": a.source,
         "used_by": a.used_by, "licence": a.licence,

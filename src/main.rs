@@ -71,6 +71,9 @@ enum Command {
     /// zstd).
     #[command(hide = true)]
     UnpackZst(cmd::unpack_zst::UnpackZstArgs),
+    /// Compress a file to zstd (for scripts/datasets/pin where there is no zstd).
+    #[command(hide = true)]
+    PackZst(cmd::pack_zst::PackZstArgs),
 }
 
 fn main() -> ExitCode {

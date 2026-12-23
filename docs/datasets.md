@@ -64,6 +64,6 @@ footprint's own results, which research notes' numbers come from, are packages t
 
 **Adding one.** Download or build it with a script under `scripts/` (so it can be made again),
 then store and pin it with `scripts/datasets/pin NAME VERSION --what ... --source ... --used-by
-... DIR FILE...`, which packs the files (`zstd -19`) and writes the manifest, and add a row here.
+... DIR FILE...`, which packs the files (`zstd -19`, or `fp pack-zst`, a lower level of the same format, when there is no zstd) and writes the manifest, and add a row here.
 For a `*-text` package's Parquet version, `scripts/datasets/to-parquet` first. Research notes name
 the package and version they read; results kept only in a working directory are not results.
