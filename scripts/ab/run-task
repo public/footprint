@@ -1,0 +1,47 @@
+#!/bin/sh
+# One A/B run (fp-k19.4): an agent (pi, deepseek-v4.1-flash) on one task, in one arm, then the
+# merged change's own tests decide.
+#
+#     scripts/ab/run-task TASK ARM RUN OUT_DIR      ARM: A control, B read-first, C plan+review
+#
+# Run inside a footprint clone with fp built at $FP (default /volumes/target/debug/fp). Uses the
+# worktree $WT (default /workspace/work/ab/wt, reset for every run so cargo builds incrementally).
+# Writes OUT_DIR/TASK-ARM-RUN.{json,session/,log}. The agent never sees AGENTS.md, the tests the
+# merged change added, or the outcome: --no-context-files, tests withheld until after it stops.
+set -u
+task=$1 arm=$2 run=$3 out=$4
+here=$(cd "$(dirname "$0")" && pwd); repo=$(git rev-parse --show-toplevel)
+FP=${FP:-/volumes/target/debug/fp}; WT=${WT:-/workspace/work/ab/wt}; MAXMIN=${MAXMIN:-25}
+export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-/volumes/target/ab}
+row=$(grep -v '^#' "$here/tasks/tasks.tsv" | awk -F'\t' -v t="$task" '$1==t')
+commit=$(echo "$row" | cut -f2); testfile=$(echo "$row" | cut -f3); seed=$(echo "$row" | cut -f4)
+[ -n "$commit" ] || { echo "no task $task" >&2; exit 2; }
+mkdir -p "$out"; id=$task-$arm-$run
+[ -d "$WT/.git" ] || [ -f "$WT/.git" ] || { mkdir -p "$(dirname "$WT")"; git -C "$repo" worktree add --detach -q "$WT" "$commit^"; }
+git -C "$WT" checkout -q --force --detach "$commit^" && git -C "$WT" clean -fdq -e target
+prompt="$(cat "$here/tasks/$task.md")
+
+Start from $seed."
+case $arm in
+  A) full=$prompt ;;
+  B) full="$prompt
+
+Before you start, here is what to read first to change the code involved (from \`fp show\`):
+
+$(cd "$WT" && "$FP" show "$seed" 2>/dev/null | sed -n '1,/^$/p')" ;;
+  C) full="$prompt
+
+Working method for this repository: before you change files, run \`fp plan FILE...\` on them (it says whether to refactor first, what else the change will likely need and where to test it), and before you finish run \`fp review\` on your change and act on what it says." ;;
+  *) echo "arm A, B or C" >&2; exit 2 ;;
+esac
+rm -rf "$out/$id.session"; mkdir -p "$out/$id.session"
+start=$(date +%s)
+(cd "$WT" && PATH="$(dirname "$FP"):$PATH" timeout $((MAXMIN*60)) pi -p --provider opencode-go --model deepseek-v4.1-flash \
+  --no-extensions --no-context-files --no-skills --no-mcp --session-dir "$out/$id.session" "$full" > "$out/$id.log" 2>&1)
+rc=$?; secs=$(( $(date +%s) - start ))
+# the merged change's tests, withheld until now
+(cd "$WT" && git diff --name-only > "$out/$id.changed"; git checkout -q "$commit" -- "$testfile")
+names=$(git -C "$repo" show "$commit" -- "$testfile" | grep -A1 '^+#\[test\]' | grep '^+fn ' | sed 's/^+fn \([a-z0-9_]*\).*/\1/' | tr '\n' ' ')
+(cd "$WT" && timeout 1500 cargo test --offline --test "$(basename "$testfile" .rs)" $names > "$out/$id.test" 2>&1); trc=$?
+python3 -I "$here/summarise" "$out/$id.session" "$out/$id.changed" "$id" "$task" "$arm" "$run" "$rc" "$secs" "$trc" "$seed" > "$out/$id.json"
+cat "$out/$id.json"

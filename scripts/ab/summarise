@@ -1,0 +1,26 @@
+#!/usr/bin/env python3
+"""One run's numbers from pi's session file: tokens, turns, tool calls, fp commands, files."""
+import glob, json, sys
+sess, changed, id_, task, arm, run, rc, secs, trc, seed = sys.argv[1:11]
+tok = dict(input=0, output=0, cacheRead=0, cacheWrite=0)
+turns = tools = 0
+fp_cmds = []; read = set()
+for f in glob.glob(sess + "/*.jsonl"):
+    for l in open(f):
+        r = json.loads(l)
+        m = r.get("message") if r.get("type") == "message" else None
+        if not m or m.get("role") != "assistant": continue
+        turns += 1
+        for k in tok: tok[k] += (m.get("usage") or {}).get(k, 0) or 0
+        for c in m.get("content") or []:
+            if isinstance(c, dict) and c.get("type") == "toolCall":
+                tools += 1
+                a = c.get("arguments") or {}
+                cmd = a.get("command") or ""
+                for w in ("fp plan", "fp review", "fp show"):
+                    if w in cmd: fp_cmds.append(w)
+                if c.get("name") == "read" and a.get("path"): read.add(a["path"])
+files = [x for x in open(changed).read().split() if x]
+print(json.dumps(dict(id=id_, task=task, arm=arm, run=int(run), pi_exit=int(rc), secs=int(secs),
+    passed=(trc == "0"), turns=turns, tool_calls=tools, **tok,
+    total_tokens=sum(tok.values()), fp_cmds=fp_cmds, files_changed=files, files_read=len(read))))

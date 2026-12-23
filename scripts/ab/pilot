@@ -1,0 +1,7 @@
+#!/bin/sh
+# Pilot: scripts/ab/pilot OUT_DIR TASK...   runs arms A B C once each per task; skips runs whose .json exists.
+out=$1; shift; here=$(cd "$(dirname "$0")" && pwd)
+for t in "$@"; do for a in A B C; do
+  [ -s "$out/$t-$a-1.json" ] && { echo "skip $t-$a-1"; continue; }
+  "$here/run-task" "$t" "$a" 1 "$out"
+done; done

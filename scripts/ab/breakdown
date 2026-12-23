@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+"""Where a run's tokens go (fp-k19.6): per run, its tool calls by kind, result bytes, and the fp output.
+
+    breakdown OUT_DIR [-v]      reads OUT_DIR/*.session of pi runs; -v prints each fp plan/review output
+"""
+import glob, json, re, sys
+out = sys.argv[1]; verbose = "-v" in sys.argv
+def kind(cmd, name):
+    if name in ("edit", "write"): return "edit"
+    if name == "read": return "read"
+    if re.search(r"\bfp (plan|review)\b", cmd): return "fp"
+    if re.search(r"cargo (test|build|check|clippy|fmt)|rustfmt", cmd): return "cargo"
+    if re.search(r"python3? ?-?.*<<|sed -i|perl -|cat >|tee ", cmd): return "edit"
+    return "explore"
+rows = {}
+for d in sorted(glob.glob(out + "/*-?-1.session")):
+    id_ = d.split("/")[-1][:-len(".session")]
+    f = glob.glob(d + "/*.jsonl")[0]
+    calls = {}; k = dict(turns=0, input=0, cacheRead=0, output=0)
+    stat = {}; fpout = []
+    for l in open(f):
+        r = json.loads(l)
+        if r.get("type") != "message": continue
+        m = r["message"]
+        if m["role"] == "assistant":
+            k["turns"] += 1
+            for x in ("input", "cacheRead", "output"): k[x] += (m.get("usage") or {}).get(x, 0) or 0
+            for c in m["content"]:
+                if c.get("type") == "toolCall":
+                    a = c.get("arguments") or {}
+                    calls[c["id"]] = kind(a.get("command", "") or "", c["name"]), a.get("command", "")
+        elif m["role"] == "toolResult":
+            t = "".join(c.get("text", "") for c in m["content"] if isinstance(c, dict))
+            kd, cmd = calls.get(m.get("toolCallId"), ("?", ""))
+            s = stat.setdefault(kd, [0, 0]); s[0] += 1; s[1] += len(t)
+            if kd == "fp": fpout.append((cmd, t))
+    rows[id_] = (k, stat, fpout)
+    print(id_, "turns", k["turns"], "total", k["input"] + k["cacheRead"] + k["output"],
+          " ".join(f"{a}:{n}calls/{b}B" for a, (n, b) in sorted(stat.items())))
+    if verbose:
+        for cmd, t in fpout: print("   $", cmd[:100], "\n     ->", t[:700].replace("\n", "\n        "))

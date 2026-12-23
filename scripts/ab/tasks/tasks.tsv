@@ -1,0 +1,5 @@
+# id	commit (the merged change; its parent is the base)	hidden test file	seed file (read-first is asked for this)
+review-base	ae23e3b	tests/show_check.rs	src/review.rs
+hooks-path	0f5fa66	tests/show_check.rs	src/cmd/githook.rs
+dump-window	fa33430	tests/validate.rs	src/calibrate.rs
+db-cost	4c79d6f	tests/pi_sessions.rs	src/db.rs

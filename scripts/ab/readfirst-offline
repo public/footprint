@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""Offline check of `fp show`'s read-first list against what past changes touched (fp-k19.4, stage 0).
+
+    readfirst-offline REPO N [--fp fp] [--top 5] > rows.jsonl
+
+For each of the last N non-merge commits of REPO that changed at least two code files: check out
+its parent, seed `fp show --json` with the code file the commit changed most, and ask how many of
+the commit's OTHER changed code files are in the top K of the read-first list, against the
+baseline of plain dependency order (the file's dependencies, then dependents, as `fp show`
+lists them). No agents and no LLM: the commit stands in for "the files an agent had to touch".
+Prints one JSON line per commit and a summary on stderr. This is a proxy: files a change touched,
+not files an agent read.
+"""
+import argparse, json, os, subprocess, sys, tempfile
+
+CODE = (".rs", ".py", ".ts", ".go", ".tsx", ".js")
+ap = argparse.ArgumentParser()
+ap.add_argument("repo"); ap.add_argument("n", type=int)
+ap.add_argument("--fp", default="fp"); ap.add_argument("--top", type=int, default=5)
+a = ap.parse_args()
+git = lambda *c, cwd=a.repo: subprocess.run(["git", *c], cwd=cwd, capture_output=True, text=True, check=True).stdout
+commits = git("rev-list", "--no-merges", f"-n{a.n * 4}", "HEAD").split()
+wt = tempfile.mkdtemp(prefix="rf-", dir=os.environ.get("TMPDIR"))
+subprocess.run(["git", "worktree", "add", "--detach", "-q", wt, "HEAD"], cwd=a.repo, check=True)
+rows = []
+try:
+    for c in commits:
+        if len(rows) >= a.n: break
+        stat = git("show", "--numstat", "--format=", c).strip().splitlines()
+        ch = []
+        for l in stat:
+            add, dele, path = l.split("\t", 2)
+            if path.endswith(CODE) and add.isdigit():
+                ch.append((int(add) + int(dele), path))
+        if len(ch) < 2: continue
+        try:
+            git("rev-parse", c + "^")
+        except subprocess.CalledProcessError:
+            continue
+        git("checkout", "-q", "--detach", c + "^", cwd=wt)
+        ch.sort(reverse=True)
+        seed = next((p for _, p in ch if os.path.exists(os.path.join(wt, p))), None)
+        if not seed: continue
+        truth = {p for _, p in ch if p != seed}
+        r = subprocess.run([a.fp, "show", seed, "--json", "--read-first", "10"], cwd=wt, capture_output=True, text=True)
+        if r.returncode: continue
+        d = json.loads(r.stdout)
+        rf = [x["path"] for x in d.get("read_first", [])]
+        dep = [x["path"] if isinstance(x, dict) else x for x in d.get("dependencies", [])] + \
+              [x["path"] if isinstance(x, dict) else x for x in d.get("dependents", [])]
+        k = a.top
+        row = {"commit": c[:12], "seed": seed, "truth": len(truth), "listed": len(rf),
+               "rf_hits": len(set(rf[:k]) & truth), "base_hits": len(set(dep[:k]) & truth),
+               "rf_hits_any": len(set(rf) & truth)}
+        rows.append(row); print(json.dumps(row), flush=True)
+finally:
+    subprocess.run(["git", "worktree", "remove", "--force", wt], cwd=a.repo)
+if rows:
+    T = sum(r["truth"] for r in rows)
+    print(f"{len(rows)} commits; truth files {T}; read-first top{a.top} hits {sum(r['rf_hits'] for r in rows)}, "
+          f"baseline top{a.top} hits {sum(r['base_hits'] for r in rows)}, read-first (all 10) hits {sum(r['rf_hits_any'] for r in rows)}; "
+          f"commits where the list found any: {sum(1 for r in rows if r['rf_hits_any'])}", file=sys.stderr)
