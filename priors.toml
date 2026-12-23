@@ -97,9 +97,9 @@ kind = "wide_reach"
 metric = "code reach (dependencies and dependents within two hops)"
 outcome = "tokens"
 evidence = [
-  { source = "note 08: mini-swe-agent SWE-bench Verified", estimate = 0.19, n = 44 },
-  { source = "note 13: token study, all tasks", estimate = 0.12, n = 243 },
-  { source = "note 13: wicket, tokens per change (80 of 175 with cost)", estimate = 0.19, n = 80 },
+  # note 08's mini-swe-agent SWE-bench Verified estimate (0.19, n = 44) is left out: its 44 tasks are inside the all-tasks row's 243.
+  { source = "note 13: token study, all tasks", study = "token study, 243 tasks", estimate = 0.12, n = 243 },
+  { source = "note 13: wicket, tokens per change (80 of 175 with cost)", study = "wicket, merged changes", estimate = 0.19, n = 80 },
 ]
 
 [[finding]]
@@ -107,8 +107,8 @@ kind = "wide_reach"
 metric = "code reach (dependencies and dependents within two hops)"
 outcome = "turns"
 evidence = [
-  { source = "note 08: mini-swe-agent SWE-bench Verified", estimate = 0.22, n = 44 },
-  { source = "note 13: token study, all tasks", estimate = 0.17, n = 243 },
+  # note 08's mini-swe-agent SWE-bench Verified estimate (0.22, n = 44) is left out: its 44 tasks are inside the all-tasks row's 243.
+  { source = "note 13: token study, all tasks", study = "token study, 243 tasks", estimate = 0.17, n = 243 },
 ]
 
 [[finding]]
@@ -116,8 +116,8 @@ kind = "wide_reach"
 metric = "code reach (dependencies and dependents within two hops)"
 outcome = "later_fixed"
 evidence = [
-  { source = "note 13: wicket, merged changes", estimate = 0.12, n = 175 },
-  { source = "note 13: microforge, merged changes", estimate = -0.05, n = 151 },
+  { source = "note 13: wicket, merged changes", study = "wicket, merged changes", estimate = 0.12, n = 175 },
+  { source = "note 13: microforge, merged changes", study = "microforge, merged changes", estimate = -0.05, n = 151 },
 ]
 
 [[finding]]
@@ -125,7 +125,7 @@ kind = "wide_reach"
 metric = "code reach (dependencies and dependents within two hops)"
 outcome = "sent_back"
 evidence = [
-  { source = "note 10: wicket, merged changes", estimate = 0.0, n = 157 },
+  { source = "note 10: wicket, merged changes", study = "wicket, merged changes", estimate = 0.0, n = 157 },
 ]
 
 [[finding]]
@@ -141,7 +141,7 @@ kind = "wide_reach"
 metric = "code reach (dependencies and dependents within two hops)"
 outcome = "ci_failed"
 evidence = [
-  { source = "note 10: wicket, merged changes", estimate = 0.0, n = 157 },
+  { source = "note 10: wicket, merged changes", study = "wicket, merged changes", estimate = 0.0, n = 157 },
 ]
 
 [[finding]]
@@ -149,8 +149,8 @@ kind = "large"
 metric = "changed files' size (code tokens)"
 outcome = "tokens"
 evidence = [
-  { source = "note 08: SWE-rebench, all languages, repository and file size held", estimate = 0.18, n = 243 },
-  { source = "note 08: mini-swe-agent SWE-bench Verified", estimate = 0.10, n = 44 },
+  { source = "note 08: token study, all tasks (SWE-rebench with mini-swe-agent's SWE-bench Verified), repository and file size held", study = "token study, 243 tasks", estimate = 0.18, n = 243 },
+  # note 08's mini-swe-agent SWE-bench Verified estimate (0.10, n = 44) is left out: its 44 tasks are inside the all-tasks row's 243.
 ]
 
 [[finding]]
@@ -158,7 +158,7 @@ kind = "large"
 metric = "changed files' size (code tokens)"
 outcome = "turns"
 evidence = [
-  { source = "note 08: SWE-rebench, all languages, repository and file size held", estimate = 0.22, n = 243 },
+  { source = "note 08: token study, all tasks (SWE-rebench with mini-swe-agent's SWE-bench Verified), repository and file size held", study = "token study, 243 tasks", estimate = 0.22, n = 243 },
   { source = "note 15: SWE-bench Verified", estimate = 0.34, n = 500 },
 ]
 
@@ -168,7 +168,7 @@ metric = "changed files' size (code tokens)"
 outcome = "failed"
 evidence = [
   { source = "note 15: SWE-bench Verified", estimate = 0.11, n = 500 },
-  { source = "note 15: SWE-rebench", estimate = 0.05, n = 243 },
+  { source = "note 15: SWE-rebench", study = "token study, 243 tasks", estimate = 0.05, n = 243 },
 ]
 
 [[finding]]
@@ -176,8 +176,8 @@ kind = "large"
 metric = "changed files' size (code tokens)"
 outcome = "later_fixed"
 evidence = [
-  { source = "note 10: wicket, merged changes", estimate = 0.15, n = 157 },
-  { source = "note 10: microforge, merged changes", estimate = 0.09, n = 129 },
+  { source = "note 10: wicket, merged changes", study = "wicket, merged changes", estimate = 0.15, n = 157 },
+  { source = "note 10: microforge, merged changes", study = "microforge, merged changes", estimate = 0.09, n = 129 },
 ]
 
 [[finding]]
@@ -185,7 +185,7 @@ kind = "large"
 metric = "changed files' size (code tokens)"
 outcome = "sent_back"
 evidence = [
-  { source = "note 10: wicket, merged changes", estimate = 0.17, n = 157 },
+  { source = "note 10: wicket, merged changes", study = "wicket, merged changes", estimate = 0.17, n = 157 },
 ]
 
 [[finding]]
@@ -193,8 +193,8 @@ kind = "large"
 metric = "changed files' size (code tokens)"
 outcome = "ci_failed"
 evidence = [
-  { source = "note 10: wicket, merged changes", estimate = 0.07, n = 157 },
-  { source = "note 10: microforge, merged changes", estimate = -0.04, n = 129 },
+  { source = "note 10: wicket, merged changes", study = "wicket, merged changes", estimate = 0.07, n = 157 },
+  { source = "note 10: microforge, merged changes", study = "microforge, merged changes", estimate = -0.04, n = 129 },
 ]
 
 [[finding]]
@@ -202,8 +202,8 @@ kind = "two_way"
 metric = "two-way neighbours (depends on and depended on)"
 outcome = "tokens"
 evidence = [
-  { source = "note 08: SWE-rebench, all languages", estimate = 0.01, n = 243 },
-  { source = "note 10: wicket, changes with cost", estimate = 0.28, n = 80 },
+  { source = "note 08: token study, all tasks (SWE-rebench with mini-swe-agent's SWE-bench Verified)", study = "token study, 243 tasks", estimate = 0.01, n = 243 },
+  { source = "note 10: wicket, changes with cost", study = "wicket, merged changes", estimate = 0.28, n = 80 },
 ]
 
 [[finding]]
@@ -211,8 +211,8 @@ kind = "two_way"
 metric = "two-way neighbours (depends on and depended on)"
 outcome = "turns"
 evidence = [
-  { source = "note 08: SWE-rebench, all languages", estimate = 0.06, n = 243 },
-  { source = "note 10: wicket, changes with cost (model calls)", estimate = 0.21, n = 80 },
+  { source = "note 08: token study, all tasks (SWE-rebench with mini-swe-agent's SWE-bench Verified)", study = "token study, 243 tasks", estimate = 0.06, n = 243 },
+  { source = "note 10: wicket, changes with cost (model calls)", study = "wicket, merged changes", estimate = 0.21, n = 80 },
 ]
 
 [[finding]]
@@ -220,7 +220,7 @@ kind = "two_way"
 metric = "two-way neighbours (depends on and depended on)"
 outcome = "later_fixed"
 evidence = [
-  { source = "note 10: wicket, merged changes", estimate = 0.0, n = 157 },
+  { source = "note 10: wicket, merged changes", study = "wicket, merged changes", estimate = 0.0, n = 157 },
 ]
 
 [[finding]]
@@ -228,7 +228,7 @@ kind = "two_way"
 metric = "two-way neighbours (depends on and depended on)"
 outcome = "sent_back"
 evidence = [
-  { source = "note 10: wicket, merged changes", estimate = 0.0, n = 157 },
+  { source = "note 10: wicket, merged changes", study = "wicket, merged changes", estimate = 0.0, n = 157 },
 ]
 
 [[finding]]
@@ -236,7 +236,7 @@ kind = "two_way"
 metric = "two-way neighbours (depends on and depended on)"
 outcome = "ci_failed"
 evidence = [
-  { source = "note 10: wicket, merged changes", estimate = 0.0, n = 157 },
+  { source = "note 10: wicket, merged changes", study = "wicket, merged changes", estimate = 0.0, n = 157 },
 ]
 
 [[finding]]
@@ -244,9 +244,9 @@ kind = "hub"
 metric = "dependents (files that import or call it)"
 outcome = "tokens"
 evidence = [
-  { source = "note 08: mini-swe-agent SWE-bench Verified", estimate = -0.32, n = 44 },
-  { source = "note 13: token study, all tasks", estimate = -0.16, n = 243 },
-  { source = "note 13: wicket, tokens per change (80 of 175 with cost)", estimate = 0.26, n = 80 },
+  # note 08's mini-swe-agent SWE-bench Verified estimate (-0.32, n = 44) is left out: its 44 tasks are inside the all-tasks row's 243.
+  { source = "note 13: token study, all tasks", study = "token study, 243 tasks", estimate = -0.16, n = 243 },
+  { source = "note 13: wicket, tokens per change (80 of 175 with cost)", study = "wicket, merged changes", estimate = 0.26, n = 80 },
 ]
 
 [[finding]]
@@ -254,9 +254,9 @@ kind = "hub"
 metric = "dependents (files that import or call it)"
 outcome = "turns"
 evidence = [
-  { source = "note 08: mini-swe-agent SWE-bench Verified", estimate = -0.33, n = 44 },
-  { source = "note 10: wicket, changes with cost (model calls)", estimate = 0.22, n = 80 },
-  { source = "note 13: token study, all tasks", estimate = -0.13, n = 243 },
+  # note 08's mini-swe-agent SWE-bench Verified estimate (-0.33, n = 44) is left out: its 44 tasks are inside the all-tasks row's 243.
+  { source = "note 10: wicket, changes with cost (model calls)", study = "wicket, merged changes", estimate = 0.22, n = 80 },
+  { source = "note 13: token study, all tasks", study = "token study, 243 tasks", estimate = -0.13, n = 243 },
 ]
 
 [[finding]]
@@ -264,8 +264,8 @@ kind = "hub"
 metric = "dependents (files that import or call it)"
 outcome = "later_fixed"
 evidence = [
-  { source = "note 13: wicket, merged changes", estimate = 0.03, n = 175 },
-  { source = "note 13: microforge, merged changes", estimate = -0.02, n = 151 },
+  { source = "note 13: wicket, merged changes", study = "wicket, merged changes", estimate = 0.03, n = 175 },
+  { source = "note 13: microforge, merged changes", study = "microforge, merged changes", estimate = -0.02, n = 151 },
 ]
 
 [[finding]]
@@ -273,7 +273,7 @@ kind = "hub"
 metric = "dependents (files that import or call it)"
 outcome = "sent_back"
 evidence = [
-  { source = "note 10: wicket, merged changes", estimate = 0.0, n = 157 },
+  { source = "note 10: wicket, merged changes", study = "wicket, merged changes", estimate = 0.0, n = 157 },
 ]
 
 [[finding]]
@@ -281,7 +281,7 @@ kind = "hub"
 metric = "dependents (files that import or call it)"
 outcome = "ci_failed"
 evidence = [
-  { source = "note 10: wicket, merged changes", estimate = 0.0, n = 157 },
+  { source = "note 10: wicket, merged changes", study = "wicket, merged changes", estimate = 0.0, n = 157 },
 ]
 
 [[finding]]
@@ -289,8 +289,8 @@ kind = "cycle"
 metric = "largest dependency cycle"
 outcome = "tokens"
 evidence = [
-  { source = "note 08: SWE-rebench, all languages", estimate = 0.04, n = 243 },
-  { source = "note 10: wicket, changes with cost", estimate = 0.13, n = 80 },
+  { source = "note 08: token study, all tasks (SWE-rebench with mini-swe-agent's SWE-bench Verified)", study = "token study, 243 tasks", estimate = 0.04, n = 243 },
+  { source = "note 10: wicket, changes with cost", study = "wicket, merged changes", estimate = 0.13, n = 80 },
 ]
 
 [[finding]]
@@ -298,7 +298,7 @@ kind = "cycle"
 metric = "largest dependency cycle"
 outcome = "turns"
 evidence = [
-  { source = "note 08: SWE-rebench, all languages", estimate = 0.08, n = 243 },
+  { source = "note 08: token study, all tasks (SWE-rebench with mini-swe-agent's SWE-bench Verified)", study = "token study, 243 tasks", estimate = 0.08, n = 243 },
 ]
 
 [[finding]]
@@ -306,8 +306,8 @@ kind = "cycle"
 metric = "largest dependency cycle"
 outcome = "later_fixed"
 evidence = [
-  { source = "note 10: wicket, merged changes", estimate = 0.14, n = 157 },
-  { source = "note 10: microforge, merged changes", estimate = 0.11, n = 129 },
+  { source = "note 10: wicket, merged changes", study = "wicket, merged changes", estimate = 0.14, n = 157 },
+  { source = "note 10: microforge, merged changes", study = "microforge, merged changes", estimate = 0.11, n = 129 },
 ]
 
 [[finding]]
@@ -315,7 +315,7 @@ kind = "cycle"
 metric = "largest dependency cycle"
 outcome = "sent_back"
 evidence = [
-  { source = "note 10: wicket, merged changes", estimate = 0.02, n = 157 },
+  { source = "note 10: wicket, merged changes", study = "wicket, merged changes", estimate = 0.02, n = 157 },
 ]
 
 [[finding]]
@@ -323,8 +323,8 @@ kind = "cycle"
 metric = "largest dependency cycle"
 outcome = "ci_failed"
 evidence = [
-  { source = "note 10: wicket, merged changes", estimate = -0.14, n = 157 },
-  { source = "note 10: microforge, merged changes", estimate = 0.01, n = 129 },
+  { source = "note 10: wicket, merged changes", study = "wicket, merged changes", estimate = -0.14, n = 157 },
+  { source = "note 10: microforge, merged changes", study = "microforge, merged changes", estimate = 0.01, n = 129 },
 ]
 
 [[finding]]
@@ -340,7 +340,7 @@ kind = "complex_function"
 metric = "branches (cyclomatic) in the changed function"
 outcome = "tokens"
 evidence = [
-  { source = "note 13: token study, all tasks", estimate = 0.17, n = 243 },
+  { source = "note 13: token study, all tasks", study = "token study, 243 tasks", estimate = 0.17, n = 243 },
 ]
 
 [[finding]]
@@ -348,7 +348,7 @@ kind = "complex_function"
 metric = "branches (cyclomatic) in the changed function"
 outcome = "turns"
 evidence = [
-  { source = "note 13: token study, all tasks", estimate = 0.13, n = 243 },
+  { source = "note 13: token study, all tasks", study = "token study, 243 tasks", estimate = 0.13, n = 243 },
   { source = "note 15: SWE-bench Verified", estimate = -0.09, n = 500 },
 ]
 
@@ -357,7 +357,7 @@ kind = "complex_function"
 metric = "branches (cyclomatic) in the changed function"
 outcome = "sent_back"
 evidence = [
-  { source = "note 10: wicket, merged changes", estimate = 0.16, n = 157 },
+  { source = "note 10: wicket, merged changes", study = "wicket, merged changes", estimate = 0.16, n = 157 },
 ]
 
 [[finding]]
@@ -365,8 +365,8 @@ kind = "complex_function"
 metric = "branches (cyclomatic) in the changed function"
 outcome = "ci_failed"
 evidence = [
-  { source = "note 10: wicket, merged changes", estimate = -0.01, n = 157 },
-  { source = "note 10: microforge, merged changes", estimate = -0.12, n = 129 },
+  { source = "note 10: wicket, merged changes", study = "wicket, merged changes", estimate = -0.01, n = 157 },
+  { source = "note 10: microforge, merged changes", study = "microforge, merged changes", estimate = -0.12, n = 129 },
 ]
 
 [[finding]]
@@ -375,7 +375,7 @@ metric = "paired operations (open/close, lock/unlock, begin/end)"
 outcome = "failed"
 evidence = [
   { source = "note 15: SWE-bench Verified, guarded state pairs", estimate = 0.11, n = 500 },
-  { source = "note 15: SWE-rebench, guarded state pairs", estimate = -0.06, n = 243 },
+  { source = "note 15: SWE-rebench, guarded state pairs", study = "token study, 243 tasks", estimate = -0.06, n = 243 },
 ]
 
 [[finding]]
@@ -384,7 +384,7 @@ metric = "paired operations (open/close, lock/unlock, begin/end)"
 outcome = "turns"
 evidence = [
   { source = "note 15: SWE-bench Verified, guarded state pairs", estimate = 0.16, n = 500 },
-  { source = "note 15: SWE-rebench, guarded state pairs", estimate = 0.05, n = 243 },
+  { source = "note 15: SWE-rebench, guarded state pairs", study = "token study, 243 tasks", estimate = 0.05, n = 243 },
 ]
 
 [[finding]]
@@ -416,7 +416,7 @@ kind = "wide_change"
 metric = "code files a change touches (beyond its packages and lines)"
 outcome = "sent_back"
 evidence = [
-  { source = "note 18: wicket, changes touching code (files, packages held)", estimate = 0.03, n = 181 },
+  { source = "note 18: wicket, changes touching code (files, packages held)", study = "wicket, merged changes", estimate = 0.03, n = 181 },
 ]
 
 [[finding]]
@@ -442,7 +442,7 @@ kind = "wide_change"
 metric = "code files a change touches (beyond its packages and lines)"
 outcome = "ci_failed"
 evidence = [
-  { source = "note 18: wicket, merged changes (CI failures flat across breadth)", estimate = 0.0, n = 233 },
+  { source = "note 18: wicket, merged changes (CI failures flat across breadth)", study = "wicket, merged changes", estimate = 0.0, n = 233 },
 ]
 
 [[finding]]
@@ -450,8 +450,8 @@ kind = "over_selection"
 metric = "affected or selected tests a change makes CI run"
 outcome = "tokens"
 evidence = [
-  { source = "note 13: token study, all tasks", estimate = -0.08, n = 243 },
-  { source = "note 13: wicket, tokens per change (80 of 175 with cost)", estimate = 0.28, n = 80 },
+  { source = "note 13: token study, all tasks", study = "token study, 243 tasks", estimate = -0.08, n = 243 },
+  { source = "note 13: wicket, tokens per change (80 of 175 with cost)", study = "wicket, merged changes", estimate = 0.28, n = 80 },
 ]
 
 [[finding]]
@@ -459,8 +459,8 @@ kind = "over_selection"
 metric = "affected or selected tests a change makes CI run"
 outcome = "turns"
 evidence = [
-  { source = "note 10: wicket, changes with cost (model calls)", estimate = 0.28, n = 80 },
-  { source = "note 13: token study, all tasks", estimate = -0.05, n = 243 },
+  { source = "note 10: wicket, changes with cost (model calls)", study = "wicket, merged changes", estimate = 0.28, n = 80 },
+  { source = "note 13: token study, all tasks", study = "token study, 243 tasks", estimate = -0.05, n = 243 },
 ]
 
 [[finding]]
@@ -468,8 +468,8 @@ kind = "over_selection"
 metric = "affected or selected tests a change makes CI run"
 outcome = "later_fixed"
 evidence = [
-  { source = "note 13: wicket, merged changes", estimate = 0.02, n = 175 },
-  { source = "note 13: microforge, merged changes", estimate = 0.14, n = 151 },
+  { source = "note 13: wicket, merged changes", study = "wicket, merged changes", estimate = 0.02, n = 175 },
+  { source = "note 13: microforge, merged changes", study = "microforge, merged changes", estimate = 0.14, n = 151 },
 ]
 
 [[finding]]
@@ -477,7 +477,7 @@ kind = "over_selection"
 metric = "affected or selected tests a change makes CI run"
 outcome = "sent_back"
 evidence = [
-  { source = "note 10: wicket, merged changes", estimate = 0.0, n = 157 },
+  { source = "note 10: wicket, merged changes", study = "wicket, merged changes", estimate = 0.0, n = 157 },
 ]
 
 [[finding]]
@@ -493,8 +493,8 @@ kind = "over_selection"
 metric = "affected or selected tests a change makes CI run"
 outcome = "ci_failed"
 evidence = [
-  { source = "note 10: wicket, merged changes", estimate = 0.0, n = 157 },
-  { source = "note 10: microforge, merged changes (affected tests and dependencies)", estimate = -0.22, n = 129 },
+  { source = "note 10: wicket, merged changes", study = "wicket, merged changes", estimate = 0.0, n = 157 },
+  { source = "note 10: microforge, merged changes (affected tests and dependencies)", study = "microforge, merged changes", estimate = -0.22, n = 129 },
 ]
 
 [[finding]]
@@ -593,7 +593,7 @@ metric = "imported names a function uses"
 outcome = "failed"
 evidence = [
   { source = "note 15: SWE-bench Verified", estimate = 0.05, n = 500 },
-  { source = "note 15: SWE-rebench", estimate = 0.14, n = 243 },
+  { source = "note 15: SWE-rebench", study = "token study, 243 tasks", estimate = 0.14, n = 243 },
 ]
 
 # --- what each outcome costs an agent, in turns (docs/research/27, fp-7ow.11) ---

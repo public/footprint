@@ -1199,4 +1199,84 @@ mod tests {
         assert!(here.confident(), "{here:?}");
         assert!(decides_in("config_gates", REWORK, Some(&cal)));
     }
+
+    #[test]
+    fn wicket_changes_measured_in_several_notes_are_one_study() {
+        // Notes 10, 13 and 18 each measured wicket's merged changes (note 13's 175 and 80 with
+        // cost are note 10's 157 and 80 a day on, from the same sessions): hub's reading
+        // evidence, tokens (note 13) and turns (note 10) of those 80, is one study.
+        let reading = purpose_in("hub", Purpose::Reading, None).unwrap();
+        let wicket = reading
+            .sources
+            .iter()
+            .filter(|e| e.study() == "wicket, merged changes")
+            .count();
+        assert_eq!(wicket, 1, "{:?}", reading.sources);
+        // And in every purpose of every finding, whichever note the rows came from.
+        for ((kind, _), strength) in all() {
+            for purpose in crate::overview::PURPOSES {
+                let Some(s) = purpose_in(kind, *purpose, None) else {
+                    continue;
+                };
+                let n = s
+                    .sources
+                    .iter()
+                    .filter(|e| e.study() == "wicket, merged changes")
+                    .count();
+                assert!(
+                    n <= 1,
+                    "{kind} {purpose:?}: {:?} ({})",
+                    s.sources,
+                    strength.kind
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn microforge_and_the_token_study_count_once_per_finding() {
+        const ONCE: &[&str] = &[
+            "wicket, merged changes",
+            "microforge, merged changes",
+            "token study, 243 tasks",
+        ];
+        // over_selection's rework: microforge's later fixes (note 13) and CI failures (note 10)
+        // are two outcomes of its one merged-change history.
+        let rework = purpose_in("over_selection", Purpose::Rework, None).unwrap();
+        let microforge = rework
+            .sources
+            .iter()
+            .filter(|e| e.study() == "microforge, merged changes")
+            .count();
+        assert_eq!(microforge, 1, "{:?}", rework.sources);
+        // The token study's 243 tasks include note 08's 44 mini-swe-agent tasks: no estimate
+        // rests on those 44 alone, and the all-tasks estimate is the one study.
+        let reach = purpose_in("wide_reach", Purpose::Reading, None).unwrap();
+        assert!(
+            reach.sources.iter().all(|e| e.n != 44),
+            "{:?}",
+            reach.sources
+        );
+        assert!(
+            reach
+                .sources
+                .iter()
+                .any(|e| e.study() == "token study, 243 tasks" && e.n == 243),
+            "{:?}",
+            reach.sources
+        );
+        // Every finding and purpose counts each of them at most once, whichever note a row
+        // came from.
+        for (kind, _) in all().keys() {
+            for purpose in crate::overview::PURPOSES {
+                let Some(s) = purpose_in(kind, *purpose, None) else {
+                    continue;
+                };
+                for study in ONCE {
+                    let n = s.sources.iter().filter(|e| e.study() == *study).count();
+                    assert!(n <= 1, "{kind} {purpose:?} {study}: {:?}", s.sources);
+                }
+            }
+        }
+    }
 }
