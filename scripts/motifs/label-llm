@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""Label what fp's rules couldn't: shell commands no rule knows, unknown tool calls and the
+agent's reasoning (docs/research/29). Each distinct text is labelled once and cached.
+
+    label-llm LABELS.jsonl CACHE.jsonl [--model M] [--limit N] [--batch N] [--workers N]
+
+LABELS.jsonl is `fp mine steps` output; CACHE.jsonl is appended to (one line per distinct text:
+its sha256, kind, label) and is the result. The model sees only the text to label, never the
+run, its outcome or the other steps. Endpoint and key: OPENAI_BASE_URL (default wicket's route
+http://wicket.internal:8080/api/v1) and OPENCODE_GO_API_KEY. Prints the tokens and the list cost
+the route reported.
+"""
+import argparse, concurrent.futures as cf, hashlib, json, os, sys, threading, urllib.request
+
+THOUGHT = {
+    "plan": "says what it will do next, or lays out steps",
+    "guess": "proposes a cause, a hypothesis, or what the fix should be",
+    "check": "reads a result it just got: whether it matches, confirms or refutes something",
+    "recap": "summarises what was done or reports the final result",
+    "other": "none of these",
+}
+ROLES = {
+    "read": "reads file contents", "search": "searches for text or files by pattern",
+    "list": "lists a directory or files", "edit": "changes an existing file",
+    "write": "creates a file", "test": "runs tests", "build": "compiles or type checks",
+    "lint": "lints or formats", "run": "runs something else (a script, a tool, an install, git)",
+    "submit": "submits the work", "other": "none of these or unreadable",
+}
+KINDS = {
+    "thought": ("a coding agent's note to itself while fixing a bug", THOUGHT),
+    "command": ("a shell command a coding agent ran", ROLES),
+    "call": ("a tool call a coding agent made (its name, and the start of what it printed)", ROLES),
+}
+lock = threading.Lock()
+usage = {"in": 0, "out": 0, "cost": 0.0, "calls": 0, "bad": 0}
+
+
+def sha(kind, key):
+    return hashlib.sha256((kind + "\0" + key).encode()).hexdigest()[:20]
+
+
+def ask(model, kind, items):
+    what, labels = KINDS[kind]
+    system = (f"You label {what}. For each numbered item pick exactly one label.\n"
+              + "\n".join(f"- {k}: {v}" for k, v in labels.items())
+              + '\nAnswer with one JSON object mapping each number to a label, e.g. {"1":"plan","2":"check"}. No other text. Do not deliberate: judge each item at a glance and answer at once.')
+    user = "\n\n".join(f"[{i + 1}]\n{text[:1200]}" for i, (_, text) in enumerate(items))
+    base = os.environ.get("OPENAI_BASE_URL", "http://wicket.internal:8080/api/v1")
+    req = urllib.request.Request(base + "/chat/completions", json.dumps({
+        "model": model, "max_tokens": 4000, "reasoning_effort": "low",
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}).encode(),
+        {"Authorization": "Bearer " + os.environ["OPENCODE_GO_API_KEY"], "content-type": "application/json", "User-Agent": "fp-motifs/1"})
+    with urllib.request.urlopen(req, timeout=300) as r:
+        d = json.load(r)
+    u = d.get("usage", {})
+    with lock:
+        usage["calls"] += 1
+        usage["in"] += u.get("prompt_tokens", 0)
+        usage["out"] += u.get("completion_tokens", 0)
+        usage["cost"] += (u.get("opencode") or {}).get("list_cost", 0)
+    choice = d["choices"][0]
+    text = choice["message"]["content"] or ""
+    if not text.strip():
+        raise ValueError(f"empty answer (finish_reason={choice.get('finish_reason')}, {u.get('completion_tokens')} tokens)")
+    a, b = text.find("{"), text.rfind("}")
+    got = json.loads(text[a:b + 1])
+    out = []
+    for i, (h, _) in enumerate(items):
+        lab = got.get(str(i + 1))
+        out.append({"k": h, "kind": kind, "label": lab if lab in labels else None})
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("labels"); ap.add_argument("cache")
+    ap.add_argument("--model", default="deepseek-v4.1-flash")
+    ap.add_argument("--limit", type=int, default=0, help="label at most this many distinct texts")
+    ap.add_argument("--batch", type=int, default=15); ap.add_argument("--workers", type=int, default=8)
+    a = ap.parse_args()
+    done = set()
+    if os.path.exists(a.cache):
+        done = {json.loads(l)["k"] for l in open(a.cache) if l.strip()}
+    todo = {}  # kind -> {hash: text}
+    for line in open(a.labels):
+        r = json.loads(line)
+        if r.get("llm") and r.get("key"):
+            h = sha(r["llm"], r["key"])
+            if h not in done:
+                todo.setdefault(r["llm"], {})[h] = r["key"]
+    jobs = []
+    n = 0
+    for kind, d in todo.items():
+        items = list(d.items())
+        for i in range(0, len(items), a.batch):
+            chunk = items[i:i + a.batch]
+            if a.limit and n >= a.limit:
+                break
+            n += len(chunk)
+            jobs.append((kind, chunk))
+    print(f"{sum(len(c) for _, c in jobs)} distinct texts to label in {len(jobs)} calls", file=sys.stderr)
+    out = open(a.cache, "a")
+
+    def work(job):
+        kind, chunk = job
+        try:
+            return ask(a.model, kind, chunk)
+        except Exception as e:  # an empty or bad answer, or a network error
+            with lock:
+                usage["bad"] += 1
+            print("batch failed:", repr(e)[:100], file=sys.stderr)
+            if len(chunk) == 1:
+                return []  # left unlabelled; the next run tries again
+            half = len(chunk) // 2  # smaller batches fit the model's thinking budget
+            return work((kind, chunk[:half])) + work((kind, chunk[half:]))
+
+    with cf.ThreadPoolExecutor(a.workers) as ex:
+        for res in ex.map(work, jobs):
+            for r in res:
+                if r["label"]:
+                    out.write(json.dumps(r) + "\n")
+            out.flush()
+    print(json.dumps(usage), file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

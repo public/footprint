@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""The agreement of fp's labellers with the hand labels (docs/research/29), per label.
+
+    agreement HAND.jsonl HAND_LABELS.txt LABELS.jsonl CACHE.jsonl
+
+HAND.jsonl is `hand-sample`'s record of the steps drawn; HAND_LABELS.txt has one line per step,
+`ID LABEL [RESULT]`; LABELS.jsonl is `fp mine steps` output and CACHE.jsonl `label-llm`'s.
+Reports, for steps the LLM labelled (thoughts, unknown commands and calls) its agreement with the
+hand label, and for steps the rules labelled their role and result against the hand's. Per label:
+how many the hand set has (support), precision (of the steps the labeller gave the label, the
+share the hand set agrees with) and recall (of the hand's, the share the labeller found).
+"""
+import collections, hashlib, json, sys
+
+hand_jsonl, hand_txt, labels_jsonl, cache_jsonl = sys.argv[1:5]
+drawn = {}
+for l in open(hand_jsonl):
+    r = json.loads(l); drawn[r["id"]] = r
+hand = {}
+for l in open(hand_txt):
+    p = l.split()
+    if p: hand[int(p[0])] = p[1:]
+lab = {}
+for l in open(labels_jsonl):
+    r = json.loads(l); lab[(r["run"], r["n"])] = r
+cache = {}
+for l in open(cache_jsonl):
+    r = json.loads(l); cache[r["k"]] = r["label"]
+sha = lambda kind, key: hashlib.sha256((kind + "\0" + key).encode()).hexdigest()[:20]
+
+
+def report(title, pairs):
+    """pairs: (hand label, machine label)"""
+    n = len(pairs)
+    if not n:
+        print(f"\n{title}: no steps"); return
+    ok = sum(h == m for h, m in pairs)
+    print(f"\n{title}: {ok}/{n} agree ({100 * ok / n:.0f}%)")
+    labels = sorted({h for h, _ in pairs} | {m for _, m in pairs if m})
+    print(f"  {'label':<12}{'hand':>6}{'machine':>9}{'both':>6}{'precision':>11}{'recall':>8}")
+    for x in labels:
+        h = sum(1 for a, _ in pairs if a == x); m = sum(1 for _, b in pairs if b == x)
+        both = sum(1 for a, b in pairs if a == x and b == x)
+        pr = f"{100 * both / m:.0f}%" if m else "-"; rc = f"{100 * both / h:.0f}%" if h else "-"
+        print(f"  {x:<12}{h:>6}{m:>9}{both:>6}{pr:>11}{rc:>8}")
+    # the commonest disagreements
+    miss = collections.Counter((h, m) for h, m in pairs if h != m)
+    print("  commonest disagreements (hand -> machine):", ", ".join(f"{h}->{m}: {c}" for (h, m), c in miss.most_common(6)))
+
+
+thought, llm_other, rule_role, rule_result = [], [], [], []
+missing = 0
+for i, d in drawn.items():
+    r = lab[(d["run"], d["n"])]
+    h = hand[i]
+    if d["stratum"] in ("thought", "llm") and r.get("llm"):
+        m = cache.get(sha(r["llm"], r["key"]))
+        if m is None: missing += 1; continue
+        (thought if d["stratum"] == "thought" else llm_other).append((h[0], m))
+    else:  # a step drawn for the LLM that the rules have since learned to read counts as a rule's
+        rule_role.append((h[0], r["role"]))
+        if len(h) > 1 and r["role"] != "thought":
+            rule_result.append((h[1], r["result"]))
+print(f"{len(drawn)} hand-labelled steps; {missing} without an LLM label yet")
+report("LLM on thoughts (intent)", thought)
+report("LLM on unknown commands and calls (role)", llm_other)
+report("rules on role", rule_role)
+report("rules on result", rule_result)

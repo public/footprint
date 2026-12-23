@@ -1,0 +1,57 @@
+#!/usr/bin/env python3
+"""Draw the steps to label by hand, blind (docs/research/29): shuffled, with no outcome and no
+label of rules or LLM shown.
+
+    hand-sample STEPS.jsonl LABELS.jsonl SEED OUT.jsonl OUT.txt [--thoughts 160 --llm-other 40 --rules 100]
+
+STEPS and LABELS are the sampled runs' files. OUT.jsonl records which steps were drawn;
+OUT.txt is what the labeller reads: each step as the model saw it, with the 3 steps before it.
+"""
+import json, random, sys, argparse
+ap = argparse.ArgumentParser()
+ap.add_argument("steps"); ap.add_argument("labels"); ap.add_argument("seed", type=int)
+ap.add_argument("out_jsonl"); ap.add_argument("out_txt")
+ap.add_argument("--thoughts", type=int, default=160); ap.add_argument("--llm-other", type=int, default=40)
+ap.add_argument("--rules", type=int, default=100)
+a = ap.parse_args()
+rng = random.Random(a.seed)
+runs = {}
+for l in open(a.steps):
+    s = json.loads(l); runs.setdefault(s["run"], []).append(s)
+lab = {}
+for l in open(a.labels):
+    r = json.loads(l); lab[(r["run"], r["n"])] = r
+thought, other, rules = [], [], []
+for run, ss in runs.items():
+    for i, s in enumerate(ss):
+        r = lab[(run, s["n"])]
+        (thought if r.get("llm") == "thought" else other if r.get("llm") else rules if r["role"] not in ("final",) else []).append((run, i))
+def pick(pool, k):
+    # spread over runs: at most 2 steps per run
+    rng.shuffle(pool); out, per = [], {}
+    for run, i in pool:
+        if per.get(run, 0) < 2:
+            per[run] = per.get(run, 0) + 1; out.append((run, i))
+        if len(out) == k: break
+    return out
+# rule steps: stratify by role so rare roles (edit, test) are seen
+by_role = {}
+for run, i in rules: by_role.setdefault(lab[(run, runs[run][i]["n"])]["role"], []).append((run, i))
+roles = sorted(by_role); chosen_rules = []
+for j, role in enumerate(roles):
+    chosen_rules += pick(by_role[role], a.rules // len(roles) + (1 if j < a.rules % len(roles) else 0))
+chosen = [("thought",) + x for x in pick(thought, a.thoughts)] + [("llm",) + x for x in pick(other, a.llm_other)] + [("rule",) + x for x in chosen_rules]
+rng.shuffle(chosen)
+def show(s, n=450, o=220):
+    if s["kind"] == "thought": return "THOUGHT: " + s["text"][:n].replace("\n", " ")
+    if s["kind"] == "final": return "FINAL: " + s["text"][:200].replace("\n", " ")
+    arg = s["args"].get("command") or s["args"].get("path") or s["args"].get("pattern") or ""
+    res = f" -> ok={s.get('ok')} exit={s.get('exit')} out({s.get('out_len')}): " + s.get("out", "")[:o].replace("\n", " ⏎ ")
+    return f"CALL {s['tool']}{(' ' + s['raw']) if s.get('raw') else ''}: {arg[:n]}".replace("\n", " ⏎ ") + res
+with open(a.out_jsonl, "w") as oj, open(a.out_txt, "w") as ot:
+    for k, (why, run, i) in enumerate(chosen, 1):
+        s = runs[run][i]
+        oj.write(json.dumps({"id": k, "run": run, "n": s["n"], "stratum": why}) + "\n")
+        ot.write(f"##### {k}\n")
+        for p in runs[run][max(0, i - 3):i]: ot.write("   before: " + show(p, 110, 60) + "\n")
+        ot.write(">>> " + show(s) + "\n\n")

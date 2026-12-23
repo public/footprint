@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""SWE-Gym's OpenHands trajectories to fp's step format (the same as convert-rebench.mjs).
+
+    convert-gym TRAJECTORIES.jsonl OUT_DIR
+
+Writes OUT_DIR/steps.jsonl and OUT_DIR/runs.jsonl; the outcome is only in runs.jsonl.
+"""
+import json, os, sys
+
+src, out = sys.argv[1:3]
+os.makedirs(out, exist_ok=True)
+steps = open(os.path.join(out, "steps.jsonl"), "w")
+runs = open(os.path.join(out, "runs.jsonl"), "w")
+OUT, THOUGHT = 400, 1200
+
+
+def ends(s):
+    return s if len(s) <= OUT else s[: OUT // 2] + "\n…\n" + s[-OUT // 2:]
+
+
+def canon(name, a):
+    if name == "execute_bash":
+        return "bash", {"command": a.get("command", "")}
+    if name == "str_replace_editor":
+        cmd, path = a.get("command"), a.get("path", "")
+        if cmd == "view":
+            args = {"path": path}
+            vr = a.get("view_range")
+            if isinstance(vr, list) and len(vr) == 2:
+                args["start"], args["end"] = vr
+            # a directory has no extension: a listing
+            return ("read", args) if os.path.basename(path).find(".") > 0 else ("list", {"path": path})
+        if cmd == "create":
+            return "write", {"path": path}
+        return "edit", {"path": path}  # str_replace, insert, undo_edit
+    if name in ("view", "undo_edit", "create_script"):
+        return {"view": "read", "undo_edit": "edit", "create_script": "write"}[name], {"path": a.get("path", "")}
+    if name == "finish":
+        return "submit", {}
+    return "other", {}
+
+
+for line in open(src):
+    r = json.loads(line)
+    run = f"{r['run_id']}:{r['instance_id']}"
+    msgs = r["messages"]
+    results = {m["tool_call_id"]: m["content"] or "" for m in msgs if m["role"] == "tool"}
+    runs.write(json.dumps({"run": run, "task": r["instance_id"], "config": r["run_id"], "scaffold": "openhands",
+                           "resolved": bool(r["resolved"])}) + "\n")
+    n = 0
+    for m in msgs:
+        if m["role"] != "assistant":
+            continue
+        if (m.get("content") or "").strip():
+            steps.write(json.dumps({"run": run, "n": n, "kind": "thought", "text": m["content"][:THOUGHT]}) + "\n"); n += 1
+        for tc in m.get("tool_calls") or []:
+            f = tc["function"]
+            try:
+                a = json.loads(f["arguments"] or "{}")
+            except ValueError:
+                a = {}
+            tool, args = canon(f["name"], a if isinstance(a, dict) else {})
+            out_text = results.get(tc["id"], "")
+            s = {"run": run, "n": n, "kind": "call", "tool": tool, "args": args, "out": ends(out_text), "out_len": len(out_text),
+                 "ok": None, "exit": None}
+            if tool == "other":
+                s["raw"] = f["name"][:120]
+            m_exit = out_text.rsplit("[Command finished with exit code ", 1)
+            if len(m_exit) == 2:
+                try:
+                    s["exit"] = int(m_exit[1].split("]")[0])
+                except ValueError:
+                    pass
+            steps.write(json.dumps(s) + "\n"); n += 1

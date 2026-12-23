@@ -17,6 +17,7 @@ pub mod reads;
 pub mod report;
 pub mod shell;
 pub mod shell_eval;
+pub mod steps;
 pub mod szz;
 pub mod tokens;
 pub mod waste;

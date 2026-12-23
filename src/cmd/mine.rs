@@ -56,6 +56,16 @@ pub enum MineCommand {
     /// agents spent on it and on which models, and how it went (CI failures, send-backs,
     /// review threads, later bug fixes, reverts).
     Outcomes(OutcomesArgs),
+    /// Label agent steps by rule: role × target × result, from steps in fp's step format
+    /// (JSON lines from `scripts/motifs/convert-*`), with what no rule knows marked for the
+    /// LLM labeller (docs/research/29).
+    Steps(StepsArgs),
+}
+
+#[derive(Args)]
+pub struct StepsArgs {
+    /// The steps file (default: standard input).
+    file: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -422,6 +432,15 @@ pub fn run(command: MineCommand, out: &mut impl Write) -> Result<()> {
                 );
             }
             lines(out, rows)
+        }
+        MineCommand::Steps(args) => {
+            let input: Box<dyn std::io::BufRead> = match &args.file {
+                Some(f) => Box::new(std::io::BufReader::new(std::fs::File::open(f)?)),
+                None => Box::new(std::io::stdin().lock()),
+            };
+            let (steps, llm) = footprint::mine::steps::label(input, &mut *out)?;
+            eprintln!("fp: {steps} steps, {llm} for the LLM");
+            Ok(())
         }
         MineCommand::Loops(args) => {
             let conn = args.db.open_read()?;

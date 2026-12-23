@@ -1,0 +1,31 @@
+#!/usr/bin/env python3
+"""A small human-readable sample of the hand set, for a person to check (docs/research/29).
+
+    hand-check HAND.jsonl HAND_LABELS.txt HAND.txt LABELS.jsonl CACHE.jsonl SEED N > check.md
+
+Picks N steps of the hand set at random (SEED) and prints each with its context as the hand
+labeller saw it, the label of the rules or the LLM, and the hand label.
+"""
+import hashlib, json, random, sys
+
+hand_jsonl, hand_txt, ctx_txt, labels_jsonl, cache_jsonl, seed, n = sys.argv[1:8]
+drawn = {json.loads(l)["id"]: json.loads(l) for l in open(hand_jsonl)}
+hand = {int(l.split()[0]): l.split()[1:] for l in open(hand_txt) if l.strip()}
+ctx = {}
+for block in open(ctx_txt).read().split("##### ")[1:]:
+    head, _, body = block.partition("\n")
+    ctx[int(head)] = body.strip()
+lab = {(json.loads(l)["run"], json.loads(l)["n"]): json.loads(l) for l in open(labels_jsonl)}
+cache = {json.loads(l)["k"]: json.loads(l)["label"] for l in open(cache_jsonl)}
+sha = lambda kind, key: hashlib.sha256((kind + "\0" + key).encode()).hexdigest()[:20]
+ids = sorted(random.Random(int(seed)).sample(sorted(drawn), int(n)))
+print(f"# Thirty hand-labelled steps to check\n\nDrawn at random from the 300-step hand set (seed {seed}), shown in step order. The hand")
+print("labels were made by a Sonnet agent (not a human) from each step and the three before it, without")
+print("the run's outcome and without the machine label. Disagree? Say which.\n")
+for i in ids:
+    r = lab[(drawn[i]["run"], drawn[i]["n"])]
+    if r.get("llm"):
+        machine = f"LLM ({r['llm']}): {cache.get(sha(r['llm'], r['key']))}"
+    else:
+        machine = f"rules: role {r['role']}, target {r['target']}, result {r['result']}"
+    print(f"## Step {i}\n\n```\n{ctx[i]}\n```\n\n- machine: {machine}\n- hand: {' '.join(hand[i])}\n")
