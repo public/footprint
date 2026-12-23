@@ -658,16 +658,19 @@ pub fn text(p: &Plan, detail: Detail) -> String {
     if p.files.is_empty() {
         return out;
     }
-    let wider = if p.with_partners > p.code_files {
-        format!(", {} with their usual partners", p.with_partners)
-    } else {
-        String::new()
-    };
-    let _ = writeln!(
-        out,
-        "change    {}{wider}. Agents fail and are fixed later more as a change spans more code files\n          (SWE-bench: 42% at one, 72% at two): settle the list before starting.",
-        count(p.code_files, "code file")
-    );
+    // One file with no usual partner has no list to settle: say nothing.
+    if p.code_files > 1 || p.with_partners > p.code_files {
+        let wider = if p.with_partners > p.code_files {
+            format!(", {} with their usual partners", p.with_partners)
+        } else {
+            String::new()
+        };
+        let _ = writeln!(
+            out,
+            "change    {}{wider}. Agents fail and are fixed later more as a change spans more code files\n          (SWE-bench: 42% at one, 72% at two): settle the list before starting.",
+            count(p.code_files, "code file")
+        );
+    }
     if let Some(info) = &p.agents {
         let _ = writeln!(out, "agents    {}", info.text());
     }
@@ -677,7 +680,7 @@ pub fn text(p: &Plan, detail: Detail) -> String {
     if !detail.locations && !detail.why {
         let _ = writeln!(
             out,
-            "more      fp plan FILE --where (the lines behind each reason), --all (the notes in full), --why\n          (every finding and its evidence); fp show FILE (dependencies, dependents, functions)"
+            "more      fp plan FILE --where (the lines behind each reason), --all (the notes in full, weaker partners), --why\n          (every finding and its evidence); fp show FILE (dependencies, dependents, functions)"
         );
     }
     out
@@ -990,6 +993,49 @@ mod tests {
             },
             Detail::default(),
         )
+    }
+
+    #[test]
+    fn the_list_is_settled_only_for_a_change_that_may_span_files() {
+        let said = |code_files: usize, with_partners: usize| {
+            let p = Plan {
+                not_measured: Vec::new(),
+                files: vec![Planned {
+                    file: "a.py".into(),
+                    lines: None,
+                    verdict: Verdict::FineToChange,
+                    reasons: Vec::new(),
+                    cost: Vec::new(),
+                    expected_turns: None,
+                    partners: Vec::new(),
+                    weak_partners: Vec::new(),
+                    parse_error: None,
+                    unstudied: Vec::new(),
+                    inline_tests: false,
+                    test_file: None,
+                    is_test: false,
+                    findings: Vec::new(),
+                    strengths: BTreeMap::new(),
+                }],
+                code_files,
+                with_partners,
+                stale_calibration: None,
+                agents: None,
+                guidance: Vec::new(),
+            };
+            text(&p, Detail::default())
+        };
+        // One file, no partner at the cut-off: nothing to settle.
+        assert!(!said(1, 1).contains("settle the list"));
+        // One file with a partner: the change may span two.
+        let wider = said(1, 2);
+        assert!(
+            wider.contains("1 code file, 2 with their usual partners"),
+            "{wider}"
+        );
+        assert!(wider.contains("settle the list"));
+        // Several files.
+        assert!(said(2, 2).contains("2 code files"));
     }
 
     #[test]

@@ -282,7 +282,8 @@ fn fp_plan_says_whether_to_refactor_the_part_being_changed() {
         ),
         "{mixed}"
     );
-    assert!(mixed.contains("1 code file"), "{mixed}");
+    // One code file with no usual partner has no list to settle.
+    assert!(!mixed.contains("change "), "{mixed}");
     let only = plan(&["README.md"]);
     assert!(only.contains("not measured  README.md"), "{only}");
     assert!(!only.contains("change "), "{only}");

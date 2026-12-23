@@ -30,6 +30,7 @@ Pooled over the repositories, 12,396 cases:
 
 | share | cases | partner changed in the same commit |
 |---|---|---|
+| 0-10% | 21 | 0.14 |
 | 10-20% | 642 | 0.11 |
 | 20-30% | 2,629 | 0.22 |
 | 30-40% | 2,548 | 0.26 |

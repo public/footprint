@@ -23,7 +23,8 @@ pub struct PlanArgs {
     /// Every finding about each file, with its evidence and suggested action.
     #[arg(long)]
     why: bool,
-    /// The notes in full (the reference tier), not as a count.
+    /// The notes in full (the reference tier), not as a count, and the partners below the share
+    /// `fp plan` names.
     #[arg(long)]
     all: bool,
     /// The directory to measure. Defaults to the nearest one holding `.git` above the first
