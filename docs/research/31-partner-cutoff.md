@@ -88,3 +88,68 @@ Of the partners a change really touched that today's output named (top 3, within
 ## Reproduce
 
 `python3 -I scripts/partner-backtest/backtest.py REPO_GIT_DIR...` (bare clones work).
+
+# Part 2 (fp-kz3): is a partner a change leaves out changed soon after?
+
+*2026-12-23. Driver: `scripts/partner-backtest/review_backtest.py`, run on the clones of
+footprint (main at 341247e), wicket, microforge, ducat, pen and ma; ma has no case.*
+
+`fp review` named partners a change left out at a share of 0.5 or more. Part 1 asked `fp plan`'s
+question (one file, before the change). Review's is: of the files a change has, was a partner
+missing that belonged in it? A case is a partner of a changed code file (changed with it in at
+least 4 of its at least 8 earlier changes, from the history before the commit, as `fp plan`'s
+gate) that the commit did not change, at its highest share over the changed files that have it as a
+partner. Cases from one commit are not independent: intervals below resample whole commits (1,000
+times); nothing else is adjusted.
+
+## First run, and why its controls lean
+
+The partner changes in the next 10 commits (W fixed before the run; 3 and 30 as checks). Controls:
+the partner changed in the 10 commits before (*before*), and the share of all earlier 10-commit
+windows with a change of it (*rate*). Pooled, about 9,600 cases, W=10 (soon after / before / rate): 30-40%
+.41/.46/.37; 40-50% .42/.47/.41; 50-60% .52/.58/.48; 60-70% .58/.64/.54; 70-80% .60/.69/.59; 80-90%
+.65/.73/.62; 90-100% .68/.64/.57. Both controls lean: *before* is high because a high-share partner
+was picked for having changed with the file, often lately; *rate* averages all history, so it lags when
+a file heats up or cools down (older half 0.05 to 0.16 below it, newer half 0.09 to 0.19 above). Not
+used for the decision.
+
+## Second run: local control and the same issue
+
+Rule, fixed before the results: keep the finding only from the lowest share at which the excess over
+its control is at least +0.10 with its 95% interval above zero, pooled and in wicket and microforge,
+on outcome 1 or outcome 2 (outcome 1 where outcome 2 has under 100 left-out partners at 50% or
+more); otherwise it goes behind `--all`.
+
+1. **Local.** The partner changes in the next 10 commits, against the same after commits within 100
+   either side that touch neither the file nor the partner, whose windows don't overlap: file and
+   period held fixed.
+2. **Same issue.** A later commit carrying an issue id the commit carries (fp-, wk-, mf-, ma-: found
+   in at least a quarter of a repository's commits; ducat and pen have none) changes the partner.
+   Control: a code file that isn't in the commit, isn't a partner (two together) of its files and
+   wasn't changed by an earlier commit of the issue, nearest the partner in how often it changed.
+   A partner already changed by an earlier commit of the issue is a false alarm and is left out
+   (6% of left-out partners at 50% or more in footprint, 8% wicket, 16% microforge).
+
+Excess = hit minus control, share cumulative (n; excess [95% interval]):
+
+| share | outcome 1, pooled | outcome 1, wicket | outcome 1, microforge | outcome 2, pooled | outcome 2, wicket | outcome 2, microforge |
+|---|---|---|---|---|---|---|
+| >= 50% | 1,996; +0.04 [+0.02, +0.06] | 1,061; +0.05 [+0.02, +0.08] | 604; +0.02 [-0.02, +0.06] | 1,150; +0.04 [+0.02, +0.06] | 424; +0.03 [0.00, +0.05] | 485; +0.07 [+0.04, +0.10] |
+| >= 70% | 386; +0.03 [-0.02, +0.08] | 172; +0.03 [-0.02, +0.10] | 157; +0.01 [-0.07, +0.08] | 229; +0.05 [+0.02, +0.09] | 72; +0.04 [0.00, +0.10] | 122; +0.07 [+0.02, +0.14] |
+| >= 90% | 47; +0.07 [-0.07, +0.22] | 23; +0.09 [-0.14, +0.31] | 19; -0.01 [-0.20, +0.17] | 25; +0.12 [0.00, +0.26] | 11; +0.18 [0.00, +0.45] | 12; +0.08 [0.00, +0.30] |
+
+Footprint at 50% or more: outcome 1 +0.02 [-0.05, +0.09] (261), outcome 2 +0.00 [-0.04, +0.03] (241).
+At 50% or more, pooled, the partner changes in a later commit of its issue 5% of the time against
+1% for the matched file; in the next 10 commits 56% against 52%. Older / newer half, outcome 1 at
+50% or more: +0.03 / +0.04; outcome 2: +0.04 / +0.04. Checks: W=3 +0.02, W=30 +0.02 at 50% or
+more (only 90% or more at W=30 reaches +0.11, 45 cases). Of left-out partners at 50% or more, a
+later commit of the issue exists for .18 (footprint, which squashes an issue into one commit), .47
+(wicket), .49 (microforge).
+
+**Result: no share passes the rule.** At W=10 the excess is small and mostly above zero, but never 0.10
+except at 90% or more (25 to 47 cases), where the interval includes zero or reaches it. Partners left out
+are therefore named only with `fp review --all` and no longer keep a clean change from reading as
+clean (README, "Partners left out"); the 0.5 in `missing_partners` stays as the share those lines
+use. What this doesn't say: that a left-out partner never matters (one in twenty is changed in a
+later commit of the same issue, five times a matched file), only that no share separates the ones
+that do.

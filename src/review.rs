@@ -56,7 +56,8 @@ pub struct Review {
     /// What the findings the change brings add up to in agent turns, for reference.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expected_turns: Option<crate::priors::ExpectedTurns>,
-    /// Files that changed with a changed file in at least half its changes, left out here.
+    /// Files that changed with a changed file in at least half its changes, left out here. In the
+    /// data always; the text names them only with `all`.
     pub missing_partners: Vec<(String, String, f64)>,
     /// Why the repository's committed calibration may no longer describe it, if so.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -519,7 +520,8 @@ impl NewNames {
     }
 }
 
-/// Partners that change with a changed code file in at least half its changes, left out.
+/// Partners that change with a changed code file in at least half its changes, left out. The
+/// 0.5 stays: no share measured better (note 31), so the text keeps them behind `--all`.
 fn missing_partners(
     project: &Project,
     code_ids: &BTreeSet<usize>,
@@ -723,6 +725,19 @@ pub struct Shown<'a> {
 pub fn text(r: &Review, how: Shown) -> String {
     use std::fmt::Write;
     let mut out = String::new();
+    // Partners left out are named only with `all`: no share predicted that a left-out partner
+    // gets changed soon after, beyond how often the file changes anyway (README, "Partners
+    // left out"), so they neither show nor keep a clean change from reading as clean.
+    let hidden;
+    let r = if how.all || r.missing_partners.is_empty() {
+        r
+    } else {
+        hidden = Review {
+            missing_partners: Vec::new(),
+            ..r.clone()
+        };
+        &hidden
+    };
     // A hook speaks up for two-file commits only when something else is to be said.
     let wide = if how.hint { 3 } else { 2 };
     let guidance = guidance_text(r, how);
@@ -1043,6 +1058,44 @@ mod tests {
                 }
             )
             .is_empty()
+        );
+    }
+
+    #[test]
+    fn partners_left_out_are_named_only_with_all_and_never_spoil_a_clean_change() {
+        let r = Review {
+            files: vec!["src/a.py".into()],
+            not_measured: Vec::new(),
+            code_files: 1,
+            verdict: "commit_as_is",
+            added: Vec::new(),
+            cost: Vec::new(),
+            expected_turns: None,
+            missing_partners: vec![("src/b.py".into(), "src/a.py".into(), 0.8)],
+            stale_calibration: None,
+            guidance: Vec::new(),
+            unvouched: Vec::new(),
+        };
+        let said = text(&r, Shown::default());
+        assert_eq!(said, "fp review: COMMIT AS IS  (1 code file changed)\n");
+        let hint = text(
+            &r,
+            Shown {
+                hint: true,
+                ..Shown::default()
+            },
+        );
+        assert!(hint.is_empty(), "{hint}");
+        let all = text(
+            &r,
+            Shown {
+                all: true,
+                ..Shown::default()
+            },
+        );
+        assert!(
+            all.contains("src/b.py changed in 80% of src/a.py's changes, and isn't in this one"),
+            "{all}"
         );
     }
 }

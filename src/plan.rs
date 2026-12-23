@@ -660,15 +660,24 @@ pub fn text(p: &Plan, detail: Detail) -> String {
     }
     // One file with no usual partner has no list to settle: say nothing.
     if p.code_files > 1 || p.with_partners > p.code_files {
-        let wider = if p.with_partners > p.code_files {
-            format!(", {} with their usual partners", p.with_partners)
+        // Only test files named: their usual partners are the code files in play.
+        let spans = if p.code_files == 0 {
+            format!(
+                "{} that the tests usually change with",
+                count(p.with_partners, "code file")
+            )
+        } else if p.with_partners > p.code_files {
+            format!(
+                "{}, {} with their usual partners",
+                count(p.code_files, "code file"),
+                p.with_partners
+            )
         } else {
-            String::new()
+            count(p.code_files, "code file")
         };
         let _ = writeln!(
             out,
-            "change    {}{wider}. Agents fail and are fixed later more as a change spans more code files\n          (SWE-bench: 42% at one, 72% at two): settle the list before starting.",
-            count(p.code_files, "code file")
+            "change    {spans}. Agents fail and are fixed later more as a change spans more code files\n          (SWE-bench: 42% at one, 72% at two): settle the list before starting."
         );
     }
     if let Some(info) = &p.agents {
@@ -1035,7 +1044,18 @@ mod tests {
         );
         assert!(wider.contains("settle the list"));
         // Several files.
-        assert!(said(2, 2).contains("2 code files"));
+        let several = said(2, 2);
+        assert!(
+            several.contains("2 code files") && several.contains("settle the list"),
+            "{several}"
+        );
+        // Only test files named, with a usual partner: not "0 code files".
+        let tests_only = said(0, 1);
+        assert!(
+            tests_only.contains("change    1 code file that the tests usually change with."),
+            "{tests_only}"
+        );
+        assert!(!tests_only.contains("0 code files"), "{tests_only}");
     }
 
     #[test]

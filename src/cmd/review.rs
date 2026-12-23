@@ -22,8 +22,8 @@ pub struct ReviewArgs {
     /// For a git hook: print nothing when there is nothing to say, and never an error.
     #[arg(long)]
     hint: bool,
-    /// List the reference tier in full (every note, partner left out and the files spanned),
-    /// not as counts.
+    /// List the reference tier in full (every note and the files spanned), not as counts, and
+    /// name the partners the change left out.
     #[arg(long)]
     all: bool,
     /// The repository (default: the one the current directory is in).

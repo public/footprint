@@ -153,18 +153,30 @@ from `fp calibrate`, else wicket's; research note 22) are notes. `--staged` revi
 would record; otherwise the working tree, new files included, against its merge base with
 `--base` (default `HEAD`; `origin/main` for a whole branch). Its text comes in two tiers, as `fp plan`'s: *act on
 this*, what decides the verdict and the cost lines; *for reference*, the notes as counts per
-file and the change's partners left out and code files in one line, with the command that
-lists them in full (`--all`). Then *not vouched for*: a changed file fp couldn't parse (a
+file and the change's code files in one line, with the command that lists them in full
+(`--all`, which also names the partners it left out). Then *not vouched for*: a changed file fp couldn't parse (a
 syntax error: its checks may miss what the change adds past it) or measure, and changed files
 in a language no later-fix study of a deciding check measured, in a repository not calibrated
 for it, where finding nothing rests on other languages' research. A clean change — *commit as
-is* with no findings, notes, partners left out, guidance, unvouched or not-measured files —
+is* with no findings, notes, guidance, unvouched or not-measured files —
 prints one line (`fp review: COMMIT AS IS  (1 code file changed)`); anything to act on or for
 reference prints the tiers below in full. `--json` has the same as
 `unvouched`. Changed paths fp doesn't read (docs, scripts, data) are named once on a
 `not measured` line instead of being dropped. `--hint` is for a git hook: nothing when there is
 nothing to say (a file fp couldn't parse is something to say), and no errors. It is advice and
 always exits 0.
+
+**Partners left out.** `--all` names the usual partners (at least half of a changed file's changes,
+the rest as for `fp plan`) the change left out; by default they are not printed and don't keep a
+clean change from reading as clean. Measured out of sample on five repositories (about 9,600 left-out
+partners: partners from the history before each commit, scored on whether the partner changed in the
+next 10 commits, and on whether a later commit of the same issue changed it), against the partner's
+own rate of change in nearby commits that touched neither file, and against a file of the same
+change count: a left-out partner is changed soon after only 2 to 5 points more often than that
+control at 50% or more and at 70% or more (at 50% or more: +0.04, 95% interval +0.02 to +0.06; later
+in the same issue 5% against 1%), and more only at 90% or more (+0.07 and +0.12, 47 and 25 cases,
+too few to tell), where the rule fixed beforehand asked for 10 and an interval above zero in wicket and
+microforge too. No share did, so none is a cut-off. [Research note 31](docs/research/31-partner-cutoff.md).
 
 **`fp install-hooks`** puts both into the repository's git hooks, where git looks for them
 (`core.hooksPath` included, shared by every worktree), as marked sections beside anything else
