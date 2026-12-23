@@ -42,7 +42,7 @@ pub struct CheckArgs {
     #[arg(long)]
     include_tests: bool,
     /// Fail on the overview's findings of these kinds (comma-separated, e.g.
-    /// `cycle,undeclared`; `all` for every kind).
+    /// `cycle,undeclared`; `all` for every kind check can report).
     #[arg(long, value_name = "KIND,...", value_delimiter = ',')]
     findings: Vec<String>,
     /// Print the violations and findings as JSON.
@@ -115,20 +115,56 @@ pub fn run(args: CheckArgs, out: &mut impl Write) -> Result<ExitCode> {
     )
 }
 
-/// The finding kinds asked for, checked against the kinds there are.
+/// Kinds that are not among the overview's findings, so `fp check` could never report them:
+/// `model_outcomes` is kept apart (per area, for `fp report models` and `fp show`), and
+/// `wide_change` is a change's measure, which only `fp plan` and `fp review` read.
+const NOT_CHECKABLE: &[&str] = &["model_outcomes", "wide_change"];
+
+/// The kinds `fp check --findings` supports.
+fn checkable() -> Vec<&'static str> {
+    overview::KINDS
+        .iter()
+        .copied()
+        .filter(|k| !NOT_CHECKABLE.contains(k))
+        .collect()
+}
+
+/// The finding kinds asked for, checked against the kinds `fp check` can report.
 fn kinds(asked: &[String]) -> Result<Vec<&'static str>> {
+    let supported = checkable();
     let mut kinds = Vec::new();
     for k in asked {
         if k == "all" {
-            return Ok(overview::KINDS.to_vec());
+            return Ok(supported);
         }
-        match overview::KINDS.iter().find(|known| **known == k.as_str()) {
+        match supported.iter().find(|known| **known == k.as_str()) {
             Some(known) => kinds.push(*known),
             None => bail!(
-                "no finding kind {k:?}; kinds are {}",
-                overview::KINDS.join(", ")
+                "fp check can't report {k:?}; kinds are {}",
+                supported.join(", ")
             ),
         }
     }
     Ok(kinds)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kinds_fp_check_can_never_report_are_refused_with_the_supported_list() {
+        for bad in ["wide_change", "model_outcomes", "nonsense"] {
+            let err = kinds(&[bad.to_owned()]).unwrap_err().to_string();
+            assert!(err.contains(bad) && err.contains("cycle, "), "{err}");
+            assert!(
+                !err.contains("wide_change,") && !err.ends_with("wide_change"),
+                "{err}"
+            );
+        }
+        assert!(kinds(&["cycle".to_owned()]).is_ok());
+        let all = kinds(&["all".to_owned()]).unwrap();
+        assert!(all.contains(&"cycle") && !all.contains(&"wide_change"));
+        assert!(!all.contains(&"model_outcomes"));
+    }
 }
