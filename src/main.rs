@@ -67,6 +67,10 @@ enum Command {
     /// (docs/data-loop.md).
     #[command(subcommand)]
     Activity(cmd::activity::ActivityCommand),
+    /// Decompress a zstd file to standard output (for scripts/datasets/get where there is no
+    /// zstd).
+    #[command(hide = true)]
+    UnpackZst(cmd::unpack_zst::UnpackZstArgs),
 }
 
 fn main() -> ExitCode {

@@ -14,6 +14,10 @@ mf package list                                                # every package
 mf package list swe-gym-openhands                              # its versions
 ```
 
+`get` needs `mf` and `tar`, and `zstd` or `fp` on `PATH`: it uses `zstd` when there is one, and
+otherwise `fp unpack-zst` (a hidden command, a pure-Rust decoder, for dev images that carry no
+zstd; build it with `cargo build --release` and put `target/release` on `PATH`; an `fp` installed before this command existed will print an overview of the file instead).
+
 The `*-text` packages have two versions per download: the JSON lines as downloaded (`VERSION`),
 and the same rows as Parquet with zstd (`VERSION-parquet`, about 63% of the gzipped size, 0.8 GB
 for all eleven against 1.3 GB). Read the Parquet without loading it all, e.g. with DuckDB:

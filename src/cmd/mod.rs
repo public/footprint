@@ -13,6 +13,7 @@ pub mod plan;
 pub mod report;
 pub mod review;
 pub mod show;
+pub mod unpack_zst;
 pub mod validate;
 
 use std::io::Write;
@@ -103,5 +104,6 @@ pub fn dispatch(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         }
         Some(Command::Db(command)) => done(db::run(command, out)),
         Some(Command::Activity(command)) => done(activity::run(command, out)),
+        Some(Command::UnpackZst(args)) => done(unpack_zst::run(args)),
     }
 }
