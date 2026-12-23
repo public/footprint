@@ -283,12 +283,137 @@ fn parse_log(text: &str) -> Vec<RawCommit> {
 
 /// Every commit reachable from HEAD (or as `log_args` say), newest first.
 pub fn mine(repo: &Path, options: &Options) -> Result<Vec<CommitRecord>> {
+    mine_cached(repo, options, None)
+}
+
+/// A commit as git reported it, before fp's reading of it: all that is kept on disk. It
+/// depends only on the commit (ids are content hashes) and on `git log -M`, never on
+/// `Options`, the manifests on disk or fp's rules, which are applied after loading.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StoredCommit {
+    commit: String,
+    parents: Vec<String>,
+    time: i64,
+    email: String,
+    subject: String,
+    body: String,
+    /// (path, renamed from, added, deleted)
+    changes: Vec<StoredChange>,
+}
+
+/// (path, renamed from, added, deleted)
+type StoredChange = (String, Option<String>, Option<u64>, Option<u64>);
+
+/// Bump when what `git log` is asked for, or how it is read into a `StoredCommit`, changes.
+const STORE_VERSION: u32 = 1;
+
+impl From<&RawCommit> for StoredCommit {
+    fn from(r: &RawCommit) -> Self {
+        StoredCommit {
+            commit: r.commit.clone(),
+            parents: r.parents.clone(),
+            time: r.time,
+            email: r.email.clone(),
+            subject: r.subject.clone(),
+            body: r.body.clone(),
+            changes: r
+                .changes
+                .iter()
+                .map(|c| (c.path.clone(), c.renamed_from.clone(), c.added, c.deleted))
+                .collect(),
+        }
+    }
+}
+
+impl From<StoredCommit> for RawCommit {
+    fn from(s: StoredCommit) -> Self {
+        RawCommit {
+            commit: s.commit,
+            parents: s.parents,
+            time: s.time,
+            email: s.email,
+            subject: s.subject,
+            body: s.body,
+            changes: s
+                .changes
+                .into_iter()
+                .map(|(path, renamed_from, added, deleted)| FileChange {
+                    path,
+                    renamed_from,
+                    added,
+                    deleted,
+                    module: String::new(),
+                    language: None,
+                })
+                .collect(),
+        }
+    }
+}
+
+/// Where a repository's caches live: `fp/` in its git directory (shared by worktrees, never
+/// part of a commit), or the directory in `FP_CACHE_DIR`; `FP_CACHE_DIR=off` turns them off.
+/// Everything in it can be deleted at any time: fp rebuilds what it finds missing.
+pub fn cache_dir(repo: &Path) -> Option<PathBuf> {
+    match std::env::var_os("FP_CACHE_DIR") {
+        Some(d) if d == "off" => return None,
+        Some(d) if !d.is_empty() => return Some(PathBuf::from(d)),
+        _ => {}
+    }
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .output()
+        .ok()?;
+    let dir = String::from_utf8(out.stdout).ok()?;
+    (out.status.success() && !dir.trim().is_empty()).then(|| Path::new(dir.trim()).join("fp"))
+}
+
+fn store_path(dir: &Path) -> PathBuf {
+    dir.join(format!("commits-v{STORE_VERSION}.jsonl"))
+}
+
+/// The stored commits in `dir`, by id. A missing, unreadable or damaged file is an empty cache
+/// (a damaged line is only skipped).
+fn load_store(dir: &Path) -> HashMap<String, StoredCommit> {
+    let Ok(text) = std::fs::read_to_string(store_path(dir)) else {
+        return HashMap::new();
+    };
+    text.lines()
+        .filter_map(|l| serde_json::from_str::<StoredCommit>(l).ok())
+        .filter(|c| is_object_id(&c.commit) && c.parents.iter().all(|p| is_object_id(p)))
+        .map(|c| (c.commit.clone(), c))
+        .collect()
+}
+
+/// Replace the store with `commits`, by writing beside it and renaming, so a reader never
+/// sees half a file. Failing to write loses only the cache.
+fn save_store(dir: &Path, commits: &[&StoredCommit]) {
+    let write = || -> std::io::Result<()> {
+        use std::io::Write;
+        std::fs::create_dir_all(dir)?;
+        let tmp = dir.join(format!("commits.{}.tmp", std::process::id()));
+        let mut out = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
+        for c in commits {
+            serde_json::to_writer(&mut out, c)?;
+            out.write_all(b"\n")?;
+        }
+        out.flush()?;
+        drop(out);
+        std::fs::rename(&tmp, store_path(dir)).inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
+    };
+    let _ = write();
+}
+
+/// The ids of the commits `log_args` select, newest first.
+fn list_commits(repo: &Path, log_args: &[String]) -> Result<Vec<String>> {
     let output = Command::new("git")
         .arg("-C")
         .arg(repo)
-        .args(["log", "-z", "-M", "--numstat"])
-        .arg(LOG_FORMAT)
-        .args(&options.log_args)
+        .args(["log", "--format=%H"])
+        .args(log_args)
         .output()
         .context("running git log")?;
     if !output.status.success() {
@@ -297,12 +422,95 @@ pub fn mine(repo: &Path, options: &Options) -> Result<Vec<CommitRecord>> {
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
-    let text = String::from_utf8_lossy(&output.stdout);
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::to_owned)
+        .collect())
+}
+
+/// `git log -z -M --numstat` for `args`, read into commits; `stdin` is fed to it when given.
+fn log_commits(repo: &Path, args: &[String], stdin: Option<&str>) -> Result<Vec<RawCommit>> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["log", "-z", "-M", "--numstat"])
+        .arg(LOG_FORMAT)
+        .args(args)
+        .stdin(if stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("running git log")?;
+    // Written from a thread: git answers while it reads, and a full pipe would block both.
+    let feeder = stdin.map(|ids| {
+        let mut pipe = child.stdin.take().expect("piped stdin");
+        let ids = ids.to_owned();
+        std::thread::spawn(move || pipe.write_all(ids.as_bytes()))
+    });
+    let output = child.wait_with_output().context("running git log")?;
+    if let Some(f) = feeder {
+        let _ = f.join();
+    }
+    if !output.status.success() {
+        bail!(
+            "git log failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(parse_log(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// The raw commits `log_args` select, newest first: from the store in `cache` for the ones it
+/// holds, from git for the rest, which are then stored.
+fn raw_commits(repo: &Path, log_args: &[String], cache: Option<&Path>) -> Result<Vec<RawCommit>> {
+    let Some(dir) = cache else {
+        return log_commits(repo, log_args, None);
+    };
+    let ids = list_commits(repo, log_args)?;
+    let mut store = load_store(dir);
+    let missing: Vec<&String> = ids.iter().filter(|id| !store.contains_key(*id)).collect();
+    if !missing.is_empty() {
+        let mut input = String::new();
+        for id in &missing {
+            input.push_str(id);
+            input.push('\n');
+        }
+        let found = log_commits(
+            repo,
+            &["--no-walk=unsorted".into(), "--stdin".into()],
+            Some(&input),
+        )?;
+        for raw in &found {
+            store.insert(raw.commit.clone(), StoredCommit::from(raw));
+        }
+        let all: Vec<&StoredCommit> = store.values().collect();
+        save_store(dir, &all);
+    }
+    Ok(ids
+        .iter()
+        .filter_map(|id| store.remove(id))
+        .map(RawCommit::from)
+        .collect())
+}
+
+/// `mine`, reading commits it has seen before from the store in `cache` (see `cache_dir`).
+pub fn mine_cached(
+    repo: &Path,
+    options: &Options,
+    cache: Option<&Path>,
+) -> Result<Vec<CommitRecord>> {
+    let raws = raw_commits(repo, &options.log_args, cache)?;
     let ignored = ignored_paths(&options.exclude)?;
     let mut modules = Modules::new(repo);
 
     let mut out = Vec::new();
-    for raw in parse_log(&text) {
+    for raw in raws {
         let RawCommit {
             commit,
             parents,
@@ -634,6 +842,67 @@ mod tests {
         );
         assert_eq!(commits[0].parent, real[1]);
         assert_eq!(commits[0].files.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_second_read_comes_from_the_store_and_new_commits_are_added() {
+        let dir = std::env::temp_dir().join(format!("fp-store-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = dir.join("store");
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(&dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}");
+        };
+        let commit = |text: &str, msg: &str| {
+            std::fs::write(dir.join("a.rs"), text).unwrap();
+            git(&["add", "a.rs"]);
+            git(&["commit", "-q", "-m", msg]);
+        };
+        git(&["init", "-q"]);
+        commit("fn a() {}\n", "one");
+        let options = Options {
+            max_files: 50,
+            exclude: Vec::new(),
+            log_args: Vec::new(),
+        };
+        let first = mine_cached(&dir, &options, Some(&store)).unwrap();
+        assert_eq!(first, mine(&dir, &options).unwrap());
+        assert!(store_path(&store).is_file());
+
+        // Edit the stored subject: only a read from the store can show it.
+        let path = store_path(&store);
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(
+            &path,
+            text.replace("\"subject\":\"one\"", "\"subject\":\"fix: cached\""),
+        )
+        .unwrap();
+        commit("fn a() {}\nfn b() {}\n", "two");
+        let second = mine_cached(&dir, &options, Some(&store)).unwrap();
+        assert_eq!(second.len(), 2);
+        assert_eq!(second[0].message.change_type, None);
+        assert_eq!(second[1].message.change_type.as_deref(), Some("fix"));
+
+        // A damaged store is an empty one.
+        std::fs::write(&path, "not json\n").unwrap();
+        assert_eq!(
+            mine_cached(&dir, &options, Some(&store)).unwrap(),
+            mine(&dir, &options).unwrap()
+        );
+        // And a limited range uses the same store.
+        let one = Options {
+            log_args: vec!["-1".into()],
+            ..options
+        };
+        assert_eq!(mine_cached(&dir, &one, Some(&store)).unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

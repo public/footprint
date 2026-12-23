@@ -48,6 +48,13 @@ out vendored and generated code (`vendor/`, `third_party/`, `third-party/`,
 and what `.gitattributes` marks `linguist-vendored` or `linguist-generated`)
 unless given `--include-vendored`.
 
+**The history cache.** Reading history is most of a warm run, so fp keeps what `git log` said about
+each commit in `fp/commits-v1.jsonl` inside the repository's git directory (shared by worktrees,
+never committed), and asks git only for commits not in it. Commits are keyed by id, which is a hash
+of their content, and fp's own rules (modules, excludes, skipped and bot commits) are applied after
+loading, so the cache never goes stale. It is safe to delete at any time; a damaged file is ignored.
+`FP_CACHE_DIR=DIR` puts it elsewhere and `FP_CACHE_DIR=off` turns it off.
+
 **`fp plan FILE...`** is for an agent about to change files: for each, a verdict,
 *consider refactoring first* or *fine to change*, the reasons in a few words, the files that
 changed with it most often (its likely partners, with their share of its changes) and its

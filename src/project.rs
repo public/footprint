@@ -149,13 +149,14 @@ impl Project {
             .unwrap_or_default();
         let (history, commits) = match &repo {
             Some(repo) if options.history => {
-                let commits = git::mine(
+                let commits = git::mine_cached(
                     repo,
                     &git::Options {
                         max_files: MAX_FILES_PER_CHANGE,
                         exclude: Vec::new(),
                         log_args: log_args.clone(),
                     },
+                    git::cache_dir(repo).as_deref(),
                 )?;
                 let n = commits.len();
                 module_pairs = Some(history::module_pairs(&commits, 5, 5));
