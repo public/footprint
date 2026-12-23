@@ -225,6 +225,37 @@ fn fp_plan_says_whether_to_refactor_the_part_being_changed() {
     assert!(both.contains("discards 4 errors"), "{both}");
     assert!(both.contains("clean.py  FINE TO CHANGE"), "{both}");
     assert!(both.contains("2 code files"), "{both}");
+    // Targets fp doesn't read (markdown, extensionless scripts) don't fail the plan: they are
+    // named once, and the rest is planned as usual.
+    std::fs::write(root.join("README.md"), "# notes\n").unwrap();
+    std::fs::create_dir_all(root.join("docs")).unwrap();
+    std::fs::write(root.join("docs/events.md"), "# events\n").unwrap();
+    std::fs::create_dir_all(root.join("scripts/github-prs")).unwrap();
+    std::fs::write(root.join("scripts/github-prs/join"), "#!/bin/sh\necho hi\n").unwrap();
+    let mixed = plan(&[
+        "risky.py",
+        "README.md",
+        "docs/events.md",
+        "scripts/github-prs/join",
+    ]);
+    assert!(
+        mixed.contains("risky.py  CONSIDER REFACTORING FIRST"),
+        "{mixed}"
+    );
+    assert_eq!(mixed.matches("not measured").count(), 1, "{mixed}");
+    assert!(
+        mixed.contains(
+            "not measured  README.md, docs/events.md, scripts/github-prs/join  (fp reads Python, TypeScript, Rust or Go code, not ignored)"
+        ),
+        "{mixed}"
+    );
+    assert!(mixed.contains("1 code file"), "{mixed}");
+    let only = plan(&["README.md"]);
+    assert!(only.contains("not measured  README.md"), "{only}");
+    assert!(!only.contains("change "), "{only}");
+    let json = plan(&["README.md", "risky.py", "--json"]);
+    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(value["not_measured"][0], "README.md", "{json}");
     // Narrowed to a function with no discarded errors, the same file is fine to change.
     let calm = plan(&["risky.py#calm"]);
     assert!(calm.contains("FINE TO CHANGE"), "{calm}");
@@ -429,6 +460,90 @@ fn fp_review_reports_what_a_staged_change_added_and_never_fails() {
     std::fs::create_dir_all(&outside).unwrap();
     assert_eq!(review(&outside, &["--hint"]), "");
     let _ = std::fs::remove_dir_all(&outside);
+}
+
+#[test]
+fn fp_review_notes_changed_files_it_does_not_measure_once() {
+    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("review-non-code");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let git = |args: &[&str]| {
+        let ok = Command::new("git")
+            .current_dir(&root)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap()
+            .status
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    std::fs::write(root.join("README.md"), "# notes\n").unwrap();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/x.rs"), "pub fn x() -> i32 {\n    2\n}\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "base"]);
+    let fp = env!("CARGO_BIN_EXE_fp");
+    let review = |args: &[&str]| {
+        let out = Command::new(fp)
+            .env("XDG_DATA_HOME", env!("CARGO_TARGET_TMPDIR"))
+            .current_dir(&root)
+            .arg("review")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    std::fs::create_dir_all(root.join("docs")).unwrap();
+    std::fs::write(root.join("docs/notes.md"), "# more\n").unwrap();
+    std::fs::write(root.join("README.md"), "# notes\nmore\n").unwrap();
+    std::fs::write(root.join("src/x.rs"), "pub fn x() -> i32 {\n    1\n}\n").unwrap();
+    git(&["add", "."]);
+    let mixed = review(&["--staged"]);
+    assert!(mixed.contains("fp review: COMMIT AS IS"), "{mixed}");
+    assert_eq!(mixed.matches("not measured").count(), 1, "{mixed}");
+    assert!(
+        mixed.contains(
+            "not measured  README.md, docs/notes.md  (fp reads Python, TypeScript, Rust or Go code, not ignored)"
+        ),
+        "{mixed}"
+    );
+    // JSON carries the same list.
+    let json = review(&["--staged", "--json"]);
+    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let names: Vec<&str> = value["not_measured"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["README.md", "docs/notes.md"], "{json}");
+    // A change that only touches files fp doesn't read says so once and is silent in a hook.
+    git(&["commit", "-q", "-m", "mixed"]);
+    std::fs::write(root.join("README.md"), "# notes\nmore again\n").unwrap();
+    git(&["add", "README.md"]);
+    let only = review(&["--staged"]);
+    assert!(
+        only.contains(
+            "fp review: no code files fp reads changed\nnot measured  README.md  (fp reads Python, TypeScript, Rust or Go code, not ignored)\n"
+        ),
+        "{only}"
+    );
+    assert_eq!(review(&["--staged", "--hint"]), "");
 }
 
 /// `fp review --base` compares with the merge base, not the base branch's moving tip.

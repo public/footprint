@@ -43,6 +43,9 @@ pub struct Added {
 #[derive(Clone, Debug, Serialize)]
 pub struct Review {
     pub files: Vec<String>,
+    /// Changed paths fp doesn't measure (docs, scripts, data), named once rather than dropped.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub not_measured: Vec<String>,
     pub code_files: usize,
     pub verdict: &'static str,
     pub added: Vec<Added>,
@@ -588,6 +591,11 @@ pub fn review(
     let guidance_paths = changed_names(repo, against)?;
     let guidance_lines = added_lines_for_guidance(repo, against)?;
     let guidance = project.guidance.fired(&guidance_paths, &guidance_lines);
+    let not_measured: Vec<String> = guidance_paths
+        .iter()
+        .filter(|n| crate::lang::Language::of(Path::new(n)).is_none())
+        .map(|n| show(&repo.join(n).to_string_lossy()))
+        .collect();
     let complex = complex_threshold(project);
     let mut names = NewNames::default();
     let (mut added, mut files, mut code_ids, mut code_files) =
@@ -683,6 +691,7 @@ pub fn review(
     let expected_turns = crate::priors::expected_turns(added.iter().map(|a| a.kind), cal.as_ref());
     Ok(Review {
         files,
+        not_measured,
         code_files,
         verdict,
         added,
@@ -728,6 +737,7 @@ pub fn text(r: &Review, how: Shown) -> String {
     if r.code_files == 0 && r.unvouched.is_empty() {
         if !how.hint {
             out.push_str("fp review: no code files fp reads changed\n");
+            out.push_str(&not_measured_text(r, how.hint));
         }
         out.push_str(&guidance);
         return out;
@@ -742,6 +752,7 @@ pub fn text(r: &Review, how: Shown) -> String {
         "fp review: {verdict}  ({} changed)",
         count(r.code_files, "code file")
     );
+    out.push_str(&not_measured_text(r, how.hint));
     out.push_str(&guidance);
     let act = act_text(r, how.command);
     if !act.is_empty() {
@@ -769,6 +780,17 @@ pub fn text(r: &Review, how: Shown) -> String {
         let _ = writeln!(out, "  calibration  {why}");
     }
     out
+}
+
+/// The files fp doesn't measure, named once on one line instead of failing or vanishing.
+fn not_measured_text(r: &Review, hint: bool) -> String {
+    if hint || r.not_measured.is_empty() {
+        return String::new();
+    }
+    format!(
+        "not measured  {}  (fp reads Python, TypeScript, Rust or Go code, not ignored)\n",
+        r.not_measured.join(", ")
+    )
 }
 
 /// The guidance section for this review: titles only in a hook hint (change-triggered blocks
@@ -966,6 +988,7 @@ mod tests {
         assert_eq!(unvouched[0].language, "python");
         let r = Review {
             files: vec!["src/a.py".into()],
+            not_measured: Vec::new(),
             code_files,
             verdict: "commit_as_is",
             added: Vec::new(),

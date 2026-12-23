@@ -173,6 +173,10 @@ pub struct Planned {
 #[derive(Clone, Debug, Serialize)]
 pub struct Plan {
     pub files: Vec<Planned>,
+    /// Targets that exist but that fp doesn't measure (README, docs, scripts, ignored paths),
+    /// named once instead of failing the whole plan.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub not_measured: Vec<String>,
     /// Code files the change names, and with their likely partners.
     pub code_files: usize,
     pub with_partners: usize,
@@ -200,13 +204,15 @@ pub fn plan(
     let mut named = std::collections::BTreeSet::new();
     let mut partners_all = std::collections::BTreeSet::new();
     let mut match_paths = Vec::new();
+    let mut not_measured = Vec::new();
     for t in targets {
-        let id = project.find(&t.path).ok_or_else(|| {
-            format!(
-                "{} isn't a file fp reads (Python, TypeScript, Rust or Go, not ignored)",
-                t.path.display()
-            )
-        })?;
+        let Some(id) = project.find(&t.path) else {
+            let name = show(&t.path.to_string_lossy());
+            if !not_measured.contains(&name) {
+                not_measured.push(name);
+            }
+            continue;
+        };
         let f = &project.files[id];
         match_paths.push(crate::guidance::relative_path(
             &project.base,
@@ -420,6 +426,7 @@ pub fn plan(
         .and_then(|(r, c)| crate::calibrate::stale(r, c));
     Ok(Plan {
         files,
+        not_measured,
         code_files,
         with_partners,
         stale_calibration,
@@ -615,6 +622,16 @@ pub fn text(p: &Plan, detail: Detail) -> String {
         out.push('\n');
     }
     out.push_str(&crate::guidance::text(&p.guidance));
+    if !p.not_measured.is_empty() {
+        let _ = writeln!(
+            out,
+            "not measured  {}  (fp reads Python, TypeScript, Rust or Go code, not ignored)",
+            p.not_measured.join(", ")
+        );
+    }
+    if p.files.is_empty() {
+        return out;
+    }
     let wider = if p.with_partners > p.code_files {
         format!(", {} with their usual partners", p.with_partners)
     } else {
@@ -919,6 +936,7 @@ mod tests {
     #[test]
     fn a_purpose_that_only_advises_costs_one_line_and_never_decides() {
         let p = Plan {
+            not_measured: Vec::new(),
             files: vec![Planned {
                 file: "a.rs".into(),
                 lines: None,
@@ -982,6 +1000,7 @@ mod tests {
         };
         let plain = {
             let p = Plan {
+                not_measured: Vec::new(),
                 files: vec![f.clone()],
                 code_files: 1,
                 with_partners: 1,
@@ -995,6 +1014,7 @@ mod tests {
         f.expected_turns = crate::priors::expected_turns(["swallowed_errors"], None);
         assert!(f.expected_turns.is_some());
         let p = Plan {
+            not_measured: Vec::new(),
             files: vec![f],
             code_files: 1,
             with_partners: 1,
@@ -1023,6 +1043,7 @@ mod tests {
             spots: Vec::new(),
         };
         let p = Plan {
+            not_measured: Vec::new(),
             files: vec![Planned {
                 file: "a.py".into(),
                 lines: None,

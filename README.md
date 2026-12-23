@@ -86,7 +86,8 @@ config_gates`), and `--all` lists them. A file fp can't vouch for says so (`unvo
 whose parser found a syntax error (findings past it may be missing), and one in a language no
 later-fix study of a deciding finding measured (Python and TypeScript, for now: the studies
 are of Rust and Go, `language` in `priors.toml`) when `fp calibrate` hasn't measured it here.
-It is advice and always exits 0.
+Paths fp doesn't read (docs, scripts, data) are named once on a `not measured` line instead of
+failing the plan; the rest are planned as usual. It is advice and always exits 0.
 
 **`fp couple A B`** says how likely two branches are to interfere, for a merge queue deciding
 what to batch, how far to speculate and where to split a failed batch. `fp couple --queue BR1
@@ -143,8 +144,10 @@ lists them in full (`--all`). Then *not vouched for*: a changed file fp couldn't
 syntax error: its checks may miss what the change adds past it) or measure, and changed files
 in a language no later-fix study of a deciding check measured, in a repository not calibrated
 for it, where finding nothing rests on other languages' research. `--json` has the same as
-`unvouched`. `--hint` is for a git hook: nothing when there is nothing to say (a file fp
-couldn't parse is something to say), and no errors. It is advice and always exits 0.
+`unvouched`. Changed paths fp doesn't read (docs, scripts, data) are named once on a
+`not measured` line instead of being dropped. `--hint` is for a git hook: nothing when there is
+nothing to say (a file fp couldn't parse is something to say), and no errors. It is advice and
+always exits 0.
 
 **`fp install-hooks`** puts both into the repository's git hooks, where git looks for them
 (`core.hooksPath` included, shared by every worktree), as marked sections beside anything else
