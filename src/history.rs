@@ -203,17 +203,22 @@ pub fn analyse(
 /// The Shannon entropy, in bits, of counts as a distribution; `None` for no counts.
 fn entropy(counts: &[u32]) -> Option<f64> {
     let total: u32 = counts.iter().sum();
-    (total > 0).then(|| {
-        counts
+    if total == 0 {
+        return None;
+    }
+    // Sort before summing: the terms are a multiset, but their sum in floating point
+    // depends on the order, and `counts` is built by walking a `HashMap`.
+    let mut sorted: Vec<u32> = counts.iter().copied().filter(|&n| n > 0).collect();
+    sorted.sort_unstable();
+    Some(
+        sorted
             .iter()
-            .filter(|&&n| n > 0)
             .map(|&n| {
                 let p = f64::from(n) / f64::from(total);
                 -p * p.log2()
             })
-            .sum::<f64>()
-            + 0.0
-    })
+            .sum::<f64>(),
+    )
 }
 
 /// The repository a path is in: the nearest directory at or above it with a `.git`.
@@ -279,4 +284,22 @@ pub fn module_pairs(commits: &[CommitRecord], min_together: u32, limit: usize) -
     });
     out.truncate(limit);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::entropy;
+
+    #[test]
+    fn entropy_does_not_depend_on_order() {
+        // The naive sum over these counts differs in the last bit when reversed.
+        let counts = [7, 20, 23];
+        let forward = entropy(&counts).unwrap();
+        let mut reversed = counts;
+        reversed.reverse();
+        assert_eq!(forward.to_bits(), entropy(&reversed).unwrap().to_bits());
+        assert_eq!(forward.to_bits(), entropy(&[23, 7, 20]).unwrap().to_bits());
+        assert_eq!(entropy(&[]), None);
+        assert_eq!(entropy(&[0, 0]), None);
+    }
 }
