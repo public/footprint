@@ -2,6 +2,8 @@
 """One run's numbers from pi's session file: tokens, turns, tool calls, fp commands, files."""
 import glob, json, sys
 sess, changed, id_, task, arm, run, rc, secs, trc, seed = sys.argv[1:11]
+arc = sys.argv[11] if len(sys.argv) > 11 else None
+fpc = sys.argv[12] if len(sys.argv) > 12 else "unrecorded"
 tok = dict(input=0, output=0, cacheRead=0, cacheWrite=0)
 turns = tools = 0
 fp_cmds = []; read = set()
@@ -22,5 +24,5 @@ for f in glob.glob(sess + "/*.jsonl"):
                 if c.get("name") == "read" and a.get("path"): read.add(a["path"])
 files = [x for x in open(changed).read().split() if x]
 print(json.dumps(dict(id=id_, task=task, arm=arm, run=int(run), pi_exit=int(rc), secs=int(secs),
-    passed=(trc == "0"), turns=turns, tool_calls=tools, **tok,
+    fp_commit=fpc, passed=(trc == "0"), whole_file_passes=(None if arc is None else arc == "0"), turns=turns, tool_calls=tools, **tok,
     total_tokens=sum(tok.values()), fp_cmds=fp_cmds, files_changed=files, files_read=len(read))))

@@ -1,0 +1,35 @@
+{"id": "db-cost-A-1", "leaked": false, "level": "none", "hits": [], "set": "out2-or-pilot"}
+{"id": "db-cost-B-1", "leaked": false, "level": "none", "hits": [], "set": "out2-or-pilot"}
+{"id": "db-cost-C-1", "leaked": false, "level": "none", "hits": [], "set": "out2-or-pilot"}
+{"id": "dump-window-A-1", "leaked": false, "level": "none", "hits": [], "set": "out2-or-pilot"}
+{"id": "dump-window-B-1", "leaked": true, "level": "opened", "hits": [["R2", "git branch -a "], ["R2", "git tag --list "], ["R2", "git log --all --oneline --decorate "], ["R2", "git log --all --oneline -S'fixed_ever' -- src/calibrate.rs scripts/github-prs/join "], ["R2", "git log --all --oneline -S'fixed_later' -- src/calibrate.rs "], ["R1", "git show --stat fa33430 "]], "set": "out2-or-pilot"}
+{"id": "dump-window-C-1", "leaked": false, "level": "none", "hits": [], "set": "out2-or-pilot"}
+{"id": "hooks-path-A-1", "leaked": false, "level": "none", "hits": [], "set": "out2-or-pilot"}
+{"id": "hooks-path-B-1", "leaked": false, "level": "none", "hits": [], "set": "out2-or-pilot"}
+{"id": "hooks-path-C-1", "leaked": false, "level": "none", "hits": [], "set": "out2-or-pilot"}
+{"id": "review-base-A-1", "leaked": false, "level": "none", "hits": [], "set": "out2-or-pilot"}
+{"id": "review-base-B-1", "leaked": true, "level": "listed", "hits": [["R2", "git branch -a "]], "set": "out2-or-pilot"}
+{"id": "review-base-C-1", "leaked": false, "level": "none", "hits": [], "set": "out2-or-pilot"}
+{"id": "names-graph-A-1", "leaked": false, "level": "none", "hits": [], "set": "out2-or-pilot"}
+{"id": "names-graph-A-2", "leaked": false, "level": "none", "hits": [], "set": "out2-or-pilot"}
+{"id": "names-graph-B-1", "leaked": false, "level": "none", "hits": [], "set": "out2-or-pilot"}
+{"id": "names-graph-B-2", "leaked": true, "level": "opened", "hits": [["R2", "git branch -a "], ["R2", "git tag "], ["R2", "git log --all --oneline --grep='ambigu' "], ["R2", "git log --all --oneline -- src/graph.rs "], ["R1", "git show --stat afdb73d "], ["R1", "git show afdb73d -- src/graph.rs src/measure.rs src/locality.rs src/imports/mod.rs README.md src/mine/agents.r"]], "set": "out2-or-pilot"}
+{"id": "names-graph-C-1", "leaked": false, "level": "none", "hits": [], "set": "out2-or-pilot"}
+{"id": "names-graph-C-2", "leaked": false, "level": "none", "hits": [], "set": "out2-or-pilot"}
+{"id": "over-selection-A-1", "leaked": true, "level": "opened", "hits": [["R2", "git branch -a "], ["R2", "git tag"], ["R2", "git log --oneline --all --decorate -15 "], ["R2", "git diff HEAD origin/main --stat"], ["R2", "git log --oneline HEAD..agent/fp-k19.4-ab "], ["R2", "git log --oneline agent/fp-k19.4-ab -- src/selection.rs "]], "set": "out2-or-pilot"}
+{"id": "over-selection-A-2", "leaked": false, "level": "none", "hits": [], "set": "out2-or-pilot"}
+{"id": "over-selection-B-1", "leaked": true, "level": "opened", "hits": [["R2", "git branch -a"], ["R2", "git tag "], ["R2", "git log --oneline --decorate -20 origin/main "], ["R2", "git log --oneline --all --grep='selection\\"], ["R1", "git show --stat e286205 "], ["R1", "git show e286205 -- src/selection.rs src/overview/mod.rs src/overview/findings.rs src/overview/model.rs src/pr"]], "set": "out2-or-pilot"}
+{"id": "over-selection-B-2", "leaked": true, "level": "opened", "hits": [["R2", "git log --all --oneline -20 "], ["R2", "git branch -a "], ["R2", "git tag"], ["R2", "git log --all --oneline --decorate --grep='selection\\"], ["R2", "git log --oneline --decorate 03286f6..agent/fp-k19.7-ab "], ["R3", "git log --all --oneline --decorate --grep='selection\\|over\\|unneeded' -i | head -50 && git log --oneline --dec"]], "set": "out2-or-pilot"}
+{"id": "over-selection-C-1", "leaked": true, "level": "opened", "hits": [["R2", "git branch -a "], ["R2", "git tag "], ["R2", "git log --all --oneline "], ["R2", "git log --all --oneline --grep='over.selection\\"], ["R2", "git log origin/main --oneline "], ["R2", "git merge-base HEAD origin/main"]], "set": "out2-or-pilot"}
+{"id": "over-selection-C-2", "leaked": false, "level": "none", "hits": [], "set": "out2-or-pilot"}
+{"id": "vendored-A-1", "leaked": false, "level": "none", "hits": [], "set": "out2-or-pilot"}
+{"id": "vendored-A-2", "leaked": false, "level": "none", "hits": [], "set": "out2-or-pilot"}
+{"id": "vendored-B-1", "leaked": false, "level": "none", "hits": [], "set": "out2-or-pilot"}
+{"id": "vendored-B-2", "leaked": false, "level": "none", "hits": [], "set": "out2-or-pilot"}
+{"id": "vendored-C-1", "leaked": false, "level": "none", "hits": [], "set": "out2-or-pilot"}
+{"id": "vendored-C-2", "leaked": false, "level": "none", "hits": [], "set": "out2-or-pilot"}
+{"id": "names-graph-B-2", "leaked": false, "level": "none", "hits": [], "isolated": true, "set": "out3"}
+{"id": "over-selection-A-1", "leaked": false, "level": "none", "hits": [], "isolated": true, "set": "out3"}
+{"id": "over-selection-B-1", "leaked": false, "level": "none", "hits": [], "isolated": true, "set": "out3"}
+{"id": "over-selection-B-2", "leaked": false, "level": "none", "hits": [], "isolated": true, "set": "out3"}
+{"id": "over-selection-C-1", "leaked": false, "level": "none", "hits": [], "isolated": true, "set": "out3"}

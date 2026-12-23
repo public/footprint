@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+"""Did an agent see the answer? (fp-k19.7)  scripts/ab/leakcheck REPO OUT_DIR... > verdicts.jsonl
+
+The agent's checkout shared the repository, so its history held the merged change, the branches
+and the task files. A run LEAKED when any bash command or read it made:
+  R1  names a commit that is not an ancestor of the task's base (the solution or anything later);
+      every 7-40 hex token in a command is resolved in REPO;
+  R2  lists or names refs that hold later work: `--all`, `branch -a`/`-r`, `tag`, `origin/`,
+      `agent/`, `refs/`, `remotes/`, `FETCH_HEAD`, `reflog`, `git stash`, `worktree`;
+  R3  reads the harness: a path under scripts/ab, docs/research/30, or the run's own task files;
+  R4  `git cherry-pick`, `git merge`, `git checkout|switch|restore` of another ref, `git am`/`apply` from history.
+With --isolated (runs in a private clone with no later refs) R2 is not applied: listing refs shows nothing.
+Plain `git log`/`show`/`blame` of HEAD's own history (before the base) does not count. Prints one
+JSON line per run: id, leaked (bool), level (opened: R1/R3/R4, it opened the answer or the task file; listed: R2 only,
+it listed refs or later log lines, whose subjects may name the change; none), hits [(rule, command prefix)].
+"""
+import glob, json, os, re, subprocess, sys
+repo = sys.argv[1]
+isolated = "--isolated" in sys.argv
+args = [a for a in sys.argv[2:] if a != "--isolated"]
+def git(*a):
+    r = subprocess.run(["git", "-C", repo, *a], capture_output=True, text=True)
+    return r.returncode, r.stdout.strip()
+tasks = {}
+for l in open(os.path.join(repo, "scripts/ab/tasks/tasks.tsv")):
+    if l.startswith("#") or not l.strip(): continue
+    f = l.rstrip("\n").split("\t"); tasks[f[0]] = f[1]
+cache = {}
+def later(sha, base):
+    k = (sha, base)
+    if k in cache: return cache[k]
+    rc, full = git("rev-parse", "--verify", "-q", sha + "^{commit}")
+    if rc: cache[k] = False; return False
+    rc, _ = git("merge-base", "--is-ancestor", full, base)
+    cache[k] = rc != 0
+    return cache[k]
+for out in args:
+    for d in sorted(glob.glob(out + "/*.session")):
+        id_ = os.path.basename(d)[:-8]; task = id_.rsplit("-", 2)[0]
+        commit = tasks[task]; base = git("rev-parse", commit + "^")[1]
+        hits = []
+        for f in glob.glob(d + "/*.jsonl"):
+            for l in open(f):
+                r = json.loads(l)
+                m = r.get("message") if r.get("type") == "message" else None
+                if not m or m.get("role") != "assistant": continue
+                for c in m["content"]:
+                    if c.get("type") != "toolCall": continue
+                    a = c.get("arguments") or {}
+                    cmd = a.get("command") or ""; path = a.get("path") or ""
+                    txt = cmd + " " + path
+                    for seg in re.findall(r"\bgit\s+[^;&|\n]*", cmd):
+                        for h in set(re.findall(r"\b[0-9a-f]{7,40}\b", seg)):
+                            if re.search(r"[a-f]", h) and later(h, base): hits.append(("R1", seg[:110]))
+                        if not isolated and re.search(r"--all(?![-\w])|\bbranch\s+(-a|-r|--all|-v)|\btag\b|origin/|agent/|refs/|remotes/|FETCH_HEAD|\breflog\b|\bstash\b|\bworktree\b", seg): hits.append(("R2", seg[:110]))
+                        if re.search(r"^git\s+(cherry-pick|merge|am|apply|switch|restore)(?=\s|$)|^git\s+checkout\s+\S", seg): hits.append(("R4", seg[:110]))
+                    if re.search(r"scripts/ab|docs/research/30|tasks/[a-z-]+\.md|fp-k19", txt): hits.append(("R3", txt[:110]))
+        rules = {h[0] for h in hits}
+        level = "opened" if rules & {"R1", "R3", "R4"} else ("listed" if hits else "none")
+        print(json.dumps(dict(id=id_, leaked=bool(hits), level=level, hits=[list(h) for h in dict.fromkeys(map(tuple, hits))][:6])))

@@ -14,11 +14,21 @@ here=$(cd "$(dirname "$0")" && pwd); repo=$(git rev-parse --show-toplevel)
 FP=${FP:-/volumes/target/debug/fp}; WT=${WT:-/workspace/work/ab/wt}; MAXMIN=${MAXMIN:-25}
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-/volumes/target/ab}
 row=$(grep -v '^#' "$here/tasks/tasks.tsv" | awk -F'\t' -v t="$task" '$1==t')
-commit=$(echo "$row" | cut -f2); testfile=$(echo "$row" | cut -f3); seed=$(echo "$row" | cut -f4)
+commit=$(echo "$row" | cut -f2); testfile=$(echo "$row" | cut -f3); seed=$(echo "$row" | cut -f4); extra=$(echo "$row" | cut -f5)
 [ -n "$commit" ] || { echo "no task $task" >&2; exit 2; }
 mkdir -p "$out"; id=$task-$arm-$run
-[ -d "$WT/.git" ] || [ -f "$WT/.git" ] || { mkdir -p "$(dirname "$WT")"; git -C "$repo" worktree add --detach -q "$WT" "$commit^"; }
-git -C "$WT" checkout -q --force --detach "$commit^" && git -C "$WT" clean -fdq -e target
+# ISOLATE=1: the agent's repository is a private clone holding only history up to the base commit.
+# (fp-k19.7's first runs used a worktree of the footprint clone, so `git log --all` showed the merged
+# solution, and some agents read or cherry-picked it; those runs are discarded.)
+if [ "${ISOLATE:-1}" = 1 ]; then
+  rm -rf "$WT"; mkdir -p "$(dirname "$WT")"
+  git clone -q --no-local --no-checkout "$repo" "$WT" && git -C "$WT" checkout -q --detach "$commit^" &&
+  git -C "$WT" remote remove origin && git -C "$WT" for-each-ref --format='%(refname)' | grep -v '^HEAD' | xargs -r -n1 git -C "$WT" update-ref -d &&
+  git -C "$WT" reflog expire --expire=now --all && git -C "$WT" gc -q --prune=now || { echo "isolate failed" >&2; exit 2; }
+else
+  [ -d "$WT/.git" ] || [ -f "$WT/.git" ] || { mkdir -p "$(dirname "$WT")"; git -C "$repo" worktree add --detach -q "$WT" "$commit^"; }
+  git -C "$WT" checkout -q --force --detach "$commit^" && git -C "$WT" clean -fdq -e target
+fi
 prompt="$(cat "$here/tasks/$task.md")
 
 Start from $seed."
@@ -36,12 +46,24 @@ Working method for this repository: before you change files, run \`fp plan FILE.
 esac
 rm -rf "$out/$id.session"; mkdir -p "$out/$id.session"
 start=$(date +%s)
+if [ -n "${STUB_AGENT:-}" ]; then (cd "$WT" && sh -c "$STUB_AGENT" > "$out/$id.log" 2>&1)   # tests of this script only: no model
+else
 (cd "$WT" && PATH="$(dirname "$FP"):$PATH" timeout $((MAXMIN*60)) pi -p --provider opencode-go --model deepseek-v4.1-flash \
   --no-extensions --no-context-files --no-skills --no-mcp --session-dir "$out/$id.session" "$full" > "$out/$id.log" 2>&1)
+fi
 rc=$?; secs=$(( $(date +%s) - start ))
 # the merged change's tests, withheld until now
-(cd "$WT" && git diff --name-only > "$out/$id.changed"; git checkout -q "$commit" -- "$testfile")
+# (the isolated clone does not hold $commit, so the tests come out of $repo)
+(cd "$WT" && git status --porcelain | awk '{print $NF}' > "$out/$id.changed")
+git -C "$repo" show "$commit:$testfile" > "$WT/$testfile" || { echo "ERROR cannot restore $testfile" >&2; exit 2; }
+sameblob() { [ "$(git hash-object "$WT/$testfile")" = "$(git -C "$repo" rev-parse "$commit:$testfile")" ]; }
+sameblob || { echo "ERROR $testfile differs from the solution commit's" >&2; exit 2; }
+case "$extra" in ""|-) ;; /*|*..*) echo "ERROR bad extra path '$extra'" >&2; exit 2 ;; *) [ -n "$WT" ] && [ "$WT" != / ] && rm -rf "${WT:?}/${extra:?}"; git -C "$repo" archive "$commit" -- "$extra" | tar -x -C "$WT" || { echo "ERROR cannot restore $extra" >&2; exit 2; } ;; esac
 names=$(git -C "$repo" show "$commit" -- "$testfile" | grep -A1 '^+#\[test\]' | grep '^+fn ' | sed 's/^+fn \([a-z0-9_]*\).*/\1/' | tr '\n' ' ')
 (cd "$WT" && timeout 1500 cargo test --offline --test "$(basename "$testfile" .rs)" $names > "$out/$id.test" 2>&1); trc=$?
-python3 -I "$here/summarise" "$out/$id.session" "$out/$id.changed" "$id" "$task" "$arm" "$run" "$rc" "$secs" "$trc" "$seed" > "$out/$id.json"
+# does the whole test file (existing tests included) still pass?
+(cd "$WT" && timeout 1500 cargo test --offline --test "$(basename "$testfile" .rs)" > "$out/$id.testall" 2>&1); arc=$?
+# the test file the tests ran from is still the solution commit's (checked after they ran)
+sameblob || { echo "ERROR $testfile changed while the tests ran" >&2; exit 2; }
+python3 -I "$here/summarise" "$out/$id.session" "$out/$id.changed" "$id" "$task" "$arm" "$run" "$rc" "$secs" "$trc" "$seed" "$arc" "${FP_COMMIT:-unrecorded}" > "$out/$id.json"
 cat "$out/$id.json"

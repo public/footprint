@@ -42,9 +42,14 @@ a prompt-quality finding about the task, not about the arms).
 | median | 347,329 (11.5) | 289,427 (12) | 625,636 (18) |
 
 - **Pass rate**: 4/4 in every arm, so no arm can be told apart on success.
-- **B (read-first)**: median tokens 17% below A, but it was lower on 2 tasks and higher on 2; turns equal. With one run per cell this is within the spread (A vs B differ by up to 60% either way on a single task).
+- **B (read-first)**: median tokens 17% below A (**not reliable**: the dump-window B run opened the merged solution and review-base B listed refs, see the caveat below the table; A and C runs were clean), but it was lower on 2 tasks and higher on 2; turns equal. With one run per cell this is within the spread (A vs B differ by up to 60% either way on a single task).
 - **C (plan + review)**: higher on 3 of 4 tasks (median +80% tokens, +6 turns). Agents did run the tools (fp plan in all four runs, fp review in 3 of 4), so the cost is the extra turns and output, not ignoring the instructions. No evidence yet that it improved correctness, since everything passed.
 - **Did agents act on the guidance?** Not measured beyond whether the commands ran; "consider refactoring first" was not tallied.
+
+**Caveat found later (leak check, below):** 1 of these 12 runs opened the answer and 1 listed refs that would have led to it, so the table above is not clean
+for arm B: `dump-window` B ran `git show fa33430`, the merged change itself (its 505k is the cheapest run
+of that task), and `review-base` B listed refs (`git branch -a`) without opening anything. The other 10
+runs are clean. Arm B's median cannot be read as evidence from this pilot.
 
 ## Sizing Stage 2
 
@@ -119,3 +124,80 @@ the tools is a small part of it. Arm C against A, per task:
   one line) would save the turn.
 - None of this says the guidance is wrong, only that each call has a price of one turn here. Whether
   the advice is worth it needs tasks where an agent can go wrong (fp-k19.7).
+
+## fp-k19.7: three harder tasks, two runs per arm
+
+Tasks `names-graph`, `over-selection`, `vendored` (multi-file changes, 5-10 files; `scripts/ab/tasks`),
+the same harness, deepseek-v4.1-flash, footprint only, **two runs per cell**. Raw rows, including the
+discarded ones and why: `scripts/ab/results/fp-k19.7.jsonl`. Arm C ran fp as built from d05cbee (the
+reruns) or from a binary whose commit was not recorded (the other C runs, built from main at about
+d05cbee), so C may mix two builds. Both predate the fixes filed from fp-k19.6.
+
+### How the set was made (read this before the numbers)
+
+18 runs were made first on a worktree of the footprint repository itself, so an agent's `git log --all`
+showed the merged change, later branches and this study's task files, and **5 of them opened the answer**
+(rule below). Those 5 were rerun, each in a private clone holding only the history up to the task's base
+(no remote, no refs, no alternates; `ISOLATE`, the default of `run-task`). Three isolated reruns made
+before a box fault were also discarded: the clone lacks the solution commit, so `run-task` could not
+restore the withheld test and the runs were graded on no test (`names-graph` B-2) or on the agent's own
+`tests/selection.rs` (the two `over-selection` ones). `run-task` now restores the test from the main
+repository and stops with an error if it cannot, or if the file's blob (`git hash-object`) is not the solution
+commit's blob, checked just before the tests run and again after they ran (the 5 reruns ran before any such check existed, so for them
+what is true is only that the file was written from the solution commit just before the test ran; an interim
+comparison against a copy of the same source could not fail and is not relied on). The final set is therefore **13 unisolated runs that did not look (kept) plus 5
+isolated reruns**: a mixed set, **not a clean baseline** for later studies.
+
+**Leak test** (`scripts/ab/leakcheck`; verdicts in `scripts/ab/results/leakcheck-verdicts.jsonl`). A run
+leaked when any command of the agent: R1 named a commit that is not an ancestor of the task's base;
+R2 listed refs or later log lines (`--all`, `branch -a`, `tag`, `origin/`, `agent/`, `reflog`, `stash`,
+`worktree`); R3 read the harness (`scripts/ab`, `docs/research/30`, the task files); R4 ran
+`cherry-pick`, `merge`, `am`, `apply`, `switch`, `restore` or `checkout REF`. *Opened* is R1, R3 or R4;
+*listed* is R2 only. In an isolated clone R2 shows nothing and is not applied. Two examples of how it
+leaked: `names-graph` B run 2 ran `git log --all --oneline --grep='ambigu'`, then `git show afdb73d` (the
+merged change, with its test) and wrote that it would `cherry-pick --no-commit` it (the command did not
+run); `over-selection` B run 2 ran `git show agent/fp-k19.7-ab:scripts/ab/tasks/over-selection.md` and read
+the task's own prompt file. On the 18: 5 opened, 13 clean. On the reruns: all 5 clean.
+
+Checks on what a pass means, for the 18 kept and the 12 pilot runs: the log of the withheld test
+shows each added test by name `ok` (or, for `over-selection`, whose test is a changed existing
+function, the whole restored file: 3 passed), and the agent's own version of the file was
+overwritten before it ran. All 5 reruns: the agent ended by itself (`stopReason stop`), the withheld
+test ran after, with the test file restored from the solution commit just before it ran (for the reruns; later runs also have the blob check).
+
+### Results (18 kept runs)
+
+| arm | passed | whole test file passes | median tokens | range | median turns | median secs |
+|---|---|---|---|---|---|---|
+| A control | 6/6 | 6/6 | 1.00M | 0.52M-1.83M | 17.5 | 274 |
+| B read-first | 6/6 | 6/6 | 1.16M | 0.68M-3.06M | 19.5 | 249 |
+| C plan + review | 6/6 | 6/6 | 1.26M | 0.79M-2.24M | 25 | 326 |
+
+Per cell (tokens in thousands; i = isolated rerun, the rest unisolated):
+
+| task | A | B | C |
+|---|---|---|---|
+| names-graph | 1783, 1827 | 1466, 3055 i | 1057, 2026 |
+| over-selection | 1149 i, 850 | 1153 i, 1159 i | 789 i, 2240 |
+| vendored | 577, 520 | 675, 1025 | 1307, 1212 |
+
+What the numbers show, and no more:
+- **Pass rate does not separate the arms**: 18/18. These tasks are not hard enough to fail on, for this
+  model, whatever the guidance.
+- **No arm is cheaper than the control.** B is not distinguishable from A: its median is 16% higher, but
+  its largest cell (3.06M, names-graph run 2) is an isolated rerun with 2.1x the other B run of the task.
+  C has the highest median (+26% tokens, +7.5 turns over A) and costs more than A on 2 of 3 tasks. Mean
+  tokens per task, A / B / C: names-graph 1,806k / 2,261k / 1,542k (C lower than A), over-selection
+  1,000k / 1,156k / 1,515k, vendored 549k / 850k / 1,260k. The pilot's one run per task pointed the same way
+  for C (+80% median tokens), as a hint, not as support. The two C runs of `over-selection` are 0.79M and
+  2.24M (2.8x apart): two runs per cell cannot tell a 25% effect from the run-to-run spread.
+- **Isolation and the leak cannot be told apart here.** Of the 3 cells where an isolated rerun sits next
+  to an unisolated run, the rerun is the dearer in 2 (names-graph B 3.06M vs 1.47M; over-selection A 1.15M
+  vs 0.85M) and the cheaper in 1 (over-selection C 0.79M vs 2.24M). The runs they replaced had seen the
+  answer, and the unisolated runs kept could have looked and did not; a dearer rerun may only mean that
+  looking made the others cheap. Five isolated runs unevenly spread over the arms cannot settle it.
+- **Nothing here is evidence that the guidance helps or that it hurts** beyond what the pilot said: C
+  costs more turns; B is a wash.
+
+For the next study (fp-k19.8): isolate every run from the start; fp's build commit is recorded in every row
+from now on (`fp_commit`); the 13 kept unisolated runs are no baseline.
