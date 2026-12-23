@@ -7,6 +7,8 @@ jobs:
     steps:
       - name: format
         run: cargo fmt --check
+      - name: verify release checker
+        run: python3 scripts/ci/test-verify-release
       - name: build
         run: cargo build --offline --locked
       - name: clippy

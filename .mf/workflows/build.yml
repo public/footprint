@@ -27,3 +27,4 @@ jobs:
       package: fp-main
       version: ${MF_SHA}
       files: [dist/fp, dist/fp.sha256]
+      sign: [dist/fp]

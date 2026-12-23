@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""Tests scripts/ci/verify-release: a good signature passes; a changed file, another key, another
+repo/ref/environment or wrong artifact name is refused. Python 3 standard library only."""
+import hashlib
+import importlib.machinery
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+VERIFY = os.path.join(HERE, "verify-release")
+loader = importlib.machinery.SourceFileLoader("verify_release", VERIFY)
+spec = importlib.util.spec_from_loader("verify_release", loader)
+vr = importlib.util.module_from_spec(spec)
+loader.exec_module(vr)
+
+# OpenSSL's Ed25519 signature over "wicket-ci-release-v1\0" ++ b'{"test":1}' with the key from
+# seed bytes(range(32)); guards compatibility with the signatures mf makes.
+OPENSSL_PUB = bytes.fromhex(
+    "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8"
+)
+OPENSSL_SIG = bytes.fromhex(
+    "89b9986f8cd2909aa9a022ac45e924f631c8c19956ee6168812fd4aa2fad7998"
+    "cff3d802a2e3ff2082cf47ea818aa17373fff5843ce354acecc942da8c655a0f"
+)
+OPENSSL_MSG = b"wicket-ci-release-v1\0" + b'{"test":1}'
+
+
+def public_for(seed):
+    h = hashlib.sha512(seed).digest()
+    a = int.from_bytes(h[:32], "little")
+    a &= (1 << 254) - 8
+    a |= 1 << 254
+    return vr._encode(vr._mul(vr._B, a))
+
+
+def sign(seed, message):
+    h = hashlib.sha512(seed).digest()
+    a = int.from_bytes(h[:32], "little")
+    a &= (1 << 254) - 8
+    a |= 1 << 254
+    a_bytes = vr._encode(vr._mul(vr._B, a))
+    r = int.from_bytes(hashlib.sha512(h[32:] + message).digest(), "little") % vr.L
+    r_bytes = vr._encode(vr._mul(vr._B, r))
+    k = int.from_bytes(hashlib.sha512(r_bytes + a_bytes + message).digest(), "little") % vr.L
+    return r_bytes + ((r + k * a) % vr.L).to_bytes(32, "little")
+
+
+def pem(raw):
+    import base64
+
+    der = bytes.fromhex("302a300506032b6570032100") + raw
+    body = base64.b64encode(der).decode()
+    return "-----BEGIN PUBLIC KEY-----\n" + body + "\n-----END PUBLIC KEY-----\n"
+
+
+def signature(seed, data, name="fp", key_seed=None, **overrides):
+    sha = hashlib.sha256(data).hexdigest()
+    claims = {
+        "v": 1,
+        "artifact": name,
+        "sha256": sha,
+        "repo": "footprint",
+        "commit": "a" * 40,
+        "ref": "refs/heads/main",
+        "workflow": ".mf/workflows/build.yml",
+        "run_id": 7,
+        "run_attempt": 1,
+        "environment": "mf-ci",
+    }
+    claims.update(overrides)
+    payload = json.dumps(claims, separators=(",", ":"), sort_keys=True).encode()
+    raw_sig = sign(seed, b"wicket-ci-release-v1\0" + payload)
+    return json.dumps(
+        {
+            "alg": "ed25519",
+            "key": vr._b64url(public_for(key_seed or seed)),
+            "sha256": sha,
+            "sig": vr._b64url(raw_sig),
+            "payload": vr._b64url(payload),
+        },
+        separators=(",", ":"),
+    )
+
+
+def reedit(sig_text, **changes):
+    """Change claims after signing, keeping the old signature."""
+    sig = json.loads(sig_text)
+    claims = json.loads(vr._unb64url(sig["payload"]))
+    claims.update(changes)
+    sig["payload"] = vr._b64url(json.dumps(claims, separators=(",", ":"), sort_keys=True).encode())
+    return json.dumps(sig, separators=(",", ":"))
+
+
+def flip_sig_byte(sig_text):
+    sig = json.loads(sig_text)
+    raw = bytearray(vr._unb64url(sig["sig"]))
+    raw[0] ^= 1
+    sig["sig"] = vr._b64url(bytes(raw))
+    return json.dumps(sig, separators=(",", ":"))
+
+
+def main():
+    checks = 0
+
+    def check(ok, what, detail=""):
+        nonlocal checks
+        if not ok:
+            raise AssertionError(f"{what}: {detail}")
+        checks += 1
+        print(f"ok   {what}")
+
+    check(vr.ed25519_verify(OPENSSL_PUB, OPENSSL_MSG, OPENSSL_SIG), "verifies OpenSSL's signature")
+    seed1, seed2 = bytes(range(32)), bytes(range(32, 64))
+    check(public_for(seed1) == OPENSSL_PUB, "signing key derives OpenSSL's public key")
+    data = b"fp test artifact\n"
+
+    with tempfile.TemporaryDirectory() as tmp:
+        def run(sig_text, artifact=data, pub=seed1, name=None, commit=None):
+            artifact_path = os.path.join(tmp, "fp")
+            sig_path = os.path.join(tmp, "fp.sig")
+            pub_path = os.path.join(tmp, "release-signing.pub")
+            with open(artifact_path, "wb") as f:
+                f.write(artifact)
+            with open(sig_path, "w", encoding="utf-8") as f:
+                f.write(sig_text)
+            with open(pub_path, "w", encoding="utf-8") as f:
+                f.write(pem(public_for(pub)))
+            cmd = [sys.executable, VERIFY, artifact_path, sig_path, "--pubkey", pub_path]
+            if name:
+                cmd += ["--name", name]
+            if commit:
+                cmd += ["--commit", commit]
+            p = subprocess.run(cmd, capture_output=True, text=True)
+            return p.returncode, p.stdout, p.stderr
+
+        good = signature(seed1, data)
+        rc, out, err = run(good, commit="a" * 40)
+        check(rc == 0 and "verified fp" in out and "repo footprint" in out, "good signature passes", out + err)
+
+        rc, _, err = run(good, artifact=b"tampered\n")
+        check(rc != 0 and "sha256" in err, "changed file fails", err)
+
+        rc, _, err = run(signature(seed2, data), pub=seed1)
+        check(rc != 0 and "not the pinned key" in err, "another key fails", err)
+
+        rc, _, err = run(signature(seed2, data, key_seed=seed1))
+        check(rc != 0 and "does not verify" in err, "another key's signature naming the pinned key fails", err)
+
+        rc, _, err = run(reedit(signature(seed1, data, repo="microforge"), repo="footprint"))
+        check(rc != 0 and "does not verify" in err, "claims edited after signing fail", err)
+
+        rc, _, err = run(flip_sig_byte(good))
+        check(rc != 0 and "does not verify" in err, "a flipped signature byte fails", err)
+
+        rc, _, err = run(signature(seed1, data, repo="microforge"))
+        check(rc != 0 and "not footprint" in err, "another repo's signature fails", err)
+
+        rc, _, err = run(signature(seed1, data, ref="refs/heads/agent/x"))
+        check(rc != 0 and "refs/heads/main" in err, "another ref fails", err)
+
+        rc, _, err = run(signature(seed1, data, environment="other"))
+        check(rc != 0 and "mf-ci" in err, "another environment fails", err)
+
+        rc, _, err = run(signature(seed1, data, name="mf"))
+        check(rc != 0 and "not fp" in err, "another artifact name fails", err)
+
+        rc, _, err = run(good, commit="b" * 40)
+        check(rc != 0 and "commit" in err, "another commit with --commit fails", err)
+
+    print(f"verify-release self-test: ok ({checks} checks)")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except AssertionError as e:
+        print(f"FAIL {e}", file=sys.stderr)
+        sys.exit(1)
