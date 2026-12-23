@@ -24,8 +24,14 @@ for r in "$@"; do
   [ -s "$V/$n.json" ] && continue
   echo "$(date -u +%FT%TZ) start $n" >> "$V/run.log"
   # shellcheck disable=SC2086 # FP_ARGS is a list of arguments
-  (cd "$r" && nice -n 19 ionice -c 3 "$FP" validate --period week $FP_ARGS --json "$V/$n.json.part" > "$V/$n.txt" 2> "$V/$n.err")
-  rc=$?; [ -s "$V/$n.json.part" ] && mv "$V/$n.json.part" "$V/$n.json"
+  (cd "$r" && nice -n 19 ionice -c 3 "$FP" validate --period week $FP_ARGS --json "$V/$n.json.part" > "$V/$n.txt.part" 2> "$V/$n.err")
+  # only a run that ended cleanly is kept: a killed one leaves .part files, never NAME.json
+  rc=$?
+  if [ $rc -eq 0 ] && [ -s "$V/$n.json.part" ]; then
+    mv "$V/$n.txt.part" "$V/$n.txt"; mv "$V/$n.json.part" "$V/$n.json"
+  else
+    rm -f "$V/$n.json.part" "$V/$n.txt.part"
+  fi
   echo "$(date -u +%FT%TZ) end $n exit $rc" >> "$V/run.log"
 done
 echo "$(date -u +%FT%TZ) all done" >> "$V/run.log"

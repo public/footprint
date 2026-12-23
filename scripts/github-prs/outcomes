@@ -26,14 +26,15 @@ while read -r clone text max; do
     echo "$(date -u +%FT%TZ) start $clone ($max)" >> "$G/run.log"
     (cd "$CLONES/$clone" && nice -n 19 ionice -c 3 "$FP" calibrate --dry-run --max-changes "$max" \
       --dump "$G/$clone.jsonl.part" > "$G/$clone.out" 2> "$G/$clone.err")
-    rc=$?; [ -s "$G/$clone.jsonl.part" ] && mv "$G/$clone.jsonl.part" "$G/$clone.jsonl"
+    # only a run that ended cleanly is kept: a killed one leaves a partial .part, never the file
+    rc=$?; if [ $rc -eq 0 ] && [ -s "$G/$clone.jsonl.part" ]; then mv "$G/$clone.jsonl.part" "$G/$clone.jsonl"; else rm -f "$G/$clone.jsonl.part"; fi
     echo "$(date -u +%FT%TZ) end $clone exit $rc rows $(wc -l < "$G/$clone.jsonl" 2>/dev/null)" >> "$G/run.log"
   fi
   [ -s "$G/$clone.jsonl" ] || continue
   nice -n 19 python3 -I "$J" "$G/$clone.jsonl" "$TEXT/$text" "$CLONES/$clone" --out "$G/$clone.rows.jsonl" > "$G/$clone.join.txt" 2>&1
   echo "$(date -u +%FT%TZ) joined $clone exit $? $(head -1 "$G/$clone.join.txt")" >> "$G/run.log"
-  nice -n 19 python3 -I "$J" --pool "$G"/*.rows.jsonl --json > "$G/pool.json" 2> "$G/pool.err"
-  nice -n 19 python3 -I "$J" --pool "$G"/*.rows.jsonl > "$G/pool.txt" 2>> "$G/pool.err"
+  nice -n 19 python3 -I "$J" --pool "$G"/*.rows.jsonl --json > "$G/pool.json.part" 2> "$G/pool.err" && mv "$G/pool.json.part" "$G/pool.json"
+  nice -n 19 python3 -I "$J" --pool "$G"/*.rows.jsonl > "$G/pool.txt.part" 2>> "$G/pool.err" && mv "$G/pool.txt.part" "$G/pool.txt"
 done <<'L'
 storytold-filmcraft storytold__filmcraft 2000
 storytold-lightcraft storytold__lightcraft 2000

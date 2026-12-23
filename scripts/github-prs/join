@@ -555,9 +555,12 @@ def pool_files(paths):
 # --- output ---
 
 def write_rows(path, rows):
-    with open(path, "w", encoding="utf-8") as f:
+    """Write to PATH.part and rename, so an interrupted run leaves no file that looks complete."""
+    part = path + ".part"
+    with open(part, "w", encoding="utf-8") as f:
         for r in rows:
             f.write(json.dumps(r) + "\n")
+    os.replace(part, path)
 
 
 def fmt_cell(cell):
