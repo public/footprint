@@ -546,6 +546,72 @@ fn fp_review_notes_changed_files_it_does_not_measure_once() {
     assert_eq!(review(&["--staged", "--hint"]), "");
 }
 
+#[test]
+fn fp_review_prints_one_line_when_clean_and_findings_in_full() {
+    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("review-clean");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let git = |args: &[&str]| {
+        let ok = Command::new("git")
+            .current_dir(&root)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap()
+            .status
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/a.rs"), "pub fn a() -> i32 {\n    2\n}\n").unwrap();
+    std::fs::write(root.join("src/b.rs"), "pub fn b() -> i32 {\n    2\n}\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "base"]);
+    let fp = env!("CARGO_BIN_EXE_fp");
+    let review = |args: &[&str]| {
+        let out = Command::new(fp)
+            .env("XDG_DATA_HOME", env!("CARGO_TARGET_TMPDIR"))
+            .current_dir(&root)
+            .arg("review")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    // Two clean Rust files: the verdict and count on one line, no reference tier.
+    std::fs::write(root.join("src/a.rs"), "pub fn a() -> i32 {\n    1\n}\n").unwrap();
+    std::fs::write(root.join("src/b.rs"), "pub fn b() -> i32 {\n    1\n}\n").unwrap();
+    git(&["add", "."]);
+    let clean = review(&["--staged"]);
+    assert_eq!(clean, "fp review: COMMIT AS IS  (2 code files changed)\n");
+    // A finding is still reported in full.
+    std::fs::write(
+        root.join("src/a.rs"),
+        "pub fn a() -> i32 {\n    1\n}\n\npub fn bad() {\n    let _ = std::fs::read(\"x\");\n}\n",
+    )
+    .unwrap();
+    git(&["add", "."]);
+    let found = review(&["--staged"]);
+    assert!(found.lines().count() > 1, "{found}");
+    assert!(found.contains("CONSIDER REFACTORING FIRST"), "{found}");
+    assert!(found.contains("act on this"), "{found}");
+    assert!(found.contains("discards an error"), "{found}");
+}
+
 /// `fp review --base` compares with the merge base, not the base branch's moving tip.
 #[test]
 fn fp_review_base_diffs_from_the_merge_base_not_the_base_tip() {

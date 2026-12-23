@@ -10,7 +10,7 @@ cycles and how much code it reaches.
 ```sh
 fp                       # the overview of the current directory's project
 fp plan src/store.rs src/api.rs:120-180   # before changing them: refactor first, or fine?
-fp review --staged       # before committing: does the change want refactoring first?
+fp review --staged       # before committing: refactor first, or a clean COMMIT AS IS in one line
 fp install-hooks         # both, as advice in this repository's git hooks
 fp calibrate             # tune fp's research priors to this repository's history
 fp validate              # walk history a week at a time: do the verdicts predict later fixes?
@@ -143,7 +143,10 @@ file and the change's partners left out and code files in one line, with the com
 lists them in full (`--all`). Then *not vouched for*: a changed file fp couldn't parse (a
 syntax error: its checks may miss what the change adds past it) or measure, and changed files
 in a language no later-fix study of a deciding check measured, in a repository not calibrated
-for it, where finding nothing rests on other languages' research. `--json` has the same as
+for it, where finding nothing rests on other languages' research. A clean change — *commit as
+is* with no findings, notes, partners left out, guidance, unvouched or not-measured files —
+prints one line (`fp review: COMMIT AS IS  (1 code file changed)`); anything to act on or for
+reference prints the tiers below in full. `--json` has the same as
 `unvouched`. Changed paths fp doesn't read (docs, scripts, data) are named once on a
 `not measured` line instead of being dropped. `--hint` is for a git hook: nothing when there is
 nothing to say (a file fp couldn't parse is something to say), and no errors. It is advice and

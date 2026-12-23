@@ -742,6 +742,15 @@ pub fn text(r: &Review, how: Shown) -> String {
         out.push_str(&guidance);
         return out;
     }
+    // A clean change has nothing to act on or for reference: one line, not the tiers.
+    if !how.hint && is_clean(r) {
+        let _ = writeln!(
+            out,
+            "fp review: COMMIT AS IS  ({} changed)",
+            count(r.code_files, "code file")
+        );
+        return out;
+    }
     let verdict = if r.verdict == "consider_refactoring" {
         "CONSIDER REFACTORING FIRST"
     } else {
@@ -780,6 +789,20 @@ pub fn text(r: &Review, how: Shown) -> String {
         let _ = writeln!(out, "  calibration  {why}");
     }
     out
+}
+
+/// Nothing to act on or for reference: no added finding or note, cost, missing partner,
+/// unvouched file, guidance, unmeasured path or stale calibration.
+fn is_clean(r: &Review) -> bool {
+    r.verdict == "commit_as_is"
+        && r.added.is_empty()
+        && r.cost.is_empty()
+        && r.expected_turns.is_none()
+        && r.missing_partners.is_empty()
+        && r.unvouched.is_empty()
+        && r.guidance.is_empty()
+        && r.not_measured.is_empty()
+        && r.stale_calibration.is_none()
 }
 
 /// The files fp doesn't measure, named once on one line instead of failing or vanishing.
