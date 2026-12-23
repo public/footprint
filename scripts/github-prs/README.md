@@ -100,7 +100,7 @@ scripts/github-prs/lint-rules scan DUMP.jsonl CLONE RULE_DIR [RULE_DIR ...] --ou
 scripts/github-prs/lint-rules analyse ROWS_DIR HITS_DIR
 scripts/github-prs/lint-rules analyse ROWS_DIR HITS_DIR --json > analysis.json
 
-# Self-test (skips with a message if ast-grep is not on PATH):
+# Self-test (skips with a message saying it was NOT tested if ast-grep is not on PATH):
 python3 scripts/github-prs/lint-rules --self-test
 ```
 
