@@ -99,7 +99,7 @@ pub fn first_error_line(tree: &big_code_analysis::tree_sitter::Tree) -> Option<u
 }
 
 /// One function's (or method's) metrics.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct FunctionMetrics {
     /// The function's name, qualified by the classes, impls or modules around it.
     pub name: String,

@@ -68,6 +68,37 @@ impl Target {
     }
 }
 
+/// The function `name` means: the one called exactly that, else the one whose last name
+/// component is it. Several matches are an error that lists them, never a guess.
+fn find_function<'a>(
+    functions: &'a [crate::measure::FunctionMetrics],
+    name: &str,
+) -> Result<&'a crate::measure::FunctionMetrics, String> {
+    let exact: Vec<_> = functions.iter().filter(|g| g.name == name).collect();
+    let found = if exact.is_empty() {
+        functions
+            .iter()
+            .filter(|g| g.name.rsplit('.').next() == Some(name))
+            .collect()
+    } else {
+        exact
+    };
+    match found.as_slice() {
+        [] => Err(format!("no function {name}")),
+        [one] => Ok(one),
+        many => {
+            let list: Vec<String> = many
+                .iter()
+                .map(|g| format!("{} (line {})", g.name, g.start_line))
+                .collect();
+            Err(format!(
+                "{name} is ambiguous: {}; name one in full",
+                list.join(", ")
+            ))
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Verdict {
@@ -185,11 +216,8 @@ pub fn plan(
             Part::Whole => None,
             Part::Lines(a, b) => Some((*a, *b)),
             Part::Function(name) => {
-                let g = f
-                    .functions
-                    .iter()
-                    .find(|g| g.name == *name || g.name.rsplit('.').next() == Some(name))
-                    .ok_or_else(|| format!("{}: no function {name}", t.path.display()))?;
+                let g = find_function(&f.functions, name)
+                    .map_err(|e| format!("{}: {e}", t.path.display()))?;
                 Some((g.start_line, g.end_line))
             }
         };
@@ -1100,6 +1128,23 @@ mod tests {
             said.ends_with("here -0.02 ±0.10 (only 45 changes: the research weighs more)"),
             "{said}"
         );
+    }
+
+    #[test]
+    fn a_function_name_is_exact_or_unambiguous() {
+        let f = |name: &str, line: usize| crate::measure::FunctionMetrics {
+            name: name.to_owned(),
+            start_line: line,
+            end_line: line + 1,
+            ..Default::default()
+        };
+        let fns = [f("A.run", 1), f("B.run", 5), f("run", 9), f("C.go", 13)];
+        assert_eq!(find_function(&fns, "run").unwrap().start_line, 9);
+        assert_eq!(find_function(&fns, "go").unwrap().name, "C.go");
+        assert_eq!(find_function(&fns, "A.run").unwrap().start_line, 1);
+        assert!(find_function(&fns, "nope").is_err());
+        let err = find_function(&fns[..2], "run").unwrap_err();
+        assert!(err.contains("ambiguous") && err.contains("A.run") && err.contains("B.run"));
     }
 
     #[test]

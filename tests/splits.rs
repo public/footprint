@@ -45,7 +45,9 @@ fn groups_that_never_change_together() {
         n[3] = i;
         commit(n, "xy");
     }
-    let s = footprint::splits::split(&dir, "m.py", &[], 3).expect("two groups");
+    let live = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect();
+    let all = live(&["a", "b", "x", "y"]);
+    let s = footprint::splits::split(&dir, "m.py", &[], 3, &all).expect("two groups");
     let mut groups: Vec<Vec<String>> = s.groups.iter().map(|g| g.functions.clone()).collect();
     for g in &mut groups {
         g.sort();
@@ -54,11 +56,18 @@ fn groups_that_never_change_together() {
     assert_eq!(groups, [vec!["a", "b"], vec!["x", "y"]]);
     assert!(s.groups.iter().all(|g| g.commits == 3));
 
+    // A function deleted since is never named, though history changed it with x.
+    let only = live(&["a", "b", "x"]);
+    let s = footprint::splits::split(&dir, "m.py", &[], 3, &only).expect("two groups");
+    let named: Vec<&String> = s.groups.iter().flat_map(|g| &g.functions).collect();
+    assert!(!named.iter().any(|n| *n == "y"), "{named:?}");
+    assert_eq!(named.len(), 3);
+
     // One commit changing b and x joins the groups: no split left.
     n[1] = 9;
     n[2] = 9;
     commit(n, "bx");
-    assert!(footprint::splits::split(&dir, "m.py", &[], 3).is_none());
+    assert!(footprint::splits::split(&dir, "m.py", &[], 3, &all).is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
 

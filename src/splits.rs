@@ -193,7 +193,16 @@ fn functions_at(
 
 /// The split of `file` (`rel`, its path in `repo`), when its history shows two or more groups
 /// of functions that never changed together, each changed in at least `min_commits` commits.
-pub fn split(repo: &Path, rel: &str, log_args: &[String], min_commits: usize) -> Option<Split> {
+///
+/// Only functions in `live` (the file's code functions now) are named: history holds functions
+/// since deleted or renamed, which a change to the file today can't touch.
+pub fn split(
+    repo: &Path,
+    rel: &str,
+    log_args: &[String],
+    min_commits: usize,
+    live: &std::collections::HashSet<String>,
+) -> Option<Split> {
     let mut parent: HashMap<String, String> = HashMap::new();
     fn find(parent: &mut HashMap<String, String>, x: &str) -> String {
         let mut root = x.to_owned();
@@ -214,6 +223,10 @@ pub fn split(repo: &Path, rel: &str, log_args: &[String], min_commits: usize) ->
         };
         // A sweeping commit says nothing about which parts belong together.
         if names.is_empty() || (total > 2 && names.len() * 2 > total) {
+            continue;
+        }
+        let names: Vec<String> = names.into_iter().filter(|n| live.contains(n)).collect();
+        if names.is_empty() {
             continue;
         }
         for n in &names {
@@ -253,6 +266,21 @@ pub fn split(repo: &Path, rel: &str, log_args: &[String], min_commits: usize) ->
     })
 }
 
+/// The names of `file`'s code functions as it is now, closures folded into their function.
+fn live_functions(file: &FileMetrics) -> std::collections::HashSet<String> {
+    file.functions
+        .iter()
+        .filter(|f| !f.is_test)
+        .map(|f| {
+            f.name
+                .split(".<anonymous>")
+                .next()
+                .unwrap_or(&f.name)
+                .to_owned()
+        })
+        .collect()
+}
+
 /// Splits for the files worth reading at function level: code files of at least
 /// `min_tokens` code tokens changed in at least `min_changes` commits, the `limit` most
 /// changed. `rel` gives each file's path in `repo`.
@@ -280,7 +308,8 @@ pub fn splits(
         candidates
             .par_iter()
             .map(|&i| {
-                let s = rel(&files[i].path).and_then(|r| split(repo, &r, log_args, 3));
+                let live = live_functions(&files[i]);
+                let s = rel(&files[i].path).and_then(|r| split(repo, &r, log_args, 3, &live));
                 (i, s)
             })
             .collect()
