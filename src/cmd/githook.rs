@@ -3,6 +3,11 @@
 //! section gives `fp review`'s advice on what is about to be committed. Each is kept apart from
 //! anything else in its hook by marker lines, so installing again replaces fp's sections and
 //! `--uninstall` leaves the rest; neither changes whether git's command succeeds.
+//!
+//! A hook that isn't a shell script is not added to: one with another interpreter (a Python
+//! hook) is moved to `<hook>.fp-chained` and run first by fp's wrapper, so it still runs and
+//! still decides the hook's status; `--uninstall` moves it back. A compiled hook is left
+//! alone, and fp says so.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -55,6 +60,21 @@ pub fn run(args: InstallHooksArgs, out: &mut impl Write) -> anyhow::Result<()> {
         return Ok(());
     }
     for (name, begin, end, body) in sections() {
+        let file = dir.join(name);
+        if is_binary(&file) {
+            if args.uninstall {
+                // Nothing of fp's is in it.
+                continue;
+            }
+            writeln!(
+                out,
+                "fp: {} is a compiled hook; leaving it alone. To get fp's advice, run \
+                 `fp review --staged --hint` (or `fp plan --pickup`) from it, or from a shell \
+                 hook that runs it",
+                file.display()
+            )?;
+            continue;
+        }
         let file = set(
             &dir,
             name,
@@ -123,7 +143,26 @@ fn set(
 ) -> anyhow::Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
     let file = dir.join(name);
-    let old = std::fs::read_to_string(&file).unwrap_or_default();
+    let chained = dir.join(format!("{name}.fp-chained"));
+    let mut old = std::fs::read_to_string(&file).unwrap_or_default();
+    let mut body = body.map(str::to_owned);
+    if let Some(b) = &mut body {
+        if !old.contains(begin) && !is_shell(&old) {
+            // Another interpreter's hook: keep it as it is, and run it first from the wrapper.
+            std::fs::rename(&file, &chained)?;
+            old = String::new();
+        }
+        if chained.exists() {
+            *b = format!("\"$(dirname \"$0\")/{name}.fp-chained\" \"$@\"\n{b}");
+        }
+    }
+    let body = body.as_deref();
+    if body.is_none() && chained.exists() && old.contains(begin) {
+        // Take the wrapper away and put the hook it chained to back.
+        std::fs::remove_file(&file)?;
+        std::fs::rename(&chained, &file)?;
+        return Ok(file);
+    }
     // Whatever else the hook holds stays as it is.
     let mut kept = String::new();
     let mut inside = false;
@@ -166,6 +205,28 @@ fn set(
     Ok(file)
 }
 
+/// Whether a hook's text is for a POSIX shell: no shebang (git runs it with `sh`), or one that
+/// names a shell.
+fn is_shell(text: &str) -> bool {
+    let Some(line) = text.strip_prefix("#!") else {
+        return true;
+    };
+    let mut words = line.lines().next().unwrap_or("").split_whitespace();
+    let mut program = words.next().unwrap_or("");
+    if program.rsplit('/').next() == Some("env") {
+        program = words.find(|w| !w.starts_with('-')).unwrap_or("");
+    }
+    matches!(
+        program.rsplit('/').next().unwrap_or(""),
+        "sh" | "bash" | "dash" | "zsh" | "ksh" | "ash" | "busybox" | ""
+    )
+}
+
+/// Whether the file at `path` is a compiled hook (not text).
+fn is_binary(path: &Path) -> bool {
+    std::fs::read(path).is_ok_and(|b| std::str::from_utf8(&b).is_err() || b.contains(&0))
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -201,5 +262,142 @@ mod tests {
             ["fp: timed out after 1s; advice skipped"]
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn repo(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("fp-githook-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let ok = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["init", "-q"])
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        // Whatever core.hooksPath the machine sets (CI sets /dev/null), hooks go here.
+        let hooks = root.join(".git/hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        let ok = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["config", "core.hooksPath"])
+            .arg(&hooks)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        root
+    }
+
+    fn install(root: &Path, uninstall: bool) -> String {
+        let mut out = Vec::new();
+        run(
+            InstallHooksArgs {
+                root: Some(root.to_owned()),
+                uninstall,
+            },
+            &mut out,
+        )
+        .unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    fn executable(path: &Path, content: &[u8]) {
+        std::fs::write(path, content).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn a_python_hook_still_runs_and_fp_runs_after_it() {
+        let root = repo("py");
+        let hook = root.join(".git/hooks/pre-commit");
+        let marker = root.join("python-ran");
+        let python = format!(
+            "#!/usr/bin/env python3\nopen({:?}, 'w').write('x')\nraise SystemExit(0)\n",
+            marker.display().to_string()
+        );
+        executable(&hook, python.as_bytes());
+        // A fake fp on the path records that it ran.
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let fp_ran = root.join("fp-ran");
+        executable(
+            &bin.join("fp"),
+            format!("#!/bin/sh\ntouch {}\n", fp_ran.display()).as_bytes(),
+        );
+        install(&root, false);
+        // Installing again changes nothing more.
+        let first = std::fs::read_to_string(&hook).unwrap();
+        install(&root, false);
+        assert_eq!(std::fs::read_to_string(&hook).unwrap(), first);
+        assert!(first.starts_with("#!/bin/sh"));
+        assert_eq!(
+            std::fs::read_to_string(root.join(".git/hooks/pre-commit.fp-chained")).unwrap(),
+            python
+        );
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        let status = std::process::Command::new(&hook)
+            .env("PATH", path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(marker.exists(), "the python hook ran");
+        assert!(fp_ran.exists(), "fp's step ran");
+        // Its failure still fails the hook.
+        executable(
+            &root.join(".git/hooks/pre-commit.fp-chained"),
+            b"#!/usr/bin/env python3\nraise SystemExit(3)\n",
+        );
+        let status = std::process::Command::new(&hook).status().unwrap();
+        assert_eq!(status.code(), Some(3));
+        // Uninstalling puts the python hook back.
+        install(&root, true);
+        assert!(
+            std::fs::read_to_string(&hook)
+                .unwrap()
+                .starts_with("#!/usr/bin/env python3")
+        );
+        assert!(!root.join(".git/hooks/pre-commit.fp-chained").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_compiled_hook_is_left_alone_and_fp_says_what_to_do() {
+        let root = repo("bin");
+        std::fs::create_dir_all(root.join(".git/hooks")).unwrap();
+        let hook = root.join(".git/hooks/pre-commit");
+        let elf: Vec<u8> = vec![0x7f, b'E', b'L', b'F', 0, 1, 2, 0xff, 0xfe];
+        executable(&hook, &elf);
+        let said = install(&root, false);
+        assert_eq!(std::fs::read(&hook).unwrap(), elf);
+        assert!(said.contains("compiled hook"), "{said}");
+        assert!(said.contains("fp review --staged --hint"), "{said}");
+        // The other hook is still installed.
+        assert!(root.join(".git/hooks/post-checkout").exists());
+        install(&root, true);
+        assert_eq!(std::fs::read(&hook).unwrap(), elf);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn shells_are_told_from_other_interpreters() {
+        for yes in [
+            "",
+            "echo x\n",
+            "#!/bin/sh\n",
+            "#!/usr/bin/env bash\n",
+            "#!/bin/bash -e\n",
+        ] {
+            assert!(is_shell(yes), "{yes:?}");
+        }
+        for no in [
+            "#!/usr/bin/env python3\n",
+            "#!/usr/bin/python\n",
+            "#!/usr/bin/env -S node\n",
+        ] {
+            assert!(!is_shell(no), "{no:?}");
+        }
     }
 }
