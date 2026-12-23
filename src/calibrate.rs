@@ -69,10 +69,16 @@ pub struct Band {
     pub enough: bool,
 }
 
+/// How many standard errors a band's strength must clear zero by. Four bands are tried, so the
+/// one-sided level is the Bonferroni share 0.05 / 4 (z = 2.24), not a single test's 0.10
+/// (`priors::CONFIDENT`): trying each band at 90% moved a threshold in about a quarter of runs
+/// with no real effect.
+pub const BAND_CONFIDENT: f64 = 2.24;
+
 impl Band {
     /// Whether the strength's interval clears zero, as a deciding finding's must (`priors`).
     pub fn clears(&self) -> bool {
-        self.enough && self.estimate - crate::priors::CONFIDENT * self.se > 0.0
+        self.enough && self.estimate - BAND_CONFIDENT * self.se > 0.0
     }
 }
 
@@ -81,6 +87,11 @@ impl Band {
 pub struct Threshold {
     /// The top share flagged (0.10 is the top 10%; the floors the overview keeps still apply).
     pub top: f64,
+    /// The metric's value a file must reach to be flagged: the band's own `cutoff`, measured over
+    /// changes' (worst changed file's) values, so it applies to a file as it was measured. `top`
+    /// is the share of changes it was found at, not of files. Absent: the top `top` of files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cutoff: Option<f64>,
     /// Whether a band set it (`band`) or fp keeps the top 5% (`default`).
     pub source: String,
     /// Why, in a sentence.
@@ -88,7 +99,7 @@ pub struct Threshold {
 }
 
 /// A finding's strength by percentile band of its metric `x`, and the threshold they give: the
-/// first band, from the lowest, whose strength clears zero with enough changes; else the top 5%,
+/// first band, from the lowest, whose strength clears zero (`BAND_CONFIDENT`) with enough changes; else the top 5%,
 /// saying whether the bands were too thin or none cleared.
 pub fn band_threshold(x: &[f64], y: &[f64], held: &[Vec<f64>]) -> (Vec<Band>, Threshold) {
     let n = x.len();
@@ -125,6 +136,7 @@ pub fn band_threshold(x: &[f64], y: &[f64], held: &[Vec<f64>]) -> (Vec<Band>, Th
     let threshold = if let Some(b) = out.iter().find(|b| b.clears()) {
         Threshold {
             top: 1.0 - b.from,
+            cutoff: Some(b.cutoff),
             source: "band".into(),
             why: format!(
                 "strength first clears zero from the {:.0}th percentile ({} changes)",
@@ -135,6 +147,7 @@ pub fn band_threshold(x: &[f64], y: &[f64], held: &[Vec<f64>]) -> (Vec<Band>, Th
     } else if out.iter().all(|b| !b.enough) {
         Threshold {
             top: DEFAULT_TOP,
+            cutoff: None,
             source: "default".into(),
             why: format!(
                 "too few changes in every band (under {MIN_BAND_CHANGES} above its start, or no spread in the metric): keeps the top 5%"
@@ -143,6 +156,7 @@ pub fn band_threshold(x: &[f64], y: &[f64], held: &[Vec<f64>]) -> (Vec<Band>, Th
     } else {
         Threshold {
             top: DEFAULT_TOP,
+            cutoff: None,
             source: "default".into(),
             why: "no band's strength clears zero: keeps the top 5%".into(),
         }
@@ -1746,6 +1760,52 @@ mod tests {
         let (_, t) = band_threshold(&x, &y, &[]);
         assert_eq!(t.source, "default");
         assert!(t.why.contains("no band"), "{}", t.why);
+    }
+
+    /// A small seeded generator (SplitMix64), so the null simulation is the same on every run.
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> f64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
+        }
+    }
+
+    #[test]
+    fn with_no_real_effect_thresholds_move_in_at_most_5_percent_of_runs() {
+        // The metric and being fixed later are independent: nothing to find. The metric is a
+        // skewed count (many zeros) and a size control is held, as `strengths` holds one.
+        let mut rng = Rng(20_261_223);
+        let runs = 400;
+        let mut moved = 0;
+        for _ in 0..runs {
+            let n = 150;
+            let size: Vec<f64> = (0..n).map(|_| 1.0 + (rng.next() * 6.0).floor()).collect();
+            let x: Vec<f64> = (0..n)
+                .map(|_| (-(1.0 - rng.next()).ln() * 1.5).floor())
+                .collect();
+            let y: Vec<f64> = (0..n)
+                .map(|_| f64::from(u8::from(rng.next() < 0.25)))
+                .collect();
+            let (_, t) = band_threshold(&x, &y, &[size]);
+            moved += usize::from(t.source == "band");
+        }
+        let rate = moved as f64 / runs as f64;
+        assert!(rate <= 0.06, "moved in {moved} of {runs} runs ({rate:.3})");
+    }
+
+    #[test]
+    fn a_band_threshold_carries_the_value_it_was_measured_at() {
+        let x: Vec<f64> = (0..200).map(f64::from).collect();
+        let y: Vec<f64> = x.iter().map(|&v| f64::from(u8::from(v >= 150.0))).collect();
+        let (bands, t) = band_threshold(&x, &y, &[]);
+        let first = bands.iter().find(|b| b.clears()).unwrap();
+        assert_eq!(t.cutoff, Some(first.cutoff));
+        let (_, none) = band_threshold(&x, &vec![0.0; 200], &[]);
+        assert_eq!(none.cutoff, None);
     }
 
     #[test]

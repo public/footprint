@@ -184,9 +184,12 @@ pub fn run(args: CalibrateArgs, out: &mut impl Write) -> Result<()> {
             if let Some(t) = &l.threshold {
                 writeln!(
                     out,
-                    "{:<18} flags the top {:.0}% ({}): {}",
+                    "{:<18} flags files at {} or more ({}): {}",
                     "",
-                    t.top * 100.0,
+                    t.cutoff.map_or_else(
+                        || format!("the top {:.0}%", t.top * 100.0),
+                        |c| format!("{c}")
+                    ),
                     t.source,
                     t.why
                 )?;

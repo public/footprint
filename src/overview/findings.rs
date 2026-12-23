@@ -58,14 +58,22 @@ impl Thresholds {
     ) -> Self {
         // The share flagged: the top 5% unless this repository's calibration found the band
         // where the finding's strength starts (`calibrate::band_threshold`).
+        // A band's cutoff is a metric value, applied to each file as measured; else the share.
         let share = |kind: &str| {
             cal.and_then(|c| c.get(kind)?.threshold.as_ref())
-                .map_or(crate::calibrate::DEFAULT_TOP, |t| t.top)
+                .map_or((crate::calibrate::DEFAULT_TOP, None), |t| (t.top, t.cutoff))
         };
         let thr = |get: &dyn Fn(usize) -> u64, fraction: f64, floor: u64| {
             let mut v: Vec<u64> = code.iter().map(|&i| get(i)).collect();
             top(&mut v, fraction).max(floor)
         };
+        let thr_cal =
+            |get: &dyn Fn(usize) -> u64, (fraction, cutoff): (f64, Option<f64>), floor: u64| {
+                match cutoff {
+                    Some(c) => (c.max(0.0).ceil() as u64).max(floor),
+                    None => thr(get, fraction, floor),
+                }
+            };
         let fn_thr = |tests: bool, get: &dyn Fn(&FunctionMetrics) -> u64, floor: u64| {
             let mut v: Vec<u64> = files
                 .iter()
@@ -103,22 +111,22 @@ impl Thresholds {
             churn,
             co_change,
             read_heavy: thr(&|i| activity[i].map_or(0, |a| a.read_bytes), 0.05, 20_000),
-            paired: thr(
+            paired: thr_cal(
                 &|i| files[i].paired_operations as u64,
                 share("paired_state"),
                 2,
             ),
-            swallowed: thr(
+            swallowed: thr_cal(
                 &|i| u64::from(files[i].hazards.swallowed),
                 share("swallowed_errors"),
                 3,
             ),
-            gates: thr(
+            gates: thr_cal(
                 &|i| u64::from(files[i].hazards.config_gates),
                 share("config_gates"),
                 3,
             ),
-            io: thr(&|i| io_calls(&files[i]), share("external_io"), 5),
+            io: thr_cal(&|i| io_calls(&files[i]), share("external_io"), 5),
         }
     }
 }
@@ -869,6 +877,7 @@ mod tests {
                 bands: Vec::new(),
                 threshold: Some(crate::calibrate::Threshold {
                     top,
+                    cutoff: None,
                     source: "band".into(),
                     why: String::new(),
                 }),
@@ -880,6 +889,10 @@ mod tests {
         assert_eq!(swallowed(Some(&calibration(0.05))), default);
         let wider = swallowed(Some(&calibration(0.50)));
         assert!(wider < default, "{wider} should be below {default}");
+        // A band's cutoff is a metric value, used as it is rather than as a share of files.
+        let mut cut = calibration(0.50);
+        cut.findings[0].threshold.as_mut().unwrap().cutoff = Some(7.0);
+        assert_eq!(swallowed(Some(&cut)), 7);
         // A calibration with no threshold for the finding keeps the top 5%.
         let mut none = calibration(0.50);
         none.findings[0].threshold = None;

@@ -107,12 +107,15 @@ where fp calibrates that outcome (later fixes only, step 4 below); the rest is t
 **Thresholds from where the strength starts** (fp-7ow.8): `fp calibrate` reports, for each finding it
 measures, its strength by percentile band of the metric: the partial correlation (beyond the same
 controls) of having the metric at or above the 50th, 75th, 90th and 95th percentile with being fixed
-later. The flag threshold is the lowest band whose interval clears zero (the same bar a deciding
-finding must clear) with at least 10 changes at or above its start; that share replaces the fixed top
-5% for the findings measured per file (swallowed errors, configuration gates, I/O, paired state),
+later. The flag threshold is the lowest band whose interval clears zero with at least 10 changes at
+or above its start. Four bands are tried, so the bar is 2.24 standard errors (the one-sided 5% shared
+four ways, `BAND_CONFIDENT`), not the single test's 1.28: at 1.28 a threshold moved in about 19-25% of
+simulated runs with no real effect, at 2.24 in under 5% (a seeded test). The band's cutoff, a value of
+the metric, replaces the fixed top 5% for the findings measured per file (swallowed errors, configuration gates, I/O, paired state),
 and the overview's floors still apply. Where every band is too thin, or none clears, the finding keeps
-the top 5% and the calibration says which. The bands are measured over changes, the threshold is
-applied to the repository's files, as a percentile. footprint's own 121 changes leave most bands thin.
+the top 5% and the calibration says which. A change's metric is its worst changed file's, so the
+cutoff (`Threshold.cutoff`) is a value a file must reach, applied as it was measured; it is no longer
+a percentile of the repository's files (a calibration file without `cutoff` still reads as that share). footprint's own 121 changes leave most bands thin.
 
 **One expected cost, in turns (fp-7ow.11; printing it is fp-7ow.15).** Outcomes add up once
 each is in agent turns: a later fix costs the fixing change's turns, a send-back an extra

@@ -190,6 +190,14 @@ than 100 changes left after the window and fp says so, in `fp calibrate` and in 
 records `window_days`, how it was chosen (`auto`, `given` or `fallback`), the fix delays (count,
 median, 75th and 90th percentile in days) and how many changes the window left out.
 
+For the findings measured per file (swallowed errors, configuration gates, I/O, paired state),
+`fp calibrate` also moves the flag threshold off the top 5% when a percentile band of the metric
+(50th, 75th, 90th, 95th) is fixed later more often, beyond the controls. Four bands are tried,
+so a band must clear zero by 2.24 standard errors (the 5% level shared four ways), not 1.28: on
+simulated repositories with no real effect the threshold moved in under 5% of runs, not about a
+quarter. The threshold is the band's cutoff, a value of the metric as measured over changes (a
+change's worst file), and a file is flagged at that value or more, not at a share of the files.
+
 `fp plan` and `fp review` combine the calibration with the research, each weighted by its
 certainty for the later-fix part of a purpose: a repository with little history follows the
 research, one with much follows itself; `fp plan --why` shows both. `--dry-run` prints the
