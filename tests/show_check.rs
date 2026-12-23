@@ -8,6 +8,43 @@ use common::Fixture;
 use footprint::check::{Limits, check};
 use footprint::show;
 
+/// A fresh directory outside the checkout, so fp doesn't find the enclosing repository's config
+/// or calibration (the default target directory is inside this repository), removed when dropped.
+struct Temp(std::path::PathBuf);
+
+impl std::ops::Deref for Temp {
+    type Target = std::path::Path;
+
+    fn deref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl AsRef<std::path::Path> for Temp {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl AsRef<std::ffi::OsStr> for Temp {
+    fn as_ref(&self) -> &std::ffi::OsStr {
+        self.0.as_os_str()
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn temp(name: &str) -> Temp {
+    let dir = std::env::temp_dir().join(format!("fp-show-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    Temp(dir)
+}
+
 #[test]
 fn show_lists_neighbours_and_reach() {
     let fx = Fixture::load("rust");
@@ -140,9 +177,7 @@ fn vendored_and_generated_code_is_left_out_unless_asked() {
 
 #[test]
 fn a_file_that_drops_errors_gets_a_swallowed_errors_finding() {
-    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("swallowed_errors");
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).unwrap();
+    let root = temp("swallowed_errors");
     let drops = (0..4)
         .map(|i| {
             format!("def f{i}():\n    try:\n        g()\n    except Exception:\n        pass\n")
@@ -185,9 +220,7 @@ fn a_file_that_drops_errors_gets_a_swallowed_errors_finding() {
 
 #[test]
 fn fp_plan_says_whether_to_refactor_the_part_being_changed() {
-    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("plan");
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).unwrap();
+    let root = temp("plan");
     let drops = (0..4)
         .map(|i| {
             format!("def f{i}():\n    try:\n        g()\n    except Exception:\n        pass\n")
@@ -1250,9 +1283,7 @@ fn fp_calibrate_writes_a_calibration_that_plan_reads() {
 
 #[test]
 fn show_lists_the_20_most_complex_functions_and_all_on_request() {
-    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("show-top-functions");
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = temp("show-top-functions");
     // f0 has no branches, f24 has the most.
     let code: String = (0..25)
         .map(|i| {
