@@ -59,6 +59,10 @@ pub enum Event {
     Tokens {
         session: String,
         task: usize,
+        /// When, as RFC 3339, if recorded: what orders a session's records across its main
+        /// agent and its subagents.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<String>,
         /// Input not read from the cache.
         input: u64,
         cache_read: u64,
@@ -83,6 +87,10 @@ pub enum Event {
     Read {
         session: String,
         task: usize,
+        /// When, as RFC 3339, if recorded: what orders a session's records across its main
+        /// agent and its subagents.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<String>,
         /// The subagent that did it (its id), absent for the session's main agent.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent: Option<String>,
@@ -105,6 +113,10 @@ pub enum Event {
     Search {
         session: String,
         task: usize,
+        /// When, as RFC 3339, if recorded: what orders a session's records across its main
+        /// agent and its subagents.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<String>,
         /// The subagent that did it (its id), absent for the session's main agent.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent: Option<String>,
@@ -128,6 +140,10 @@ pub enum Event {
     Edit {
         session: String,
         task: usize,
+        /// When, as RFC 3339, if recorded: what orders a session's records across its main
+        /// agent and its subagents.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<String>,
         /// The subagent that did it (its id), absent for the session's main agent.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent: Option<String>,
@@ -155,6 +171,10 @@ pub enum Event {
     Run {
         session: String,
         task: usize,
+        /// When, as RFC 3339, if recorded: what orders a session's records across its main
+        /// agent and its subagents.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<String>,
         /// The program, without its arguments.
         program: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -166,6 +186,10 @@ pub enum Event {
     Check {
         session: String,
         task: usize,
+        /// When, as RFC 3339, if recorded: what orders a session's records across its main
+        /// agent and its subagents.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<String>,
         /// `test`, `build` or `lint`.
         check: String,
         program: String,
@@ -199,6 +223,13 @@ pub enum Event {
     Checkout {
         session: String,
         task: usize,
+        /// When, as RFC 3339, if recorded: what orders a session's records across its main
+        /// agent and its subagents.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<String>,
+        /// The subagent that did it (its id), absent for the session's main agent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
         /// The repository the checkout belongs to, when it isn't the session's (absent: the
         /// session's).
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -226,14 +257,46 @@ pub enum Event {
 
 impl Event {
     /// Say which subagent made a record that can carry one (`tokens`, `read`, `search`,
-    /// `edit`); others are left as they are.
+    /// `edit`, `checkout`); others are left as they are.
     pub fn set_agent(&mut self, id: Option<&str>) {
         if let Event::Tokens { agent, .. }
         | Event::Read { agent, .. }
         | Event::Search { agent, .. }
-        | Event::Edit { agent, .. } = self
+        | Event::Edit { agent, .. }
+        | Event::Checkout { agent, .. } = self
         {
             *agent = id.map(str::to_owned);
+        }
+    }
+
+    /// Say when a record that can carry a time was made, unless it already says.
+    pub fn fill_at(&mut self, when: Option<&str>) {
+        if let Event::Tokens { at, .. }
+        | Event::Read { at, .. }
+        | Event::Search { at, .. }
+        | Event::Edit { at, .. }
+        | Event::Run { at, .. }
+        | Event::Check { at, .. }
+        | Event::Checkout { at, .. } = self
+            && at.is_none()
+        {
+            *at = when.map(str::to_owned);
+        }
+    }
+
+    /// When the record was made, if it says.
+    pub fn at(&self) -> Option<&str> {
+        match self {
+            Event::Session { at, .. }
+            | Event::Task { at, .. }
+            | Event::Tokens { at, .. }
+            | Event::Read { at, .. }
+            | Event::Search { at, .. }
+            | Event::Edit { at, .. }
+            | Event::Run { at, .. }
+            | Event::Check { at, .. }
+            | Event::Checkout { at, .. } => at.as_deref(),
+            _ => None,
         }
     }
 
@@ -243,7 +306,8 @@ impl Event {
             Event::Tokens { agent, .. }
             | Event::Read { agent, .. }
             | Event::Search { agent, .. }
-            | Event::Edit { agent, .. } => agent.as_deref(),
+            | Event::Edit { agent, .. }
+            | Event::Checkout { agent, .. } => agent.as_deref(),
             _ => None,
         }
     }
@@ -394,6 +458,7 @@ mod tests {
     #[test]
     fn written_and_parsed_records_hold_only_the_program() {
         let e = Event::Run {
+            at: None,
             session: "s".into(),
             task: 0,
             program: "FOO=hunter2 curl -H secret https://x".into(),
@@ -428,6 +493,7 @@ mod tests {
     #[test]
     fn optional_fields_stay_out_of_the_output() {
         let e = Event::Read {
+            at: None,
             session: "s".into(),
             task: 0,
             agent: None,

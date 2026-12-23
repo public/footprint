@@ -1005,6 +1005,7 @@ impl From<&Event> for Row {
         let mut r = Row {
             session: e.session().to_owned(),
             agent: e.agent().map(str::to_owned),
+            at: e.at().map(str::to_owned),
             ..Row::default()
         };
         match e {
@@ -1216,6 +1217,7 @@ impl Row {
                 commit: self.commit.clone(),
             },
             "tokens" => Event::Tokens {
+                at: self.at.clone(),
                 agent: self.agent.clone(),
                 model: self.model.clone(),
                 session,
@@ -1228,6 +1230,7 @@ impl Row {
                 cost_from_provider: self.cost_from_provider,
             },
             "read" => Event::Read {
+                at: self.at.clone(),
                 agent: self.agent.clone(),
                 session,
                 task: task(),
@@ -1239,6 +1242,7 @@ impl Row {
                 via: self.via.clone().unwrap_or_default(),
             },
             "search" => Event::Search {
+                at: self.at.clone(),
                 agent: self.agent.clone(),
                 session,
                 task: task(),
@@ -1249,6 +1253,7 @@ impl Row {
                 bytes: un(self.bytes),
             },
             "edit" => Event::Edit {
+                at: self.at.clone(),
                 agent: self.agent.clone(),
                 session,
                 task: task(),
@@ -1261,12 +1266,14 @@ impl Row {
                 error: self.error.clone(),
             },
             "run" => Event::Run {
+                at: self.at.clone(),
                 session,
                 task: task(),
                 program: self.program.clone().unwrap_or_default(),
                 bytes: un(self.bytes),
             },
             "check" => Event::Check {
+                at: self.at.clone(),
                 session,
                 task: task(),
                 check: self.via.clone().unwrap_or_default(),
@@ -1287,6 +1294,8 @@ impl Row {
                     .unwrap_or_default(),
             },
             "checkout" => Event::Checkout {
+                agent: self.agent.clone(),
+                at: self.at.clone(),
                 session,
                 task: task(),
                 repo: self.repo.clone(),
@@ -1347,6 +1356,7 @@ mod tests {
             at: None,
         };
         let read = Event::Read {
+            at: None,
             agent: None,
             session: "s1".into(),
             task: 0,
@@ -1358,6 +1368,7 @@ mod tests {
             via: "read".into(),
         };
         let failed = Event::Edit {
+            at: None,
             agent: None,
             session: "s1".into(),
             task: 0,
@@ -1424,6 +1435,7 @@ mod tests {
         let path = temp_db("repo");
         let mut conn = open(&path, Duration::from_millis(200)).unwrap();
         let e = Event::Read {
+            at: None,
             agent: None,
             session: "s".into(),
             task: 0,
@@ -1551,6 +1563,7 @@ mod tests {
         let mut conn = open(&path, Duration::from_millis(200)).unwrap();
         let tokens = vec![
             Event::Tokens {
+                at: None,
                 session: "s".into(),
                 task: 0,
                 input: 10,
@@ -1563,6 +1576,7 @@ mod tests {
                 agent: None,
             },
             Event::Tokens {
+                at: None,
                 session: "s".into(),
                 task: 0,
                 input: 1,
@@ -1575,6 +1589,7 @@ mod tests {
                 agent: None,
             },
             Event::Tokens {
+                at: None,
                 session: "s".into(),
                 task: 0,
                 input: 1,
@@ -1634,6 +1649,7 @@ mod tests {
             at: None,
         };
         let ok = Event::Edit {
+            at: None,
             agent: None,
             session: "s".into(),
             task: 0,
@@ -1646,6 +1662,7 @@ mod tests {
             error: None,
         };
         let failed = Event::Edit {
+            at: None,
             agent: None,
             session: "s".into(),
             task: 0,
@@ -1658,6 +1675,7 @@ mod tests {
             error: Some("not unique".into()),
         };
         let other = Event::Edit {
+            at: None,
             agent: None,
             session: "t".into(),
             task: 0,
@@ -1761,6 +1779,7 @@ mod tests {
             }],
         };
         let check = Event::Check {
+            at: None,
             session: "s".into(),
             task: 0,
             check: "test".into(),
@@ -1768,6 +1787,8 @@ mod tests {
             passed: false,
         };
         let checkout = Event::Checkout {
+            agent: None,
+            at: None,
             session: "s".into(),
             task: 0,
             repo: Some("/r/other".into()),

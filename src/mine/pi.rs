@@ -356,6 +356,7 @@ impl<'a> Walker<'a> {
                             .unwrap_or(false)
                     });
                     out.push(Event::Tokens {
+                        at: None,
                         agent: None,
                         model,
                         session: self.session.to_owned(),

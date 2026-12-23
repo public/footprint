@@ -94,6 +94,7 @@ fn report_reads_failed_edits_from_the_activity_db() {
         let path = format!("f{i}.rs");
         for _ in 0..=i {
             events.push(Event::Edit {
+                at: None,
                 agent: None,
                 session: "s".into(),
                 task: 0,
@@ -172,6 +173,7 @@ fn report_reads_failed_edits_from_the_activity_db() {
             at: None,
         },
         Event::Edit {
+            at: None,
             agent: None,
             session: "t".into(),
             task: 0,

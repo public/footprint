@@ -58,7 +58,7 @@ fn tasks(conn: &Connection, repo: &str) -> Result<Vec<Task>> {
         FROM events e JOIN s USING (session, source) JOIN t USING (session, source, task)
         WHERE COALESCE(e.repo, s.repo) = ?1 AND e.kind IN ('read', 'search', 'edit')
           AND (e.kind <> 'edit' OR COALESCE(e.failed, 0) = 0)
-        ORDER BY e.session, e.id",
+        ORDER BY e.session, e.task, e.at IS NULL, e.at, e.id",
     )?;
     let mut out: Vec<Task> = Vec::new();
     let rows = stmt.query_map([repo], |r| {
@@ -504,6 +504,7 @@ mod tests {
             commit: Some("abc".into()),
         };
         let read = crate::events::Event::Read {
+            at: None,
             agent: None,
             session: "s".into(),
             task: 0,
@@ -515,6 +516,7 @@ mod tests {
             via: "Read".into(),
         };
         let edit = |path: &str, failed: bool| crate::events::Event::Edit {
+            at: None,
             agent: None,
             session: "s".into(),
             task: 0,

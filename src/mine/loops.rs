@@ -67,7 +67,7 @@ fn tasks(conn: &Connection, repo: &str) -> Result<Vec<(String, i64, Vec<Step>)>>
         WHERE (COALESCE(e.repo, s.repo) = ?1 OR e.kind IN ('check', 'tokens') AND s.repo = ?1)
           AND e.kind IN ('read', 'search', 'edit', 'check', 'tokens')
           AND (e.kind <> 'edit' OR COALESCE(e.failed, 0) = 0)
-        ORDER BY e.session, e.task, e.id",
+        ORDER BY e.session, e.task, e.at IS NULL, e.at, e.id",
     )?;
     let rows = stmt.query_map([repo], |r| {
         Ok((
@@ -464,5 +464,56 @@ mod tests {
         // A task whose last check failed isn't confirmed.
         let t = phases("s", 1, &[Edit("a.rs".into()), Check(false)]);
         assert_eq!((t.loops, t.confirmed), (1, false));
+    }
+
+    /// A session whose subagent worked while the main agent read: the subagent's records come
+    /// after the main agent's in the transcripts, but the reads are ordered by when they
+    /// happened, so a read after the subagent's first edit counts as after it.
+    #[test]
+    fn a_subagent_interleaved_in_time() {
+        let dir = std::env::temp_dir().join(format!("fp-loops-sub-{}", std::process::id()));
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let cwd = repo.to_string_lossy();
+        let file = |n: &str| format!("{cwd}/src/{n}");
+        let main = [
+            serde_json::json!({"type":"user","cwd":cwd,"timestamp":"2026-12-05T10:00:00Z","origin":{"kind":"human"},"message":{"content":"fix it"}}),
+            serde_json::json!({"type":"assistant","cwd":cwd,"timestamp":"2026-12-05T10:00:01Z","message":{"id":"m1","usage":{"input_tokens":1,"output_tokens":1},"content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":file("a.rs")}}]}}),
+            serde_json::json!({"type":"user","cwd":cwd,"timestamp":"2026-12-05T10:00:02Z","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"x"}]}}),
+            serde_json::json!({"type":"assistant","cwd":cwd,"timestamp":"2026-12-05T10:00:08Z","message":{"id":"m3","usage":{"input_tokens":1,"output_tokens":1},"content":[{"type":"tool_use","id":"t3","name":"Read","input":{"file_path":file("b.rs")}}]}}),
+            serde_json::json!({"type":"user","cwd":cwd,"timestamp":"2026-12-05T10:00:09Z","message":{"content":[{"type":"tool_result","tool_use_id":"t3","content":"x"}]}}),
+        ];
+        let sub = [
+            serde_json::json!({"type":"user","agentId":"a1","cwd":cwd,"timestamp":"2026-12-05T10:00:03Z","message":{"content":"edit a.rs"}}),
+            serde_json::json!({"type":"assistant","agentId":"a1","cwd":cwd,"timestamp":"2026-12-05T10:00:04Z","message":{"id":"m2","usage":{"input_tokens":1,"output_tokens":1},"content":[{"type":"tool_use","id":"t2","name":"Edit","input":{"file_path":file("a.rs")}}]}}),
+            serde_json::json!({"type":"user","agentId":"a1","cwd":cwd,"timestamp":"2026-12-05T10:00:05Z","message":{"content":[{"type":"tool_result","tool_use_id":"t2","content":"ok"}]}}),
+        ];
+        let write = |path: &std::path::Path, lines: &[serde_json::Value]| {
+            let text: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text.join("\n")).unwrap();
+        };
+        let transcript = dir.join("s1.jsonl");
+        write(&transcript, &main);
+        write(&dir.join("s1/subagents/agent-a1.jsonl"), &sub);
+        let events = crate::mine::claude::mine(&transcript).unwrap().unwrap();
+        assert!(
+            events
+                .iter()
+                .filter(|e| !matches!(e, crate::events::Event::End { .. }))
+                .all(|e| e.at().is_some()),
+            "{events:?}"
+        );
+        let db = dir.join("fp.db");
+        let mut conn = crate::db::open(&db, std::time::Duration::from_millis(200)).unwrap();
+        crate::db::append(&mut conn, "transcript", &events).unwrap();
+        let found = tasks(&conn, &repo.to_string_lossy()).unwrap();
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(found.len(), 1);
+        let (session, task, steps) = &found[0];
+        let t = phases(session, *task, steps);
+        // Read a.rs, then the subagent's edit, then read b.rs: that read is after the edit.
+        assert_eq!((t.edits, t.post_edit_reads), (1, 1), "{steps:?}");
     }
 }

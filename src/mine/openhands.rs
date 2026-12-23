@@ -350,6 +350,7 @@ impl Miner {
 
     fn run(&mut self, program: String, bytes: u64) {
         self.out.push(Event::Run {
+            at: None,
             session: self.session.clone(),
             task: 0,
             program,
@@ -374,6 +375,7 @@ impl Miner {
                     "view" if result.starts_with("Here's the files and directories") => {
                         match s("path").and_then(|p| self.place.rel(&root, p)) {
                             Some(rel) => self.out.push(Event::Search {
+                                at: None,
                                 agent: None,
                                 session: self.session.clone(),
                                 task: 0,
@@ -406,6 +408,7 @@ impl Miner {
                             None => (None, None),
                         };
                         self.out.push(Event::Read {
+                            at: None,
                             agent: None,
                             session: self.session.clone(),
                             task: 0,
@@ -420,6 +423,7 @@ impl Miner {
                     "create" | "str_replace" | "insert" | "undo_edit" => {
                         match s("path").and_then(|p| self.file(&root, p)) {
                             Some(path) => self.out.push(Event::Edit {
+                                at: None,
                                 agent: None,
                                 session: self.session.clone(),
                                 task: 0,
@@ -458,6 +462,7 @@ impl Miner {
                 if let Some(path) = self.file(&cwd, &hit.path) {
                     hit_bytes += hit.bytes;
                     hits.push(Event::Read {
+                        at: None,
                         agent: None,
                         session: self.session.clone(),
                         task: 0,
@@ -492,6 +497,7 @@ impl Miner {
                 } => {
                     if let Some(path) = self.file(&cwd, &path) {
                         self.out.push(Event::Read {
+                            at: None,
                             agent: None,
                             session,
                             task: 0,
@@ -508,6 +514,7 @@ impl Miner {
                     let place = self.place.rel(&cwd, path.as_deref().unwrap_or("."));
                     match place {
                         Some(rel) => self.out.push(Event::Search {
+                            at: None,
                             agent: None,
                             session,
                             task: 0,
@@ -523,6 +530,7 @@ impl Miner {
                 Act::Edit { path, via } => {
                     if let Some(path) = self.file(&cwd, &path) {
                         self.out.push(Event::Edit {
+                            at: None,
                             agent: None,
                             session,
                             task: 0,
@@ -537,6 +545,7 @@ impl Miner {
                     }
                 }
                 Act::Run { program } => self.out.push(Event::Run {
+                    at: None,
                     session,
                     task: 0,
                     program,

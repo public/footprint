@@ -220,6 +220,8 @@ pub fn handle(input: &str, dir: &Path) -> Result<()> {
                 lines,
             });
             out.push(Event::Checkout {
+                agent: None,
+                at: None,
                 session: session.clone(),
                 task,
                 repo: None,
@@ -330,6 +332,8 @@ fn other_task_ends(state: &State, session: &str, task: usize) -> Vec<Event> {
                     lines,
                 },
                 Event::Checkout {
+                    agent: None,
+                    at: None,
                     session: session.to_owned(),
                     task,
                     repo,
@@ -852,6 +856,7 @@ mod tests {
         assert_eq!(
             records[4],
             Event::Read {
+                at: None,
                 agent: None,
                 session: "s_1".into(),
                 task: 0,

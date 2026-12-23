@@ -91,6 +91,55 @@ impl Tally {
     }
 }
 
+/// Where one task's agents are working. Each agent (the main one, or a subagent by its id) is
+/// charged to its own latest checkout; one that has had none follows the main agent's.
+#[derive(Default)]
+struct Agents {
+    /// Per agent: `None` before its first checkout; `Some(None)` on a checkout of unknown branch.
+    at: HashMap<Option<String>, Option<Option<String>>>,
+    /// Calls made before any checkout, by agent, in order.
+    waiting: Vec<(Option<String>, Call)>,
+}
+
+impl Agents {
+    /// The branch `agent`'s work is charged to; `None` for no branch yet or an unknown one.
+    fn branch(&self, agent: &Option<String>) -> Option<String> {
+        let own = self.at.get(agent).or_else(|| self.at.get(&None));
+        own.cloned().flatten().flatten()
+    }
+
+    fn known(&self, agent: &Option<String>) -> bool {
+        self.at.contains_key(agent) || self.at.contains_key(&None)
+    }
+
+    fn call(&mut self, t: &mut Tally, agent: Option<String>, c: Call) {
+        if !self.known(&agent) {
+            self.waiting.push((agent, c));
+        } else if let Some(b) = self.branch(&agent) {
+            t.call(&b, &c);
+        }
+    }
+
+    fn checkout(&mut self, t: &mut Tally, agent: Option<String>, branch: Option<String>) {
+        let first = !self.known(&agent);
+        self.at.insert(agent.clone(), Some(branch.clone()));
+        if !first {
+            return;
+        }
+        // The agent's first checkout takes the calls it waited for, charging them only if
+        // the branch is known; the main agent's also takes those of agents with no checkout.
+        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.waiting)
+            .into_iter()
+            .partition(|(a, _)| *a == agent || agent.is_none() && !self.at.contains_key(a));
+        self.waiting = rest;
+        if let Some(b) = branch {
+            for (_, c) in mine {
+                t.call(&b, &c);
+            }
+        }
+    }
+}
+
 /// Each branch's activity, from `checkout` records: a task's model calls and edits are charged
 /// to the branch of its latest checkout record, and calls before its first checkout to the
 /// branch it then edits. A checkout whose branch isn't known (a repository's own checkout read
@@ -104,14 +153,12 @@ pub fn branch_activity(conn: &Connection) -> Result<Vec<BranchActivity>> {
                 COALESCE(output, 0)
          FROM events WHERE kind IN ('tokens', 'edit', 'checkout')
                       AND NOT (kind = 'edit' AND COALESCE(failed, 0) = 1)
-         ORDER BY source, session, task, id",
+         ORDER BY source, session, task, at IS NULL, at, id",
     )?;
     let mut rows = stmt.query([])?;
     let mut t = Tally::default();
     let mut task: Option<(String, i64)> = None;
-    // `None` before the task's first checkout; `Some(None)` on a checkout of unknown branch.
-    let mut branch: Option<Option<String>> = None;
-    let mut waiting: Vec<Call> = Vec::new(); // calls before the first checkout
+    let mut agents = Agents::default();
     while let Some(r) = rows.next()? {
         let key = (r.get::<_, String>(0)?, r.get::<_, i64>(1)?);
         if task.as_ref() != Some(&key) {
@@ -119,38 +166,24 @@ pub fn branch_activity(conn: &Connection) -> Result<Vec<BranchActivity>> {
                 t.end_task(s);
             }
             task = Some(key);
-            branch = None;
-            waiting.clear();
+            agents = Agents::default();
         }
         let kind: String = r.get(2)?;
+        let agent: Option<String> = r.get(5)?;
         match kind.as_str() {
-            "checkout" => {
-                let b: Option<String> = r.get(3)?;
-                if branch.is_none()
-                    && let Some(b) = &b
-                {
-                    for c in waiting.drain(..) {
-                        t.call(b, &c);
-                    }
-                }
-                branch = Some(b);
-            }
+            "checkout" => agents.checkout(&mut t, agent, r.get(3)?),
             "tokens" => {
                 let n = |i: usize| r.get::<_, i64>(i).map(|v| v.max(0) as u64);
                 let c = Call {
                     kinds: [n(6)?, n(7)?, n(8)?, n(9)?],
                     model: r.get(4)?,
-                    subagent: r.get::<_, Option<String>>(5)?.is_some(),
+                    subagent: agent.is_some(),
                 };
-                match &branch {
-                    None => waiting.push(c),
-                    Some(Some(b)) => t.call(b, &c),
-                    Some(None) => {}
-                }
+                agents.call(&mut t, agent, c);
             }
             _ => {
-                if let Some(Some(b)) = &branch {
-                    t.edit(b);
+                if let Some(b) = agents.branch(&agent) {
+                    t.edit(&b);
                 }
             }
         }
@@ -190,4 +223,126 @@ pub fn branch_activity(conn: &Connection) -> Result<Vec<BranchActivity>> {
             .then_with(|| a.branch.cmp(&b.branch))
     });
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::events::Event;
+
+    /// The main agent works on branch `a`, a subagent on `b`, their calls interleaved in time
+    /// though the subagent's records come after the main agent's: each call is charged to its
+    /// own agent's branch.
+    #[test]
+    fn a_subagent_interleaved_in_time() {
+        let at = |s: u32| Some(format!("2026-12-05T10:00:{s:02}Z"));
+        let checkout = |agent: Option<&str>, branch: &str, s: u32| Event::Checkout {
+            at: at(s),
+            agent: agent.map(str::to_owned),
+            session: "s".into(),
+            task: 0,
+            repo: None,
+            root: format!("/w/{branch}"),
+            branch: Some(branch.into()),
+            commit: None,
+        };
+        let call = |agent: Option<&str>, tokens: u64, s: u32| Event::Tokens {
+            at: at(s),
+            agent: agent.map(str::to_owned),
+            session: "s".into(),
+            task: 0,
+            input: tokens,
+            cache_read: 0,
+            cache_write: 0,
+            output: 0,
+            model: None,
+            cost: None,
+            cost_from_provider: None,
+        };
+        let events = [
+            checkout(None, "a", 1),
+            call(None, 1, 2),
+            call(None, 10, 6),
+            call(None, 100, 8),
+            // The subagent, after the main agent's records, worked between seconds 3 and 5.
+            checkout(Some("a1"), "b", 3),
+            call(Some("a1"), 1000, 4),
+            call(Some("a1"), 10000, 5),
+        ];
+        let dir = std::env::temp_dir().join(format!("fp-branches-sub-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut conn =
+            crate::db::open(&dir.join("fp.db"), std::time::Duration::from_millis(200)).unwrap();
+        crate::db::append(&mut conn, "transcript", &events).unwrap();
+        let out = branch_activity(&conn).unwrap();
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+        let tokens = |b: &str| out.iter().find(|a| a.branch == b).map(|a| a.tokens);
+        assert_eq!((tokens("a"), tokens("b")), (Some(111), Some(11000)));
+    }
+
+    /// A call before a checkout of unknown branch is charged to no branch, even when a later
+    /// checkout names one.
+    #[test]
+    fn calls_before_an_unknown_checkout_stay_uncharged() {
+        let dir = std::env::temp_dir().join(format!("fp-branches-unk-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let conn =
+            crate::db::open(&dir.join("fp.db"), std::time::Duration::from_millis(200)).unwrap();
+        let row = |kind: &str, branch: Option<&str>, input: i64| {
+            conn.execute(
+                "INSERT INTO events (source, session, kind, task, branch, input)
+                 VALUES ('transcript', 's', ?1, 0, ?2, ?3)",
+                rusqlite::params![kind, branch, input],
+            )
+            .unwrap();
+        };
+        row("tokens", None, 1);
+        row("checkout", None, 0);
+        row("checkout", Some("x"), 0);
+        row("tokens", None, 10);
+        let out = branch_activity(&conn).unwrap();
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(out.len(), 1);
+        assert_eq!((out[0].branch.as_str(), out[0].tokens), ("x", 10));
+    }
+
+    /// Rows an older fp wrote have no time: they stay in the order they were written, and
+    /// come after rows that have one.
+    #[test]
+    fn rows_without_a_time_keep_their_order() {
+        let dir = std::env::temp_dir().join(format!("fp-branches-old-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let conn =
+            crate::db::open(&dir.join("fp.db"), std::time::Duration::from_millis(200)).unwrap();
+        let row = |kind: &str, branch: Option<&str>, input: i64, at: Option<&str>| {
+            conn.execute(
+                "INSERT INTO events (source, session, kind, task, branch, input, at)
+                 VALUES ('transcript', 's', ?1, 0, ?2, ?3, ?4)",
+                rusqlite::params![kind, branch, input, at],
+            )
+            .unwrap();
+        };
+        // As an older fp wrote them: a call, a checkout, a call, a checkout, a call, none timed.
+        row("tokens", None, 1, None);
+        row("checkout", Some("a"), 0, None);
+        row("tokens", None, 10, None);
+        row("checkout", Some("b"), 0, None);
+        row("tokens", None, 100, None);
+        // A newer fp's, timed, in another session and after all of these in id.
+        conn.execute("UPDATE events SET session = 'old'", [])
+            .unwrap();
+        row("checkout", Some("c"), 0, Some("2026-12-05T10:00:01Z"));
+        row("tokens", None, 1000, Some("2026-12-05T10:00:02Z"));
+        let out = branch_activity(&conn).unwrap();
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+        let tokens = |b: &str| out.iter().find(|a| a.branch == b).map(|a| a.tokens);
+        // The call before the first checkout goes to that checkout's branch, as before.
+        assert_eq!(
+            (tokens("a"), tokens("b"), tokens("c")),
+            (Some(11), Some(100), Some(1000))
+        );
+    }
 }

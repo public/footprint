@@ -1455,6 +1455,7 @@ mod tests {
         let mut conn = crate::db::open(&path, std::time::Duration::from_millis(200)).unwrap();
         let s = || "s".to_string();
         let call = |n| Event::Tokens {
+            at: None,
             session: s(),
             task: 1,
             input: n,
@@ -1467,6 +1468,8 @@ mod tests {
             agent: None,
         };
         let checkout = |b: &str| Event::Checkout {
+            agent: None,
+            at: None,
             session: s(),
             task: 1,
             repo: None,
@@ -1485,6 +1488,8 @@ mod tests {
             checkout("a"),
             call(1000),
             Event::Checkout {
+                agent: None,
+                at: None,
                 session: s(),
                 task: 1,
                 repo: None,

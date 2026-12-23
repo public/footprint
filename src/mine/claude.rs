@@ -290,6 +290,7 @@ pub fn mine_mapped_into(
         })?;
     }
     let mut next_task = 0usize;
+    let mut last_at: Option<String> = None;
     each_value(transcript, maps, |e| {
         if is_human_prompt(&e) {
             walker.task = next_task;
@@ -308,7 +309,12 @@ pub fn mine_mapped_into(
         }
         let mut batch = Vec::new();
         walker.event(&e, &mut batch);
-        for event in batch {
+        // A line without a time is at the one before it.
+        if let Some(t) = e.get("timestamp").and_then(Value::as_str) {
+            last_at = Some(t.to_owned());
+        }
+        for mut event in batch {
+            event.fill_at(last_at.as_deref());
             sink.send(event)?;
         }
         Ok(true)
@@ -321,10 +327,15 @@ pub fn mine_mapped_into(
             .rev()
             .find(|(at, _)| at.as_str() <= sub.started.as_str())
             .map_or(0, |(_, t)| *t);
+        let mut last_at = Some(sub.started.clone()).filter(|t| !t.is_empty());
         each_value(&sub.path, maps, |e| {
             let mut batch = Vec::new();
             walker.event(&e, &mut batch);
+            if let Some(t) = e.get("timestamp").and_then(Value::as_str) {
+                last_at = Some(t.to_owned());
+            }
             for mut event in batch {
+                event.fill_at(last_at.as_deref());
                 // Each subagent transcript is one subagent's: its records name it.
                 event.set_agent(sub.agent.as_deref());
                 sink.send(event)?;
@@ -344,7 +355,7 @@ pub fn mine_mapped_into(
 /// Sends records to the caller, dropping a checkout record when the task is already in that
 /// checkout, so the records between say which branch the task was working on.
 pub(crate) struct Sink<'a> {
-    last: HashMap<usize, String>,
+    last: HashMap<(usize, Option<String>), String>,
     emit: &'a mut dyn FnMut(Event) -> Result<()>,
 }
 
@@ -357,11 +368,16 @@ impl<'a> Sink<'a> {
     }
 
     pub(crate) fn send(&mut self, e: Event) -> Result<()> {
-        if let Event::Checkout { task, root, .. } = &e {
-            if self.last.get(task) == Some(root) {
+        if let Event::Checkout {
+            task, root, agent, ..
+        } = &e
+        {
+            // Each agent's own: a subagent in another checkout doesn't hide the main agent's.
+            let key = (*task, agent.clone());
+            if self.last.get(&key) == Some(root) {
                 return Ok(());
             }
-            self.last.insert(*task, root.clone());
+            self.last.insert(key, root.clone());
         }
         (self.emit)(e)
     }
@@ -465,6 +481,7 @@ impl<'a> Walker<'a> {
                 {
                     let n = |k: &str| usage.get(k).and_then(Value::as_u64).unwrap_or(0);
                     out.push(Event::Tokens {
+                        at: None,
                         agent: None,
                         model,
                         session: self.session.to_owned(),
@@ -652,6 +669,7 @@ pub fn failed_edit_event(
         return false;
     };
     out.push(Event::Edit {
+        at: None,
         agent: None,
         session: session.to_owned(),
         task,
@@ -684,6 +702,7 @@ pub fn check_event(
     let (check, program) = super::shell::check(input.get("command")?.as_str()?)?;
     let failed = failed || output.is_some_and(super::shell::check_failed);
     Some(Event::Check {
+        at: None,
         session: session.to_owned(),
         task,
         check: check.to_owned(),
@@ -724,6 +743,7 @@ pub fn tool_events(
                     _ => None,
                 };
                 out.push(Event::Read {
+                    at: None,
                     agent: None,
                     session,
                     task,
@@ -741,6 +761,7 @@ pub fn tool_events(
             if let Some((in_repo, path)) = file.and_then(|p| file_place(repo, checkouts, cwd, p)) {
                 out.extend(file.and_then(|f| checkout_of(&session, task, repo, checkouts, cwd, f)));
                 out.push(Event::Edit {
+                    at: None,
                     agent: None,
                     session,
                     task,
@@ -760,6 +781,7 @@ pub fn tool_events(
                 return;
             };
             out.push(Event::Search {
+                at: None,
                 agent: None,
                 session,
                 task,
@@ -780,6 +802,7 @@ pub fn tool_events(
                 for hit in found {
                     if let Some((in_repo, path)) = file_place(repo, checkouts, cwd, &hit.path) {
                         hits.push(Event::Read {
+                            at: None,
                             agent: None,
                             session: session.clone(),
                             task,
@@ -823,6 +846,7 @@ pub fn tool_events(
                     } => {
                         if let Some((in_repo, path)) = file_place(repo, checkouts, cwd, &path) {
                             out.push(Event::Read {
+                                at: None,
                                 agent: None,
                                 session: session.clone(),
                                 task,
@@ -842,6 +866,7 @@ pub fn tool_events(
                             continue;
                         };
                         out.push(Event::Search {
+                            at: None,
                             agent: None,
                             session: session.clone(),
                             task,
@@ -856,6 +881,7 @@ pub fn tool_events(
                         out.extend(checkout_of(&session, task, repo, checkouts, cwd, &path));
                         if let Some((in_repo, path)) = file_place(repo, checkouts, cwd, &path) {
                             out.push(Event::Edit {
+                                at: None,
                                 agent: None,
                                 session: session.clone(),
                                 task,
@@ -870,6 +896,7 @@ pub fn tool_events(
                         }
                     }
                     Act::Run { program } => out.push(Event::Run {
+                        at: None,
                         session: session.clone(),
                         task,
                         program,
@@ -880,6 +907,7 @@ pub fn tool_events(
             out.extend(hits);
         }
         _ => out.push(Event::Run {
+            at: None,
             session,
             task,
             program: format!("tool:{name}"),
@@ -907,6 +935,8 @@ fn checkout_of(
             .flatten()
     });
     Some(Event::Checkout {
+        agent: None,
+        at: None,
         session: session.to_owned(),
         task,
         repo: (p.repo != session_repo).then(|| p.repo.to_string_lossy().into_owned()),
@@ -1041,6 +1071,7 @@ mod tests {
         assert_eq!(edit_span(&result), Some((12, 40)));
         assert_eq!(edit_span(&serde_json::json!({})), None);
         let mut out = vec![Event::Edit {
+            at: None,
             agent: None,
             session: "s".into(),
             task: 0,
@@ -1069,6 +1100,7 @@ mod tests {
         assert_eq!(
             check_event("s", 2, "Bash", &cmd("cargo test -p x"), true, None),
             Some(Event::Check {
+                at: None,
                 session: "s".into(),
                 task: 2,
                 check: "test".into(),
@@ -1318,6 +1350,7 @@ mod tests {
         assert_eq!(
             events[3],
             Event::Read {
+                at: None,
                 agent: None,
                 session: "s1".into(),
                 task: 0,
@@ -1332,6 +1365,7 @@ mod tests {
         assert_eq!(
             events[4],
             Event::Read {
+                at: None,
                 agent: None,
                 session: "s1".into(),
                 task: 0,
@@ -1554,6 +1588,7 @@ mod tests {
         assert_eq!(
             out[1],
             Event::Read {
+                at: None,
                 agent: None,
                 session: "s".into(),
                 task: 0,

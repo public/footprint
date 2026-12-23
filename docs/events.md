@@ -24,6 +24,8 @@ prompt's number in the session from 0.
 
 `tokens`, `read`, `search` and `edit` records name the subagent that made them in `agent` (its id: the hook's `agent_id`, a subagent transcript's `agentId`), absent for the session's main agent. `fp db models` says what each model did as main agent and as subagents: calls and tokens it served, and its agents' reads and edits (a hook's records take the agent's model from the session's transcript).
 
+`tokens`, `read`, `search`, `edit`, `run`, `check` and `checkout` records carry `at`, when they happened (RFC 3339, compared as text, so one precision and offset, as Claude Code writes them; a transcript line without a time takes the one before it), and `checkout` records name the `agent` too. A subagent's transcript is read after its session's, so analyses order a task's records by `at`, then by id; records without an `at` (an older fp's, or a source that has none) come after those with one, in the order written. A subagent's calls and edits are charged to its own latest checkout (the main agent's, until it has one).
+
 A shell command that runs an inline Python script (`python3 - <<'EOF'`, `python3 -c '…'`) is
 a `run`, and also a `read` or `edit` with via `python` for each file the script plainly opens
 (a literal path, or a name bound once to one): a read there has no line range and no bytes,
