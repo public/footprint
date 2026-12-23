@@ -1257,7 +1257,7 @@ mod tests {
         assert!(shown.strength.confident(), "{shown:?}");
         let said = strength_text(&shown);
         assert!(
-            said.starts_with("rework +0.07 ±0.02, 4 studies of 2 outcomes"),
+            said.starts_with("rework +0.07 ±0.04, 3 studies of 2 outcomes"),
             "{said}"
         );
         assert!(

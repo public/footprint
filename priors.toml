@@ -133,7 +133,7 @@ kind = "wide_reach"
 metric = "code reach (dependencies and dependents within two hops)"
 outcome = "changes_requested"
 evidence = [
-  { source = "note 20: Beads changes requested", estimate = 0.08, n = 1129 },
+  { source = "note 20: Beads changes requested", study = "note 20: Beads", estimate = 0.08, n = 1129 },
 ]
 
 [[finding]]
@@ -425,7 +425,7 @@ metric = "code files a change touches (beyond its packages and lines)"
 outcome = "changes_requested"
 evidence = [
   { source = "note 18: AIDev agent pull requests (review rounds, repository and size held)", estimate = 0.13, n = 368 },
-  { source = "note 20: Beads changes requested (files held)", estimate = -0.02, n = 1129 },
+  { source = "note 20: Beads changes requested (files held)", study = "note 20: Beads", estimate = -0.02, n = 1129 },
 ]
 
 [[finding]]
@@ -485,7 +485,7 @@ kind = "over_selection"
 metric = "affected or selected tests a change makes CI run"
 outcome = "changes_requested"
 evidence = [
-  { source = "note 20: Beads changes requested (affected tests)", estimate = 0.12, n = 1129 },
+  { source = "note 20: Beads changes requested (affected tests)", study = "note 20: Beads", estimate = 0.12, n = 1129 },
 ]
 
 [[finding]]

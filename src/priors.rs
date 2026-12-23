@@ -40,6 +40,60 @@ pub struct Evidence {
     /// The language the study's code was in (`Language::name`), where recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    /// The set of changes the study measured, where its source's name doesn't say it
+    /// (`Evidence::study`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub study: Option<String>,
+}
+
+impl Evidence {
+    /// The study this estimate belongs to: the changes it was measured on. Estimates for
+    /// several outcomes of the same or overlapping changes (one sample) share a study and count as one (`one_each`). It is
+    /// `study` when priors.toml gives one, else the source's name up to its first comma or
+    /// parenthesis ("note 21: bun (Rust)" and "note 21: bun, bot findings" are note 21's bun).
+    pub fn study(&self) -> &str {
+        if let Some(s) = &self.study {
+            return s;
+        }
+        let end = self.source.find([',', '(']).unwrap_or(self.source.len());
+        self.source[..end].trim()
+    }
+}
+
+/// `studies` with each study once: the estimates one study made of several outcomes of the same
+/// or overlapping changes become one: their mean estimate weighted by n, as `pool` weights
+/// studies, resting on the most changes any of them did.
+/// The outcomes were measured on the same or overlapping changes (bun's later fixes, 379 merged
+/// pull requests, and review findings, 1,273 reviewed ones, come from one sample), so the
+/// evidence isn't doubled, and a finding can't decide a verdict by being measured against more
+/// outcomes. The samples overlap, so n is the largest, not the sum. An unweighted mean would let
+/// bun's 379-change estimate pull as hard as its 1,273-change one (0.091 weighted, 0.08 unweighted).
+fn one_each(studies: Vec<Evidence>) -> Vec<Evidence> {
+    let mut out: Vec<Vec<Evidence>> = Vec::new();
+    for e in studies {
+        match out.iter_mut().find(|g| g[0].study() == e.study()) {
+            Some(g) => g.push(e),
+            None => out.push(vec![e]),
+        }
+    }
+    out.into_iter()
+        .map(|g| {
+            if g.len() == 1 {
+                return g.into_iter().next().expect("one");
+            }
+            Evidence {
+                source: g[0].study().to_owned(),
+                estimate: g
+                    .iter()
+                    .map(|e| e.estimate * f64::from(e.n.max(1)))
+                    .sum::<f64>()
+                    / g.iter().map(|e| f64::from(e.n.max(1))).sum::<f64>(),
+                n: g.iter().map(|e| e.n).max().unwrap_or(0),
+                language: g[0].language.clone(),
+                study: g[0].study.clone(),
+            }
+        })
+        .collect()
 }
 
 #[derive(Debug, Deserialize)]
@@ -385,6 +439,18 @@ pub fn purpose_strength_without(
     outcomes: &[&'static str],
     exclude: &[String],
 ) -> Option<PurposeStrength> {
+    purpose_strength_skipping(kind, outcomes, exclude, &[])
+}
+
+/// `purpose_strength_without`, and without the studies named `skip` (`Evidence::study`), which
+/// another part of the same pooling already counts. Several outcomes of one study's changes are
+/// one study (`one_each`).
+fn purpose_strength_skipping(
+    kind: &str,
+    outcomes: &[&'static str],
+    exclude: &[String],
+    skip: &[String],
+) -> Option<PurposeStrength> {
     let mut sources = Vec::new();
     let mut measured = Vec::new();
     for outcome in outcomes {
@@ -392,7 +458,11 @@ pub fn purpose_strength_without(
             let studies: Vec<Evidence> = strength
                 .evidence
                 .iter()
-                .filter(|e| e.n > 0 && !is_excluded(&e.source, exclude))
+                .filter(|e| {
+                    e.n > 0
+                        && !is_excluded(&e.source, exclude)
+                        && !skip.iter().any(|k| k == e.study())
+                })
                 .cloned()
                 .collect();
             if !studies.is_empty() {
@@ -404,6 +474,7 @@ pub fn purpose_strength_without(
     if sources.is_empty() {
         return None;
     }
+    let sources = one_each(sources);
     let pairs: Vec<(f64, u32)> = sources.iter().map(|e| (e.estimate, e.n)).collect();
     let (mean, sd) = pool(&pairs);
     Some(PurposeStrength {
@@ -453,32 +524,67 @@ pub fn purpose_in_without(
     let mut parts: Vec<(f64, f64)> = Vec::new();
     let mut sources = Vec::new();
     let mut measured = Vec::new();
+    let rest: Vec<&'static str> = outcomes
+        .iter()
+        .copied()
+        .filter(|o| *o != "later_fixed")
+        .collect();
     if let Some(c) = combined_without(kind, cal, exclude) {
-        parts.push((c.mean, c.sd));
-        let later: Vec<Evidence> = c
+        // The other outcomes of a later-fix study's changes join it, one study (`one_each`),
+        // before this repository's own later fixes are combined with it.
+        let mut later: Vec<Evidence> = c
             .research
             .evidence
             .iter()
             .filter(|e| e.n > 0)
             .cloned()
             .collect();
+        let studies: Vec<String> = later.iter().map(|e| e.study().to_owned()).collect();
+        let mut joined: Vec<&'static str> = Vec::new();
+        for outcome in &rest {
+            let Some(strength) = all().get(&(kind.to_owned(), (*outcome).to_owned())) else {
+                continue;
+            };
+            for e in &strength.evidence {
+                if e.n > 0
+                    && !is_excluded(&e.source, exclude)
+                    && studies.iter().any(|k| k == e.study())
+                {
+                    later.push(e.clone());
+                    if !joined.contains(outcome) {
+                        joined.push(outcome);
+                    }
+                }
+            }
+        }
+        let later = one_each(later);
+        let (mean, sd) = pooled(&later);
+        parts.push(match &c.here {
+            Some(l) if l.se > 0.0 && sd > 0.0 => {
+                let (wp, wl) = (1.0 / sd.powi(2), 1.0 / l.se.powi(2));
+                (
+                    (mean * wp + l.estimate * wl) / (wp + wl),
+                    (1.0 / (wp + wl)).sqrt(),
+                )
+            }
+            _ => (mean, sd),
+        });
         if !later.is_empty() {
             measured.push("later_fixed");
+            measured.extend(joined);
             sources.extend(later);
         }
     }
-    let rest: Vec<&'static str> = outcomes
-        .iter()
-        .copied()
-        .filter(|o| *o != "later_fixed")
-        .collect();
-    if let Some(s) = purpose_strength_without(kind, &rest, exclude) {
+    // A study of later fixes is already in the first part, with its other outcomes.
+    let counted: Vec<String> = sources.iter().map(|e| e.study().to_owned()).collect();
+    if let Some(s) = purpose_strength_skipping(kind, &rest, exclude, &counted) {
         parts.push((s.mean, s.sd));
         measured.extend(s.outcomes);
         sources.extend(s.sources);
     }
     let (mean, sd) = pool_summaries(&parts)?;
     measured.sort_unstable();
+    measured.dedup();
     Some(PurposeStrength {
         mean,
         sd,
@@ -864,6 +970,7 @@ mod tests {
     #[test]
     fn a_placeholder_with_no_measured_evidence_does_not_pool() {
         let placeholder = |estimate, n| Evidence {
+            study: None,
             source: "no number reported in note NN".into(),
             estimate,
             n,
@@ -924,8 +1031,9 @@ mod tests {
         // A little history moves it only a little.
         let few = combined("external_io", Some(&cal("external_io", 0.3, 20.0))).unwrap();
         assert!(few.mean < 0.15, "{}", few.mean);
-        // A repository where later fixes follow nothing pulls the later-fix part down; the review
-        // findings fp doesn't calibrate still count, so it decides, more weakly.
+        // A repository where later fixes follow nothing pulls the later-fix part down; bun's
+        // review findings, one study with its later fixes, still count in that part, so it decides,
+        // more weakly.
         assert!(decides_in("swallowed_errors", REWORK, None));
         let down = cal("swallowed_errors", 0.0, 4000.0);
         let research = purpose_in("swallowed_errors", Purpose::Rework, None).unwrap();
@@ -948,17 +1056,24 @@ mod tests {
         // about cost.
         assert!(decides_in("wide_change", REWORK, None));
         assert!(advises_in("wide_change", REWORK, None).is_none());
-        // two_way's confidence is for reading only (tokens and turns): it doesn't decide, and
-        // its cost is what fp plan says instead.
+        // wide_reach's confidence is for reading as well as rework; large's likewise. A finding
+        // only reading is confident about advises instead: cycle's rework is the studies of
+        // later fixes and CI, and its reading is its tokens and turns.
+        let reading = ["cycle", "large", "wide_reach"].into_iter().find(|k| {
+            !decides_in(k, &[Purpose::Rework], None) && decides_in(k, &[Purpose::Reading], None)
+        });
+        if let Some(k) = reading {
+            let (purpose, strength) = advises_in(k, REWORK, None).unwrap();
+            assert_eq!(purpose, Purpose::Reading);
+            assert!(strength.confident(), "{strength:?}");
+            let both = &[Purpose::Rework, Purpose::Reading];
+            assert!(decides_in(k, both, None));
+            assert!(advises_in(k, both, None).is_none());
+        }
+        // two_way's reading evidence was two datasets counted four times (tokens and turns of
+        // each): as two studies it isn't confident, and it neither decides nor advises.
         assert!(!decides_in("two_way", REWORK, None));
-        let (purpose, strength) = advises_in("two_way", REWORK, None).unwrap();
-        assert_eq!(purpose, Purpose::Reading);
-        assert!(strength.confident(), "{strength:?}");
-        assert!(strength.mean > 0.1, "{strength:?}");
-        // Reading among the deciding purposes makes it decide, and it advises no more.
-        let both = &[Purpose::Rework, Purpose::Reading];
-        assert!(decides_in("two_way", both, None));
-        assert!(advises_in("two_way", both, None).is_none());
+        assert!(advises_in("two_way", REWORK, None).is_none());
         // A finding whose own purpose decides never advises, confident elsewhere or not.
         assert!(advises_in("swallowed_errors", REWORK, None).is_none());
         // With rework out of the deciding set, a rework finding advises instead of deciding.
@@ -978,13 +1093,110 @@ mod tests {
 
     #[test]
     fn a_purpose_pools_every_outcome_that_measures_it() {
-        // wide_change's rework evidence is nine studies of six outcomes, all of them pooled:
-        // later fixes, send-backs, changes requested, CI failures and review findings.
+        // wide_change's rework evidence is nine estimates of five outcomes, all pooled: later
+        // fixes, send-backs, changes requested, CI failures and review findings.
         let rework = purpose_in("wide_change", Purpose::Rework, None).unwrap();
-        assert_eq!(rework.sources.len(), 9, "{:?}", rework.sources);
+        // Several are other outcomes of changes a study measured already (note 19, Beads, bun),
+        // so they join it: five studies.
+        assert_eq!(rework.sources.len(), 5, "{:?}", rework.sources);
         assert!(rework.confident(), "{rework:?}");
         // A purpose no outcome measures has no strength at all.
         assert!(purpose_in("hub", Purpose::Spread, None).is_none());
         assert!(purpose_in("wide_change", Purpose::Testing, None).is_none());
+    }
+
+    fn study(source: &str, estimate: f64, n: u32) -> Evidence {
+        Evidence {
+            source: source.into(),
+            estimate,
+            n,
+            language: None,
+            study: None,
+        }
+    }
+
+    #[test]
+    fn two_outcomes_of_the_same_changes_are_one_study() {
+        // One dataset measured against two outcomes: the same 500 changes, not 1,000.
+        let both = one_each(vec![
+            study(
+                "note 15: SWE-bench Verified, guarded state pairs",
+                0.11,
+                500,
+            ),
+            study(
+                "note 15: SWE-bench Verified, guarded state pairs",
+                0.16,
+                500,
+            ),
+            study("note 20: Beads (Go)", 0.04, 835),
+            Evidence {
+                study: Some("note 20: Beads".into()),
+                ..study("note 20: Beads changes requested", 0.10, 835)
+            },
+        ]);
+        // The last has no comma or parenthesis to cut at: priors.toml names its study.
+        assert_eq!(both.len(), 2, "{both:?}");
+        assert!((both[0].estimate - 0.135).abs() < 1e-9 && both[0].n == 500);
+        // Counted twice, the pair's evidence is tighter than the one study it is.
+        let (_, doubled) = pool(&[(0.135, 500), (0.135, 500)]);
+        let (_, once) = pool(&[(0.135, 500)]);
+        assert!(doubled < once);
+    }
+
+    #[test]
+    fn paired_state_decides_as_the_readme_says_and_each_study_counts_once() {
+        // Five studies, each of different changes: pooled +0.046 ±0.035, above zero at 90% by
+        // 0.001. The README says so (it decides, only just): code and README agree.
+        let s = purpose_strength("paired_state", outcomes(Purpose::Rework)).unwrap();
+        assert!(s.confident(), "{s:?}");
+        assert!(s.mean - CONFIDENT * s.sd < 0.01, "{s:?}");
+        assert!(decides_in("paired_state", &[Purpose::Rework], None));
+        let readme = include_str!("../README.md");
+        assert!(!readme.contains("`paired_state`, mixed across studies"));
+        assert!(readme.contains("`paired_state` decide here"));
+        // Each dataset counts once however many outcomes it measured.
+        let mut studies: Vec<&str> = s.sources.iter().map(Evidence::study).collect();
+        let n = studies.len();
+        studies.sort_unstable();
+        studies.dedup();
+        assert_eq!(studies.len(), n, "{studies:?}");
+    }
+
+    #[test]
+    fn a_calibrated_repository_counts_each_study_once_and_keeps_deciding() {
+        // footprint's own calibration of config_gates: -0.051 ±0.091.
+        let cal = crate::calibrate::Calibration {
+            changes: 120,
+            findings: vec![crate::calibrate::Local {
+                kind: "config_gates".into(),
+                metric: String::new(),
+                estimate: -0.051,
+                se: 0.091,
+                bands: Vec::new(),
+                threshold: None,
+            }],
+            ..crate::calibrate::Calibration::default()
+        };
+        let here = purpose_in("config_gates", Purpose::Rework, Some(&cal)).unwrap();
+        let mut studies: Vec<&str> = here.sources.iter().map(Evidence::study).collect();
+        let n = studies.len();
+        studies.sort_unstable();
+        studies.dedup();
+        assert_eq!(studies.len(), n, "{studies:?}");
+        // bun's review findings joined its later fixes, weighted by n, before this repository's
+        // later fixes were combined in: the finding still decides.
+        let bun = here
+            .sources
+            .iter()
+            .find(|e| e.study().contains("bun"))
+            .unwrap();
+        // (-0.01 over 379 later-fixed changes, +0.07 over 1,273 reviewed ones.)
+        assert!(
+            bun.estimate > 0.04 && bun.estimate < 0.07 && bun.n == 1273,
+            "{bun:?}"
+        );
+        assert!(here.confident(), "{here:?}");
+        assert!(decides_in("config_gates", REWORK, Some(&cal)));
     }
 }

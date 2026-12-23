@@ -166,7 +166,7 @@ pub fn basis(kind: &str) -> (Purpose, &'static str) {
         ),
         "paired_state" => (
             Purpose::Rework,
-            "in five agent-built Rust workspaces, changes to files with more paired operations were fixed later more often (+0.12 beyond the change's code files, lines and date; 2,220 merged pull requests, research note 19) and closed unmerged more often (+0.06); on SWE-bench, guarded pairs went with agents failing (note 14); in Beads +0.04 and bun -0.04 (notes 20, 21): pooled, too mixed to decide fp plan's or fp review's verdicts (priors.toml)",
+            "in five agent-built Rust workspaces, changes to files with more paired operations were fixed later more often (+0.12 beyond the change's code files, lines and date; 2,220 merged pull requests, research note 19) and closed unmerged more often (+0.06); on SWE-bench, guarded pairs went with agents failing (note 14); in Beads +0.04 and bun -0.04 (notes 20, 21): pooled over those five studies, confidently above zero by a hair, so it decides fp plan's and fp review's verdicts, weakly (priors.toml)",
         ),
         "swallowed_errors" => (
             Purpose::Rework,
@@ -430,7 +430,7 @@ mod tests {
         // Confidently above zero from three positive studies: strong.
         assert_eq!(support("swallowed_errors"), Support::Strong);
         // Confidently above zero, but one study is against it: moderate.
-        assert_eq!(support("wide_change"), Support::Moderate);
+        assert_eq!(support("paired_state"), Support::Moderate);
         // Not confident, with a pooled mean above +0.05: weak.
         assert_eq!(support("external_io"), Support::Weak);
         // Not confident, pooled near zero: not shown.

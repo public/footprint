@@ -320,11 +320,12 @@ fn fp_plan_says_whether_to_refactor_the_part_being_changed() {
     let lines = plan(&["risky.py", "--where"]);
     assert!(lines.contains("swallowed_errors line 4"), "{lines}");
     // --why shows the strength of the purpose that decided it: swallowed_errors decides on
-    // rework, in four studies of two outcomes (its later-fix split follows when this temporary
+    // rework, in three studies of two outcomes (bun's review findings and later fixes are
+    // the same sample, one study; its later-fix split follows when this temporary
     // directory is inside a repository whose calibration fp can read).
     let why = plan(&["risky.py", "--why"]);
     assert!(
-        why.contains("swallowed_errors [strong; rework +0.09 ±0.02, 4 studies of 2 outcomes"),
+        why.contains("swallowed_errors [strong; rework +0.10 ±0.03, 3 studies of 2 outcomes"),
         "{why}"
     );
 }
@@ -810,7 +811,7 @@ fn fp_review_advises_on_what_a_note_costs_when_its_purpose_doesnt_decide() {
     assert!(said.contains("COMMIT AS IS"), "{said}");
     assert!(
         said.contains(
-            "cost     changes here were redone more often (swallowed_errors +0.09, research)"
+            "cost     changes here were redone more often (swallowed_errors +0.10, research)"
         ),
         "{said}"
     );
