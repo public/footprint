@@ -587,6 +587,8 @@ impl Thresholds {
             return Ok(t);
         }
         let tree = crate::mine::join::scratch_tree(&self.scratch);
+        // Periods are visited oldest first, so the cache keeps what the last few periods used.
+        self.cache.begin_snapshot();
         let threshold = (|| {
             crate::mine::join::export(repo, commit, &tree)?;
             let project = crate::project::Project::load(
@@ -603,6 +605,8 @@ impl Thresholds {
         })();
         let _ = std::fs::remove_dir_all(&tree);
         let _ = std::fs::remove_dir(&self.scratch);
+        self.cache
+            .evict_unused(crate::mine::tokens::CACHE_KEEP_SNAPSHOTS);
         let threshold = threshold.with_context(|| format!("measuring {commit}"))?;
         self.done.insert(commit.to_owned(), threshold);
         Ok(threshold)

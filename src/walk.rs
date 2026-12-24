@@ -121,7 +121,15 @@ pub fn tidy(path: &Path) -> PathBuf {
 #[derive(Default)]
 pub struct Cache {
     scope: std::sync::Mutex<String>,
-    files: std::sync::Mutex<std::collections::HashMap<CacheKey, Result<FileMetrics, Skipped>>>,
+    files: std::sync::Mutex<std::collections::HashMap<CacheKey, Entry>>,
+    /// The number of the snapshot being loaded (`begin_snapshot` counts them).
+    snapshot: std::sync::atomic::AtomicU64,
+}
+
+/// A cached measurement and the snapshot that last used it.
+struct Entry {
+    measured: Result<FileMetrics, Skipped>,
+    used: u64,
 }
 
 /// A file's path within its root, and the length and hash of its contents.
@@ -151,6 +159,36 @@ impl Cache {
         }
     }
 
+    /// Starts the next snapshot: entries used from now on are marked as used by it.
+    pub fn begin_snapshot(&self) {
+        self.snapshot
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Drops the entries that none of the last `keep` snapshots used, so the cache holds what
+    /// recent snapshots need and not every version of every file ever seen. Call it after a
+    /// snapshot's load; with snapshots visited in time order, a file that `keep` snapshots in a
+    /// row didn't contain is unlikely to come back.
+    pub fn evict_unused(&self, keep: u64) {
+        let now = self.snapshot.load(std::sync::atomic::Ordering::Relaxed);
+        self.files
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|_, e| e.used.saturating_add(keep) > now);
+    }
+
+    /// How many measurements the cache holds.
+    pub fn len(&self) -> usize {
+        self.files
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
     fn key(role: &Path, code: &[u8]) -> CacheKey {
         use std::hash::{Hash, Hasher};
         // SipHash with fixed keys: the same contents hash the same in every run.
@@ -160,12 +198,16 @@ impl Cache {
     }
 
     fn get(&self, key: &CacheKey, path: &Path) -> Option<Result<FileMetrics, Skipped>> {
-        let found = self
-            .files
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(key)
-            .cloned()?;
+        let now = self.snapshot.load(std::sync::atomic::Ordering::Relaxed);
+        let found = {
+            let mut files = self
+                .files
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let entry = files.get_mut(key)?;
+            entry.used = now;
+            entry.measured.clone()
+        };
         // The same file under another snapshot's directory.
         let shown = path.to_string_lossy().into_owned();
         Some(match found {
@@ -181,10 +223,17 @@ impl Cache {
     }
 
     fn put(&self, key: CacheKey, measured: &Result<FileMetrics, Skipped>) {
+        let used = self.snapshot.load(std::sync::atomic::Ordering::Relaxed);
         self.files
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(key, measured.clone());
+            .insert(
+                key,
+                Entry {
+                    measured: measured.clone(),
+                    used,
+                },
+            );
     }
 }
 
@@ -430,6 +479,42 @@ mod tests {
         cache.scope("other tests");
         assert!(cache.files.lock().unwrap().is_empty());
         std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn cache_drops_entries_unused_by_recent_snapshots() {
+        let cache = Cache::default();
+        let entry = |path: &str| {
+            (
+                Cache::key(Path::new(path), path.as_bytes()),
+                Err(Skipped {
+                    path: path.to_owned(),
+                    reason: "test".into(),
+                }),
+            )
+        };
+        // Snapshots 1 and 2 add three files; snapshot 2 uses `a` again.
+        cache.begin_snapshot();
+        for (key, measured) in [entry("a"), entry("b")] {
+            cache.put(key, &measured);
+        }
+        cache.begin_snapshot();
+        let (ka, _) = entry("a");
+        assert!(cache.get(&ka, Path::new("/a")).is_some());
+        let (kc, mc) = entry("c");
+        cache.put(kc.clone(), &mc);
+        assert_eq!(cache.len(), 3);
+        // Snapshots 3 and 4 use only `a`: keeping the last two snapshots drops `b` and `c`.
+        for _ in 0..2 {
+            cache.begin_snapshot();
+            assert!(cache.get(&ka, Path::new("/a")).is_some());
+            cache.evict_unused(2);
+        }
+        assert_eq!(cache.len(), 1);
+        assert!(cache.get(&ka, Path::new("/a")).is_some());
+        let (kb, _) = entry("b");
+        assert!(cache.get(&kb, Path::new("/b")).is_none());
+        assert!(cache.get(&kc, Path::new("/c")).is_none());
     }
 
     #[test]

@@ -653,15 +653,26 @@ pub fn measure_snapshots(
             }
         }
     }
-    let total = by_snapshot.len() + by_head.len();
+    // Base snapshots that have no task yet are only visited if a head snapshot falls back to
+    // them; those with no task at all are not loaded, as nothing would read their measurement.
+    let total = by_head.len()
+        + by_snapshot
+            .values()
+            .filter(|ts| ts.iter().any(|t| t.head_commit.is_none()))
+            .count();
     let mut measured = Vec::new();
     let mut skipped = 0;
     let mut done = 0;
     let mut cache: Option<(String, std::sync::Arc<crate::walk::Cache>)> = None;
     let mut at_base: BTreeMap<(String, String), Vec<&Task>> = BTreeMap::new();
-    for ((repo, commit), ts) in &by_head {
+    // Snapshots are visited oldest first within a repository, so that neighbours share the most
+    // and the cache can drop what recent snapshots didn't use; results are put back in key
+    // order, so the output does not depend on the visiting order.
+    let mut head_out: BTreeMap<(String, String), Vec<(&Task, TaskCode)>> = BTreeMap::new();
+    for key in time_order(by_head.keys(), &dir_of) {
         progress(done, total);
         done += 1;
+        let (ts, (repo, commit)) = (&by_head[&key], &key);
         let mut out = Vec::new();
         skipped += measure_at(
             (repo, commit),
@@ -672,6 +683,9 @@ pub fn measure_snapshots(
             &mut cache,
             &mut out,
         );
+        head_out.insert(key, out);
+    }
+    for out in head_out.into_values() {
         for (t, m) in out {
             if m.values.get("code_files_changed").is_some_and(|&n| n > 0.0) {
                 measured.push(m);
@@ -689,11 +703,15 @@ pub fn measure_snapshots(
             .copied()
             .filter(|t| t.head_commit.is_none())
             .collect();
-        at_base.entry(key.clone()).or_default().extend(rest);
+        if !rest.is_empty() {
+            at_base.entry(key.clone()).or_default().extend(rest);
+        }
     }
-    for ((repo, commit), ts) in &at_base {
+    let mut base_out: BTreeMap<(String, String), Vec<(&Task, TaskCode)>> = BTreeMap::new();
+    for key in time_order(at_base.keys(), &dir_of) {
         progress(done.min(total), total);
         done += 1;
+        let (ts, (repo, commit)) = (&at_base[&key], &key);
         let mut out = Vec::new();
         skipped += measure_at(
             (repo, commit),
@@ -704,10 +722,87 @@ pub fn measure_snapshots(
             &mut cache,
             &mut out,
         );
+        base_out.insert(key, out);
+    }
+    for out in base_out.into_values() {
         measured.extend(out.into_iter().map(|(_, m)| m));
     }
     remove_tree(&scratch);
     (measured, skipped)
+}
+
+/// How many of the latest snapshots' files a repository's cache keeps: a file none of them
+/// contained has not been seen for that long, and a later snapshot is unlikely to bring it back.
+pub(crate) const CACHE_KEEP_SNAPSHOTS: u64 = 3;
+
+/// `keys` ordered by repository, then commit time (oldest first), then commit id. A commit whose
+/// time git can't say comes first among its repository's.
+fn time_order<'k>(
+    keys: impl Iterator<Item = &'k (String, String)>,
+    dir_of: &impl Fn(&str) -> Result<std::path::PathBuf>,
+) -> Vec<(String, String)> {
+    let keys: Vec<&(String, String)> = keys.collect();
+    let mut ordered = Vec::with_capacity(keys.len());
+    // Keys come grouped by repository (BTreeMap order).
+    for group in keys.chunk_by(|a, b| a.0 == b.0) {
+        let times = dir_of(&group[0].0)
+            .map(|dir| commit_times(&dir, group.iter().map(|k| k.1.as_str())))
+            .unwrap_or_default();
+        let mut group: Vec<&(String, String)> = group.to_vec();
+        group.sort_by_key(|k| (times.get(&k.1).copied().unwrap_or(i64::MIN), &k.1));
+        ordered.extend(group.into_iter().cloned());
+    }
+    ordered
+}
+
+/// The committer times of `commits` in `repo`; empty when git can't say.
+fn commit_times<'c>(
+    repo: &Path,
+    commits: impl Iterator<Item = &'c str>,
+) -> std::collections::HashMap<String, i64> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut times = std::collections::HashMap::new();
+    let Ok(mut child) = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args([
+            "log",
+            "--no-walk=unsorted",
+            "--ignore-missing",
+            "--format=%H %ct",
+            "--stdin",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return times;
+    };
+    let ids: Vec<&str> = commits
+        .filter(|c| !c.starts_with('-') && !c.contains(['\n', '\0']))
+        .collect();
+    let Some(mut stdin) = child.stdin.take() else {
+        return times;
+    };
+    // Written from a thread: git answers while it reads, and a long list would fill both pipes.
+    let input: String = ids.iter().map(|c| format!("{c}\n")).collect();
+    let writer = std::thread::spawn(move || {
+        let _ = stdin.write_all(input.as_bytes());
+    });
+    let Ok(out) = child.wait_with_output() else {
+        return times;
+    };
+    let _ = writer.join();
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        if let Some((id, t)) = line.split_once(' ')
+            && let Ok(t) = t.parse::<i64>()
+        {
+            times.insert(id.to_owned(), t);
+        }
+    }
+    times
 }
 
 /// Measure `ts` at one snapshot; returns how many were skipped.
@@ -737,16 +832,23 @@ fn measure_at<'a>(
         remove_tree(&tree);
         return ts.len();
     }
+    let shared = cache.as_ref().map(|(_, c)| c.clone());
+    if let Some(c) = &shared {
+        c.begin_snapshot();
+    }
     let loaded = Project::load(
         std::slice::from_ref(&tree),
         &project::Options {
             history: false,
             agents_db: None,
-            cache: cache.as_ref().map(|(_, c)| c.clone()),
+            cache: shared.clone(),
             clones: false,
             ..project::Options::default()
         },
     );
+    if let Some(c) = &shared {
+        c.evict_unused(CACHE_KEEP_SNAPSHOTS);
+    }
     let p = match loaded {
         Ok(p) => p,
         Err(e) => {
@@ -947,6 +1049,66 @@ pub fn text(r: &TokensReport) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn time_order_visits_oldest_first_and_missing_first() {
+        let tmp = std::env::temp_dir().join(format!("fp-time-order-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let git = |args: &[&str], date: Option<&str>, nonce: &str| {
+            let mut c = std::process::Command::new("git");
+            c.arg("-C").arg(&tmp).args(args);
+            if let Some(d) = date {
+                c.env("GIT_AUTHOR_DATE", d)
+                    .env("GIT_COMMITTER_DATE", d)
+                    .env("GIT_AUTHOR_NAME", "t")
+                    .env("GIT_AUTHOR_EMAIL", "t@example.com")
+                    .env("GIT_COMMITTER_NAME", "t")
+                    .env("GIT_COMMITTER_EMAIL", "t@example.com");
+            }
+            let out = c.output().unwrap();
+            assert!(out.status.success(), "{nonce}: {out:?}");
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        git(&["init", "-q"], None, "init");
+        git(
+            &["commit", "--allow-empty", "-qm", "older"],
+            Some("2025-01-01T00:00:00Z"),
+            "older",
+        );
+        let older = git(&["rev-parse", "HEAD"], None, "rev-parse older");
+        // Until the newer commit's id sorts before the older one, commit-id order would differ.
+        let mut newer = String::new();
+        for i in 0..100 {
+            let nonce = format!("newer-{i}");
+            git(
+                &["commit", "--allow-empty", "-qm", nonce.as_str()],
+                Some("2025-02-01T00:00:00Z"),
+                &nonce,
+            );
+            newer = git(&["rev-parse", "HEAD"], None, "rev-parse newer");
+            if newer < older {
+                break;
+            }
+        }
+        assert!(newer < older);
+        let missing = "0".repeat(40);
+        let keys = [
+            ("r".to_owned(), newer.clone()),
+            ("r".to_owned(), missing.clone()),
+            ("r".to_owned(), older.clone()),
+        ];
+        let ordered = time_order(keys.iter(), &|_| Ok(std::path::PathBuf::from(&tmp)));
+        assert_eq!(
+            ordered,
+            vec![
+                ("r".to_owned(), missing),
+                ("r".to_owned(), older),
+                ("r".to_owned(), newer),
+            ]
+        );
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
 
     #[test]
     fn comments_added_counts_only_comment_lines() {
