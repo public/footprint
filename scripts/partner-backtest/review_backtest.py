@@ -288,12 +288,22 @@ def bands(label, cases):
             h = sum(c[2] for c in part) / len(part); k = sum(c[3] for c in part) / len(part)
             print(f"  {lo:.0%}-{min(hi, 1):.0%}: n={len(part):6d} hit {h:.2f} control {k:.2f} excess {h - k:+.2f}")
 
+def repo_name(path):
+    """A clone's short name: its basename, without `.git` for a bare clone or a `.git` dir."""
+    path = path.rstrip("/")
+    if path.endswith("/.git"):
+        path = path[:-len("/.git")]
+    elif path == ".git":
+        return "."
+    base = path.rsplit("/", 1)[-1]
+    return base.removesuffix(".git")
+
 def main2(repos, w):
     data = {}
     for r in repos:
         n, rec = records(r, w)
         data[r] = (n, rec)
-    names = {r: (r.split("/")[-2] if r.endswith(".git") else r) for r in repos}
+    names = {r: repo_name(r) for r in repos}
     verdict = {}
     for outcome in (1, 2):
         cases = {r: excess(data[r][1], outcome) for r in repos}

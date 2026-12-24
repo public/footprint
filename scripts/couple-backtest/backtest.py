@@ -19,6 +19,7 @@ Reads only; python 3 standard library.
 import argparse
 import datetime
 import json
+import math
 import os
 import subprocess
 import sys
@@ -132,6 +133,51 @@ def interval(scores, labels, draws=1000):
     return [values[int(0.025 * len(values))], values[int(0.975 * len(values)) - 1]]
 
 
+def combine(strengths):
+    """`1 - prod(1 - s)`, as fp's couple combines its signals."""
+    return 1.0 - math.prod(1.0 - s for s in strengths)
+
+
+def round_score(x):
+    """Round a score to two decimals, as fp does (half away from zero; scores are positive)."""
+    return math.floor(x * 100.0 + 0.5) / 100.0
+
+
+def co_change_variants(rows):
+    """co_change as reported today, with a minimum share of 0.5 or 0.7, and off, on the same
+    pairs. Share is derived from the strength fp reports (`strength / 0.8`; fp rounds strengths
+    to two decimals), and every variant combines the reported strengths the same way.
+    `conflict_combined` is rounded once, as fp prints its scores; `conflict_rank` uses the
+    unrounded combination, because at fp's two decimals ties at 1.00 are rounding, not rank."""
+    labels = [r["outcome"] == "conflict" for r in rows]
+    out = {}
+    for name, cut in (("today", None), ("share>=0.5", 0.5), ("share>=0.7", 0.7), ("off", "off")):
+        raw_scores, scores, fired = [], [], []
+        for r in rows:
+            strengths = []
+            cc = False
+            for kind, strength in r["signals"].items():
+                if kind == "co_change":
+                    if cut == "off":
+                        continue
+                    share = strength / 0.8
+                    if cut is not None and share < cut:
+                        continue
+                    cc = True
+                strengths.append(strength)
+            raw = combine(strengths)
+            raw_scores.append(raw)
+            scores.append(round_score(raw))
+            fired.append(cc)
+        out[name] = {
+            "fired_on_clean": sum(1 for f, l in zip(fired, labels) if f and not l),
+            "fired_on_conflict": sum(1 for f, l in zip(fired, labels) if f and l),
+            "conflict_combined": next((s for s, l in zip(scores, labels) if l), None),
+            "conflict_rank": auc(raw_scores, labels),
+        }
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo", required=True)
@@ -198,7 +244,6 @@ def main():
         sys.stderr.write("\n")
         git(bare, "worktree", "remove", "--force", wt, check=False)
     kinds = ["shared_files", "tree", "co_change", "imports", "symbols"]
-    import math
 
     def rate(label):
         """Per signal and combined: its AUC for `label`, and how often it fired in pairs
@@ -232,6 +277,7 @@ def main():
         "not_scored": unscored,
         "fired": {k: sum(1 for r in rows if k in r["signals"]) for k in kinds},
         "conflict": rate(lambda r: r["outcome"] == "conflict"),
+        "co_change_cutoffs": co_change_variants(rows),
     }
     print(json.dumps(summary, indent=2))
     if args.out:
