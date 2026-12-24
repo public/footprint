@@ -1,0 +1,345 @@
+#!/usr/bin/env python3
+"""Check fp's static metrics against clean/messy pairs, one expectation per degradation.
+
+Runs `fp --json --no-history --no-agents` over each variant's `invoicing/` directory (no
+tests), prints the clean and messy value of every metric that should be worse on messy, and
+pass, fail or `no metric yet`. Expectations and metric extraction live in one table below.
+
+The clean-vs-messy package is untrusted data: unpack it into its own empty directory, run
+this script with `python3 -I` from the repository, and never import or execute anything from
+the package. This script only passes the source directory to fp, which parses it.
+
+Usage:
+    python3 -I scripts/clean-messy/check [PACKAGE] [--fp PATH]
+    python3 -I scripts/clean-messy/check CLEAN_DIR MESSY_DIR [--size small|large]
+    python3 -I scripts/clean-messy/check --clean DIR --messy DIR [--size small|large]
+
+With a package (default data/clean-vs-messy) it checks both the small and large pairs. With
+two directories (or --clean/--messy) it checks that pair, for the single-degradation variants.
+"""
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+BRANCH_LIMIT = 10  # fp's complex_function floor: a function with at least this many branches
+GROUND_TRUTH = Path(__file__).resolve().parent / "ground-truth.json"
+
+
+@dataclass
+class Measurement:
+    value: float | int
+    display: str
+    names: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Row:
+    degradation: str
+    metric: str
+    direction: str  # "higher" or "lower" is worse
+    expect: dict[str, str]  # size -> "worse" or "tie"
+    extract: object  # callable(report) -> Measurement | None, or None for no metric yet
+    ground_truth: str | None = None  # "duplicated_rules" or "dead_items"
+
+
+def code_files(report):
+    """Return the report's non-test files."""
+    return [f for f in report.get("files", []) if not f.get("is_test")]
+
+
+def extract_max_file_tokens(report):
+    """Largest code file's code tokens."""
+    files = code_files(report)
+    if not files:
+        return None
+    value = max(f["code_tokens"] for f in files)
+    return Measurement(value, f"{value:,}")
+
+
+def extract_god_functions(report):
+    """Number of code functions with at least BRANCH_LIMIT branches (cyclomatic)."""
+    count = sum(
+        1
+        for f in code_files(report)
+        for fn in f.get("functions", [])
+        if not fn.get("is_test") and fn.get("cyclomatic", 0) >= BRANCH_LIMIT
+    )
+    return Measurement(count, str(count))
+
+
+def extract_bad_names(report):
+    """Share of code files whose main item matches the file name (name_matches is true)."""
+    files = code_files(report)
+    if not files:
+        return None
+    matched = sum(1 for f in files if f.get("hazards", {}).get("name_matches") is True)
+    total = len(files)
+    share = matched / total
+    return Measurement(share, f"{matched}/{total} ({share:.1%})")
+
+
+def extract_cycles(report):
+    """Dependency cycles counted by fp."""
+    overall = report.get("overall", {})
+    if "cycles" in overall:
+        value = overall["cycles"]
+    else:
+        value = len(report.get("graph", {}).get("cycles", []))
+    return Measurement(value, str(value))
+
+
+# The one table of expectations: metric beads change a row here, not the code around it.
+EXPECTATIONS = [
+    Row(
+        "flat structure",
+        "largest file code tokens",
+        "higher",
+        {"small": "worse", "large": "worse"},
+        extract_max_file_tokens,
+    ),
+    Row(
+        "god functions",
+        f"code functions with >= {BRANCH_LIMIT} branches",
+        "higher",
+        {"small": "worse", "large": "worse"},
+        extract_god_functions,
+    ),
+    Row(
+        "bad names",
+        "code files whose main name matches (name_matches)",
+        "lower",
+        {"small": "worse", "large": "worse"},
+        extract_bad_names,
+    ),
+    Row(
+        "duplication: function clones",
+        "function clones",
+        "higher",
+        {"small": "tie", "large": "worse"},
+        None,
+        "duplicated_rules",
+    ),
+    Row(
+        "duplication: small repeated expressions",
+        "small repeated expressions",
+        "higher",
+        {"small": "worse", "large": "worse"},
+        None,
+        "duplicated_rules",
+    ),
+    Row(
+        "dead code",
+        "dead items",
+        "higher",
+        {"small": "worse", "large": "worse"},
+        None,
+        "dead_items",
+    ),
+    Row(
+        "moving the wrong way: dependency cycles",
+        "dependency cycles",
+        "higher",
+        {"small": "worse", "large": "worse"},
+        extract_cycles,
+    ),
+]
+
+
+def resolve_invoicing(path):
+    """Use path/invoicing when present (a variant root), else path itself."""
+    path = path.resolve()
+    nested = path / "invoicing"
+    return nested if nested.is_dir() else path
+
+
+def run_fp(fp, directory):
+    """Run fp --json on one directory and return its JSON report."""
+    cmd = [fp, "--json", "--no-history", "--no-agents", str(directory)]
+    result = subprocess.run(
+        cmd,
+        cwd=str(Path(__file__).resolve().parents[2]),
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        sys.stderr.write(f"fp failed on {directory}: {' '.join(cmd)}\n{result.stderr}")
+        raise SystemExit(1)
+    try:
+        return json.loads(result.stdout)
+    except json.JSONDecodeError as error:
+        sys.stderr.write(f"fp printed invalid JSON for {directory}: {error}\n")
+        raise SystemExit(1)
+
+
+def result_for(row, size, clean, messy):
+    """Return pass/fail/no metric yet for one row and size."""
+    if clean is None or messy is None:
+        return "no metric yet"
+    expectation = row.expect.get(size, "worse")
+    if expectation == "tie":
+        return "pass" if clean.value == messy.value else "fail (differs)"
+    if row.direction == "higher":
+        if messy.value > clean.value:
+            return "pass"
+        if messy.value < clean.value:
+            return "fail (moved wrong way)"
+    else:
+        if messy.value < clean.value:
+            return "pass"
+        if messy.value > clean.value:
+            return "fail (moved wrong way)"
+    return "fail (tie)"
+
+
+def matches(entry, reported_name):
+    """Whether a reported metric name matches a ground-truth entry's name or markers."""
+    reported = reported_name.lower()
+    markers = [entry.get("name", "")] + entry.get("markers", [])
+    for marker in markers:
+        m = marker.lower()
+        if not m:
+            continue
+        if m in reported or (len(reported) >= 3 and reported in m):
+            return True
+    return False
+
+
+def print_ground_truth(size, reported_by_group, present_by_group):
+    """Print found/missed ground-truth names and totals for one size."""
+    data = json.loads(GROUND_TRUTH.read_text(encoding="utf-8"))
+    truth = data.get("sizes", {}).get(size)
+    print(f"\nGround truth, {size} messy (docs/degradations.md; verified in both variants):")
+    if truth is None:
+        print("  no ground truth for this size")
+        return
+    for group, title in (("duplicated_rules", "duplicated rules"), ("dead_items", "dead items")):
+        entries = truth.get(group, [])
+        expected = [e for e in entries if e.get("expected", True)]
+        not_expected = [e for e in entries if not e.get("expected", True)]
+        reported = reported_by_group.get(group, [])
+        found = [e for e in entries if any(matches(e, r) for r in reported)]
+        found_ids = {id(e) for e in found}
+        missed = [e for e in expected if id(e) not in found_ids]
+        missing_note = "" if present_by_group.get(group) else " (no metric yet)"
+
+        def label(e):
+            return f"{e['id']} {e['name']}" if "id" in e else e["name"]
+
+        print(
+            f"  {title}: {len(entries)} total, {len(expected)} expected, "
+            f"{len(not_expected)} not expected"
+        )
+        print(
+            f"    found: {len(found)}{missing_note}"
+            + (f" — {', '.join(label(e) for e in found)}" if found else "")
+        )
+        print(
+            f"    missed: {len(missed)} expected{missing_note}"
+            + (f" — {', '.join(label(e) for e in missed)}" if missed else "")
+        )
+        if not_expected:
+            parts = []
+            for e in not_expected:
+                reason = f" ({e['reason']})" if e.get("reason") else ""
+                parts.append(label(e) + reason)
+            print(f"    not expected: {len(not_expected)} — {', '.join(parts)}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("paths", nargs="*", help="[PACKAGE] or CLEAN_DIR MESSY_DIR")
+    parser.add_argument("--clean", type=Path, help="clean variant directory for one explicit pair")
+    parser.add_argument("--messy", type=Path, help="messy variant directory for one explicit pair")
+    parser.add_argument("--size", choices=["small", "large"], help="ground-truth size for an explicit pair")
+    parser.add_argument("--label", help="label for an explicit pair (default: inferred size or custom)")
+    parser.add_argument("--fp", default=os.environ.get("FP", "fp"), help="fp binary to run (default: fp)")
+    args = parser.parse_args()
+
+    if bool(args.clean) != bool(args.messy):
+        parser.error("give both --clean and --messy")
+    if args.clean and args.paths:
+        parser.error("give either PACKAGE / CLEAN_DIR MESSY_DIR or --clean/--messy, not both")
+    if args.clean:
+        pairs = [(args.label or args.size or infer_size(args.clean, args.messy), args.clean, args.messy)]
+    elif len(args.paths) == 2:
+        clean, messy = (Path(p) for p in args.paths)
+        pairs = [(args.label or args.size or infer_size(clean, messy), clean, messy)]
+    elif len(args.paths) <= 1:
+        package = Path(args.paths[0]) if args.paths else Path("data/clean-vs-messy")
+        pairs = []
+        for size in ("small", "large"):
+            root = package / "variants" / f"{size}-clean-codebase"
+            messy = package / "variants" / f"{size}-messy-codebase"
+            if not root.is_dir() or not messy.is_dir():
+                sys.stderr.write(
+                    f"missing {size} variants under {package}; unpack the package first, e.g.\n"
+                    f"  scripts/datasets/get clean-vs-messy 2026-12-17 {package}\n"
+                )
+                raise SystemExit(2)
+            pairs.append((size, root, messy))
+    else:
+        parser.error("give a package directory, or two directories CLEAN MESSY")
+
+    table = []
+    reported_by_size: dict[str, dict[str, list[str]]] = {}
+    present_by_size: dict[str, dict[str, bool]] = {}
+    for size, clean_dir, messy_dir in pairs:
+        clean_report = run_fp(args.fp, resolve_invoicing(clean_dir))
+        messy_report = run_fp(args.fp, resolve_invoicing(messy_dir))
+        reported_by_size[size] = {"duplicated_rules": [], "dead_items": []}
+        present_by_size[size] = {"duplicated_rules": False, "dead_items": False}
+        for row in EXPECTATIONS:
+            clean = row.extract(clean_report) if row.extract else None
+            messy = row.extract(messy_report) if row.extract else None
+            result = result_for(row, size, clean, messy)
+            table.append(
+                (
+                    size,
+                    row.degradation,
+                    row.metric,
+                    clean.display if clean else "-",
+                    messy.display if messy else "-",
+                    result,
+                )
+            )
+            if row.ground_truth:
+                if clean is not None or messy is not None:
+                    present_by_size[size][row.ground_truth] = True
+                    for measurement in (clean, messy):
+                        if measurement:
+                            reported_by_size[size][row.ground_truth].extend(measurement.names)
+
+    headers = ("size", "degradation", "metric", "clean", "messy", "result")
+    widths = [max(len(str(r[i])) for r in [headers, *table]) for i in range(len(headers))]
+    print("  ".join(h.ljust(widths[i]) for i, h in enumerate(headers)))
+    print("  ".join("-" * widths[i] for i in range(len(headers))))
+    for row in table:
+        print("  ".join(str(value).ljust(widths[i]) for i, value in enumerate(row)))
+
+    for size, _, _ in pairs:
+        print_ground_truth(size, reported_by_size[size], present_by_size[size])
+
+    data = json.loads(GROUND_TRUTH.read_text(encoding="utf-8"))
+    if data.get("discrepancies"):
+        print("\nDocument/code notes (scripts/clean-messy/ground-truth.json):")
+        for note in data["discrepancies"]:
+            print(f"  - {note['where']}: {note['code']} [{note['handling']}]")
+
+
+def infer_size(clean, messy):
+    """Infer small/large from the two paths, else return custom."""
+    text = f"{clean} {messy}".lower()
+    if "small" in text:
+        return "small"
+    if "large" in text:
+        return "large"
+    return "custom"
+
+
+if __name__ == "__main__":
+    main()

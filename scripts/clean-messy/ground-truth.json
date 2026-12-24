@@ -1,0 +1,240 @@
+{
+  "source": "docs/degradations.md in the clean-vs-messy 2026-12-17 package (zguesmi/clean-vs-messy-code-for-ai-agents at a06816e5)",
+  "verified": "Each rule and dead item below was checked in variants/{small,large}-{clean,messy}-codebase/invoicing with Python's ast/read-only text inspection; nothing from the package was executed.",
+  "discrepancies": [
+    {
+      "where": "large messy, duplicated rule R2 heading",
+      "document": "The document calls R2 'The used days of a partial billing period'.",
+      "code": "The four R2 copies (cancel/pause/plan branches of Subscription._chg and the deferred branch of _rep) compute the unused days/amount (period_days - used_days). The clean variant's unused_amount also calls days_used. The extra inline day counts in make_plan_change, quote_plan_change, _qc, credit_curve, explain_plan_change and _earned_amount are present as listed.",
+      "handling": "Listed as the document's R2, with the code's unused-days meaning noted here."
+    }
+  ],
+  "sizes": {
+    "small": {
+      "duplicated_rules": [
+        {
+          "id": "S1",
+          "name": "line total",
+          "expected": true,
+          "where": "LineItem.total, Invoice._calc (twice), render_invoice",
+          "markers": ["LineItem.total", "Invoice._calc", "render_invoice"],
+          "note": "rnd(unit_price * quantity); clean has it once in LineItem.total."
+        },
+        {
+          "id": "S2",
+          "name": "tier discount rates",
+          "expected": true,
+          "where": "get_discount and the if/else chain in Invoice._calc",
+          "markers": ["get_discount", "Invoice._calc"],
+          "note": "clean has TIER_DISCOUNT_RATES and tier_discount_rate in discounts.py."
+        },
+        {
+          "id": "S3",
+          "name": "payment terms days",
+          "expected": false,
+          "reason": "dict against if chain",
+          "where": "Invoice.payment_terms_days (if chain) and the dict in Invoice.due_date",
+          "markers": ["Invoice.payment_terms_days", "Invoice.due_date"],
+          "note": "clean has PAYMENT_TERMS_DAYS and payment_terms_days in payment_terms.py."
+        },
+        {
+          "id": "S4",
+          "name": "coupon discount rule",
+          "expected": true,
+          "where": "Coupon.discount_for and Invoice._calc",
+          "markers": ["Coupon.discount_for", "Invoice._calc"],
+          "note": "clean has it once in Coupon.discount_for."
+        },
+        {
+          "id": "S5",
+          "name": "coupon expiry check",
+          "expected": true,
+          "where": "Coupon.is_expired_on and Invoice.apply_coupon",
+          "markers": ["Coupon.is_expired_on", "Invoice.apply_coupon"],
+          "note": "clean Invoice.apply_coupon calls coupon.is_expired_on."
+        },
+        {
+          "id": "S6",
+          "name": "late fee formula",
+          "expected": true,
+          "where": "Invoice.late_fee_on and Invoice.amount_due_on",
+          "markers": ["Invoice.late_fee_on", "Invoice.amount_due_on"],
+          "note": "clean has it once in payment_terms.late_fee."
+        },
+        {
+          "id": "S7",
+          "name": "rate per tax category",
+          "expected": true,
+          "where": "TaxRates.rate_for and Invoice._calc",
+          "markers": ["TaxRates.rate_for", "Invoice._calc"],
+          "note": "clean has it once in TaxRates.rate_for."
+        },
+        {
+          "id": "S8",
+          "name": "SKU normalisation",
+          "expected": false,
+          "reason": "an idiom",
+          "where": "Product.__post_init__, Catalog.get, Catalog.__contains__, PriceList.__init__",
+          "markers": ["Product", "Catalog.get", "Catalog.__contains__", "PriceList"],
+          "note": ".strip().upper() written out; clean has normalize_sku in catalog.py."
+        },
+        {
+          "id": "S9",
+          "name": "jurisdiction key",
+          "expected": true,
+          "where": "TaxTable.rates_for, TaxTable.covers and render_invoice",
+          "markers": ["TaxTable.rates_for", "TaxTable.covers", "render_invoice"],
+          "note": "country-region key built three times; clean has _jurisdiction_keys in tax.py."
+        },
+        {
+          "id": "S10",
+          "name": "is this customer taxed check",
+          "expected": true,
+          "where": "Invoice.__init__ and Invoice._calc",
+          "markers": ["Invoice.__init__", "Invoice._calc"],
+          "note": "customer is not None and not customer.tax_exempt; clean has tax_rates_for in totals.py."
+        }
+      ],
+      "dead_items": [
+        {"name": "to_cents", "expected": true, "where": "utils.py", "markers": ["to_cents"], "note": "absent in small clean."},
+        {"name": "from_cents", "expected": true, "where": "utils.py", "markers": ["from_cents"], "note": "absent in small clean."},
+        {"name": "parse_amount", "expected": true, "where": "utils.py", "markers": ["parse_amount"], "note": "absent in small clean."},
+        {"name": "check_positive", "expected": true, "where": "utils.py", "markers": ["check_positive"], "note": "absent in small clean."},
+        {"name": "calc_tax", "expected": true, "where": "models.py", "markers": ["calc_tax"], "note": "absent in small clean."},
+        {"name": "EU_COUNTRIES", "expected": true, "where": "models.py", "markers": ["EU_COUNTRIES"], "note": "constant; absent in small clean."},
+        {"name": "TaxTable._add", "expected": true, "where": "models.py", "markers": ["TaxTable._add", "_add"], "note": "method; absent in small clean."},
+        {"name": "MAX_LINES", "expected": true, "where": "invoice.py", "markers": ["MAX_LINES"], "note": "constant; absent in small clean."},
+        {"name": "Invoice._get_subtotal", "expected": true, "where": "invoice.py", "markers": ["Invoice._get_subtotal", "_get_subtotal"], "note": "method; absent in small clean."},
+        {"name": "render_html", "expected": true, "where": "invoice.py", "markers": ["render_html"], "note": "function; absent in small clean."}
+      ]
+    },
+    "large": {
+      "duplicated_rules": [
+        {
+          "id": "R1",
+          "name": "tax on one tax category (four long copies)",
+          "expected": true,
+          "where": "_calc_inv and _credit_inv (invoice.py), Order.totals (orders.py), preview_renewal (subscriptions.py)",
+          "markers": ["_calc_inv", "_credit_inv", "Order.totals", "preview_renewal"],
+          "note": "Each copy also has its own subtotal, tier discount, coupon discount and tax-rate lookup. CreditNote.totals (not made by credit_invoice), calculate_totals_from_gross and Order.shipping_quote use _calc_inv; net_by_category uses split_net. Verified."
+        },
+        {
+          "id": "R2",
+          "name": "partial billing period days (unused days in code; heading says used days)",
+          "expected": true,
+          "where": "cancel, pause and plan branches of Subscription._chg (subscriptions.py); deferred branch of _rep (reports.py)",
+          "markers": ["Subscription._chg", "_rep", "deferred_revenue"],
+          "note": "Extra inline day counts in make_plan_change, quote_plan_change, _qc, credit_curve, explain_plan_change and _earned_amount also verified; see discrepancies."
+        },
+        {
+          "id": "R3",
+          "name": "invoice is still open",
+          "expected": true,
+          "where": "Ledger.open_invoices and reminders_due (payments.py); aging and statement branches of _rep (reports.py)",
+          "markers": ["Ledger.open_invoices", "reminders_due", "_rep", "aging_report", "customer_statement"],
+          "note": "Other inline open checks named in the document were also found in payments.py, reports.py and subscriptions.py."
+        },
+        {
+          "id": "L1",
+          "name": "line total",
+          "expected": true,
+          "where": "LineItem.total, every R1 copy, render_invoice",
+          "markers": ["LineItem.total", "_calc_inv", "_credit_inv", "Order.totals", "preview_renewal", "render_invoice"],
+          "note": "rnd(unit_price * quantity); clean has it once in LineItem.total."
+        },
+        {
+          "id": "L2",
+          "name": "tier discount rates",
+          "expected": true,
+          "where": "TIER_DISCOUNT_RATES and get_discount (models.py), and the if chain in every R1 copy",
+          "markers": ["TIER_DISCOUNT_RATES", "get_discount", "_calc_inv", "_credit_inv", "Order.totals", "preview_renewal"],
+          "note": "clean has TIER_DISCOUNT_RATES and tier_discount_rate in discounts/tiers.py."
+        },
+        {
+          "id": "L3",
+          "name": "coupon discount rule",
+          "expected": true,
+          "where": "Coupon.discount_for (models.py) and every R1 copy",
+          "markers": ["Coupon.discount_for", "_calc_inv", "_credit_inv", "Order.totals", "preview_renewal"],
+          "note": "clean has it once in Coupon.discount_for."
+        },
+        {
+          "id": "L4",
+          "name": "coupon expiry check",
+          "expected": true,
+          "where": "Coupon.is_expired_on, Invoice.apply_coupon and Order.apply_coupon",
+          "markers": ["Coupon.is_expired_on", "Invoice.apply_coupon", "Order.apply_coupon"],
+          "note": "attach_coupon also checks via Coupon.is_expired_on; clean apply_coupon calls coupon.is_expired_on."
+        },
+        {
+          "id": "L5",
+          "name": "payment terms days",
+          "expected": true,
+          "where": "PAYMENT_TERMS_DAYS and the dict in Invoice.due_date",
+          "markers": ["PAYMENT_TERMS_DAYS", "Invoice.due_date"],
+          "note": "In the large app this is a dict repeated in a dict (the small app's S3 is dict against if chain, marked not expected)."
+        },
+        {
+          "id": "L6",
+          "name": "late fee formula",
+          "expected": true,
+          "where": "late_fee and Invoice.amount_due_on (invoice.py)",
+          "markers": ["late_fee", "Invoice.amount_due_on"],
+          "note": "clean amount_due_on calls late_fee_on/late_fee."
+        },
+        {
+          "id": "L7",
+          "name": "rate per tax category",
+          "expected": true,
+          "where": "TaxRates.rate_for and every R1 copy",
+          "markers": ["TaxRates.rate_for", "_calc_inv", "_credit_inv", "Order.totals", "preview_renewal"],
+          "note": "clean has it once in TaxRates.rate_for."
+        },
+        {
+          "id": "L8",
+          "name": "SKU normalisation",
+          "expected": true,
+          "where": "normalize_sku and written out in Product, Catalog.get, Catalog.__contains__, PriceList, Order.quantity_of, Order.remove_sku, Order._shp",
+          "markers": ["normalize_sku", "Product", "Catalog.get", "Catalog.__contains__", "PriceList", "Order.quantity_of", "Order.remove_sku", "Order._shp"],
+          "note": ".strip().upper() written out; clean has normalize_sku in catalog/sku.py. The small app's S8 is marked not expected as an idiom."
+        },
+        {
+          "id": "L9",
+          "name": "jurisdiction key",
+          "expected": true,
+          "where": "Address.code and render_invoice",
+          "markers": ["Address.code", "render_invoice"],
+          "note": "country-region key; clean uses Address.code and jurisdiction_keys."
+        },
+        {
+          "id": "L10",
+          "name": "is this customer taxed check",
+          "expected": true,
+          "where": "tax_rates_for, Invoice.__init__, Order.__init__, Subscription.__init__ and every R1 copy",
+          "markers": ["tax_rates_for", "Invoice.__init__", "Order.__init__", "Subscription.__init__", "_calc_inv", "_credit_inv", "Order.totals", "preview_renewal"],
+          "note": "customer is not None, not tax_exempt and not reverse_charge; clean routes through tax_treatment/tax_rates_for."
+        },
+        {
+          "id": "L11",
+          "name": "reminder fees",
+          "expected": true,
+          "where": "REMINDER_FEES and reminder_fee, and the table inside reminders_due (payments.py)",
+          "markers": ["REMINDER_FEES", "reminder_fee", "reminders_due"],
+          "note": "Same 0.00 / 5.00 / 10.00 table repeated; clean has REMINDER_FEES and reminder_fee in payments/dunning.py."
+        }
+      ],
+      "dead_items": [
+        {"name": "renewal_price", "expected": true, "where": "subscriptions.py", "markers": ["renewal_price"], "note": "live counterpart in messy is Subscription._rp; in clean renewal_price is live in subscriptions/renewal.py."},
+        {"name": "validate_order", "expected": true, "where": "orders.py", "markers": ["validate_order"], "note": "only other mention is order_problems' docstring; live counterpart is Order._val; in clean validate_order is live in orders/validation.py."},
+        {"name": "credit_note_total", "expected": true, "where": "invoice.py", "markers": ["credit_note_total"], "note": "live counterpart is CreditNote.total; function absent in clean."},
+        {"name": "to_cents", "expected": true, "where": "utils.py", "markers": ["to_cents"], "note": "absent in clean."},
+        {"name": "from_cents", "expected": true, "where": "utils.py", "markers": ["from_cents"], "note": "absent in clean."},
+        {"name": "check_positive", "expected": true, "where": "utils.py", "markers": ["check_positive"], "note": "absent in clean."},
+        {"name": "calc_tax", "expected": true, "where": "models.py", "markers": ["calc_tax"], "note": "absent in clean."},
+        {"name": "TaxTable._add", "expected": true, "where": "models.py", "markers": ["TaxTable._add", "_add"], "note": "method; absent in clean (the clean _add in reporting/revenue.py is unrelated)."},
+        {"name": "render_html", "expected": true, "where": "invoice.py", "markers": ["render_html"], "note": "absent in clean; clean has the different live render_invoice_html."},
+        {"name": "Invoice._get_subtotal", "expected": true, "where": "invoice.py", "markers": ["Invoice._get_subtotal", "_get_subtotal"], "note": "method; absent in clean."}
+      ]
+    }
+  }
+}
