@@ -1,0 +1,329 @@
+#!/usr/bin/env python3
+"""Recall on injected, tweaked copies against pairs reported in the original code (trial).
+
+Reads the unpacked clean-vs-messy package directory (see docs/research/32-clone-detection.md)
+and prints one row per detector: recall on each injected edit kind, pairs reported in the clean
+and messy variants, and how many of the messy tax-rule pairs were reported.
+"""
+
+import argparse
+import ast
+import collections
+import glob
+import io
+import itertools
+import keyword
+import random
+import time
+import tokenize
+from pathlib import Path
+
+SKIPPED_TOKENS = {
+    tokenize.NL,
+    tokenize.NEWLINE,
+    tokenize.COMMENT,
+    tokenize.INDENT,
+    tokenize.DEDENT,
+    tokenize.ENDMARKER,
+}
+MIN_FUNCTION_TOKENS = 50
+SAMPLE_SIZE = 120
+SEED = 1
+EDIT_KINDS = ["renamed", "block30", "block100", "scatter40", "scatter20"]
+TAX_FUNCTIONS = {"_calc_inv", "_credit_inv", "totals", "preview_renewal"}
+
+
+def parse_args():
+    """Parse the package directory argument."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "package",
+        type=Path,
+        help="the unpacked clean-vs-messy package directory",
+    )
+    return parser.parse_args()
+
+
+def lcs_length(a, b):
+    """Return the length of the longest common subsequence of token lists a and b."""
+    positions = collections.defaultdict(int)
+    for index, token in enumerate(a):
+        positions[token] |= 1 << index
+    mask = (1 << len(a)) - 1
+    state = mask
+    for token in b:
+        matches = state & positions.get(token, 0)
+        state = ((state + matches) | (state - matches)) & mask
+    return len(a) - bin(state).count("1")
+
+
+def token_stream(body_source):
+    """Return (blanked, named) token streams for a function body.
+
+    The blanked stream replaces every identifier with ``I``. The named stream keeps identifiers
+    that are called, public fields after a dot, constants (uppercase first letter), and classes;
+    all other identifiers become ``I``. Strings and numbers both become ``L``.
+    """
+    tokens = []
+    try:
+        for token in tokenize.generate_tokens(io.StringIO(body_source).readline):
+            if token.type not in SKIPPED_TOKENS:
+                tokens.append((token.type, token.string))
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        pass
+
+    blanked = []
+    named = []
+    for index, (token_type, text) in enumerate(tokens):
+        if token_type == tokenize.NAME and not keyword.iskeyword(text):
+            blanked.append("I")
+            previous = tokens[index - 1][1] if index else ""
+            following = tokens[index + 1][1] if index + 1 < len(tokens) else ""
+            keep_name = (
+                following == "("
+                or (previous == "." and not text.startswith("_"))
+                or text[:1].isupper()
+            )
+            named.append(text if keep_name else "I")
+        elif token_type in (tokenize.STRING, tokenize.NUMBER):
+            blanked.append("L")
+            named.append("L")
+        else:
+            blanked.append(text)
+            named.append(text)
+    return blanked, named
+
+
+def load_functions(variant_root, minimum_tokens):
+    """Return function entries (name, blanked, named) from Python files under variant_root.
+
+    Only functions whose stripped body has at least minimum_tokens blanked tokens are included.
+    A leading docstring is removed before tokenising the body, and __init__.py files are skipped.
+    """
+    functions = []
+    pattern = str(variant_root / "**" / "*.py")
+    for filename in sorted(glob.glob(pattern, recursive=True)):
+        if filename.endswith("__init__.py"):
+            continue
+        with open(filename, encoding="utf-8") as handle:
+            source = handle.read()
+        lines = source.split("\n")
+        for node in ast.walk(ast.parse(source)):
+            if not isinstance(node, ast.FunctionDef):
+                continue
+            first = node.body[0]
+            has_docstring = isinstance(first, ast.Expr) and isinstance(
+                getattr(first, "value", None), ast.Constant
+            )
+            body = node.body[1:] if has_docstring else node.body
+            if not body:
+                continue
+            body_source = "\n".join(lines[body[0].lineno - 1 : body[-1].end_lineno])
+            blanked, named = token_stream(body_source)
+            if len(blanked) >= minimum_tokens:
+                functions.append((node.name, blanked, named))
+    return functions
+
+
+def has_shared_run(a, b, width):
+    """Return whether token lists a and b share a consecutive run of width tokens."""
+    runs = {tuple(a[index : index + width]) for index in range(len(a) - width + 1)}
+    return any(
+        tuple(b[index : index + width]) in runs
+        for index in range(len(b) - width + 1)
+    )
+
+
+def has_common_ngram(a, b, width=5):
+    """Return whether a and b share at least 10% of the smaller stream's distinct n-grams."""
+    a_ngrams = {
+        tuple(a[index : index + width]) for index in range(len(a) - width + 1)
+    }
+    b_ngrams = {
+        tuple(b[index : index + width]) for index in range(len(b) - width + 1)
+    }
+    return (
+        bool(a_ngrams)
+        and bool(b_ngrams)
+        and len(a_ngrams & b_ngrams) >= 0.1 * min(len(a_ngrams), len(b_ngrams))
+    )
+
+
+def similarity(a, b, denominator):
+    """Return LCS similarity, dividing by the shorter or longer stream via denominator."""
+    return lcs_length(a, b) / denominator(len(a), len(b))
+
+
+def run_60(pair_a, pair_b):
+    """Detect a shared run of 60 blanked tokens."""
+    return has_shared_run(pair_a[1], pair_b[1], 60)
+
+
+def run_40(pair_a, pair_b):
+    """Detect a shared run of 40 blanked tokens."""
+    return has_shared_run(pair_a[1], pair_b[1], 40)
+
+
+def run_30_named(pair_a, pair_b):
+    """Detect a shared run of 30 named tokens."""
+    return has_shared_run(pair_a[2], pair_b[2], 30)
+
+
+def nil_blank_min_07(pair_a, pair_b):
+    """Detect an LCS similarity of at least 0.7 over the shorter blanked stream."""
+    return has_common_ngram(pair_a[1], pair_b[1]) and similarity(
+        pair_a[1], pair_b[1], min
+    ) >= 0.7
+
+
+def nil_blank_max_07(pair_a, pair_b):
+    """Detect an LCS similarity of at least 0.7 over the longer blanked stream."""
+    return has_common_ngram(pair_a[1], pair_b[1]) and similarity(
+        pair_a[1], pair_b[1], max
+    ) >= 0.7
+
+
+def nil_named_min_07(pair_a, pair_b):
+    """Detect an LCS similarity of at least 0.7 over the shorter named stream."""
+    return has_common_ngram(pair_a[2], pair_b[2]) and similarity(
+        pair_a[2], pair_b[2], min
+    ) >= 0.7
+
+
+def nil_named_min_08(pair_a, pair_b):
+    """Detect an LCS similarity of at least 0.8 over the shorter named stream."""
+    return has_common_ngram(pair_a[2], pair_b[2]) and similarity(
+        pair_a[2], pair_b[2], min
+    ) >= 0.8
+
+
+def nil_named_max_07(pair_a, pair_b):
+    """Detect an LCS similarity of at least 0.7 over the longer named stream."""
+    return has_common_ngram(pair_a[2], pair_b[2]) and similarity(
+        pair_a[2], pair_b[2], max
+    ) >= 0.7
+
+
+def detectors():
+    """Return the trial's detectors as (label, detector) pairs in table order."""
+    return [
+        ("run 60", run_60),
+        ("run 40", run_40),
+        ("run 30 named", run_30_named),
+        ("NIL blank min .7", nil_blank_min_07),
+        ("NIL blank max .7", nil_blank_max_07),
+        ("NIL named min .7", nil_named_min_07),
+        ("NIL named min .8", nil_named_min_08),
+        ("NIL named max .7", nil_named_max_07),
+    ]
+
+
+def edit_function(function, kind, rng, source_functions):
+    """Return a modified copy of function with the injected edit kind, consuming rng as the trial does."""
+    blanked = list(function[1])
+    named = list(function[2])
+    length = len(blanked)
+
+    if kind == "renamed":
+        return ("m", blanked, named)
+
+    if kind.startswith("block"):
+        block_length = int(length * int(kind[5:]) / 100)
+        source = rng.choice(
+            [
+                candidate
+                for candidate in source_functions
+                if len(candidate[1]) >= min(block_length, 150)
+            ]
+        )
+        source_start = rng.randrange(max(1, len(source[1]) - block_length))
+        insertion = rng.randrange(length)
+        return (
+            "m",
+            blanked[:insertion]
+            + source[1][source_start : source_start + block_length]
+            + blanked[insertion:],
+            named[:insertion]
+            + source[2][source_start : source_start + block_length]
+            + named[insertion:],
+        )
+
+    stride = int(kind[7:])
+    index = stride // 2
+    while index < len(blanked):
+        source = rng.choice(source_functions)
+        width = rng.randint(1, 6)
+        source_start = rng.randrange(max(1, len(source[1]) - width))
+        blanked[index : index + width] = source[1][source_start : source_start + width]
+        named[index : index + width] = source[2][source_start : source_start + width]
+        index += stride
+    return ("m", blanked, named)
+
+
+def variant_root(package, size, variant):
+    """Return the invoicing directory for a size and variant of the package."""
+    return package / "variants" / f"{size}-{variant}-codebase" / "invoicing"
+
+
+def main():
+    """Load the large variants, build edited copies, and print the trial's table rows."""
+    args = parse_args()
+    package = args.package
+    clean = load_functions(variant_root(package, "large", "clean"), MIN_FUNCTION_TOKENS)
+    messy = load_functions(variant_root(package, "large", "messy"), MIN_FUNCTION_TOKENS)
+    print("functions", len(clean), len(messy))
+
+    rng = random.Random(SEED)
+    sampled = rng.sample(clean, SAMPLE_SIZE)
+
+    edited_sets = {}
+    for kind in EDIT_KINDS:
+        edited_sets[kind] = [
+            (function, edit_function(function, kind, rng, clean))
+            for function in sampled
+        ]
+
+    for label, detector in detectors():
+        started = time.time()
+        recall = [
+            sum(bool(detector(original, edited)) for original, edited in edited_sets[kind])
+            / len(sampled)
+            for kind in EDIT_KINDS
+        ]
+        clean_pairs = [
+            (pair_a[0], pair_b[0])
+            for pair_a, pair_b in itertools.combinations(clean, 2)
+            if detector(pair_a, pair_b)
+        ]
+        messy_pairs = [
+            (pair_a[0], pair_b[0])
+            for pair_a, pair_b in itertools.combinations(messy, 2)
+            if detector(pair_a, pair_b)
+        ]
+        tax_copies = sum(
+            name_a in TAX_FUNCTIONS and name_b in TAX_FUNCTIONS
+            for name_a, name_b in messy_pairs
+        )
+        print(
+            f"{label:18}",
+            "recall",
+            dict(zip(EDIT_KINDS, [f"{value:.0%}" for value in recall])),
+            "| pairs clean",
+            len(clean_pairs),
+            "messy",
+            len(messy_pairs),
+            "tax copies",
+            tax_copies,
+            "/6",
+            f"{time.time() - started:.0f}s",
+            flush=True,
+        )
+        if label == "NIL named min .8":
+            print(
+                "     clean e.g.",
+                rng.sample(clean_pairs, min(8, len(clean_pairs))),
+            )
+
+
+if __name__ == "__main__":
+    main()

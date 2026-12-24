@@ -52,6 +52,7 @@ duckdb -c "SELECT state, count(*) FROM 'data/bun/reviews.parquet' GROUP BY 1"
 | `orca-text` | 2026-12-17, 2026-12-17-parquet | stablyai/orca's text: 49,553 pull requests, 21,516 issues, 115,759 conversation comments, 121,168 inline review comments and 105,385 reviews (every review), with titles, descriptions and bodies (GitHub REST API; no rows skipped). `scripts/github-prs/text` | not yet analysed (fp-2bz.12) |
 | `pi-lens-text` | 2026-12-19, 2026-12-19-parquet | apmantza/pi-lens's text: 3,500 pull requests, 2,862 issues, 18,715 conversation comments, 6,293 inline review comments and 3,454 reviews (every review), with titles, descriptions and bodies (GitHub REST API). `scripts/github-prs/text` | note 25; fp-2bz.15 |
 | `dataset-survey` | 2026-12-06 | Metadata of the candidate trajectory datasets surveyed | choosing datasets |
+| `clean-vs-messy` | 2026-12-17 | zguesmi/clean-vs-messy-code-for-ai-agents at a06816e5, Apache-2.0: one Python invoicing app in two sizes, each clean and messy, with tasks, runner and the results of 200 published runs plus a first try of 30 | note 32 |
 
 footprint's own results, which research notes' numbers come from, are packages too, made the same way:
 
