@@ -743,6 +743,7 @@ fn measure_at<'a>(
             history: false,
             agents_db: None,
             cache: cache.as_ref().map(|(_, c)| c.clone()),
+            clones: false,
             ..project::Options::default()
         },
     );
@@ -857,6 +858,9 @@ pub fn analyse(
             let have: Vec<usize> = (0..rows.len())
                 .filter(|&i| rows[i].values.contains_key(name))
                 .collect();
+            if have.is_empty() && super::agents::is_clone_metric(name) {
+                continue;
+            }
             let pick = |v: &[f64]| have.iter().map(|&i| v[i]).collect::<Vec<f64>>();
             let x: Vec<f64> = have.iter().map(|&i| rows[i].values[name]).collect();
             let yy = pick(&y);

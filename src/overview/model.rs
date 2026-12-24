@@ -335,6 +335,12 @@ pub struct Overall {
     pub untested_code_files: usize,
     pub cycles: usize,
     pub largest_cycle: usize,
+    /// Lines of code files' functions that share tokens with a copy, and their share of the
+    /// code files' lines (`crate::clones`).
+    pub duplicated_lines: u64,
+    pub duplicated_share: f64,
+    /// Groups of functions that resemble each other (`crate::clones::groups`).
+    pub clone_groups: usize,
 }
 
 #[derive(Clone, Debug, Serialize)]

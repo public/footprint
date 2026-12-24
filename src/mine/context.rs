@@ -208,6 +208,7 @@ pub fn analyse(
             &project::Options {
                 history: false,
                 agents_db: None,
+                clones: false,
                 ..project::Options::default()
             },
         );

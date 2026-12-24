@@ -172,6 +172,7 @@ pub fn analyse(
                 test_timings: None,
                 cache: None,
                 splits: false,
+                clones: false,
             },
         );
         let _ = std::fs::remove_dir_all(&tree);

@@ -29,6 +29,9 @@ pub struct TestRules {
     /// What counts as a type escape, assertion and suppression (`crate::typing`): measuring a
     /// file takes these rules along with the test rules.
     pub typing: crate::typing::Rules,
+    /// Whether to keep each function's tokens for the duplication measures (`crate::clones`).
+    /// Off: the tokenising pass is skipped, and the clone measures are empty.
+    pub clone_tokens: bool,
 }
 
 impl Default for TestRules {
@@ -47,6 +50,7 @@ impl TestRules {
             dirs: config.dirs.clone(),
             files: files.build()?,
             typing: crate::typing::Rules::default(),
+            clone_tokens: true,
         })
     }
 
@@ -54,6 +58,12 @@ impl TestRules {
     pub fn with_typing(mut self, config: &crate::config::Typing) -> anyhow::Result<Self> {
         self.typing = crate::typing::Rules::new(config)?;
         Ok(self)
+    }
+
+    /// These rules, with the tokens for duplication kept or not.
+    pub fn with_clone_tokens(mut self, on: bool) -> Self {
+        self.clone_tokens = on;
+        self
     }
 
     /// Whether `path` (within the measured project) is a test file.

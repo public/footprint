@@ -93,6 +93,29 @@ def extract_cycles(report):
     return Measurement(value, str(value))
 
 
+def extract_function_clones(report):
+    """Lines of code functions that match lines of a similar function elsewhere (fp's duplication).
+
+    The names are the functions with copies, for the ground-truth rules they hold.
+    """
+    overall = report.get("overall", {})
+    if "duplicated_lines" not in overall:
+        return None
+    names = [
+        fn["name"]
+        for f in code_files(report)
+        for fn in f.get("functions", [])
+        if fn.get("copy_count", 0) > 0
+    ]
+    groups = overall.get("clone_groups", 0)
+    lines = overall["duplicated_lines"]
+    return Measurement(
+        lines,
+        f"{lines} lines, {groups} groups, {len(names)} functions",
+        names,
+    )
+
+
 # The one table of expectations: metric beads change a row here, not the code around it.
 EXPECTATIONS = [
     Row(
@@ -118,10 +141,13 @@ EXPECTATIONS = [
     ),
     Row(
         "duplication: function clones",
-        "function clones",
+        "lines matching a similar function (clone groups)",
         "higher",
+        # The small app has no function copies in docs/degradations.md. fp reports one pair in
+        # the messy variant (Customer and Product `__post_init__`: S8 inlines the SKU call, so the
+        # validators call the same names); a known false match, see ground-truth.json.
         {"small": "tie", "large": "worse"},
-        None,
+        extract_function_clones,
         "duplicated_rules",
     ),
     Row(

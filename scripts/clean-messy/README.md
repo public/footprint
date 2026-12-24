@@ -36,3 +36,11 @@ from `docs/degradations.md`, checked against the code of both variants. The chec
 many ground-truth items fp reports as found, and names the missed ones and the rules marked
 not expected. Any disagreement found between the document and the code is recorded in that
 file (and printed by the check). This is not a CI job: it needs the package.
+
+Duplication row: the check reports `overall.duplicated_lines` and the clone groups. Large
+messy shows more duplicated lines than large clean (six pairs of tax-rule functions). The
+small app has no function copies in the degradation document; fp reports one pair of
+`__post_init__` validators in small messy (the inlined SKU call of S8 makes their called names
+equal). That is a known false match (see ground-truth.json), so the small row fails its tie.
+Ground-truth "found" matches the names of functions with copies against rule names and
+markers, so it can over-count.

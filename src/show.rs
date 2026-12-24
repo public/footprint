@@ -224,6 +224,22 @@ pub fn text(s: &Shown<'_>) -> String {
             split.join(", ")
         );
     }
+    if f.duplicated_lines > 0 {
+        let copied: Vec<&crate::measure::FunctionMetrics> =
+            f.functions.iter().filter(|g| g.copy_count > 0).collect();
+        let _ = writeln!(
+            out,
+            "  duplication {} of {} lines ({:.0}%) match lines of a similar function elsewhere ({})",
+            f.duplicated_lines,
+            f.sloc,
+            f.duplicated_share * 100.0,
+            if copied.len() == 1 {
+                "1 function".to_owned()
+            } else {
+                format!("{} functions", copied.len())
+            }
+        );
+    }
     let _ = writeln!(
         out,
         "  coupling    depends on {}, used by {} code files and {} test files",
@@ -364,8 +380,8 @@ pub fn text(s: &Shown<'_>) -> String {
     if !f.functions.is_empty() {
         let _ = writeln!(
             out,
-            "\n{:>6} {:>6} {:>5} {:>7} {:>9} {:>6} {:>4}  function",
-            "cog", "cyc", "nest", "tokens", "imp/loc", "span", "dof"
+            "\n{:>6} {:>6} {:>5} {:>7} {:>9} {:>6} {:>4} {:>5}  function",
+            "cog", "cyc", "nest", "tokens", "imp/loc", "span", "dof", "dup"
         );
         for g in by_complexity(f) {
             let span = g
@@ -373,7 +389,7 @@ pub fn text(s: &Shown<'_>) -> String {
                 .map_or_else(|| "-".to_owned(), |s| format!("{s:.0}"));
             let _ = writeln!(
                 out,
-                "{:>6} {:>6} {:>5} {:>7} {:>9} {:>6} {:>4}  {}:{} {}",
+                "{:>6} {:>6} {:>5} {:>7} {:>9} {:>6} {:>4} {:>5}  {}:{} {}",
                 g.cognitive,
                 g.cyclomatic,
                 g.nesting,
@@ -381,6 +397,7 @@ pub fn text(s: &Shown<'_>) -> String {
                 format!("{}/{}", g.imported_names, g.local_names),
                 span,
                 g.interface_dof,
+                g.duplicated_lines,
                 display(&f.path),
                 g.start_line,
                 g.name

@@ -384,7 +384,9 @@ pub fn validate(
     mut progress: impl FnMut(&str, usize, usize),
 ) -> Result<Report> {
     let config = crate::config::Config::load(repo, None)?;
-    let tests = crate::testcode::TestRules::new(&config.tests)?.with_typing(&config.typing)?;
+    let tests = crate::testcode::TestRules::new(&config.tests)?
+        .with_typing(&config.typing)?
+        .with_clone_tokens(false);
     let purposes = &crate::config::Decide::default().purposes;
     let period = options.period;
     let from_bound = match &options.from {
@@ -593,6 +595,7 @@ impl Thresholds {
                     history: false,
                     agents_db: None,
                     cache: Some(self.cache.clone()),
+                    clones: false,
                     ..crate::project::Options::default()
                 },
             )?;

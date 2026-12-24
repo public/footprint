@@ -77,6 +77,7 @@ impl Load {
             },
             cache: None,
             splits: true,
+            clones: true,
         }
     }
 }

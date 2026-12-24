@@ -282,6 +282,17 @@ fn overall(files: &[FileMetrics], graph: &Graph, code: &[usize]) -> Overall {
             .count(),
         cycles: graph.cycles.len(),
         largest_cycle: graph.cycles.first().map_or(0, Vec::len),
+        duplicated_lines: code.iter().map(|&i| files[i].duplicated_lines).sum(),
+        duplicated_share: {
+            let sloc: u64 = code.iter().map(|&i| files[i].sloc).sum();
+            let dup: u64 = code.iter().map(|&i| files[i].duplicated_lines).sum();
+            if sloc == 0 {
+                0.0
+            } else {
+                dup as f64 / sloc as f64
+            }
+        },
+        clone_groups: 0,
     }
 }
 

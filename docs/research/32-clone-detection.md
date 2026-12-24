@@ -136,3 +136,91 @@ python3 -I scripts/clean-messy/clone-trial data/clean-vs-messy
 ```
 
 It only reads, needs Python 3 and nothing else, takes under two minutes, and prints the table's rows. The seed is fixed.
+
+## Built (fp-78w.3)
+
+`src/clones` implements the design above: per-function token sequences (called names, fields,
+constants and class names kept; locals, parameters and literals blanked), an n-gram inverted
+index kept apart from the comparison (`index.rs`), a bit-parallel LCS to confirm (`lcs.rs`,
+divided by the shorter function), pairs with their shared token runs, and groups that join
+only where each member resembles more than half of the others (`groups.rs`). Functions under
+50 tokens, tests and tables (over 80% of data tokens) are left out.
+
+Limits (`Params::default`), chosen on mutation recall and on reading 50 random pairs in each
+of three repositories:
+
+| limit | value | why |
+| --- | --- | --- |
+| LCS / shorter function | 0.93 | at 0.8 a small repo of same-shape validators reported clones |
+| shorter / longer tokens | 0.25 | a short function is a subsequence of a long one by chance |
+| rare n-gram share | 0.02, or n-gram share 0.9 | rare = in 8 functions or fewer; pasted into many places has none |
+
+Precision on reading (real copy vs. the same shape). The first 50 random pairs per repository
+were read before the n-gram share rule (0.9, for code pasted into many places) was added:
+footprint 52%, microforge 38% and 48% (two seeds), wicket 60%; real copies held 57%, 36%, 70% of
+the shorter functions' tokens in those pairs. The rule adds 22, 15 and 1,198 pairs (footprint,
+microforge, wicket: 93, 229 and 2,203 in all, from 71, 214 and 1,005). Read: 20 of the added pairs
+in footprint 55% real, all 15 in microforge 0% (list printers and post-and-print wrappers of one
+shape), 20 of the 1,198 in wicket 100% (the same console helpers copied across the framework
+experiments). Weighted by pair counts that is about 53%, 40% and 82% real over the pairs fp
+now reports. The rest is row mappers, accessors and wrappers of one shape. One round on
+length-dependent limits and a minimum shared run removed some of it, but cost scatter-20 recall
+below 95%, so the limits stay. `duplicated_lines` counts lines that share tokens with a similar
+function, not whole functions.
+
+Recall per kind and repository (`scripts/clones/mutation-test --count 100 REPO`; each copy is a
+function planted in a new file with one kind of edit, see the script's header: renamed locals
+and literals; statements from another function inserted, 30% or 100% of its lines; 1 to 6
+tokens replaced about every 40th or 20th token; a third or all of the called names changed.
+The kinds with a 95% bar are renamed, block and scattered; `n` is the copies that parse):
+
+| repository | n | exact | renamed | block30 | block100 | scatter40 | scatter20 | called30 | called100 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| footprint | 89 | 100% | 97% | 100% | 100% | 100% | 96% | 97% | 31% |
+| microforge | 91 | 100% | 100% | 100% | 100% | 100% | 99% | 96% | 11% |
+| wicket | 94 | 100% | 100% | 100% | 100% | 99% | 96% | 94% | 31% |
+| invoicing, large clean | 100 | 100% | 100% | 100% | 100% | 99% | 91% | 98% | 56% |
+| invoicing, large messy | 100 | 100% | 100% | 100% | 100% | 100% | 93% | 99% | 54% |
+| invoicing, small clean | 12 | 100% | 100% | 100% | 100% | 100% | 100% | 92% | 33% |
+| invoicing, small messy | 10 | 100% | 100% | 100% | 100% | 100% | 100% | 90% | 40% |
+
+Below 95%: scatter20 on large invoicing (91%, 93%), and called100, where every called name is
+changed, so few tokens are left to share: not a copy by this normalisation (called names are
+kept), no bar. Scatter20 is the harshest edit (a few tokens changed in every 20, in a 50 to 300
+token function); the limits that keep it above 95% on the large app let more of the same-shape
+pairs in.
+
+Edited copies in more than 8 places: the rare n-gram rule drops pairs whose n-grams are in
+more than 8 functions, unless they share 90% of them, and one changed token breaks up to 5
+n-grams, so it depends on the length. Planted copies each with edits of their own at places
+that differ per copy (tests/clones.rs, `edited_copies`), entries found of n * (n - 1):
+
+| function | copies | edits each | found | groups |
+| --- | --- | --- | --- | --- |
+| 130 tokens | 6 and 8 | 3 | all | 1 |
+| 130 tokens | 12 | 1 | all | 1 |
+| 130 tokens | 20 | 1 | all | 1 |
+| 130 tokens | 12 | 2 | 112 of 132 (85%) | 1 |
+| 130 tokens | 20 | 2 | 4 of 380 (1%) | 2 |
+| 57 tokens | 12 | 1 | 100 of 132 (76%) | 1 |
+
+Raising the 8 to 16 found all the copies in an earlier trial (20 copies, up to 3 edits), and
+adds pairs (footprint 93 to 108, microforge 229 to 352, wicket 2,203 to 2,529). I read 20 of the
+123 added pairs in microforge (1 real) and 20 of the 326 added in wicket (9 real), 5% and 45%
+against 40% and 82% now, so the rows stay at 8. The test pins
+the table.
+
+Cost on wicket (7,700 functions; main built the same way, side by side, three runs each; CPU
+seconds and peak memory):
+
+| load | main | this branch |
+| --- | --- | --- |
+| `fp --json --no-history --no-agents` (detection on) | 20.7 to 23.0 s, 204 to 231 MB | 26.1 to 27.3 s, 238 to 268 MB |
+| `fp check --max-file-tokens N` (detection off: no tokenising, no comparison) | 22.6 to 23.6 s, 201 to 229 MB | 22.6 to 23.5 s, 209 to 218 MB |
+
+Wall time for the first: 5.0 to 5.7 s before, 5.4 to 6.5 s after. Index and comparison take
+0.2 to 0.4 s of the added time; the rest is tokenising every function. The loaders that read
+no duplication result (check, couple, plan, review, mine tokens, validate, reads, context)
+switch both off (`project::Options::clones`), and the walk cache's scope holds the setting, so
+an entry measured without tokens is never served to a load that wants them. `mine join` is the
+one per-commit loader with detection on, and costs as the first row per snapshot.

@@ -47,6 +47,12 @@ const METRICS: &[(&str, Extract)] = &[
     ("max_cognitive", |f| Some(f.m.max_cognitive as f64)),
     ("max_branches", |f| Some(f.m.max_branches as f64)),
     ("max_nesting", |f| Some(f64::from(f.m.max_nesting))),
+    ("duplicated_lines", |f| {
+        f.m.clones_run.then_some(f.m.duplicated_lines as f64)
+    }),
+    ("duplicated_share", |f| {
+        f.m.clones_run.then_some(f.m.duplicated_share)
+    }),
     ("max_lcom4", |f| Some(f.m.max_lcom4 as f64)),
     ("sequential_pairs", |f| Some(f.m.sequential_pairs as f64)),
     ("guarded_pairs", |f| Some(f.m.guarded_pairs as f64)),
@@ -323,14 +329,21 @@ pub(crate) fn results_from_values<K>(rows: &[(K, Cost, Vec<Option<f64>>)]) -> Ve
     METRICS
         .iter()
         .enumerate()
-        .map(|(j, &(name, _))| {
+        .filter_map(|(j, &(name, _))| {
             let defined: Vec<(f64, &Cost, f64)> = rows
                 .iter()
                 .filter_map(|(_, c, v)| Some((v[j]?, c, v[0]?)))
                 .collect();
-            correlate(name, &defined)
+            // Duplication is left out of a study whose project was loaded without looking for
+            // copies, instead of listed with no rows.
+            (!(defined.is_empty() && is_clone_metric(name))).then(|| correlate(name, &defined))
         })
         .collect()
+}
+
+/// Whether `name` is a duplication measure, which has no value when copies weren't looked for.
+pub(crate) fn is_clone_metric(name: &str) -> bool {
+    name.starts_with("duplicated_")
 }
 
 /// The correlations for one metric over (value, cost, size) rows.
@@ -434,6 +447,29 @@ pub fn text(reports: &[AgentReport]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_study_without_clones_leaves_out_the_duplication_measures() {
+        let cost = Cost {
+            tasks: 1,
+            read_bytes: 1.0,
+            files_read: 1.0,
+            files_edited: 1.0,
+            reread_bytes: 0.0,
+        };
+        // Every metric has a value but the duplication ones, as when detection was off.
+        let row: Vec<Option<f64>> = METRICS
+            .iter()
+            .map(|(name, _)| (!is_clone_metric(name)).then_some(1.0))
+            .collect();
+        let rows = vec![((), cost.clone(), row.clone()), ((), cost.clone(), row)];
+        let names: Vec<&str> = results_from_values(&rows)
+            .iter()
+            .map(|r| r.metric)
+            .collect();
+        assert!(names.contains(&"code_tokens"));
+        assert!(!names.contains(&"duplicated_lines") && !names.contains(&"duplicated_share"));
+    }
 
     #[test]
     fn costs_are_medians_over_the_tasks_that_changed_a_file() {

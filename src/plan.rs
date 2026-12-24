@@ -905,7 +905,9 @@ pub fn pickup(repo: &Path) -> anyhow::Result<Option<String>> {
         let _ = std::fs::write(seen, format!("{before}{branch}\n"));
     }
     let family = issue.split('.').next().unwrap_or(issue);
-    let tests = crate::testcode::TestRules::new(&config.tests)?.with_typing(&config.typing)?;
+    let tests = crate::testcode::TestRules::new(&config.tests)?
+        .with_typing(&config.typing)?
+        .with_clone_tokens(false);
     let log = git(&[
         "log",
         "-F",

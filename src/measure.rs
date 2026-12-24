@@ -69,6 +69,17 @@ pub struct FileMetrics {
     /// documented exports and name agreement (`crate::hazards`).
     pub hazards: crate::hazards::Hazards,
     pub functions: Vec<FunctionMetrics>,
+    /// Lines of its functions that share tokens with a copy elsewhere (`crate::clones`), and
+    /// their share of its lines; filled in once the project's files are all measured.
+    pub duplicated_lines: u64,
+    pub duplicated_share: f64,
+    /// Its functions' normalised tokens, for the clone detector. Not part of the output.
+    #[serde(skip)]
+    pub clone_tokens: Vec<crate::clones::tokens::FnTokens>,
+    /// Whether the detector ran over the project this file is in: the two measures above are 0
+    /// when it did not, which is not a measure of 0. Not part of the output.
+    #[serde(skip)]
+    pub clones_run: bool,
     /// The first line where its parser found a syntax error, if it found one: what fp measured
     /// past it may be partial, so a clean result for the file isn't one fp can vouch for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -96,6 +107,10 @@ pub fn first_error_line(tree: &big_code_analysis::tree_sitter::Tree) -> Option<u
         node = next;
     }
     Some(node.start_position().row + 1)
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 /// One function's (or method's) metrics.
@@ -136,6 +151,16 @@ pub struct FunctionMetrics {
     /// unexported function, see `crate::interface`).
     #[serde(default)]
     pub interface_dof: u32,
+    /// Lines of it that share tokens with a copy (`crate::clones`).
+    pub duplicated_lines: u64,
+    /// Its normalised tokens when the clone detector compares it, else 0.
+    pub compared_tokens: usize,
+    /// How many copies it has (`copies` lists the most similar).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub copy_count: usize,
+    /// The functions it is a copy of, with where they are.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub copies: Vec<crate::clones::Copy>,
 }
 
 /// Measure one file's source.
@@ -151,7 +176,7 @@ pub fn measure_source(
         language,
         grammar,
         code,
-        &testcode::TestRules::default(),
+        &testcode::TestRules::default().with_clone_tokens(false),
     )
 }
 
@@ -166,6 +191,7 @@ struct Walked {
     hazards: crate::hazards::Hazards,
     lines: Vec<crate::hazards::LineKind>,
     dofs: Vec<crate::interface::FunctionDof>,
+    clone_tokens: Vec<((usize, usize), crate::clones::tokens::FnTokens)>,
 }
 
 /// Every pass that reads a file's tree, in one walk of it (see [`crate::passes`]).
@@ -173,6 +199,7 @@ struct Walked {
 /// The passes that leave inline tests out find them in the same walk, before they reach the
 /// code they hold. When a test region starts on a line a visited node is on already (an item
 /// opening on the line of the `#[cfg(test)]` inside it), the walk is made again knowing them.
+#[allow(clippy::too_many_arguments)]
 fn walk_file(
     language: Language,
     tree: &big_code_analysis::tree_sitter::Tree,
@@ -181,6 +208,7 @@ fn walk_file(
     is_test: bool,
     sequential: &std::collections::BTreeSet<String>,
     typing: &crate::typing::Rules,
+    clone_tokens: bool,
 ) -> Walked {
     let walked = walk_once(
         language,
@@ -190,6 +218,7 @@ fn walk_file(
         is_test,
         sequential,
         typing,
+        clone_tokens,
         testcode::Regions::found(),
     );
     match walked {
@@ -197,7 +226,15 @@ fn walk_file(
         (walked, true) => {
             let known = testcode::Regions::fixed(walked.inline.regions.clone());
             walk_once(
-                language, tree, code, role_path, is_test, sequential, typing, known,
+                language,
+                tree,
+                code,
+                role_path,
+                is_test,
+                sequential,
+                typing,
+                clone_tokens,
+                known,
             )
             .0
         }
@@ -214,6 +251,7 @@ fn walk_once(
     is_test: bool,
     sequential: &std::collections::BTreeSet<String>,
     typing: &crate::typing::Rules,
+    clone_tokens: bool,
     regions: testcode::Regions,
 ) -> (Walked, bool) {
     use crate::passes::Visitor;
@@ -231,6 +269,7 @@ fn walk_once(
     let mut hazard_pass =
         crate::hazards::HazardPass::new(language, code, regions.clone(), &exported)
             .with_typing(typing);
+    let mut clone_pass = crate::clones::tokens::Tokenise::new(language, code);
     let mut visitors: Vec<&mut dyn Visitor<'_>> = vec![
         &mut import_pass,
         &mut uses,
@@ -241,6 +280,9 @@ fn walk_once(
     ];
     if tests_inline {
         visitors.push(&mut inline_pass);
+    }
+    if clone_tokens {
+        visitors.push(&mut clone_pass);
     }
     crate::passes::walk(tree.root_node(), &mut visitors);
     drop(visitors);
@@ -262,6 +304,7 @@ fn walk_once(
         hazards,
         lines,
         dofs,
+        clone_tokens: clone_pass.finish(),
     };
     (walked, rerun)
 }
@@ -300,6 +343,7 @@ pub fn measure_file(
         is_test,
         &sequential,
         &tests.typing,
+        tests.clone_tokens,
     );
     let Walked {
         mut facts,
@@ -311,6 +355,7 @@ pub fn measure_file(
         hazards,
         lines,
         dofs,
+        clone_tokens,
     } = walked;
     let names = locality::Names::new(&uses, &facts);
     for f in &mut functions {
@@ -331,6 +376,7 @@ pub fn measure_file(
     for f in &mut functions {
         f.is_test = is_test || inline.contains(f.start_line);
     }
+    let clone_tokens = clone_tokens_of(&functions, clone_tokens);
     let worst = |tests: bool| {
         functions
             .iter()
@@ -414,8 +460,76 @@ pub fn measure_file(
             .max()
             .unwrap_or(0),
         functions,
+        clone_tokens,
+        duplicated_lines: 0,
+        duplicated_share: 0.0,
+        clones_run: false,
         facts,
     })
+}
+
+/// The tokens of each code function that has some, by its index in `functions`.
+///
+/// The tokeniser makes one entry for every function it meets, in document order, and the
+/// function list is in document order too, so the functions that start and end on the same
+/// rows (a one-line `fn a() {} fn b() {}`, curried arrows, a closure in a one-line function)
+/// take the entries of that row pair in turn. When the two disagree on how many there are
+/// (a kind of function one lists and the other doesn't), the longest sequence goes to the first
+/// function instead: the outer one, which comes first.
+fn clone_tokens_of(
+    functions: &[FunctionMetrics],
+    found: Vec<((usize, usize), crate::clones::tokens::FnTokens)>,
+) -> Vec<crate::clones::tokens::FnTokens> {
+    type Rows = (usize, usize);
+    let mut entries: std::collections::HashMap<Rows, Vec<crate::clones::tokens::FnTokens>> =
+        std::collections::HashMap::new();
+    for (rows, t) in found {
+        entries.entry(rows).or_default().push(t);
+    }
+    let key = |f: &FunctionMetrics| (f.start_line.saturating_sub(1), f.end_line.saturating_sub(1));
+    let mut listed: std::collections::HashMap<Rows, usize> = std::collections::HashMap::new();
+    for f in functions {
+        *listed.entry(key(f)).or_default() += 1;
+    }
+    for (rows, tokens) in &mut entries {
+        if listed.get(rows) == Some(&tokens.len()) {
+            // In step: entry i is function i of this row pair; leave them in order.
+            continue;
+        }
+        // Not in step: the longest first, popped from the end of an ascending list, and the
+        // others (empty ones included) after it.
+        tokens.sort_by_key(|t| t.ids.len());
+    }
+    let in_step: std::collections::HashSet<Rows> = entries
+        .iter()
+        .filter(|(rows, t)| listed.get(*rows) == Some(&t.len()))
+        .map(|(rows, _)| *rows)
+        .collect();
+    let mut seen: std::collections::HashMap<Rows, usize> = std::collections::HashMap::new();
+    let mut out = Vec::new();
+    for (i, f) in functions.iter().enumerate() {
+        let rows = key(f);
+        let nth = seen.entry(rows).or_default();
+        let taken = entries.get_mut(&rows).and_then(|t| {
+            if in_step.contains(&rows) {
+                let t = std::mem::take(&mut t[*nth]);
+                Some(t)
+            } else {
+                t.pop()
+            }
+        });
+        *nth += 1;
+        if f.is_test {
+            continue;
+        }
+        if let Some(mut t) = taken
+            && !t.ids.is_empty()
+        {
+            t.function = i;
+            out.push(t);
+        }
+    }
+    out
 }
 
 /// Verbs that come in pairs, one undoing or ending what the other starts.
@@ -519,6 +633,10 @@ fn collect_functions<'a>(
             comment_density: None,
             typing: crate::typing::TypeCounts::default(),
             interface_dof: 0,
+            duplicated_lines: 0,
+            compared_tokens: 0,
+            copy_count: 0,
+            copies: Vec::new(),
             is_test: false,
         });
     }
@@ -815,6 +933,7 @@ mod tests {
                 false,
                 &none,
                 crate::typing::Rules::standard(),
+                true,
             );
 
             let inline = testcode::inline_tests(language, &tree, bytes);

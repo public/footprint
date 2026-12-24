@@ -66,6 +66,7 @@ pub fn run(args: PlanArgs, out: &mut impl Write) -> Result<()> {
         .unwrap_or_else(|| show::root_for(&targets[0].path));
     let mut options = args.load.options(true);
     options.splits = false;
+    options.clones = false;
     let project = Project::load(&[root], &options)?;
     let cwd = std::env::current_dir()?;
     let shown = |p: &str| -> String {

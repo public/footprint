@@ -7,6 +7,12 @@
       "document": "The document calls R2 'The used days of a partial billing period'.",
       "code": "The four R2 copies (cancel/pause/plan branches of Subscription._chg and the deferred branch of _rep) compute the unused days/amount (period_days - used_days). The clean variant's unused_amount also calls days_used. The extra inline day counts in make_plan_change, quote_plan_change, _qc, credit_curve, explain_plan_change and _earned_amount are present as listed.",
       "handling": "Listed as the document's R2, with the code's unused-days meaning noted here."
+    },
+    {
+      "where": "small messy, function clones (fp's duplication)",
+      "document": "No degradation lists a function copy in the small app.",
+      "code": "Customer.__post_init__ (strip two fields, raise on empty, set them back) and Product.__post_init__ (the same for sku, name and a price check) match at 98% of the shorter function. In the clean variant Product calls normalize_sku and to_decimal, so the two bodies differ in what they call and fp reports no pair; in the messy variant S8 (SKU normalisation written out) and dec(...) give them the same called names.",
+      "handling": "A known false match: the validator idiom, not a rule in the document. The small row expects a tie and fails on it; S8 itself stays 'an idiom'."
     }
   ],
   "sizes": {

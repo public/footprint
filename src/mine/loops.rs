@@ -177,6 +177,8 @@ const METRICS: &[(&str, Extract)] = &[
     ("max_cognitive", |m, _| m.max_cognitive as f64),
     ("max_branches", |m, _| m.max_branches as f64),
     ("max_nesting", |m, _| f64::from(m.max_nesting)),
+    ("duplicated_lines", |m, _| m.duplicated_lines as f64),
+    ("duplicated_share", |m, _| m.duplicated_share),
     ("max_lcom4", |m, _| m.max_lcom4 as f64),
     ("panics", |m, _| f64::from(m.hazards.panics)),
     ("swallowed", |m, _| f64::from(m.hazards.swallowed)),

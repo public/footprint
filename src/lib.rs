@@ -5,6 +5,7 @@ pub mod activity_fetch;
 pub mod branches;
 pub mod calibrate;
 pub mod check;
+pub mod clones;
 pub mod cohesion;
 pub mod config;
 pub mod couple;

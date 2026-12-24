@@ -244,6 +244,10 @@ mod tests {
             paired_operations: 0,
             hazards: Default::default(),
             functions: Vec::new(),
+            duplicated_lines: 0,
+            duplicated_share: 0.0,
+            clones_run: false,
+            clone_tokens: Vec::new(),
             facts: Default::default(),
         }
     }

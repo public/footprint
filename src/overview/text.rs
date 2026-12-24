@@ -86,6 +86,13 @@ pub fn text(o: &Overview, files: usize) -> String {
         "  {} of {} code files have no test importing them or named for them",
         a.untested_code_files, a.code_files
     );
+    let _ = writeln!(
+        out,
+        "  {:.1}% of lines ({}) match lines of a similar function elsewhere, {}",
+        a.duplicated_share * 100.0,
+        thousands(a.duplicated_lines),
+        plural(a.clone_groups, "clone group")
+    );
     if a.cycles > 0 {
         let _ = writeln!(
             out,
@@ -102,12 +109,13 @@ pub fn text(o: &Overview, files: usize) -> String {
     if m.agent_sessions.is_none_or(|s| s == 0) {
         missing.push("agent activity (no sessions recorded for this repository)");
     }
-    missing.push("duplication");
     if let Some(h) = &o.history_summary {
         super::history::text(h, &mut out);
     }
     out.push_str(&legend(&shown));
-    let _ = writeln!(out, "\nNot measured: {}.", missing.join("; "));
+    if !missing.is_empty() {
+        let _ = writeln!(out, "\nNot measured: {}.", missing.join("; "));
+    }
     out
 }
 

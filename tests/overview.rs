@@ -70,7 +70,7 @@ fn findings_come_from_every_source_strongest_first() {
     assert!(o.findings.iter().any(|f| f.kind == "cycle"));
     assert_eq!(o.overall.cycles, 1);
     let t = text(&o, 10);
-    assert!(t.contains("Needs attention") && t.contains("Not measured: duplication."));
+    assert!(t.contains("Needs attention") && !t.contains("Not measured"));
 }
 
 #[test]

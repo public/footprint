@@ -74,7 +74,9 @@ pub fn run(args: CheckArgs, out: &mut impl Write) -> Result<ExitCode> {
         bail!("nothing to check: pass a --max-… limit or --findings (see fp check --help)");
     }
     // History and agent activity only matter for findings.
-    let project = Project::load(&args.paths, &args.load.options(!kinds.is_empty()))?;
+    let mut options = args.load.options(!kinds.is_empty());
+    options.clones = false;
+    let project = Project::load(&args.paths, &options)?;
     let overview = project.overview();
     let checked = Checked {
         violations: check::check(&project.files, &project.graph, &limits),

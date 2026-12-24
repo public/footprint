@@ -42,6 +42,9 @@ pub struct Options {
     /// Read each file's split points from its git history (see `crate::splits`). Off for
     /// commands that don't show the overview: it is slow on a cold cache.
     pub splits: bool,
+    /// Find duplicated functions (`crate::clones`). Off for commands that don't read the
+    /// result: the comparison covers the whole project.
+    pub clones: bool,
 }
 
 impl Default for Options {
@@ -57,6 +60,7 @@ impl Default for Options {
             test_timings: None,
             cache: None,
             splits: true,
+            clones: true,
         }
     }
 }
@@ -75,6 +79,8 @@ pub struct Project {
     pub files: Vec<FileMetrics>,
     pub skipped: Vec<Skipped>,
     pub graph: Graph,
+    /// The copies among its functions, and their groups.
+    pub clones: crate::clones::Clones,
     /// Per file, same order; `None` when not read.
     pub history: Option<Vec<FileHistory>>,
     /// Commits of history read.
@@ -126,13 +132,23 @@ impl Project {
         let repo = history::repo_of(&roots[0]);
         let (config, guidance) =
             load_config(repo.as_deref(), &roots[0], options.config.as_deref())?;
-        let rules = crate::testcode::TestRules::new(&config.tests)?.with_typing(&config.typing)?;
+        let rules = crate::testcode::TestRules::new(&config.tests)?
+            .with_typing(&config.typing)?
+            .with_clone_tokens(options.clones);
         exclude.extend(config.paths.exclude.iter().cloned());
         if let Some(cache) = &options.cache {
-            cache.scope(&format!("{:?} {:?}", config.tests, config.typing));
+            cache.scope(&format!(
+                "{:?} {:?} clones={}",
+                config.tests, config.typing, options.clones
+            ));
         }
-        let (files, skipped) =
+        let (mut files, skipped) =
             crate::walk::measure_all_cached(&roots, &exclude, &rules, options.cache.as_deref())?;
+        let clones = if options.clones {
+            crate::clones::find(&mut files, &crate::clones::Params::default())
+        } else {
+            crate::clones::Clones::default()
+        };
         let graph = graph::build(&files, options.hops, &config.tests);
         let base = match &repo {
             Some(r) => crate::resolve::normalise(&std::path::absolute(r)?),
@@ -225,6 +241,7 @@ impl Project {
             files,
             skipped,
             graph,
+            clones,
             history,
             commits,
             agents,
@@ -244,6 +261,7 @@ impl Project {
             &overview::relative_to(&self.base),
             calibration.as_ref(),
         );
+        o.overall.clone_groups = self.clones.groups.len();
         if let Some(selection) = &self.selection {
             overview::add_over_selection(&mut o, &self.files, selection, self.history.as_deref());
         }

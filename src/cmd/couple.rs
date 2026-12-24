@@ -44,7 +44,9 @@ pub fn run(args: CoupleArgs, out: &mut impl Write) -> Result<()> {
     }
     let start = args.root.clone().unwrap_or_else(|| PathBuf::from("."));
     let root = show::root_for(&start.join("x"));
-    let project = Project::load(std::slice::from_ref(&root), &args.load.options(true))?;
+    let mut options = args.load.options(true);
+    options.clones = false;
+    let project = Project::load(std::slice::from_ref(&root), &options)?;
     let repo = project.repo.clone().unwrap_or(root);
     let base = match &args.base {
         Some(b) => b.clone(),

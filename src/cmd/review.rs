@@ -55,6 +55,7 @@ fn review(args: &ReviewArgs, out: &mut impl Write) -> anyhow::Result<()> {
     let repo = PathBuf::from(String::from_utf8_lossy(&top.stdout).trim());
     let mut options = args.load.options(true);
     options.splits = false;
+    options.clones = false;
     let project = Project::load(std::slice::from_ref(&repo), &options)?;
     let against = if args.staged {
         Against::Staged
