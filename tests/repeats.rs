@@ -396,3 +396,61 @@ fn a_pattern_is_the_same_in_another_project_and_tables_match_the_hash_version() 
         );
     }
 }
+
+/// `x?.price` is the same rule as `x.price`, allowing for a missing value (TypeScript).
+#[test]
+fn an_optional_chain_is_the_same_rule_as_the_plain_access() {
+    let a = "function a(x: Line, y: Cap) {\n  return round(x.price * x.qty) > y.limit;\n}\n";
+    let b = "function b(p: Line, q: Cap) {\n  return round(p?.price * p?.qty) > q?.limit;\n}\n";
+    let (_, found) = run("tsopt", &[("a.ts", a), ("b.ts", b)]);
+    assert_eq!(found.groups.len(), 1, "{:?}", found.groups);
+}
+
+/// One hash can carry different raw node counts (a local is 1 node, a collapsed private path 3):
+/// the group keeps the smallest whatever the order of the files.
+#[test]
+fn a_group_keeps_the_smallest_node_count_whatever_the_file_order() {
+    let a = "def a(x, y):\n    return x.size > y.limit and y.ok\n";
+    let b = "def b(p, q):\n    return p._hidden.size > q.limit and q.ok\n";
+    let (_, ab) = run("nodes-ab", &[("a.py", a), ("b.py", b)]);
+    let (_, ba) = run("nodes-ba", &[("a.py", b), ("b.py", a)]);
+    assert_eq!(ab.groups.len(), 1, "{:?}", ab.groups);
+    assert_eq!(ba.groups.len(), 1, "{:?}", ba.groups);
+    assert_eq!(ab.groups[0].nodes, ba.groups[0].nodes);
+    let pure = run(
+        "nodes-aa",
+        &[("a.py", a), ("b.py", a.replace("def a", "def c").as_str())],
+    )
+    .1;
+    assert_eq!(ab.groups[0].nodes, pure.groups[0].nodes);
+}
+
+/// The detector ran but had no file to look at: 0 groups, not absent.
+#[test]
+fn a_detector_that_ran_on_no_file_gives_zero_overall() {
+    use footprint::project::{Options, Project};
+    let dir: PathBuf =
+        std::env::temp_dir().join(format!("fp-repeats-empty-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let load = |clones: bool| {
+        Project::load(
+            std::slice::from_ref(&dir),
+            &Options {
+                history: false,
+                agents_db: None,
+                splits: false,
+                clones,
+                ..Options::default()
+            },
+        )
+        .unwrap()
+    };
+    let ran = load(true).overview().overall;
+    let not = load(false).overview().overall;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(ran.repeat_groups, Some(0));
+    assert_eq!(ran.rule_lines, Some(0));
+    assert_eq!(not.repeat_groups, None);
+    assert_eq!(not.rule_lines, None);
+}

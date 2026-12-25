@@ -2,7 +2,7 @@
 group number in a sample file (`## N.`), R (one rule that should live in one place), C
 (coincidence or common idiom) or U (unclear). They are one reader's: check some.
 
-The sample files (the code at every place of each group, about 1,400 lines of other repositories'
+The sample files (the code at the first 12 places of each group, about 1,400 lines of other repositories'
 code) are not in main. They are on the branch `agent/data-fp-78w.10-reading`, never merged, as
 `docs/research/33-reading/{footprint,microforge,wicket}.txt`. To make them again:
 

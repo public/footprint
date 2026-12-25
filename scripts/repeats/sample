@@ -7,7 +7,7 @@ Runs `fp --json` on DIR twice (paths collapsed to a public last field, the defau
 one symbol, `FP_REPEATS_PATHS=path`), draws COUNT groups of the default run with a fixed seed,
 and writes for each: its number, nodes, functions, how many of the idiom table's projects have
 the pattern (or "not weighted"), whether the `path` run has a group holding two or more of the
-same places (and how many functions that group has), and the code at every place. The reader
+same places (and how many functions that group has), and the code at the first 12 places. The reader
 marks each group "one rule written twice" or not; nothing is decided here.
 """
 

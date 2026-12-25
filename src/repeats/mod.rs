@@ -114,7 +114,12 @@ pub fn detect(files: &[FileMetrics], p: &Params) -> Repeats {
                     s.end_line,
                     s.parent,
                 ));
-                nodes.insert(s.hash, s.nodes);
+                // The smallest count of the hash: the same hash can carry different raw counts
+                // (a local is 1 node, a collapsed private path 3), and the file order must not decide.
+                nodes
+                    .entry(s.hash)
+                    .and_modify(|n| *n = (*n).min(s.nodes))
+                    .or_insert(s.nodes);
             }
         }
     }

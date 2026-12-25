@@ -179,6 +179,9 @@ const METRICS: &[(&str, Extract)] = &[
     ("max_nesting", |m, _| f64::from(m.max_nesting)),
     ("duplicated_lines", |m, _| m.duplicated_lines as f64),
     ("duplicated_share", |m, _| m.duplicated_share),
+    // Unlike agents.rs and report.rs, a missing value reads as 0 here: `Extract` returns a number,
+    // not an option, and the loops report always loads the project with the clones, so these two
+    // are always there.
     ("repeated_rules", |m, _| {
         m.repeated_rules.unwrap_or(0) as f64
     }),

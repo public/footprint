@@ -83,6 +83,8 @@ pub struct Project {
     pub clones: crate::clones::Clones,
     /// The small repeated rules (`crate::repeats`), found whenever the clones are.
     pub repeats: crate::repeats::Repeats,
+    /// Whether the detector ran (the clones were asked for), even if it had no file to look at.
+    pub repeats_ran: bool,
     /// Per file, same order; `None` when not read.
     pub history: Option<Vec<FileHistory>>,
     /// Commits of history read.
@@ -250,6 +252,7 @@ impl Project {
             graph,
             clones,
             repeats,
+            repeats_ran: options.clones,
             history,
             commits,
             agents,
@@ -270,7 +273,7 @@ impl Project {
             calibration.as_ref(),
         );
         o.overall.clone_groups = self.clones.groups.len();
-        if self.files.iter().any(|f| f.repeats_run) {
+        if self.repeats_ran {
             o.overall.repeat_groups = Some(self.repeats.groups.len());
             o.overall.rule_lines = Some(
                 self.files

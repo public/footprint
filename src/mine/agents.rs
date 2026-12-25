@@ -345,7 +345,10 @@ pub(crate) fn results_from_values<K>(rows: &[(K, Cost, Vec<Option<f64>>)]) -> Ve
 
 /// Whether `name` is a duplication measure, which has no value when copies weren't looked for.
 pub(crate) fn is_clone_metric(name: &str) -> bool {
-    name.starts_with("duplicated_") || name.starts_with("repeated_")
+    matches!(
+        name,
+        "duplicated_lines" | "duplicated_share" | "repeated_rules" | "rule_lines"
+    )
 }
 
 /// The correlations for one metric over (value, cost, size) rows.
@@ -448,6 +451,20 @@ pub fn text(reports: &[AgentReport]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_clone_measures_are_named_not_matched_by_prefix() {
+        for n in [
+            "duplicated_lines",
+            "duplicated_share",
+            "repeated_rules",
+            "rule_lines",
+        ] {
+            assert!(super::is_clone_metric(n), "{n}");
+        }
+        // An older hazard measure that has a value whether or not copies were looked for.
+        assert!(!super::is_clone_metric("repeated_lines"));
+    }
+
     use super::*;
 
     #[test]
