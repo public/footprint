@@ -1,0 +1,13 @@
+Second reader: a headless pi session in the first reader's box, claude-sonnet-5-6 (the same model), in a new directory holding only one file: rule.txt and the 10 pairs with their code. No verdicts, reasons or figure. It was started without tools and answered before using any.
+The 10 are the last 10 of the seeded shuffle of the 20 ids: q1..q10 = r10 p7 p3 r6 r9 p1 r5 r8 r1 p10. Its answer, word for word:
+
+q1 RIGHT Both functions make the same multer-error-to-status-code decision, differing only in how the length-limit check is written, so a fix to the mapping belongs in both.
+q2 WRONG These tests have different aims (ordering by scope regardless of parameter order, and closer-to-root autouse ordering) and share only the collection and assertion scaffolding.
+q3 RIGHT The bodies are the same override scenario apart from `autouse=True`, so a fix to the setup, test file or assertions in one would be wanted in the other.
+q4 RIGHT The same state-type inference from field attributes is written twice, once for named and once for unnamed fields.
+q5 RIGHT Both implement the same `Multipart` extraction (boundary parsing, body limit, stream construction), so a fix to one should be checked against the other.
+q6 WRONG The tests share `IdMaker` setup but check different behaviour (fallback when `idfn` returns None, and de-duplication of identical ids).
+q7 RIGHT Both make the same decision about which multer errors count as body-limit errors, differing only in a helper call.
+q8 RIGHT Both apply the same duplicate-attribute rule and error message, one for keyword-value pairs and one for bare keywords.
+q9 WRONG These are `Debug` printers for different middleware types, which the rule counts as the same shape by idiom.
+q10 WRONG The tests have different aims (iterator-supplied params and parametrized execution order) and share only the usual run-and-inspect pattern.

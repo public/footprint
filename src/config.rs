@@ -251,7 +251,8 @@ pub struct Guidance {
 #[serde(default, deny_unknown_fields)]
 pub struct Copies {
     /// Advise on copies ("whoever changes this one should look at the other"). Off by default:
-    /// the advice was right 33 of 40 times on our own repositories but 7 of 20 on others.
+    /// the advice was right 33 of 40 times on our own repositories, but 7 of 20 and later 12 of 20
+    /// on others.
     pub advice: bool,
     /// Paths (gitignore syntax, from the root, at any depth) whose copies are never advised: a
     /// pair with either side there is left out. A list given replaces the default whole; a `!`

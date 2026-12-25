@@ -1,0 +1,221 @@
+{
+"lines": {
+"rust": 49418,
+"javascript": 43
+},
+"files": 314,
+"pairs": 13,
+"groups": 11,
+"drawn": [
+{
+"a": [
+"axum/src/middleware/from_fn.rs",
+327,
+"FromFn<F, S, I, T>.fmt"
+],
+"b": [
+"axum/src/middleware/map_response.rs",
+315,
+"MapResponse<F, S, I, T>.fmt"
+],
+"run": 52,
+"tokens": 52,
+"group": [
+"axum/src/middleware/map_response.rs",
+315,
+"MapResponse<F, S, I, T>.fmt"
+],
+"end_a": 333,
+"end_b": 321
+},
+{
+"a": [
+"axum-macros/src/lib.rs",
+576,
+"debug_handler"
+],
+"b": [
+"axum-macros/src/lib.rs",
+632,
+"debug_middleware"
+],
+"run": 45,
+"tokens": 51,
+"group": [
+"axum-macros/src/lib.rs",
+632,
+"debug_middleware"
+],
+"end_a": 584,
+"end_b": 640
+},
+{
+"a": [
+"axum-extra/src/extract/json_deserializer.rs",
+112,
+"JsonDeserializer<T>.deserialize"
+],
+"b": [
+"axum/src/json.rs",
+166,
+"Json<T>.from_bytes.make_rejection"
+],
+"run": 91,
+"tokens": 96,
+"group": [
+"axum/src/json.rs",
+166,
+"Json<T>.from_bytes.make_rejection"
+],
+"end_a": 145,
+"end_b": 182
+},
+{
+"a": [
+"axum/src/middleware/from_fn.rs",
+327,
+"FromFn<F, S, I, T>.fmt"
+],
+"b": [
+"axum/src/middleware/map_request.rs",
+327,
+"MapRequest<F, S, I, T>.fmt"
+],
+"run": 52,
+"tokens": 52,
+"group": [
+"axum/src/middleware/map_response.rs",
+315,
+"MapResponse<F, S, I, T>.fmt"
+],
+"end_a": 333,
+"end_b": 333
+},
+{
+"a": [
+"axum-extra/src/extract/multipart.rs",
+305,
+"is_body_limit_error"
+],
+"b": [
+"axum/src/extract/multipart.rs",
+291,
+"is_body_limit_error"
+],
+"run": 60,
+"tokens": 74,
+"group": [
+"axum/src/extract/multipart.rs",
+291,
+"is_body_limit_error"
+],
+"end_a": 319,
+"end_b": 302
+},
+{
+"a": [
+"axum-macros/src/from_request/mod.rs",
+1025,
+"infer_state_type_from_field_attributes.<anonymous>"
+],
+"b": [
+"axum-macros/src/from_request/mod.rs",
+1035,
+"infer_state_type_from_field_attributes.<anonymous>"
+],
+"run": 51,
+"tokens": 51,
+"group": [
+"axum-macros/src/from_request/mod.rs",
+1035,
+"infer_state_type_from_field_attributes.<anonymous>"
+],
+"end_a": 1032,
+"end_b": 1042
+},
+{
+"a": [
+"axum-macros/src/typed_path.rs",
+473,
+"find_first_not_double"
+],
+"b": [
+"axum/src/routing/strip_prefix.rs",
+212,
+"capture_prefix_suffix.find_first_not_double"
+],
+"run": 86,
+"tokens": 86,
+"group": [
+"axum/src/routing/strip_prefix.rs",
+212,
+"capture_prefix_suffix.find_first_not_double"
+],
+"end_a": 490,
+"end_b": 229
+},
+{
+"a": [
+"axum-macros/src/attr_parsing.rs",
+70,
+"combine_attribute"
+],
+"b": [
+"axum-macros/src/attr_parsing.rs",
+85,
+"combine_unary_attribute"
+],
+"run": 68,
+"tokens": 85,
+"group": [
+"axum-macros/src/attr_parsing.rs",
+85,
+"combine_unary_attribute"
+],
+"end_a": 83,
+"end_b": 98
+},
+{
+"a": [
+"axum-extra/src/extract/multipart.rs",
+100,
+"Multipart.from_request"
+],
+"b": [
+"axum/src/extract/multipart.rs",
+74,
+"Multipart.from_request"
+],
+"run": 51,
+"tokens": 60,
+"group": [
+"axum/src/extract/multipart.rs",
+74,
+"Multipart.from_request"
+],
+"end_a": 105,
+"end_b": 81
+},
+{
+"a": [
+"axum-extra/src/extract/multipart.rs",
+270,
+"status_code_from_multer_error"
+],
+"b": [
+"axum/src/extract/multipart.rs",
+261,
+"status_code_from_multer_error"
+],
+"run": 146,
+"tokens": 172,
+"group": [
+"axum/src/extract/multipart.rs",
+261,
+"status_code_from_multer_error"
+],
+"end_a": 303,
+"end_b": 289
+}
+]
+}

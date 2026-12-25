@@ -1,0 +1,5 @@
+Projects cloned, at the commit the rule in plan.txt picks, in the order taken.
+tokio-rs/axum 216d1aebdd00e94fcd0ca0af8561dcdc42a899de (49,418 Rust lines; 39 commits/60 d, 83 authors/1 y; MIT): 13 advised pairs in 11 groups. TAKEN (Rust).
+celery/celery 5c67264064e141411af2ed10ae7aa63d967a8d05 (136,161 Python lines; 211 commits/60 d, 205 authors/1 y; BSD-3): 3 advised pairs. Passed over: fewer than 10.
+python-poetry/poetry 3cc663a738522c90dc2b50fcadc74e39ada4b73a (82,181 Python lines; 44 commits/60 d, 91 authors/1 y; MIT): 0 advised pairs. Passed over: fewer than 10.
+pytest-dev/pytest f0b067d1921ab1fcb96aa484aa9ce0574e1fe8c0 (119,222 Python lines; 177 commits/60 d, 148 authors/1 y; MIT): 16 advised pairs in 11 groups. TAKEN (Python).

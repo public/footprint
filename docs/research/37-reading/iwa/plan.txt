@@ -1,0 +1,25 @@
+fp-iwa: is the advice on copies right often enough in projects that aren't ours to be on by default?
+Committed before any project below was cloned. Projects known to the author by name only; no source of theirs was looked at. Nothing here changes after the first pair is seen.
+
+CRITERIA (each project)
+- public on github.com, permissive licence (MIT, BSD, Apache-2.0, ISC, CC0);
+- an application or library, mostly hand-written (judged now, from what is known of the project by name; no project is dropped for this later, and generated files fp fails to leave out count as they come);
+- 15,000 to 300,000 lines in its main language, as `fp --json` counts them (sloc);
+- active: at least 10 commits in the 60 days before the picked commit and at least 3 authors in the year before;
+- not used before: none of httpx, httpie/cli, serde-rs/json, fd, aho-corasick, tokio-rs/bytes, hyperfine, memchr, ripgrep, alacritty, black, pip, mitmproxy, clap, helix, streamlink, beets, rich, thefuck, date-fns, cpython, regex, testify, or a source in scripts/repeats/idiom-sources.json. None is on the list of note 37's step4-plan.txt either, and none is named in this repository's docs or scripts as a project read.
+
+COMMIT: the last first-parent commit of the default branch with a committer date before 2026-12-01T00:00:00Z
+  git clone --shallow-since=2025-12-01; git rev-list -1 --first-parent --before=2026-12-01T00:00:00+00:00 HEAD
+
+THE LIST (in each language, by repository name)
+Rust: 1 tokio-rs/axum, 2 ClementTsang/bottom, 3 dandavison/delta, 4 gitui-org/gitui, 5 casey/just
+Python: 1 celery/celery, 2 python-poetry/poetry, 3 pytest-dev/pytest, 4 scrapy/scrapy, 5 sphinx-doc/sphinx
+
+WHICH TWO: in each language the first on the list that meets the criteria and has at least 10 advised pairs. A project is passed over only for a failed criterion (size or activity, checked on the clone before fp's pairs are counted) or for fewer than 10 pairs, never for how the pairs look; each one passed over is named with the reason and, if counted, its number of pairs.
+
+PAIRS: as a user sees them. fp from the package fp-main 8f8d96cf08e6c3b0fddb1d026615d86f843dd1a0 (sha256 723c37834b19f59655e60a1f88ebf9b51221b63dd2e00613e5edd85069d2a53e), a config outside the project holding only `[copies] advice = true` (so the cut run/tokens >= 0.8, the default skip list and one pair per finding, src/clones/advice.rs), every pair `fp plan --json` names when given all measured files (all languages), --no-agents --no-history. Script: scripts/advice-reading/iwa.py.
+DRAW: seed 1227, 10 pairs per project, at most 2 per group. A group is what the overview shows: advised pairs joined where they share a function or one function encloses another. (Note 37 grouped over all of the detector's pairs, below the cut too, and drew before pairs were joined into one per finding.) The ids are committed before any pair is read.
+READING: the question and the rule of docs/research/37-reading/rule.txt, word for word. Undecided counts as wrong. Pairs are read one at a time (iwa_show.py: both functions, up to 80 lines each, no numbers), and the verdict with one line of reason is written before the next is opened.
+RE-READ: the 20 ids (Rust r1..r10, Python p1..p10) shuffled with seed 1227: the first 5 are re-read without looking at the old verdict; changes are reported, the first verdicts count.
+SECOND READER: the last 10 of the same shuffle, read blind by a subagent or a fresh session that sees only the rule and the pairs. Its figure stands beside the first and does not replace it.
+BAR: 14 of 20, set beforehand. Wilson 95% intervals. No new cut, no other seed, no third project after the result. A fault of fp the reading shows is a new bead, not a repair of the figure. The default is not changed here, whichever way it falls.

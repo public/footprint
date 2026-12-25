@@ -11,6 +11,7 @@ Question: of the copies and repeated rules fp finds, which kind is right often e
 - Per repository: wicket 16 of 19 (84%, 62–94), microforge 11 of 14 (79%, 52–92), footprint 6 of 7 (86%, 49–97).
 - The stricter cut `run / tokens >= 0.9` lies inside the first; on the same draw: 23 of 26 = 88% (71–96%). Information only; the decision was on `>= 0.8`.
 - **Outside our repositories the figure is not 8 in 10: 7 of 20 = 35% (Wilson 18–57%; 5 of 20 with the second reader's verdicts on helix h2 and h3)**: helix 7 of 10 and streamlink 0 of 10. 8 of the 13 wrong pairs are generated files that fp should leave out (see below). The figure is given as it is, not corrected; Oval decides about the default for strangers.
+- **Two new outside projects after fp-4ml: 12 of 20 = 60% (39–78%)**, under the bar of 14 (see "Two new outside projects"): axum 10 of 10, pytest 2 of 10, all eight wrong ones tests. The advice stays off by default.
 - **Repeated rules: not shown.** No cut keeps enough groups to say 8 in 10: the only ones at 8 in 10 on the reading set keep 10 of 140 groups (nodes >= 15: 8 of 10) and 3 of 140 (nodes >= 20: 3 of 3), with intervals from .49 and .44, so no fresh draw was made (table below).
 - The cost of the cut: it loses 58% of the right pairs (30 of 52 on the reading set).
 
@@ -98,7 +99,7 @@ The best of these cuts (nodes >= 15) is only just at .80 on the groups it was pi
 
 ## Consequence (Oval's decision)
 
-Because of the 7 of 20: the advice on copies (`run/tokens >= 0.8`) is intended for wicket, microforge and footprint, and **off by default for everybody else**, until two new outside projects reach 14 of 20 after fp-4ml (bead fp-iwa). It is conditional: the bar of 32 of 40 was met by one pair with the first reader (33) and missed with the mixed count (31), so nothing is switched on for our three before fp-jga's trial. The switch in `footprint.toml` belongs to fp-ydx; nothing is built for it in fp-3mz. Our three repositories get the line only after fp-jga's trial on the last merged changes (the trial's examples decide). Rules: not shown.
+Because of the 7 of 20: the advice on copies (`run/tokens >= 0.8`) is intended for wicket, microforge and footprint, and **off by default for everybody else**, until two new outside projects reach 14 of 20 after fp-4ml (bead fp-iwa). They did not: 12 of 20 (see "Two new outside projects"). It is conditional: the bar of 32 of 40 was met by one pair with the first reader (33) and missed with the mixed count (31), so nothing is switched on for our three before fp-jga's trial. The switch in `footprint.toml` belongs to fp-ydx; nothing is built for it in fp-3mz. Our three repositories get the line only after fp-jga's trial on the last merged changes (the trial's examples decide). Rules: not shown.
 
 Pairs with one side in a left-out directory were not read: wicket has 178 of them (120 above the cut), microforge and footprint none; fp-ydx leaves such a pair out when either side lies in a skipped directory. Wicket's `experiments/` was left out of the reading, so **wicket's 16 of 19 holds only with `experiments/` in the skip list** (the default list does not have it: a project that wants the advice there lists it).
 
@@ -119,6 +120,53 @@ A second reader judged 23 pairs blind: the pairs were mixed, with code and paths
 - **Who, which model, which pairs.** The plan committed before the fresh pairs were read (`step4-plan.txt`, line 7) named a DeepSeek child and 20 of the 60 pairs drawn. The reader that ran was `reader-3mz` on claude-sonnet-5-5: the DeepSeek key was over its limit when the reader was started (HTTP 429), and the coordinator moved both readers of this work to Sonnet. The 23 pairs were chosen by me after all verdicts were read: 20 at random from the 60 that count (seed 1226) and the four borderline pairs I had named in advance (one was already among the 20), so they are not a random part of the 40. The model that wrote the first verdicts and the second reader's model are the same.
 - The reader's answer (ids r1..r23, shuffled) is in `37-reading/reader-answer-ids.txt`; the pack and the key are on the data branch.
 
+## Two new outside projects (fp-iwa)
+
+Question: is the advice right often enough in projects that aren't ours to be on by default? The bar, set beforehand: 14 of 20 on two projects not used before, after fp-4ml.
+
+**No: 12 of 20 = 60% (Wilson 95%: 39–78%). axum 10 of 10, pytest 2 of 10.** The default stays off.
+
+| project | commit | lines in its language | advised pairs | right |
+|---|---|---|---|---|
+| tokio-rs/axum (Rust) | 216d1aebdd00 | 49,418 | 13 in 11 groups | 10 of 10 (72–100%) |
+| pytest-dev/pytest (Python) | f0b067d1921a | 119,222 | 16 in 11 groups | 2 of 10 (6–51%) |
+
+- **Passed over** for fewer than 10 pairs: celery/celery (5c67264064e1, 136,161 lines, 3 pairs) and python-poetry/poetry (3cc663a73852, 82,181 lines, none).
+- With one pair per group (the first drawn): 11 of 17 (axum 9 of 9, pytest 2 of 8).
+- All 8 wrong pairs are in pytest. No generated file is among the 20.
+
+**How.** The projects, their order, the criteria, the rule that picks the commit, how pairs are taken and drawn (seed 1227, 10 a project, at most 2 a group) and how they are read were committed before any clone (`37-reading/iwa/plan.txt`); the drawn ids before any pair was read; the verdicts, one pair at a time, before the second reader. The question and the rule are `rule.txt` as above. The pairs are what a user sees: fp of 8f8d96cf, `[copies] advice = true` and the default skip list, every pair `fp plan --json` names over all measured files. **The draws above were made before pairs were joined to one per finding**, and grouped over all of the detector's pairs, below the cut too; a group here is advised pairs joined where they share a function or one encloses another.
+
+**The two projects are far apart, 10 of 10 and 2 of 10, so 12 of 20 describes neither**, and two projects say little about others.
+
+**Second reader.** 10 of the 20, the last 10 of the seeded shuffle, blind: `rule.txt` and the pairs with their code in a new directory, no verdicts, reasons or figure (answer in `37-reading/iwa/second-reader.txt`). **9 of 10 agree.** On those 10 it says 6 right, the first reader 7; the difference is r1 (the `Debug` impls of two sibling middleware types: it took them for the printer idiom the rule names). With its 10 verdicts and the first reader's other 10 the total is 11 of 20, a mixed figure. It is of the same model as the first reader (claude-sonnet-5-6), a session started without tools in the first reader's box: told not to look elsewhere, and given nothing to look with, but not another box.
+
+**An observation made after the reading, not a rule.** All 10 pairs drawn from pytest are two test functions in one file. In the 8 wrong ones the two share the steps around their subject (write files, run them, compare the output) and differ in the program they write and the result they expect. fp counts every literal as one symbol, so a whole test program in a string is one token and the shared steps reach 80%.
+
+Counted afterwards, from the verdicts already given (no new reading), over all 90 pairs read at cut `>= 0.8` (`iwa_count.py`): pairs with both ends in test code against the rest.
+
+| project | both ends in test code: right | the rest: right |
+|---|---|---|
+| wicket | 6 of 6 | 10 of 13 |
+| microforge | – | 11 of 14 |
+| footprint | – | 6 of 7 |
+| helix | – | 7 of 10 |
+| streamlink | – | 0 of 10 |
+| mitmproxy | – | 7 of 10 |
+| axum | – | 10 of 10 |
+| pytest | 2 of 10 | – |
+| all | 8 of 16 = 50% | 51 of 74 = 69% |
+
+- **It does not hold for test code as such:** wicket's 6 test pairs are all right (near-identical stubs). What was wrong is pytest's kind, and one project cannot say how common that is.
+- The rest includes 9 pairs with a side in a generated file that fp of 8f8d96cf leaves out (streamlink 8, mitmproxy 1), so the two columns are not a like comparison.
+- fp itself calls none of the 16 pairs tests: pytest's suite is under `testing/` in files such as `fixtures.py`, wicket's browser and acceptance tests under `ci/`. "Test code" here is fp's notion or one of those two directories, a rule set on seeing the paths. `testing` is not made a default test directory: in other projects a directory of that name holds helpers that ship, and a project can set `[tests] dirs`.
+
+**What else to know.**
+
+- **This is a quick reading.** From the session log: 20 separate calls, one pair each, no two pairs shown together. Each showed both functions whole (the longest is 45 lines). A verdict was written by the command that opened the next pair, so it was composed before that pair was seen. The first pair was shown at 20:03:12, by the command that committed the draw, and the last verdict written at 20:04:11; the verdicts' commit is 69 seconds after the draw's. That is 1.6 to 8.5 seconds from a pair shown to its verdict sent, and before 6 of the 20 verdicts the log has no thinking step. They are quick judgements by one reader; the second reader's 9 of 10 is the only check on them.
+- The re-read of 5 changed none, but it was not blind: the list of first verdicts had been printed just before it. It counts for nothing as a check.
+- Borderline, as the first reader judged: r1 and r4 (the two `Debug` pairs) and p3 (one test scenario with `autouse` changed, where the rule names tests with different aims) are counted right and could be wrong; p8 (two overrides in opposite directions) is counted wrong and could be right. All of them one way or the other gives 9 to 13 of 20: under the bar either way.
+
 ## What to check and what is not known
 
 - The figure for our repositories rests on one reader (me) and on 40 pairs; the second reader's agreement is above, in "Second reader". The margin over the bar is one pair.
@@ -128,4 +176,4 @@ A second reader judged 23 pairs blind: the pairs were mixed, with code and paths
 
 ## Where the data is
 
-`docs/research/37-reading/`: `rule.txt`, `split.txt` and `split-ids.json` (the split before the draws), the draws as ids (`draw-reading.json`, `draw-fresh.json`, `draw-outside*.json`), `step4-plan.txt` (everything fixed before the fresh pairs were read), all verdicts with one-line reasons (`verdicts-*`, `round2-*`, `rechecks.txt`, `fresh/`), `rules-props.json`. Scripts: `scripts/advice-reading/`, the record of what was run: they have fixed paths of the box they ran in and `rules2.py` needs the output of the throwaway build, so they don't run as they are. The code of the sampled pairs of other projects and the pack given to the second reader are on the data branch `agent/data-fp-3mz-reading`.
+`docs/research/37-reading/`: `rule.txt`, `split.txt` and `split-ids.json` (the split before the draws), the draws as ids (`draw-reading.json`, `draw-fresh.json`, `draw-outside*.json`), `step4-plan.txt` (everything fixed before the fresh pairs were read), all verdicts with one-line reasons (`verdicts-*`, `round2-*`, `rechecks.txt`, `fresh/`), `rules-props.json`. Scripts: `scripts/advice-reading/`, the record of what was run: they have fixed paths of the box they ran in and `rules2.py` needs the output of the throwaway build, so they don't run as they are. The code of the sampled pairs of other projects and the pack given to the second reader are on the data branch `agent/data-fp-3mz-reading`. The reading of axum and pytest is in `37-reading/iwa/` (plan, projects passed over, draws as ids, verdicts, re-read); its scripts, `scripts/advice-reading/iwa.py`, `iwa_show.py` and `iwa_count.py` (the count of pairs in test code), run as they are.

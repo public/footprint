@@ -1,0 +1,20 @@
+r1 R sibling middleware types print themselves by one choice (the function by its type name, then inner and state); a change to that belongs in both
+r2 R two debug attributes share the decision to pass the item through in release and expand it in debug; a change to that belongs in both
+r3 R the same classification of a serde error into the two rejections, written in the extractor and in axum-extra's; a change to it belongs in both
+r4 R as r1: the same choice of what a middleware prints, in two sibling modules
+r5 R both decide which multer errors are a body over its limit; a case added or fixed in one is needed in the other
+r6 R identical rule for finding a state type in a field's attributes, written for named and for unnamed fields; a change to it belongs in both
+r7 R identical search written in two crates; a fix to the scan applies to both
+r8 R the same duplicate-attribute check and error message for two attribute forms; a change to the message or the rule belongs in both
+r9 R the two Multipart extractors take the boundary, apply the body limit and build the parser the same way; a fix to one is wanted in the other
+r10 R the same table from multer errors to status codes in both crates; a new variant or a changed status belongs in both
+p1 W two tests with different aims (a fallback id, and uniqueness of equal ids) that share the fixture values and the call
+p2 W tests of relative and of absolute tolerance, meant to differ; the shape is the table-and-assert idiom
+p3 R one override scenario written twice with only autouse changed, same files and same assertions; a fix to the scenario belongs in both
+p4 R identical bodies running two example projects the same way; a change to how such an example is run or checked belongs in both
+p5 W two tests of different scenarios that share only the harness steps around their own program and expected order
+p6 W regression tests of different bugs, each with its own files and expected plan; only the run-and-match steps are alike
+p7 W two ordering rules tested by their own programs; only the collect-and-compare tail is alike
+p8 W opposite overrides (parametrized by plain, plain by parametrized) with different expected results; the shared part is the two-conftest scaffold
+p9 W tests of two different hooks, each with its own conftest and module; only the run-one-test scaffold is shared
+p10 W two different behaviours (iterator params, separated order) that share only the run-and-read-values idiom

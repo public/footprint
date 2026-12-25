@@ -1,0 +1,2 @@
+Re-read of the 5 ids the seeded shuffle of the 20 puts first (r4 p9 r2 p4 r3): r4 R, p9 W, r2 R, p4 R, r3 R. No change.
+This re-read was not blind: the list of first verdicts had been printed in the reader's own session just before it (with the shuffle). It says little.

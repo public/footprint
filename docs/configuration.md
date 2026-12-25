@@ -92,8 +92,8 @@ are read as above, so `!src/hooks.py::on_stop` takes one back.
 
 `[copies]` sets the advice on copies ("whoever changes this function should look at that one
 too"). It is **off by default**: on our own three repositories the first reader found 33 of 40
-pairs right (31 with a second reader's verdicts on 16 of them), on two other projects 7 of 20
-(5); see docs/research/37-advice-on-copies.md. With `advice =
+pairs right (31 with a second reader's verdicts on 16 of them), on other projects 7 of 20 (5)
+and later, on two more, 12 of 20; see docs/research/37-advice-on-copies.md. With `advice =
 true` a pair is advised when the shared run is at least 80% of the shorter function's tokens
 (one cut, in `src/clones/advice.rs`). The reading counted pairs before the next rule existed: a
 closure and the function around it that say the same thing are one finding, and the plan names

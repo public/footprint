@@ -1,0 +1,220 @@
+{
+"lines": {
+"python": 119222
+},
+"files": 282,
+"pairs": 16,
+"groups": 11,
+"drawn": [
+{
+"a": [
+"testing/python/metafunc.py",
+576,
+"TestMetafunc.test_idmaker_idfn"
+],
+"b": [
+"testing/python/metafunc.py",
+598,
+"TestMetafunc.test_idmaker_idfn_unique_names"
+],
+"run": 73,
+"tokens": 85,
+"group": [
+"testing/python/metafunc.py",
+598,
+"TestMetafunc.test_idmaker_idfn_unique_names"
+],
+"end_a": 596,
+"end_b": 616
+},
+{
+"a": [
+"testing/python/approx.py",
+549,
+"TestApprox.test_relative_tolerance"
+],
+"b": [
+"testing/python/approx.py",
+555,
+"TestApprox.test_absolute_tolerance"
+],
+"run": 64,
+"tokens": 64,
+"group": [
+"testing/python/approx.py",
+555,
+"TestApprox.test_absolute_tolerance"
+],
+"end_a": 553,
+"end_b": 559
+},
+{
+"a": [
+"testing/python/fixtures.py",
+449,
+"TestFillFixtures.test_override_non_parametrized_fixture_conftest_conftest"
+],
+"b": [
+"testing/python/fixtures.py",
+493,
+"TestFillFixtures.test_override_autouse_fixture_with_parametrized_fixture_conftest_conftest"
+],
+"run": 94,
+"tokens": 94,
+"group": [
+"testing/python/fixtures.py",
+493,
+"TestFillFixtures.test_override_autouse_fixture_with_parametrized_fixture_conftest_conftest"
+],
+"end_a": 491,
+"end_b": 537
+},
+{
+"a": [
+"testing/python/fixtures.py",
+268,
+"TestFillFixtures.test_extend_fixture_conftest_module"
+],
+"b": [
+"testing/python/fixtures.py",
+275,
+"TestFillFixtures.test_extend_fixture_conftest_conftest"
+],
+"run": 59,
+"tokens": 59,
+"group": [
+"testing/python/fixtures.py",
+275,
+"TestFillFixtures.test_extend_fixture_conftest_conftest"
+],
+"end_a": 273,
+"end_b": 280
+},
+{
+"a": [
+"testing/python/fixtures.py",
+4700,
+"TestScopeOrdering.test_func_closure_module_auto"
+],
+"b": [
+"testing/python/fixtures.py",
+4902,
+"TestScopeOrdering.test_func_closure_all_scopes_complex"
+],
+"run": 45,
+"tokens": 56,
+"group": [
+"testing/python/fixtures.py",
+4902,
+"TestScopeOrdering.test_func_closure_all_scopes_complex"
+],
+"end_a": 4734,
+"end_b": 4945
+},
+{
+"a": [
+"testing/python/fixtures.py",
+4947,
+"TestScopeOrdering.test_parametrized_package_scope_reordering"
+],
+"b": [
+"testing/python/fixtures.py",
+5021,
+"TestScopeOrdering.test_reorder_unhashable_params_fall_back_to_index"
+],
+"run": 43,
+"tokens": 50,
+"group": [
+"testing/python/fixtures.py",
+5021,
+"TestScopeOrdering.test_reorder_unhashable_params_fall_back_to_index"
+],
+"end_a": 4978,
+"end_b": 5055
+},
+{
+"a": [
+"testing/python/fixtures.py",
+4825,
+"TestScopeOrdering.test_func_closure_scopes_reordered"
+],
+"b": [
+"testing/python/fixtures.py",
+4859,
+"TestScopeOrdering.test_func_closure_same_scope_closer_root_first"
+],
+"run": 49,
+"tokens": 54,
+"group": [
+"testing/python/fixtures.py",
+4902,
+"TestScopeOrdering.test_func_closure_all_scopes_complex"
+],
+"end_a": 4857,
+"end_b": 4900
+},
+{
+"a": [
+"testing/python/fixtures.py",
+375,
+"TestFillFixtures.test_override_parametrized_fixture_conftest_conftest"
+],
+"b": [
+"testing/python/fixtures.py",
+449,
+"TestFillFixtures.test_override_non_parametrized_fixture_conftest_conftest"
+],
+"run": 94,
+"tokens": 94,
+"group": [
+"testing/python/fixtures.py",
+493,
+"TestFillFixtures.test_override_autouse_fixture_with_parametrized_fixture_conftest_conftest"
+],
+"end_a": 414,
+"end_b": 491
+},
+{
+"a": [
+"testing/python/collect.py",
+952,
+"TestConftestCustomization.test_customized_pymakemodule_issue205_subdir"
+],
+"b": [
+"testing/python/collect.py",
+980,
+"TestConftestCustomization.test_customized_pymakeitem"
+],
+"run": 77,
+"tokens": 77,
+"group": [
+"testing/python/collect.py",
+980,
+"TestConftestCustomization.test_customized_pymakeitem"
+],
+"end_a": 978,
+"end_b": 1013
+},
+{
+"a": [
+"testing/python/fixtures.py",
+1761,
+"TestFixtureUsages.test_fixture_parametrized_with_iterator"
+],
+"b": [
+"testing/python/fixtures.py",
+3090,
+"TestFixtureMarker.test_parametrize_separated_order"
+],
+"run": 51,
+"tokens": 51,
+"group": [
+"testing/python/fixtures.py",
+3090,
+"TestFixtureMarker.test_parametrize_separated_order"
+],
+"end_a": 1788,
+"end_b": 3109
+}
+]
+}
