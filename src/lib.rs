@@ -12,6 +12,7 @@ pub mod couple;
 pub mod db;
 pub mod dead;
 pub mod events;
+mod generated;
 mod gitpath;
 pub mod globs;
 pub mod graph;

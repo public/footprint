@@ -295,6 +295,8 @@ pub fn measure_all_and_bare(
     Ok((files, skipped, bare))
 }
 
+const SAYS_GENERATED: &str = "generated: its header says so";
+
 /// Why `code` reads as machine-written, if it does: a generated-file header in its first lines
 /// (Go's `Code generated … DO NOT EDIT.`, the cross-tool `@generated`), or lines too long for a
 /// person to have written (averaging over 300 bytes, or lines over 2,000 bytes making up most
@@ -304,7 +306,7 @@ fn machine_written(code: &[u8]) -> Option<&'static str> {
     if head.lines().take(10).any(|l| {
         (l.contains("Code generated") && l.contains("DO NOT EDIT")) || l.contains("@generated")
     }) {
-        return Some("generated: its header says so");
+        return Some(SAYS_GENERATED);
     }
     let lines = code
         .split(|&b| b == b'\n')
@@ -357,6 +359,9 @@ fn measure_code(
         path: path.to_string_lossy().into_owned(),
         reason,
     };
+    if crate::generated::header_says_so(code, language) {
+        return Err(skip(SAYS_GENERATED.into()));
+    }
     if let Some(why) = machine_written(code) {
         return Err(skip(why.into()));
     }
