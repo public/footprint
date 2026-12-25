@@ -190,6 +190,18 @@ are disabled there, installs nothing and exits 0. Pre-commit: `fp review
 missing or fails, and leaves the hook's exit status as the lines before it set it, so it never
 decides whether git's command succeeds.
 
+A hook with another interpreter (a Python hook, say) is moved to `<hook>.fp-chained` and run
+first from fp's shell wrapper, so it still runs, and its failure still fails the hook unless
+you add lines after fp's block. `--uninstall` moves it back if the wrapper holds nothing else;
+if the hook has lines of the user's outside fp's markers, those stay, `<hook>.fp-chained`
+stays, and the call to it stays where fp's block was with `|| exit $?`, so a failing chained
+hook stops the hook as it did before fp was installed. The next install folds that call back
+into fp's section so it runs once, and keeps fp's block in its place because lines after it
+decide the status. Anything outside fp's markers is left as it is. A compiled
+hook is left alone, and fp says what to do. If a non-shell hook would overwrite an existing
+`<hook>.fp-chained`, or fp's markers don't pair up, fp refuses with what to do and changes
+neither hook.
+
 **`fp calibrate`** tunes those priors to the repository: it runs the research's study on the
 repository's own history (the most recent 1,000 changes on its default branch, each against its
 first parent, so a merged or squashed pull request is one change; the changed files measured at
