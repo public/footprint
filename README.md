@@ -340,6 +340,12 @@ wrapper_max_functions = 1
 [couple]
 global = ["Cargo.lock", "package.json", ".github/"]   # files every build reads (fp couple); this replaces the default list
 
+# dead_definitions and dead_density count high and medium items; dead_low is its own number (note 34)
+# precision: about 6 in 10 reported Python items (high+medium) were dead, 4 of 5 high in Rust clap; a name reached through a registry or a string is the usual wrong one (note 34)
+[dead]
+kind = "library"                 # library | application: instead of what fp infers (note 34)
+roots = ["src/plugins/*.py", "src/hooks.py::on_start"]   # more roots: a glob (every definition of the files) or glob::name
+
 [selection]
 tool = "determinator"                  # determinator | nextest-rdeps | cargo-test
 rules = "ci/determinator/rules.toml"   # the determinator's rules file

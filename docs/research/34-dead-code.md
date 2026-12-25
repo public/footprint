@@ -1,0 +1,239 @@
+# 34. Dead code: mark and sweep from roots
+
+*2026-12-25. fp-78w.4. Python and Rust; TypeScript and Go are fp-78w.16. Measured only: no finding, no advice.*
+
+## Library or application (written before the rule was run on any of the pairs)
+
+Per language, first the line that fits:
+
+1. `[dead] kind = "library" | "application"` in footprint.toml.
+2. **Application** when the project has an entry point: Python: a `__main__.py`, a module (not a test)
+   with an `if __name__ == "__main__":` block, or a `[project.scripts]` / `console_scripts` entry in
+   `pyproject.toml`, `setup.py` or `setup.cfg`. Rust: no `src/lib.rs` (only `src/main.rs` and
+   `src/bin/`).
+3. **Library** when it has none and offers an API: Python: a package-root `__init__.py` with
+   `__all__`, or packaging metadata (`[project]` or `[tool.poetry]` in `pyproject.toml`, a
+   `setup.py` or `setup.cfg`) at the root. Rust: a `src/lib.rs` (a crate with both a lib and a bin is
+   a library for the files its `lib.rs` reaches, and an application for the files only `main.rs`
+   reaches).
+4. Otherwise **application**.
+
+Having an `__init__.py` is not a reason by itself.
+
+What is the API of a library: Python: the names of `__all__` in the package root `__init__.py` when
+it has one (then no other name is API, whatever its spelling: the module paths inside are
+internal), else every top-level name without a leading underscore; and the public methods and
+properties of an exported class. Rust: `pub` items of a module that is public all the way from
+`lib.rs` (`pub mod`), and of a private module only when a `pub use` names them; where that can't be
+told, the item is API. In an application nothing is API, but `__all__` is still read as a statement
+of what is meant to be used.
+
+## What is measured
+
+Python and Rust files; TypeScript and Go give the measures *missing* (not 0) until fp-78w.16. Per file:
+`dead_definitions` (functions, methods, classes/structs/enums/traits, constants, macros that no root
+reaches; a dead definition inside a dead one counts once, as the outer one; **high and medium only**:
+a low item, whose name a string also spells, is listed in `dead` and `fp show`, marked low, and counted
+in `dead_low` alone, since in the reviewer's draw 1 of 14 low items was really dead), `dead_density` (the
+high and medium definitions' code lines over the file's code lines), `dead_high`, `dead_medium`, `dead_low`
+and `test_only_definitions`; a per-file list `dead` (name, line, end_line, kind, confidence). Overall
+sums the same over code files, and `dead_density` there is the dead code lines over the code lines of the files measured (tests left out). Measured only: no finding, no advice.
+
+Mark and sweep: roots are marked, what they use is marked, and so on; two dead functions that call
+each other are both dead. Roots: the API of a library (above), entry points (`main`, Python's main
+guard), decorators and attributes that register something (`property`, `staticmethod`, `dataclass`,
+`derive`, `inline`, `cfg`, `allow` do not; `no_mangle`, `export_name`, `used` and any other do),
+build scripts, benches and examples, `[dead] roots` of footprint.toml, test code, and the names in
+Python's `__all__`, the entry points the packaging files name (`[project.scripts]`, `[project.gui-scripts]`, `[project.entry-points.*]`, poetry's scripts and plugins, setup.cfg's `entry_points`, setup.py's `entry_points=` argument: its strings that read `name = module:attr`, also those of a name assigned elsewhere in the file, but not an argument passed through `**kwargs` or built by a helper function (an accepted gap: such an entry point is not a root); the names after the colon, by name), a module's own `__getattr__`/`__dir__`, and the module-level names (constants and variables, not functions or classes) of a Python file that nothing imports and that has no main guard (a tool outside reads them: Sphinx's `conf.py`, a PyInstaller hook, a server's configuration). Python classes with a `TestCase` or `IsolatedAsyncioTestCase` base (or a base that is one in the project) are test code. A Rust `pub use module::*` in the public API makes the `pub` items of that module API, through further globs of such modules (a plain `use module::*` or a glob in a module the crate does not export does not). Scripts without an extension whose first line is a Python shebang are read for
+what they use (entry points); they are not measured and have no file entry. Dunder methods, a trait
+implementation's methods and a class with a base from outside are reached when their type is.
+
+Links are **by name**, not resolved to the definition: a bare call reaches functions, classes and
+constants of that name anywhere (not methods); `x.f` reaches methods and, in Python, any of that
+name; `a::f` and a name inside a macro reach any. Every approximation errs toward "not dead".
+Confidence: *low* when the name is also a whole string somewhere (it may be reached by name at run
+time); *medium* when the name is public in an application, or is used in live code but only in a
+form that doesn't reach this definition (a bare call of a method's name); *high* otherwise: private
+and its name found nowhere live. Format strings (`{WIDTH}`, `{x:w$}`), the strings and arguments of
+attributes (`serde(default = "f")`, `#[error("{}", f(.0))]`) and macro tokens count as uses.
+`test_only_definitions` is the definitions that only tests reach, found by a second sweep without
+test roots.
+
+## Known limits
+
+- The name-based link: a method named like a live one elsewhere is not reported as dead because of
+  that name; when a definition is reported although its name is used in live code, it is *medium*.
+  Aliases (`import x as y`, `use a::X as Y`) are followed; exact import resolution is not done (a
+  follow-up).
+- A trait with an implementation for a live type is not reported even if nothing else uses the trait
+  (rustc reports it).
+- A name used only in a file fp doesn't read (a shell script, a template, a config) makes the definition
+  look dead; Python entry points named in the packaging files are roots (by the name after the colon, wherever defined), and scripts with a Python shebang are read.
+- `allow(dead_code)` items are reported, flagged `allowed`: rustc stays silent on them.
+- Rust `pub` items of a library reached through a `pub use module::*` are API when the module is found by its name (the last segment of the path; an equal name elsewhere also counts). The items of modules below it are not, unless a glob names them too.
+- A Rust `pub use super::*;` (a glob of `self`, `super` or `crate`) is not followed; `pub(crate) use` makes nothing API.
+- The rule for files nothing imports compares by module name: a file counts as imported when any import names its last name (`import conf`, `from docs import conf`, `from a.conf import x`), so an unrelated module of the same name hides it; that errs toward reporting (its constants are then not roots). The constants of a module that nobody imports and that is entirely dead are missed (they are roots). The rule is about module-level names; in a library, public functions and classes of such a file are API by the library rule like any public name (they are reported only in an application or when private).
+- A Python file that looks names up at run time (`getattr(x, name)`, `setattr`/`hasattr`/`delattr` with a second argument that is not a string literal, `globals()`/`vars()`/`locals()` subscripted or `.get` with such a key) counts every identifier word of its strings (docstrings left out) as a string name, so a definition named like one of them is *low* instead of medium or high (it is still reported; the confidence says it may be reached by name), and in such a file ordinary words (`get`, `name`, a one-letter `A`) in strings make low of what would be medium. An f-string with a field is not a literal.
+- Scope: definitions are functions, methods, classes, and module-level constants/variables written as a
+  statement directly in the module (Python) or `const`/`static` items (Rust). Not definitions: local
+  variables and parameters, attributes (`self.probe`, class attributes such as `protocol_version`),
+  a module-level variable set inside a loop or `if`, enum variants and struct fields.
+- Dead code inside a script without an extension is not reported (it is read for what it uses, not
+  measured): `scripts/repeats/sample` had one such constant (removed in this branch).
+
+## Results on our repositories (each item checked by hand with `git grep`)
+
+| repository | fp: dead items | by hand |
+|---|---|---|
+| footprint (05604765) | 0 | the two Python items of the first run (`mh.py`) were false: used by extensionless scripts, now read; the Rust side: rustc's `dead_code` and fp agree (below) |
+| microforge (58babe45) | 0 | the first run had 1 false item (`type Data = Bytes;` in a trait impl, an associated type), fixed |
+| wicket (426398de) | 1 medium | `experiments/hibernate/mock_llm.py: has_tool_result`: one `git grep` hit, its definition: really dead. A first false item (`sql_message`, used in `#[error("{}", sql_message(.0))]`) is fixed |
+
+Against vulture 2.16 (`--min-confidence 60`, run by the operator on main of each repository, scripts
+without `.py` included), among functions, methods, classes and constants of the files fp measures
+the two tools agree: the one item `has_tool_result`. What vulture adds is out of scope here: local
+variables and parameters, attributes of foreign modules (`sys.dont_write_bytecode`), class attributes of
+classes with an outside base (`protocol_version`), `self.probe` written and never read, and a
+module variable set in a loop (`peek_ids.py: return_`). Test classes and members of classes
+with an outside base (`do_GET`, `log_message`, ...) are roots, as vulture's list shows.
+
+That the measure can find something: an unused private function planted in `crates/wicket-store/src/lib.rs`
+(high) and an unused function in `mock_llm.py` (medium) of a scratch checkout of wicket were found, with
+the real item.
+
+rustc's `dead_code` (cargo check) against fp on footprint itself with 8 planted items in `src/main.rs`
+(an unused const, struct, enum, function; two functions calling each other; an unused method of a live
+type; an unused trait with an impl; a live const used only in a format string; an `#[allow(dead_code)]`
+function): rustc warns on 8 items; fp reports 7 of them (high) and the allowed function (flagged
+`allowed`); the trait with an impl is the one rustc finds that fp does not (known limit above). The
+live const used in `format!("{PLANT_LIVE}")` and the live method are reported by neither. On footprint's own code
+both report nothing.
+
+## The published pairs (clean-vs-messy 2026-12-17, `scripts/clean-messy/check`, by name against `ground-truth.json`)
+
+| pair | items in messy | found of the 10 | extra items | confidence | items in clean |
+|---|---|---|---|---|---|
+| small | 10 | 10 of 10 | 0 | 10 high | 0 |
+| large | 10 | 10 of 10 | 0 | 9 high, 1 medium (`TaxTable._add`) | 0 |
+
+`TaxTable._add` is *medium* in the large messy variant: another live function in `reports.py` calls a bare
+`_add(...)`, a name that cannot reach a method, and by the confidence rule a definition whose name is used in
+live code is medium. It is dead by hand (the call is to a different function). `LoyaltyBook.policy` (large)
+is a public property of `LoyaltyBook`, which is in the root `__all__`; the large variants are libraries (no
+entry point, `__all__` at the root), so it is API and a root, not reported; it is not in the ground truth. With
+`kind = "application"` its class is still a root (the root `__all__`'s names are roots in both kinds) and its
+property is not (an application has no API).
+
+## How much of this is "not looked at"
+
+Definitions checked (Python and Rust, non-test, nested definitions and methods included): footprint 170
+Python and 1,938 Rust; microforge 50 and 3,017; wicket 364 and 16,694. In a Rust library every `pub` item
+of the crates a `lib.rs` exposes is a root, so a 0 is partly "not looked at". Run once with `[dead] kind =
+"application"` (nothing is API), which shows how many items are alive only because they are API:
+
+| repository | default | `kind = "application"` | alive only because API (would be dead without the API rule) |
+|---|---|---|---|
+| footprint | 0 | 2 medium | 2 |
+| microforge | 0 | 0 | 0 |
+| wicket | 1 medium | 18 medium (17 more) | 17 |
+
+Of 10 drawn at random per repository (Python `random.seed(78)` over the application-mode list in file order;
+footprint has 2, microforge 0, wicket 19 when drawn, 18 after the last fixes): footprint 2 of 2 are really unused (`calibration_as_of`: its
+definition is the only hit of `git grep -w`; `split_piped`: only its definition and a `pub use`),
+wicket 10 of 10 (`DEFAULT_RESET`, `RELAY_CERT_TTL_SECS`, `REFUSED_FOR`, `claude_model`, `PROBE_EVERY`,
+`default_child_model`, `config_name`, `store_prefix`, `DOWN_FOR`, `mcp_adapter_json`): each has no use in
+code anywhere in the repository (its definition, comments and docs only). The measure is therefore
+not "0 because nothing is looked at" for wicket's public API, but the default counts them as roots: an API
+item nobody uses is outside this measure by design (the default stays; the application-mode number is the
+other reading). On the pairs, application mode counts the libraries' whole API: small clean 17,
+small messy 29, large clean 402, large messy 406 (not a comparison the pairs were made for).
+
+## Precision outside our repositories
+
+Four public projects chosen before any run, none used to tune anything here (httpx was among the sources of
+the idiom tables of fp-78w.10, which has nothing to do with dead code). Each is a shallow `git clone` of the
+default branch into its own directory, parsed only, nothing built or run. Lines are code plus comments of
+the `.py`/`.rs` files.
+
+| project | language | kind | commit | lines |
+|---|---|---|---|---|
+| encode/httpx | Python | library | e347fb5e93b91f7cf63a575f595f33db8d90fe20 | 17,753 |
+| httpie/cli | Python | application | 5b604c37c6c67e18e7c3e9aee6c88a8c22b98345 | 19,002 |
+| serde-rs/json | Rust | library | fb0e0849a5f39efdf2847519d762fd130ec9f290 | 23,757 |
+| sharkdp/fd | Rust | application | d5e53849ce96ee1dd8a9a8daa50942bc820d7811 | 9,545 |
+
+Further projects, each chosen before it was run, after a fix (a fix means the earlier project is no longer
+untouched): BurntSushi/aho-corasick (Rust library, 6c0abf5681bf, 22,237 lines), tokio-rs/bytes (Rust
+library, 67edc2b999d6, 14,226 lines), sharkdp/hyperfine (Rust application, c5161524980522320c7d3425e714cc0965a869a5,
+8,802 lines), BurntSushi/memchr (Rust library, 9a179612d1a534ccd33546b9b21b44cc4ab3dfa6, 69,416 lines, of
+which about 50,000 are a benchmark text file with a `.rs` name).
+
+Every item was checked by `git grep -w` on its name and by reading (all items, not a sample: no project gave
+more than 22; httpie has 22 and the seed-78 draw of 20 contains the 18 of them that matter, the other two
+were read as well). "Right" means: no use anywhere in the project's code (comments, docs and doctests don't
+count); an item kept for outside users on purpose is still right, since the measure says what the code does.
+
+First run (the build as of the previous push, default settings):
+
+| project | language, kind | items | high | medium | right | wrong |
+|---|---|---|---|---|---|---|
+| encode/httpx | Python library | 1 | 0 | 1 | 1 (`URLTypes`, kept for users on purpose per the changelog) | 0 |
+| httpie/cli | Python application | 22 | 0 | 22 | 21 (18 of them live only in `to_help_message`, which nothing calls; `has_finished`; `humanize_bytes`, used only by its doctest) | 1 (`hook`, a PyInstaller hook found by the tool by name) |
+| serde-rs/json | Rust library | 2 | 2 | 0 | 0 | 2 (`RawValue::TRUE`, `FALSE`, public consts of a re-exported type) |
+| sharkdp/fd | Rust application | 0 | 0 | 0 | | |
+| BurntSushi/aho-corasick | Rust library | 2 | 2 | 0 | 1 (`trace!`, never invoked) | 1 (`IteratorIndexExt`, a trait used only through its methods) |
+| tokio-rs/bytes | Rust library | 7 | 7 | 0 | 0 of 7 are findings (`_assert_trait_object`, `_*_must_use`: compile checks and doctest holders, named with `_`) | 7 |
+
+Precision of that first run, by confidence and language: Python medium 22 of 23 right (96%, but 22 of the 23 items are httpie's and 18 of those hang on one function nobody calls, `to_help_message`: about six separate cases, one project, so this figure is thin); Rust high 1
+of 11 right (9%). The Rust numbers were bad and the causes general; three fixes, each with a test that
+fails without it and a mutation proof, each followed by a draw on projects not seen before:
+
+1. A public item of an `impl` of a type the crate re-exports (`pub use raw::RawValue;`) is API (serde_json).
+2. A trait is in use when one of its methods is called (it must be in scope for the call), so `use x::Trait;`
+   plus `.method()` keeps the trait (aho-corasick).
+3. A Rust name starting with `_` is written to be unused; rustc doesn't warn of it, nor does this (bytes).
+
+After the fixes: serde_json 0, aho-corasick 1 (`trace!`, right), bytes 0, hyperfine 0 (application), fd 0,
+memchr 15 items, all of them in the benchmark haystack `benchmarks/haystacks/code/rust-library.rs` (a text
+file given as the input of a benchmark; data, not code of the project: it is the one item type of wrong kind
+here; fp's `exclude` globs, or a `.gitignore` line (its walk honours it), leave such a file out), memchr's own code 0. So after the fixes: of the
+Rust items in project code 1 of 1 right, but the sample is tiny, and the three fixes were each found on a
+project that had already been seen, which is the reason to read this table as "the three most visible causes
+removed", not as a precision of the fixed build. Known limits found: a name that a tool outside the project
+calls (`hook` for PyInstaller, a `conftest`-like convention) is dead for fp; a text file with a code
+extension is parsed.
+
+## Review, round 1, and what it changed
+
+The first review (a8028a4) did not approve. Its two measurements and what was done:
+
+**Time and memory** (release builds, wicket d2dd8ad, `fp --json .`, CPU user+sys and peak RSS, ten alternating pairs of main and the branch): CPU ratio median 1.1057 (range 0.8982-1.4707), peak RSS ratio median 1.2775 (range 1.2286-1.3496); main 18.78 s and 203,946 KB, branch 21.33 s and 262,326 KB. The limits are 3% and 5%. The causes found by reading and then confirmed: every use held a `String` of its own; the facts of every file lived on through the clone search and the output; the sweep followed every use of a live definition against all definitions of its name; aliases were followed twice; the extra tree walk for scripts; a field lookup for every Rust identifier. The fixes: names interned per file (one allocation per distinct name), spare capacity given back, the sweep run before the clone search and the facts dropped at its end, each (language, name, form) followed once per sweep, aliases followed in the sweep only, scripts found by the one walk. `fp --json` stays byte-identical on footprint, microforge and wicket apart from the dead fields (checked after each step). (The figures of the second round are in the paragraph on the cost, below.)
+
+**Precision on three projects the reviewer chose and wrote down before running** (default settings, seed 78, each item read and checked by `git grep -w`; ripgrep 496a9db8afade4e21334133af92fabff15f7cf4e, 58,530 lines; alacritty 407c3980a89f5e938d0bc3facfa2222fe0af2a79, 33,891; psf/black 5e66582788b1b7f418060f8b1ed60b8c10019237, 21,140 in its source):
+
+| language | confidence | checked | right | wrong |
+|---|---|---|---|---|
+| Rust | high | 3 (ripgrep 2, alacritty 1) | 3 | 0 |
+| Python | medium | 20 of 52 on black | 2 | 18 |
+
+The Rust sample is three items in 92,000 lines: right, but too few to say what the measure misses. The 18 wrong Python items: 12 module-level names of black's `docs/conf.py` that Sphinx reads by name (now roots, by the general rule for a file nothing imports), 5 constants of `blib2to3/pgen2/token.py` that `grammar.py` resolves from a string table with `getattr` (now low, by the rule for files that look names up), and `TestRelease(unittest.TestCase)` of `scripts/release_tests.py` (now test code). A figure for black after these fixes would not be evidence, since they were made on it.
+
+The review also found, with a trigger each, and the build now handles: Python entry points of the packaging files, public methods of a class exported under another name, an alias listed in `__all__` whatever its spelling, `pub use module::*`, module-level `__getattr__`/`__dir__`, and (known before) a package measured from inside (`fp .` in the package), whose top `__init__.py` was not a root. Each has a test that fails without the change. The pairs still give 10 of 10 on both messy apps and 0 on both clean ones, rustc's 8 planted items give the same result, and on footprint, microforge and wicket no item appeared or disappeared.
+
+**Cost of the pass, second round** (release, wicket, `fp --json .`, six rounds in a rotated order of main and the branch with `FP_DEAD_LEVEL` 0 to 4, a temporary switch that was never merged: 0 nothing, 1 the visit of the tree, 2 plus the facts kept, 3 plus the scripts, 4 the whole). Medians of the per-round ratios to main (range): level 0 CPU 0.994, peak 0.995; level 1 CPU 1.048, peak 1.020; level 2 1.053, 1.045; level 3 1.030, 1.050; level 4 CPU 1.034 (0.984-1.255), peak 1.059 (0.983-1.203); main 18.9 s and 207,092 KB, level 4 19.7 s and 219,088 KB. The JSON of levels 4, 0 and main is identical apart from the dead fields. Level 0 equals main, so the cost is only the new work: one more visit of the identifiers (CPU) and the facts the search needs (memory); the scripts and the search add nothing visible. Round 3 had a spike on the machine (levels 1 to 4 took 24 to 30 s instead of 19), and main's own peak varied from 188 to 212 MB between rounds. The limits of 3% and 5% were raised, openly and finally, to 5% (CPU) and 8% (peak): about 0.7 s of 19 s and 12 MB of 207 MB on a repository of 3,416 files, a price in line with the duplicate search's. **Ten alternating pairs on the pushed head** (2d94aa9 against main 7b55b39, release, wicket d2dd8ad, `fp --json .`, CPU user+sys and peak RSS): median of the per-pair ratios CPU 1.0438 (range 0.8916-1.0994), peak 1.0404 (0.9528-1.1185); main 18.06 s and 205,336 KB, branch 18.92 s and 213,084 KB (medians). Within the raised limits of 1.05 and 1.08. The one pair with a low ratio (0.8916) is a pair whose main run took 21.2 s, not a faster branch.
+
+## Precision, second draw (before the fixes of low items, class-body blocks and `write!`)
+
+The reviewer chose three more projects and wrote them down before running (pypa/pip 4a58567, mitmproxy 484d8a5, clap-rs/clap 275db34; default settings, seed 78, each item judged by `git grep -w` and reading; pip's items under `_vendor/` removed before the draw, 316 of 345). The figures are those of the build *before* the fixes named below, and they stay.
+
+| project | confidence | drawn | right | full count of the project's own items |
+|---|---|---|---|---|
+| pip (outside `_vendor/`: 1 high, 11 medium, 17 low) | high + medium | 7 | 6 | 9 of 12 |
+| pip | low | 13 | 1 | 2 of 17 |
+| mitmproxy (1 high, 27 medium, 2 low) | high + medium | 19 | 10 | 15 of 28 |
+| mitmproxy | low | 1 | 0 | 0 of 2 |
+| clap (Rust, 5 high) | high | 5 (all) | 4 | 4 of 5 |
+
+Python high + medium together: 16 of 26 drawn (61.5%), **24 of 40 in the full count (60%)**. So of the Python items fp reports at high or medium, about four in ten are not dead; read them as candidates. Low items were right in 2 of 19 in the full count (1 of 14 in the draw): that is why they are listed but not counted. Rust: 4 of 5 high in clap; 3 of 3 before (ripgrep, alacritty).
+
+What the wrong items have in common: **a name reached through a registry or a string** is the usual wrong item. pip: classes named in `logging.config.dictConfig` (`"()"` and `class` strings: 3 of the 3 wrong), and its `commands_dict` of lazily imported command classes (low). mitmproxy, 13 wrong of 28 high and medium: classes registered by `__init_subclass__` or the mode registry (7: four drawn, three more in the rest), example addon hooks called by the event's name (4, all drawn), a mock method a library calls (1, not drawn), `__post_init__` (1, drawn); and in low, a deprecated public method for user scripts (not drawn). Two were bugs, fixed in the next commit: a dunder method inside an `if` block of a class body was taken for a function (`__post_init__`, reported high), and `write!`/`writeln!` call `write_fmt` (clap). The first fix removes `__post_init__` and `write_fmt` from the lists and, in pip's `_vendor/`, adds one wrong item: `find_distributions`, a public method of a live class that the standard library calls by name (`importlib.metadata` through `getattr` on the `sys.meta_path` finders), which an `if` block had hidden from the sweep; the published figures stay those from before the fixes. Not fixed, left to a bead: `__init_subclass__` registries, class names in strings (dictConfig), hooks called by event name.

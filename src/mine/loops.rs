@@ -186,6 +186,8 @@ const METRICS: &[(&str, Extract)] = &[
         m.repeated_rules.unwrap_or(0) as f64
     }),
     ("rule_lines", |m, _| m.rule_lines.unwrap_or(0) as f64),
+    // The dead-code measures are left out here: they are missing (not 0) for TypeScript and Go, and
+    // these columns cannot say missing.
     ("max_lcom4", |m, _| m.max_lcom4 as f64),
     ("panics", |m, _| f64::from(m.hazards.panics)),
     ("swallowed", |m, _| f64::from(m.hazards.swallowed)),

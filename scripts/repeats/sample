@@ -19,8 +19,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-CONTEXT = 3  # lines shown of a place (the first lines of its span)
-
 
 def groups(fp, repo, mode):
     env = dict(os.environ)

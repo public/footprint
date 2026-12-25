@@ -295,6 +295,12 @@ fn overall(files: &[FileMetrics], graph: &Graph, code: &[usize]) -> Overall {
         clone_groups: 0,
         repeat_groups: None,
         rule_lines: None,
+        dead_definitions: None,
+        dead_density: None,
+        dead_high: None,
+        dead_medium: None,
+        dead_low: None,
+        test_only_definitions: None,
     }
 }
 

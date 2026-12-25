@@ -250,6 +250,34 @@ pub fn text(s: &Shown<'_>) -> String {
             repeat_places(f)
         );
     }
+    if !f.dead.is_empty() {
+        let list: Vec<String> = f
+            .dead
+            .iter()
+            .take(6)
+            .map(|d| {
+                let c = format!("{:?}", d.confidence).to_lowercase();
+                format!("{} (line {}, {c})", d.name, d.line)
+            })
+            .collect();
+        let _ = writeln!(
+            out,
+            "  dead code   {} definition{} no root reaches ({:.0}% of the file's code){}: {}{}",
+            f.dead_definitions.unwrap_or(0),
+            if f.dead_definitions == Some(1) {
+                ""
+            } else {
+                "s"
+            },
+            f.dead_density.unwrap_or(0.0) * 100.0,
+            match f.dead_low.unwrap_or(0) {
+                0 => String::new(),
+                n => format!(", and {n} more low (a string spells the name; not counted)"),
+            },
+            list.join(", "),
+            if f.dead.len() > 6 { ", ..." } else { "" }
+        );
+    }
     let _ = writeln!(
         out,
         "  coupling    depends on {}, used by {} code files and {} test files",

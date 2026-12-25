@@ -1,0 +1,1204 @@
+//! Dead code: what the roots of a program do not reach, by confidence; what they must reach
+//! (format strings, serde strings, macros, trait impls, API of a library, entry points).
+
+use std::path::PathBuf;
+
+use footprint::dead::{self, sweep::Packaging};
+use footprint::measure::FileMetrics;
+use footprint::walk::measure_all;
+
+/// Measures the files (path, text) in a fresh directory and sweeps; returns the dead names
+/// as `name:confidence` and the test-only names, sorted.
+fn run(tag: &str, files: &[(&str, &str)], cfg: dead::Config) -> (Vec<String>, Vec<String>) {
+    run_from(tag, files, cfg, false)
+}
+
+/// `inside`: the paths as they are when fp runs from inside the directory (`fp .` there).
+fn run_from(
+    tag: &str,
+    files: &[(&str, &str)],
+    cfg: dead::Config,
+    inside: bool,
+) -> (Vec<String>, Vec<String>) {
+    let dir: PathBuf = std::env::temp_dir().join(format!("fp-dead-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (name, text) in files {
+        let p = dir.join(name);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    let (mut m, skipped) = measure_all(
+        std::slice::from_ref(&dir),
+        &[],
+        &footprint::testcode::TestRules::default(),
+    )
+    .unwrap();
+    let pack = Packaging::read(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(skipped.is_empty(), "{skipped:?}");
+    let sources = files
+        .iter()
+        .filter(|(n, _)| n.ends_with(".py") || n.ends_with(".rs"))
+        .count();
+    assert_eq!(m.len(), sources);
+    if inside {
+        let prefix = format!("{}/", dir.display());
+        for f in &mut m {
+            f.path = f.path.strip_prefix(&prefix).unwrap().to_string();
+        }
+    }
+    dead::find(&mut m, &cfg, &pack);
+    out(&m)
+}
+
+fn out(m: &[FileMetrics]) -> (Vec<String>, Vec<String>) {
+    let mut d: Vec<String> = m
+        .iter()
+        .flat_map(|f| f.dead.iter())
+        .map(|x| {
+            format!(
+                "{}:{}",
+                x.name,
+                format!("{:?}", x.confidence).to_lowercase()
+            )
+        })
+        .collect();
+    let mut t: Vec<String> = m
+        .iter()
+        .flat_map(|f| f.test_only.iter())
+        .map(|x| x.name.clone())
+        .collect();
+    d.sort();
+    t.sort();
+    (d, t)
+}
+
+fn go(tag: &str, files: &[(&str, &str)]) -> Vec<String> {
+    run(tag, files, dead::Config::default()).0
+}
+
+#[test]
+fn python_two_dead_functions_calling_each_other_are_both_dead() {
+    let d = go(
+        "py-cycle",
+        &[(
+            "app.py",
+            "def a():\n    return _b()\n\n\ndef _b():\n    return a()\n\n\ndef used():\n    return 1\n\n\nif __name__ == \"__main__\":\n    used()\n",
+        )],
+    );
+    assert_eq!(d, ["_b:high", "a:medium"]);
+}
+
+#[test]
+fn python_method_is_not_reached_by_a_bare_call_of_its_name() {
+    let src = "class C:\n    def go(self):\n        return 1\n\n\ndef go():\n    return 2\n\n\ndef main():\n    C()\n    return go()\n\n\nif __name__ == \"__main__\":\n    main()\n";
+    let d = go("py-meth", &[("app.py", src)]);
+    // The bare call reaches the function; the method of a live class is dead, with the name in use.
+    assert_eq!(d, ["go:medium"]);
+}
+
+#[test]
+fn python_entry_hook_and_string_names() {
+    let src = "import registry\n\n\n@registry.register\ndef hooked():\n    return 1\n\n\n@property\ndef plain():\n    return 2\n\n\ndef by_string():\n    return 3\n\n\nTABLE = \"by_string\"\n\n\nif __name__ == \"__main__\":\n    pass\n";
+    let d = go("py-hook", &[("app.py", src)]);
+    // The hook is a root; the string makes the name only a possible use; `plain` is nothing.
+    assert_eq!(d, ["TABLE:medium", "by_string:low", "plain:medium"]);
+}
+
+#[test]
+fn python_library_api_is_all_and_the_rest_is_dead() {
+    let files = [
+        (
+            "pkg/__init__.py",
+            "__all__ = [\"shown\"]\n\nfrom .m import shown\n",
+        ),
+        (
+            "pkg/m.py",
+            "def shown():\n    return _inner()\n\n\ndef _inner():\n    return 1\n\n\ndef hidden():\n    return 2\n",
+        ),
+    ];
+    let d = go("py-lib", &files);
+    assert_eq!(d, ["hidden:high"]);
+}
+
+#[test]
+fn python_tests_reach_but_do_not_keep_alive() {
+    let files = [
+        (
+            "app.py",
+            "def only_tests():\n    return 1\n\n\ndef main():\n    return 2\n\n\nif __name__ == \"__main__\":\n    main()\n",
+        ),
+        (
+            "test_app.py",
+            "from app import only_tests\n\n\ndef test_it():\n    assert only_tests() == 1\n",
+        ),
+    ];
+    let (d, t) = run("py-test", &files, dead::Config::default());
+    assert!(d.is_empty(), "{d:?}");
+    assert_eq!(t, ["only_tests"]);
+}
+
+#[test]
+fn python_override_of_an_outside_base_is_reached_with_its_class() {
+    let src = "import threading\n\n\nclass W(threading.Thread):\n    def run(self):\n        return 1\n\n\ndef main():\n    W().start()\n\n\nif __name__ == \"__main__\":\n    main()\n";
+    assert!(go("py-over", &[("app.py", src)]).is_empty());
+}
+
+#[test]
+fn config_roots_and_kind() {
+    let src = "def exported():\n    return 1\n\n\ndef main():\n    return 2\n\n\nif __name__ == \"__main__\":\n    main()\n";
+    let cfg = dead::Config {
+        roots: vec!["app.py::exported".into()],
+        kind: None,
+    };
+    assert!(run("cfg", &[("app.py", src)], cfg).0.is_empty());
+    assert_eq!(go("cfg0", &[("app.py", src)]), ["exported:medium"]);
+}
+
+// ---- Rust ----
+
+const LIB: &str = "pub mod api;\nmod inner;\n";
+
+#[test]
+fn rust_format_string_names_a_constant() {
+    let src = "const WIDTH: usize = 4;\nconst UNUSED: usize = 5;\nfn main() {\n    println!(\"{:WIDTH$}\", 1);\n}\n";
+    assert_eq!(go("rs-fmt", &[("src/main.rs", src)]), ["UNUSED:high"]);
+}
+
+#[test]
+fn rust_serde_string_and_macro_tokens_use_a_name() {
+    let src = "fn dflt() -> u8 { 1 }\nfn viamac() -> u8 { 2 }\nfn nothing() -> u8 { 3 }\nstruct S { #[serde(default = \"dflt\")] x: u8 }\nfn main() {\n    let _ = vec![viamac()];\n    let _ = S { x: 0 };\n}\n";
+    assert_eq!(go("rs-serde", &[("src/main.rs", src)]), ["nothing:high"]);
+}
+
+#[test]
+fn rust_trait_impl_is_reached_with_its_type_and_not_without() {
+    let src = "struct Live;\nstruct Gone;\ntrait T { fn f(&self); }\nimpl T for Live { fn f(&self) {} }\nimpl T for Gone { fn f(&self) {} }\nfn main() {\n    let _ = Live;\n}\n";
+    let d = go("rs-trait", &[("src/main.rs", src)]);
+    // The dead type is one finding; its trait method is part of it.
+    assert_eq!(d, ["Gone:high"]);
+}
+
+#[test]
+fn rust_cfg_test_and_test_attr_are_tests_not_dead() {
+    let src = "fn used() {}\nfn main() { used(); }\n\n#[cfg(test)]\nfn only_for_tests() {}\n\n#[cfg(test)]\nmod tests {\n    fn helper() {}\n    #[test]\n    fn t() { helper(); }\n}\n";
+    assert!(go("rs-test", &[("src/main.rs", src)]).is_empty());
+}
+
+#[test]
+fn rust_allow_dead_code_is_still_reported_but_marked() {
+    let src = "#[allow(dead_code)]\nfn legacy() {}\nfn main() {}\n";
+    let (m, _) = {
+        let dir = std::env::temp_dir().join(format!("fp-dead-allow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/main.rs"), src).unwrap();
+        let r = measure_all(
+            std::slice::from_ref(&dir),
+            &[],
+            &footprint::testcode::TestRules::default(),
+        )
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        r
+    };
+    let mut m = m;
+    dead::find(&mut m, &dead::Config::default(), &Packaging::default());
+    let f = &m[0];
+    assert_eq!(f.dead.len(), 1);
+    assert!(f.dead[0].allowed);
+}
+
+#[test]
+fn rust_library_pub_api_is_a_root_binary_pub_is_not() {
+    let api = "pub fn exported() {}\nfn private() {}\n";
+    let files = [
+        ("src/lib.rs", LIB),
+        ("src/api.rs", api),
+        ("src/inner.rs", "pub fn hidden() {}\n"),
+    ];
+    let d = go("rs-lib", &files);
+    assert_eq!(d, ["hidden:high", "private:high"]);
+    let bin = [
+        ("src/main.rs", "mod api;\nfn main() {}\n"),
+        ("src/api.rs", "pub fn exported() {}\n"),
+    ];
+    assert_eq!(go("rs-bin", &bin), ["exported:medium"]);
+}
+
+#[test]
+fn rust_build_script_and_examples_are_roots() {
+    let files = [
+        ("src/main.rs", "fn main() { }\n"),
+        ("build.rs", "fn helper() {}\nfn main() {}\n"),
+        ("examples/e.rs", "fn only_here() {}\nfn main() {}\n"),
+    ];
+    assert!(go("rs-side", &files).is_empty());
+}
+
+#[test]
+fn rust_no_mangle_is_a_root() {
+    let src = "#[no_mangle]\npub extern \"C\" fn exported() {}\nfn main() {}\n";
+    assert!(go("rs-mangle", &[("src/main.rs", src)]).is_empty());
+}
+
+// ---- scripts without an extension ----
+
+fn with_scripts(tag: &str, files: &[(&str, &str)]) -> (Vec<String>, usize, usize) {
+    let dir: PathBuf = std::env::temp_dir().join(format!("fp-dead-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (name, text) in files {
+        let p = dir.join(name);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    let (mut m, _, bare) = footprint::walk::measure_all_and_bare(
+        std::slice::from_ref(&dir),
+        &[],
+        &footprint::testcode::TestRules::default(),
+        None,
+    )
+    .unwrap();
+    let mut pack = Packaging::read(&dir);
+    pack.scripts = dead::scripts::read(&bare);
+    let _ = std::fs::remove_dir_all(&dir);
+    let (measured, scripts) = (m.len(), pack.scripts.count);
+    dead::find(&mut m, &dead::Config::default(), &pack);
+    (out(&m).0, measured, scripts)
+}
+
+#[test]
+fn shebang_script_without_extension_is_an_entry_point_and_is_not_measured() {
+    let files = [
+        (
+            "mh.py",
+            "def used_by_script():\n    return 1\n\n\ndef used_by_nested():\n    return 2\n\n\ndef nobody():\n    return 3\n",
+        ),
+        (
+            "tool",
+            "#!/usr/bin/env python3\nfrom mh import used_by_script\n\nprint(used_by_script())\n",
+        ),
+        (
+            "sub/nested",
+            "#!/usr/bin/python\nimport sys\nsys.path.insert(0, \"..\")\nimport mh\n\nprint(mh.used_by_nested())\n",
+        ),
+        ("run.sh", "#!/bin/sh\necho nobody\n"),
+        ("notes", "nobody\n"),
+    ];
+    let (d, measured, scripts) = with_scripts("shebang", &files);
+    // Only mh.py is measured; the two scripts are read; `nobody` is still dead.
+    assert_eq!((measured, scripts), (1, 2));
+    assert_eq!(d, ["nobody:medium"]);
+}
+
+#[test]
+fn a_script_that_imports_under_another_name_uses_the_original() {
+    let files = [
+        (
+            "mh.py",
+            "def helper():\n    return 1\n\n\ndef other():\n    return 2\n\n\ndef nobody():\n    return 3\n",
+        ),
+        (
+            "tool",
+            "#!/usr/bin/env python3\nfrom mh import helper as h\nimport mh as m\n\nprint(h(), m.other())\n",
+        ),
+    ];
+    let (d, _, scripts) = with_scripts("script-alias", &files);
+    assert_eq!(scripts, 1);
+    assert_eq!(d, ["nobody:medium"]);
+}
+
+#[test]
+fn rust_associated_type_in_an_impl_is_not_a_definition() {
+    let src = "trait B { type Data; }\nstruct S;\nimpl B for S { type Data = u8; }\nfn main() { let _: Option<&dyn B<Data = u8>> = None; let _ = S; }\n";
+    assert!(go("rs-assoc", &[("src/main.rs", src)]).is_empty());
+}
+
+#[test]
+fn rust_attribute_arguments_use_names() {
+    let src = "fn msg(x: u8) -> String { x.to_string() }\nfn other() {}\n#[derive(Debug)]\n#[error(\"{}\", msg(.0))]\nstruct E(u8);\nfn main() { let _ = E(1); }\n";
+    assert_eq!(go("rs-attr", &[("src/main.rs", src)]), ["other:high"]);
+}
+
+#[test]
+fn python_class_attributes_and_loop_variables_are_not_definitions() {
+    // `protocol_version` of a handler and a variable set in a loop: not reported, not measured.
+    let src = "import http.server\n\n\nclass H(http.server.BaseHTTPRequestHandler):\n    protocol_version = \"HTTP/1.1\"\n\n    def do_GET(self):\n        return 1\n\n\nfor i in range(3):\n    last = i\n\n\nif __name__ == \"__main__\":\n    H\n";
+    assert!(go("py-attr", &[("app.py", src)]).is_empty());
+}
+
+#[test]
+fn python_all_names_are_roots_even_in_an_application() {
+    let src = "__all__ = [\"listed\"]\n\n\ndef listed():\n    return 1\n\n\nif __name__ == \"__main__\":\n    pass\n";
+    assert!(go("py-all", &[("app.py", src)]).is_empty());
+}
+
+#[test]
+fn python_a_class_with_a_base_that_has_an_outside_base_is_reached_with_all_its_methods() {
+    let src = "import threading\n\n\nclass A(threading.Thread):\n    pass\n\n\nclass B(A):\n    def run(self):\n        return 1\n\n\ndef main():\n    B()\n\n\nif __name__ == \"__main__\":\n    main()\n";
+    assert!(go("py-inherit", &[("app.py", src)]).is_empty());
+}
+
+// ---- rework: aliases, trait items, headers ----
+
+#[test]
+fn python_import_alias_is_a_use_of_the_original() {
+    let files = [
+        (
+            "m.py",
+            "def shown():\n    return 1\n\n\ndef unused():\n    return 2\n",
+        ),
+        (
+            "app.py",
+            "from m import shown as s\n\n\ndef main():\n    return s()\n\n\nif __name__ == \"__main__\":\n    main()\n",
+        ),
+    ];
+    assert_eq!(go("py-alias", &files), ["unused:medium"]);
+}
+
+#[test]
+fn python_an_import_alone_is_not_a_use() {
+    let files = [
+        ("m.py", "def shown():\n    return 1\n"),
+        (
+            "app.py",
+            "from m import shown as s\n\n\nif __name__ == \"__main__\":\n    pass\n",
+        ),
+    ];
+    assert_eq!(go("py-import-only", &files), ["shown:medium"]);
+}
+
+#[test]
+fn rust_use_alias_is_a_use_of_the_original() {
+    let src = "mod x { pub struct Foo; impl Foo { pub fn new() -> u8 { 1 } } }\nuse x::Foo as Bar;\nfn main() { let _ = Bar::new(); }\n";
+    assert!(go("rs-alias", &[("src/main.rs", src)]).is_empty());
+}
+
+#[test]
+fn rust_associated_const_of_a_trait_impl_is_reached_with_the_type() {
+    let src = "struct S;\nstruct Gone;\nimpl ext::NamedService for S { const NAME: &'static str = \"x\"; }\nimpl ext::NamedService for Gone { const NAME: u8 = helper(); }\nconst fn helper() -> u8 { 1 }\nfn main() { let _ = S; }\n";
+    // `NAME` of the live type is reached; the dead type is one finding, and what only its
+    // constant uses is dead too.
+    assert_eq!(
+        go("rs-assoc-const", &[("src/main.rs", src)]),
+        ["Gone:high", "helper:high"]
+    );
+}
+
+#[test]
+fn rust_impl_of_a_foreign_trait_for_a_foreign_type_is_reached() {
+    let src = "struct Mine;\nimpl PartialEq<Mine> for String { fn eq(&self, _o: &Mine) -> bool { true } }\nimpl From<Mine> for std::io::Error { fn from(_m: Mine) -> Self { todo!() } }\ntrait Local {}\nimpl<T: Local> ext::Outside for T { fn outside(&self) {} }\nfn main() { let _ = Mine; }\n";
+    let d = go("rs-foreign", &[("src/main.rs", src)]);
+    // `Local` is used by the bound of the header.
+    assert!(d.is_empty(), "{d:?}");
+}
+
+#[test]
+fn rust_bounds_and_where_clauses_of_an_impl_header_are_uses() {
+    let src = "trait Marker {}\ntrait Other {}\nstruct A;\nstruct W<T>(T);\nimpl Marker for A {}\nimpl<T: Marker> W<T> { fn f(&self) {} }\nimpl<T> W<T> where T: Other { fn g(&self) {} }\nimpl Other for A {}\nfn main() { let w = W(A); w.f(); w.g(); }\n";
+    assert!(go("rs-header", &[("src/main.rs", src)]).is_empty());
+}
+
+#[test]
+fn python_only_the_package_roots_all_narrows_the_api() {
+    let files = [
+        ("pyproject.toml", "[project]\nname = \"p\"\n"),
+        ("pkg/__init__.py", "from .m import shown\n"),
+        ("pkg/m.py", "def shown():\n    return 1\n"),
+        (
+            "pkg/sub/__init__.py",
+            "__all__ = [\"inner\"]\n\nfrom .x import inner\n",
+        ),
+        ("pkg/sub/x.py", "def inner():\n    return 1\n"),
+    ];
+    // The root has no `__all__`: every public name is API, the subpackage's list narrows nothing.
+    assert!(go("py-root-all", &files).is_empty());
+}
+
+#[test]
+fn python_a_library_with_packaging_and_one_script_stays_a_library() {
+    let files = [
+        ("pyproject.toml", "[project]\nname = \"p\"\n"),
+        ("pkg/__init__.py", "from .m import shown\n"),
+        (
+            "pkg/m.py",
+            "def shown():\n    return 1\n\n\ndef _hidden():\n    return 2\n",
+        ),
+        ("tools/run", "#!/usr/bin/env python3\nprint(1)\n"),
+    ];
+    let (d, _, scripts) = with_scripts("py-lib-script", &files);
+    assert_eq!(scripts, 1);
+    assert_eq!(d, ["_hidden:high"]);
+}
+
+#[test]
+fn rust_const_underscore_extern_statics_and_cfg_test_use_are_not_dead() {
+    let src = "const _: () = assert!(true);\nextern \"C\" {\n    static environ: *const u8;\n    fn getpid() -> i32;\n}\n#[cfg(test)]\nuse std::fmt::Debug;\nfn main() {}\n";
+    let d = go("rs-misc", &[("src/main.rs", src)]);
+    assert!(d.is_empty(), "{d:?}");
+}
+
+#[test]
+fn rust_dead_type_with_an_inherent_impl_is_one_finding_and_its_methods_lines_count() {
+    let src =
+        "struct Dead;\nimpl Dead {\n    fn a(&self) {}\n    fn b(&self) {}\n}\nfn main() {}\n";
+    let dir = std::env::temp_dir().join(format!("fp-dead-inh-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("src/main.rs"), src).unwrap();
+    let (mut m, _) = measure_all(
+        std::slice::from_ref(&dir),
+        &[],
+        &footprint::testcode::TestRules::default(),
+    )
+    .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    dead::find(&mut m, &dead::Config::default(), &Packaging::default());
+    assert_eq!(m[0].dead_definitions, Some(1));
+    assert_eq!(m[0].dead[0].name, "Dead");
+    // The struct's line and its two methods' lines, of the six code lines.
+    assert_eq!(m[0].dead_density, Some(0.5));
+}
+
+#[test]
+fn config_errors_name_the_key() {
+    let bad_kind = dead::Config {
+        roots: vec![],
+        kind: Some("libary".into()),
+    };
+    let e = bad_kind.check().unwrap_err().to_string();
+    assert!(e.contains("[dead] kind") && e.contains("libary"), "{e}");
+    let bad_glob = dead::Config {
+        roots: vec!["src/[a.py::f".into()],
+        kind: None,
+    };
+    let e = bad_glob.check().unwrap_err().to_string();
+    assert!(e.contains("[dead] roots") && e.contains("src/[a.py"), "{e}");
+    assert!(dead::Config::default().check().is_ok());
+}
+
+#[test]
+fn rust_a_bin_target_finds_its_modules_beside_it() {
+    let files = [
+        (
+            "src/bin/x.rs",
+            "mod helper;\nfn main() { helper::used(); }\n",
+        ),
+        (
+            "src/bin/helper/mod.rs",
+            "pub fn used() {}\npub fn unused() {}\n",
+        ),
+    ];
+    assert_eq!(go("rs-bin-mod", &files), ["unused:medium"]);
+}
+
+#[test]
+fn python_names_of_the_roots_all_are_roots_in_an_application_too() {
+    let files = [
+        (
+            "pkg/__init__.py",
+            "__all__ = [\"Exported\"]\n\nfrom .m import Exported\n",
+        ),
+        (
+            "pkg/m.py",
+            "class Exported:\n    pass\n\n\nclass Other:\n    pass\n",
+        ),
+        ("pkg/__main__.py", "print(1)\n"),
+    ];
+    assert_eq!(go("py-all-app", &files), ["Other:medium"]);
+}
+
+#[test]
+fn python_an_alias_re_exported_under_a_new_name_is_followed_across_files() {
+    let files = [
+        (
+            "m.py",
+            "def shown():\n    pass\n\n\ndef unused():\n    pass\n",
+        ),
+        ("compat.py", "from m import shown as s\n"),
+        ("app.py", "from compat import s\n\ns()\n"),
+        ("__main__.py", "import app\n"),
+    ];
+    assert_eq!(go("py-alias-chain", &files), ["unused:medium"]);
+}
+
+#[test]
+fn python_a_chain_of_two_aliases_is_followed() {
+    let files = [
+        ("m.py", "def shown():\n    pass\n"),
+        ("a.py", "from m import shown as s\n"),
+        ("b.py", "from a import s as t\n"),
+        ("app.py", "from b import t\n\nt()\n"),
+    ];
+    assert_eq!(go("py-alias-chain2", &files), Vec::<String>::new());
+}
+
+#[test]
+fn rust_a_use_alias_is_followed_across_files() {
+    let files = [
+        ("src/main.rs", "mod a;\nmod x;\nfn main() { a::go(); }\n"),
+        ("src/x.rs", "pub fn shown() {}\npub fn unused() {}\n"),
+        (
+            "src/a.rs",
+            "pub(crate) use crate::x::shown as display;\npub fn go() { crate::a::display(); }\n",
+        ),
+    ];
+    assert_eq!(go("rs-alias-file", &files), ["unused:medium"]);
+}
+
+#[test]
+fn python_a_library_root_import_under_a_public_name_is_api() {
+    for all in ["", "__all__ = [\"run\"]\n"] {
+        let files = [
+            (
+                "pkg/__init__.py",
+                format!("{all}from ._core import _run as run\n"),
+            ),
+            (
+                "pkg/_core.py",
+                "def _run():\n    pass\n\n\ndef _other():\n    pass\n".to_string(),
+            ),
+        ];
+        let f: Vec<(&str, &str)> = files.iter().map(|(a, b)| (*a, b.as_str())).collect();
+        let config = dead::Config {
+            roots: vec![],
+            kind: Some("library".into()),
+        };
+        assert_eq!(
+            run("py-root-alias", &f, config).0,
+            ["_other:high"],
+            "all={all:?}"
+        );
+    }
+}
+
+#[test]
+fn python_a_tests_init_is_not_the_package_root() {
+    let files = [
+        ("tests/__init__.py", ""),
+        ("tests/test_a.py", "def test_x():\n    pass\n"),
+        (
+            "src/pkg/__init__.py",
+            "__all__ = [\"shown\"]\n\nfrom .m import shown\n",
+        ),
+        (
+            "src/pkg/m.py",
+            "def shown():\n    pass\n\n\ndef hidden():\n    pass\n",
+        ),
+    ];
+    // The library stays a library (its root has an `__all__`), and only `shown` is API.
+    assert_eq!(go("py-tests-init", &files), ["hidden:high"]);
+}
+
+#[test]
+fn python_each_package_root_narrows_only_its_own_package() {
+    let files = [
+        (
+            "a/__init__.py",
+            "__all__ = [\"one\"]\n\nfrom .m import one\n",
+        ),
+        ("a/m.py", "def one():\n    pass\n\n\ndef two():\n    pass\n"),
+        ("b/__init__.py", ""),
+        ("b/n.py", "def public_b():\n    pass\n"),
+    ];
+    assert_eq!(go("py-two-packages", &files), ["two:high"]);
+}
+
+#[test]
+fn python_an_all_in_a_tests_init_does_not_make_an_application_a_library() {
+    let files = [
+        ("tests/__init__.py", "__all__ = [\"x\"]\n"),
+        ("pkg/__init__.py", ""),
+        ("pkg/m.py", "def public():\n    pass\n"),
+    ];
+    assert_eq!(go("py-tests-all", &files), ["public:medium"]);
+}
+
+#[test]
+fn rust_public_items_of_an_impl_of_a_re_exported_type_are_api() {
+    let files = [
+        ("src/lib.rs", "mod raw;\npub use raw::Raw;\n"),
+        (
+            "src/raw.rs",
+            "pub struct Raw;\nimpl Raw {\n    pub const A: u8 = 1;\n    pub fn f() {}\n    fn g() {}\n}\n",
+        ),
+    ];
+    // `g` is private, so dead; the public const and fn are what users of `Raw` call.
+    assert_eq!(go("rs-reexported-impl", &files), ["g:high"]);
+}
+
+#[test]
+fn rust_a_trait_is_reached_by_a_call_of_its_method() {
+    let files = [
+        (
+            "src/main.rs",
+            "mod ext;\nuse ext::Ext;\nfn main() {\n    let _ = [1u8].iter().twice();\n}\n",
+        ),
+        (
+            "src/ext.rs",
+            "pub(crate) trait Ext: Iterator {\n    fn twice(self) -> u8\n    where\n        Self: Sized,\n    {\n        2\n    }\n}\nimpl<I: Iterator> Ext for I {}\npub(crate) trait Idle {\n    fn never(self);\n}\n",
+        ),
+    ];
+    assert_eq!(go("rs-trait-by-method", &files), ["Idle:high"]);
+}
+
+#[test]
+fn rust_an_underscore_name_is_written_to_be_unused() {
+    let files = [(
+        "src/main.rs",
+        "fn _assert_object(_b: &dyn std::fmt::Debug) {}\nfn _t() {}\nfn gone() {}\nfn main() {}\n",
+    )];
+    assert_eq!(go("rs-underscore", &files), ["gone:high"]);
+}
+
+#[test]
+fn python_a_package_measured_from_inside_gives_the_same_items_as_from_outside() {
+    let body = [
+        (
+            "__init__.py",
+            "__all__ = [\"shown\"]\n\nfrom .m import shown\n",
+        ),
+        (
+            "m.py",
+            "def shown():\n    pass\n\n\ndef hidden():\n    pass\n",
+        ),
+        ("sub/__init__.py", ""),
+        ("sub/n.py", "def inner():\n    pass\n"),
+    ];
+    let inside = run_from("py-inside", &body, dead::Config::default(), true).0;
+    let outer: Vec<(String, &str)> = body.iter().map(|(n, t)| (format!("pkg/{n}"), *t)).collect();
+    let outer: Vec<(&str, &str)> = outer.iter().map(|(n, t)| (n.as_str(), *t)).collect();
+    let outside = go("py-outside", &outer);
+    assert_eq!(inside, outside);
+    assert_eq!(inside, ["hidden:high", "inner:high"]);
+}
+
+#[test]
+fn a_second_load_from_the_cache_has_its_facts_and_gives_the_same_items() {
+    let dir: PathBuf = std::env::temp_dir().join(format!("fp-dead-cache-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("m.py"),
+        "def used():\n    pass\n\n\ndef unused():\n    pass\n\n\nused()\n",
+    )
+    .unwrap();
+    let cache = footprint::walk::Cache::default();
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        let (mut m, _) = footprint::walk::measure_all_cached(
+            std::slice::from_ref(&dir),
+            &[],
+            &footprint::testcode::TestRules::default(),
+            Some(&cache),
+        )
+        .unwrap();
+        assert!(m.iter().all(|f| f.dead_facts.is_some()));
+        dead::find(&mut m, &dead::Config::default(), &Packaging::read(&dir));
+        assert!(
+            m.iter().all(|f| f.dead_facts.is_none()),
+            "facts are given back"
+        );
+        seen.push(out(&m));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(cache.len(), 1);
+    assert_eq!(seen[0], seen[1]);
+    assert_eq!(seen[0].0, ["unused:medium"]);
+}
+
+// ---- configured entry points ----
+
+#[test]
+fn python_entry_points_of_the_packaging_files_are_roots() {
+    let pkg = "def main():\n    return 1\n\n\ndef cli():\n    return 2\n\n\nclass App:\n    def run(self):\n        return 3\n\n\ndef nobody():\n    return 4\n";
+    for (tag, name, text) in [
+        (
+            "ep-pyproject",
+            "pyproject.toml",
+            "[project]\nname = \"p\"\n[project.scripts]\np-cli = \"pkg:main\"\n[project.entry-points.\"p.plugins\"]\nx = \"pkg.mod:App.run [extra]\"\n[tool.poetry.scripts]\nq = \"pkg:cli\"\n",
+        ),
+        (
+            "ep-setup-cfg",
+            "setup.cfg",
+            "[options.entry_points]\nconsole_scripts =\n    p-cli = pkg:main\n    q = pkg:cli [extra]\np.plugins =\n    x = pkg.mod:App.run\n",
+        ),
+        (
+            "ep-setup-py",
+            "setup.py",
+            "from setuptools import setup\nsetup(name='p', entry_points={'console_scripts': ['p-cli = pkg:main', 'q=pkg:cli'], 'p.plugins': ['x = pkg.mod:App.run']})\n",
+        ),
+    ] {
+        let d = go(tag, &[(name, text), ("pkg/__init__.py", pkg)]);
+        assert_eq!(d, ["nobody:medium"], "{tag}");
+    }
+}
+
+#[test]
+fn python_public_methods_of_an_exported_private_class_are_api() {
+    let d = go(
+        "py-private-class-exported",
+        &[
+            ("pyproject.toml", "[project]\nname = \"p\"\n"),
+            ("pkg/__init__.py", "from ._core import _Widget as Widget\n"),
+            (
+                "pkg/_core.py",
+                "class _Widget:\n    def render(self):\n        return 1\n\n    def _inner(self):\n        return 2\n\n\nclass _Hidden:\n    def show(self):\n        return 3\n",
+            ),
+        ],
+    );
+    assert_eq!(d, ["_Hidden:high", "_inner:high"]);
+}
+
+#[test]
+fn python_an_alias_listed_in_all_keeps_its_original_even_with_an_underscore() {
+    let d = go(
+        "py-all-underscore-alias",
+        &[
+            ("pyproject.toml", "[project]\nname = \"p\"\n"),
+            (
+                "pkg/__init__.py",
+                "from ._core import _run as _private\nfrom ._core import _other as _not_listed\n\n__all__ = [\"_private\"]\n",
+            ),
+            (
+                "pkg/_core.py",
+                "def _run():\n    return 1\n\n\ndef _other():\n    return 2\n",
+            ),
+        ],
+    );
+    assert_eq!(d, ["_other:high"]);
+}
+
+#[test]
+fn rust_a_pub_glob_reexport_makes_the_pub_items_of_that_module_api() {
+    let d = go(
+        "rs-glob",
+        &[
+            (
+                "src/lib.rs",
+                "mod raw;\nmod hidden;\nmod far;\nmod deeper;\nmod plain;\nmod quiet;\npub use raw::*;\nuse plain::*;\npub fn api() {\n    helper();\n}\n",
+            ),
+            (
+                "src/raw.rs",
+                "pub use deeper::*;\n\npub struct Foo;\n\npub fn bar() {\n    let _ = Foo;\n}\n\nfn private_one() {}\n",
+            ),
+            ("src/deeper.rs", "pub use raw::*;\n\npub fn deep() {}\n"),
+            (
+                "src/plain.rs",
+                "pub fn helper() {}\n\npub fn not_exported() {}\n",
+            ),
+            ("src/quiet.rs", "pub fn nobody_reexports() {}\n"),
+            // A glob in a module the crate does not export exports nothing.
+            ("src/hidden.rs", "pub use far::*;\n"),
+            ("src/far.rs", "pub fn far_fn() {}\n"),
+        ],
+    );
+    assert_eq!(
+        d,
+        [
+            "far_fn:high",
+            "nobody_reexports:high",
+            "not_exported:high",
+            "private_one:high"
+        ]
+    );
+}
+
+#[test]
+fn python_module_level_dunder_functions_are_hooks() {
+    let d = go(
+        "py-module-dunder",
+        &[
+            ("pyproject.toml", "[project]\nname = \"p\"\n"),
+            (
+                "pkg/__init__.py",
+                "def __getattr__(name):\n    raise AttributeError(name)\n\n\ndef __dir__():\n    return []\n\n\ndef _plain():\n    pass\n",
+            ),
+        ],
+    );
+    assert_eq!(d, ["_plain:high"]);
+}
+
+#[test]
+fn python_classes_derived_from_testcase_are_test_code() {
+    let (d, only) = run(
+        "py-testcase",
+        &[(
+            "scripts/release_tests.py",
+            "import unittest\n\n\nclass Base(unittest.TestCase):\n    def helper(self):\n        return 1\n\n\nclass TestRelease(Base):\n    def check(self):\n        return self.helper()\n\n\nclass Async(IsolatedAsyncioTestCase):\n    def one(self):\n        return 1\n\n\nclass NotATest(object):\n    def method(self):\n        return 2\n\n\ndef unused():\n    pass\n",
+        )],
+        dead::Config::default(),
+    );
+    assert_eq!(d, ["NotATest:medium", "unused:medium"]);
+    // Nothing is "only tests reach it".
+    assert!(only.is_empty(), "{only:?}");
+}
+
+#[test]
+fn python_constants_of_a_file_nothing_imports_are_roots() {
+    let consts = "html_static_path = [\"_static\"]\nunused = 1\n\n\ndef helper():\n    return 1\n";
+    // Nobody imports it and it has no main guard: a tool reads its names.
+    let d = go(
+        "py-config-free",
+        &[("docs/conf.py", consts), ("m.py", "x = 1\n")],
+    );
+    assert_eq!(d, ["helper:medium"]);
+    // Imported by another module (by its name, as `import`, `from` or `from . import`).
+    for (tag, user) in [
+        (
+            "py-config-import",
+            "import conf\n\nprint(conf.html_static_path)\n",
+        ),
+        (
+            "py-config-from",
+            "from docs.conf import html_static_path\n\nprint(html_static_path)\n",
+        ),
+        (
+            "py-config-pkg",
+            "from docs import conf\n\nprint(conf.html_static_path)\n",
+        ),
+    ] {
+        let d = go(tag, &[("docs/conf.py", consts), ("m.py", user)]);
+        assert_eq!(d, ["helper:medium", "unused:medium"], "{tag}");
+    }
+    // A main guard: it is a program, its constants are its own.
+    let guarded = format!("{consts}\n\nif __name__ == \"__main__\":\n    helper()\n");
+    let d = go(
+        "py-config-guard",
+        &[("docs/conf.py", &guarded), ("m.py", "x = 1\n")],
+    );
+    assert_eq!(d, ["html_static_path:medium", "unused:medium"]);
+}
+
+#[test]
+fn python_words_of_strings_count_only_in_a_file_that_looks_names_up() {
+    let table = "TABLE = \"\"\"\nPLUS +\nMINUSEQUAL -=\n\"\"\"\n";
+    let consts = "PLUS = 1\nMINUSEQUAL = 2\nOTHER = 3\n";
+    let lookup = "def load(token):\n    for line in TABLE.splitlines():\n        name = line.split()[0]\n        print(getattr(token, name))\n";
+    // Without a dynamic lookup in the file, the words are just text: nothing changes.
+    let d = go(
+        "py-words-plain",
+        &[
+            ("token.py", consts),
+            (
+                "g.py",
+                &format!("import token\n\n{table}\ndef load():\n    return TABLE\n\nload()\n"),
+            ),
+        ],
+    );
+    assert_eq!(d, ["MINUSEQUAL:medium", "OTHER:medium", "PLUS:medium"]);
+    // With one (`getattr` with a name that isn't a literal), the words are names it may reach: low.
+    let d = go(
+        "py-words-dynamic",
+        &[
+            ("token.py", consts),
+            (
+                "g.py",
+                &format!("import token\n\n{table}\n{lookup}\nload(token)\n"),
+            ),
+        ],
+    );
+    assert_eq!(d, ["MINUSEQUAL:low", "OTHER:medium", "PLUS:low"]);
+    // `getattr(x, "literal")` is no dynamic lookup; nor are `globals()["literal"]`.
+    let fixed = "def load(token):\n    return getattr(token, \"x\"), globals()[\"y\"], globals().get(\"z\")\n\nload(1)\n";
+    let d = go(
+        "py-words-literal",
+        &[
+            ("token.py", consts),
+            ("g.py", &format!("import token\n\n{table}\n{fixed}")),
+        ],
+    );
+    assert_eq!(d, ["MINUSEQUAL:medium", "OTHER:medium", "PLUS:medium"]);
+    // `globals()[name]`, `vars().get(name)` and `locals()[name]` are dynamic.
+    for (tag, body) in [
+        (
+            "globals-sub",
+            "def load(name):\n    return globals()[name]\n\nload(1)\n",
+        ),
+        (
+            "vars-get",
+            "def load(name):\n    return vars().get(name)\n\nload(1)\n",
+        ),
+        (
+            "locals-sub",
+            "def load(name):\n    return locals()[name]\n\nload(1)\n",
+        ),
+        (
+            "setattr",
+            "def load(o, name):\n    setattr(o, name, 1)\n\nload(1, 2)\n",
+        ),
+        (
+            "hasattr",
+            "def load(o, name):\n    return hasattr(o, name)\n\nload(1, 2)\n",
+        ),
+    ] {
+        let d = go(
+            tag,
+            &[
+                ("token.py", consts),
+                ("g.py", &format!("import token\n\n{table}\n{body}")),
+            ],
+        );
+        assert_eq!(d, ["MINUSEQUAL:low", "OTHER:medium", "PLUS:low"], "{tag}");
+    }
+}
+
+#[test]
+fn the_overall_has_a_dead_density_and_show_keeps_the_names_spelling() {
+    let dir: PathBuf = std::env::temp_dir().join(format!("fp-dead-overall-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("tests")).unwrap();
+    // Four code lines of which two are dead (a class); the test file's lines don't count.
+    std::fs::write(
+        dir.join("m.py"),
+        "def used():\n    return 1\n\n\nclass MyClass:\n    pass\n\n\nused()\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("tests/test_m.py"),
+        "def test_a():\n    assert True\n\n\ndef test_b():\n    assert True\n",
+    )
+    .unwrap();
+    let project = footprint::project::Project::load(
+        std::slice::from_ref(&dir),
+        &footprint::project::Options {
+            history: false,
+            agents_db: None,
+            clones: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let o = project.overview();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(o.overall.dead_definitions, Some(1));
+    let m = project
+        .files
+        .iter()
+        .find(|f| f.path.ends_with("m.py"))
+        .unwrap();
+    let want = f64::from(m.dead_code_lines.0) / f64::from(m.dead_code_lines.1);
+    assert!(want > 0.0 && want < 1.0, "{want}");
+    assert_eq!(o.overall.dead_density, Some(want));
+    assert_eq!(o.overall.dead_density, m.dead_density);
+    // `fp show`: the name keeps its spelling, only the confidence is lower case.
+    let id = footprint::show::find(&project.files, std::path::Path::new("m.py"))
+        .or_else(|| project.files.iter().position(|f| f.path.ends_with("m.py")))
+        .unwrap();
+    let text = footprint::show::text(&footprint::show::shown(&project.files, &project.graph, id));
+    assert!(text.contains("MyClass (line 5, medium)"), "{text}");
+}
+
+// ---- review, round 2 ----
+
+#[test]
+fn python_a_script_that_imports_a_file_makes_it_imported() {
+    let files = [
+        ("docs/conf.py", "VALUE = 1\n"),
+        (
+            "tool",
+            "#!/usr/bin/env python3\nimport conf\n\nprint(conf)\n",
+        ),
+    ];
+    let (d, _, scripts) = with_scripts("script-imports", &files);
+    assert_eq!(scripts, 1);
+    assert_eq!(d, ["VALUE:medium"]);
+}
+
+#[test]
+fn python_only_entry_point_values_of_the_packaging_files_are_entry_points() {
+    let pkg = "def _helper():\n    pass\n";
+    for (tag, name, text) in [
+        (
+            "ep-text-py",
+            "setup.py",
+            "from setuptools import setup\nsetup(name='p', description=\"Usage: _helper\")\n",
+        ),
+        (
+            "ep-text-py-pair",
+            "setup.py",
+            "from setuptools import setup\nsetup(name='p', description=\"demo = pkg:_helper\")\n",
+        ),
+        (
+            "ep-text-cfg",
+            "setup.cfg",
+            "[metadata]\nname = p\ndescription = Usage: _helper\n",
+        ),
+        (
+            "ep-text-toml",
+            "pyproject.toml",
+            "[project]\nname = \"p\"\ndescription = \"Usage: _helper\"\n",
+        ),
+    ] {
+        let d = go(tag, &[(name, text), ("pkg/__init__.py", pkg)]);
+        assert_eq!(d, ["_helper:high"], "{tag}");
+    }
+}
+
+#[test]
+fn rust_only_a_plain_pub_glob_makes_items_api() {
+    let d = go(
+        "rs-glob-visibility",
+        &[
+            (
+                "src/lib.rs",
+                "mod raw;\nmod far;\nmod near;\nmod listed;\nmod two;\nmod named;\npub(crate) use named::hidden_fn;\npub(crate) use raw::*;\nmod hidden {\n    pub use far::*;\n}\npub mod shown {\n    pub use super::near::*;\n}\npub use listed::{*};\npub use two::{*, Thing};\npub fn api() {}\n",
+            ),
+            ("src/raw.rs", "pub fn internal() {}\n"),
+            ("src/named.rs", "pub fn hidden_fn() {}\n"),
+            ("src/far.rs", "pub fn far_fn() {}\n"),
+            ("src/near.rs", "pub fn near_fn() {}\n"),
+            ("src/listed.rs", "pub fn listed_fn() {}\n"),
+            ("src/two.rs", "pub struct Thing;\n\npub fn two_fn() {}\n"),
+        ],
+    );
+    assert_eq!(d, ["far_fn:high", "hidden_fn:high", "internal:high"]);
+}
+
+#[test]
+fn python_f_strings_are_not_literals_and_one_letter_words_count() {
+    let table = "TABLE = \"A B\"\n";
+    let consts = "A = 1\nB = 2\nC = 3\n";
+    for (tag, body) in [
+        (
+            "fstring-getattr",
+            "def load(token, n):\n    return getattr(token, f\"{n}\")\n\nload(1, 2)\n",
+        ),
+        (
+            "fstring-get",
+            "def load(n):\n    return globals().get(f\"{n}\")\n\nload(1)\n",
+        ),
+    ] {
+        let d = go(
+            tag,
+            &[
+                ("token.py", consts),
+                ("g.py", &format!("import token\n\n{table}\n{body}")),
+            ],
+        );
+        assert_eq!(d, ["A:low", "B:low", "C:medium"], "{tag}");
+    }
+}
+
+#[test]
+fn python_a_testcase_base_imported_under_another_name_is_still_one() {
+    let (d, only) = run(
+        "py-testcase-alias",
+        &[(
+            "scripts/release_tests.py",
+            "from unittest import TestCase as Base\n\n\nclass T(Base):\n    class Inner:\n        def m(self):\n            return 1\n\n\nclass NotATest(object):\n    pass\n",
+        )],
+        dead::Config::default(),
+    );
+    assert_eq!(d, ["NotATest:medium"]);
+    assert!(only.is_empty(), "{only:?}");
+}
+
+#[test]
+fn python_escapes_and_plain_f_strings_in_a_dynamic_file() {
+    let lookup = "def load(token, n):\n    return getattr(token, n)\n\n\nload(1, 2)\n";
+    // `"x\n"` holds the escape `\n`, not the word `n`; a one-letter name stays medium.
+    let d = go(
+        "py-escape",
+        &[
+            ("token.py", "t = 1\nA = 2\nB = 3\n"),
+            (
+                "g.py",
+                &format!(
+                    "import token\n\nTEXT = \"line\\n\\t\\x41\"\nTABLE = f\"A B\"\n\n{lookup}"
+                ),
+            ),
+        ],
+    );
+    assert_eq!(d, ["A:low", "B:low", "t:medium"]);
+}
+
+#[test]
+fn python_setup_py_entry_points_are_read_from_the_entry_points_argument() {
+    let pkg = "def _main():\n    pass\n\n\ndef _helper():\n    pass\n\n\ndef _dead():\n    pass\n";
+    for (tag, text) in [
+        (
+            "setup-const",
+            "SCRIPTS = ['p-cli = pkg:_main']\nsetup(name='p', entry_points={'console_scripts': SCRIPTS})\n",
+        ),
+        (
+            "setup-quoted-mention",
+            "setup(name='p', description=\"entry_points\", entry_points={'console_scripts': ['p-cli = pkg:_main']})\n",
+        ),
+        (
+            "setup-description-after",
+            "setup(name='p', entry_points={'console_scripts': ['p-cli = pkg:_main']},\n      description=\"demo = pkg:_helper\")\n",
+        ),
+        (
+            "setup-ini-string",
+            "setup(name='p', entry_points=\"\"\"\n[console_scripts]\np-cli = pkg:_main\n\"\"\", description='x = pkg:_helper')\n",
+        ),
+    ] {
+        let d = go(tag, &[("setup.py", text), ("pkg/__init__.py", pkg)]);
+        assert_eq!(d, ["_dead:high", "_helper:high"], "{tag}");
+    }
+}
+
+#[test]
+fn python_named_escapes_and_raw_strings_in_a_dynamic_file() {
+    let lookup = "def load(token, n):\n    return getattr(token, n)\n\n\nload(1, 2)\n";
+    let d = go(
+        "py-named-escape",
+        &[
+            ("token.py", "LATIN = 1\ntest = 2\nest = 3\n"),
+            (
+                "g.py",
+                &format!("import token\n\nTEXT = \"\\N{{LATIN}}\"\nRAW = r\"\\test\"\n\n{lookup}"),
+            ),
+        ],
+    );
+    // `\N{LATIN}` is one escape; in a raw string the backslash is a letter of its own.
+    assert_eq!(d, ["LATIN:medium", "est:medium", "test:low"]);
+}
+
+#[test]
+fn python_a_method_in_a_block_of_the_class_body_is_the_class_s_method() {
+    let src = "class C:\n    if __debug__:\n\n        def __post_init__(self):\n            pass\n\n    try:\n\n        def _gone(self):\n            pass\n\n    except ImportError:\n        pass\n\n\ndef main():\n    return C()\n\n\nif __name__ == \"__main__\":\n    main()\n";
+    let d = go("py-class-block", &[("app.py", src)]);
+    // The dunder is reached with its class; the plain method of the try block is a dead method.
+    assert_eq!(d, ["_gone:high"]);
+}
+
+#[test]
+fn rust_write_and_writeln_use_write_fmt() {
+    let src = "struct W;\n\nimpl W {\n    fn write_fmt(&mut self) {}\n    fn write_str(&mut self) {}\n}\n\nfn main() {\n    let mut w = W;\n    write!(w, \"x\");\n    writeln!(w);\n}\n";
+    let d = go("rs-write-macro", &[("src/main.rs", src)]);
+    assert_eq!(d, ["write_str:high"]);
+}
+
+#[test]
+fn low_items_are_listed_but_not_counted() {
+    let src = "def _hidden():\n    return 1\n\n\ndef _plain():\n    return 2\n\n\ndef main():\n    return 0\n\n\nTABLE = \"_hidden\"\n\n\ndef look(x):\n    return getattr(x, \"y\")\n\n\nif __name__ == \"__main__\":\n    main()\n";
+    let dir = std::env::temp_dir().join(format!("fp-dead-low-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("app.py"), src).unwrap();
+    let (mut m, _) = measure_all(
+        std::slice::from_ref(&dir),
+        &[],
+        &footprint::testcode::TestRules::default(),
+    )
+    .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    dead::find(&mut m, &dead::Config::default(), &Packaging::default());
+    let f = &m[0];
+    let names: Vec<_> = f
+        .dead
+        .iter()
+        .map(|d| (d.name.as_str(), d.confidence))
+        .collect();
+    assert!(
+        names.contains(&("_hidden", dead::Confidence::Low)),
+        "{names:?}"
+    );
+    assert_eq!(f.dead_low, Some(1));
+    // `_plain` (high), `TABLE` and `look` (medium) count; `_hidden` (low) does not, nor its lines.
+    assert_eq!(f.dead_definitions, Some(3), "{names:?}");
+    assert_eq!(f.dead_high.unwrap() + f.dead_medium.unwrap(), 3);
+    assert_eq!(f.dead_code_lines.0, 2 + 1 + 2);
+}

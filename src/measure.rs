@@ -93,6 +93,38 @@ pub struct FileMetrics {
     /// output.
     #[serde(skip)]
     pub repeats_run: bool,
+    /// Its definitions and what they use, for the dead-code sweep (`crate::dead`). Kept only
+    /// where the clones are looked for, in the languages the sweep reads. Not part of the output.
+    #[serde(skip)]
+    pub dead_facts: Option<Box<crate::dead::Facts>>,
+    /// The definitions nothing reaches from the roots, outermost only, with their confidence.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dead: Vec<crate::dead::Dead>,
+    /// Definitions that only tests reach (their roots left out).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub test_only: Vec<crate::dead::TestOnly>,
+    /// The measures of `dead`; `None` (left out of the JSON) where the sweep did not run, which
+    /// is not a measured 0. `dead_definitions` and `dead_density` count high and medium items
+    /// only; low items (a string spells the name) are in `dead` and in `dead_low`, not counted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dead_definitions: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dead_density: Option<f64>,
+    /// The lines of dead code and the lines of code `dead_density` is the share of; for the
+    /// project's own share. Not part of the output.
+    #[serde(skip)]
+    pub dead_code_lines: (u32, u32),
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dead_high: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dead_medium: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dead_low: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub test_only_definitions: Option<u64>,
+    /// Whether the sweep ran over the project this file is in. Not part of the output.
+    #[serde(skip)]
+    pub dead_run: bool,
     /// The first line where its parser found a syntax error, if it found one: what fp measured
     /// past it may be partial, so a clean result for the file isn't one fp can vouch for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -205,6 +237,7 @@ struct Walked {
     lines: Vec<crate::hazards::LineKind>,
     dofs: Vec<crate::interface::FunctionDof>,
     clone_tokens: Vec<((usize, usize), crate::clones::tokens::FnTokens)>,
+    dead_facts: Option<crate::dead::Facts>,
 }
 
 /// Every pass that reads a file's tree, in one walk of it (see [`crate::passes`]).
@@ -283,6 +316,8 @@ fn walk_once(
         crate::hazards::HazardPass::new(language, code, regions.clone(), &exported)
             .with_typing(typing);
     let mut clone_pass = crate::clones::tokens::Tokenise::new(language, code);
+    let dead_on = clone_tokens && matches!(language, Language::Python | Language::Rust);
+    let mut dead_pass = crate::dead::facts::DeadPass::new(language, code);
     let mut visitors: Vec<&mut dyn Visitor<'_>> = vec![
         &mut import_pass,
         &mut uses,
@@ -296,6 +331,9 @@ fn walk_once(
     }
     if clone_tokens {
         visitors.push(&mut clone_pass);
+    }
+    if dead_on {
+        visitors.push(&mut dead_pass);
     }
     crate::passes::walk(tree.root_node(), &mut visitors);
     drop(visitors);
@@ -318,6 +356,7 @@ fn walk_once(
         lines,
         dofs,
         clone_tokens: clone_pass.finish(),
+        dead_facts: dead_on.then(|| dead_pass.finish()),
     };
     (walked, rerun)
 }
@@ -369,6 +408,7 @@ pub fn measure_file(
         lines,
         dofs,
         clone_tokens,
+        mut dead_facts,
     } = walked;
     let names = locality::Names::new(&uses, &facts);
     for f in &mut functions {
@@ -390,6 +430,18 @@ pub fn measure_file(
         f.is_test = is_test || inline.contains(f.start_line);
     }
     let clone_tokens = clone_tokens_of(&functions, clone_tokens);
+    if let Some(d) = dead_facts.as_mut() {
+        let code_in = |a: u32, b: u32| -> u32 {
+            (a..=b)
+                .filter(|&l| lines.get(l as usize - 1).is_some_and(|k| k.code && !k.skip))
+                .count() as u32
+        };
+        for def in &mut d.defs {
+            def.test |= is_test || inline.contains(def.start as usize);
+            def.code_lines = code_in(def.start, def.end);
+        }
+        d.code_lines = lines.iter().filter(|k| k.code && !k.skip).count() as u32;
+    }
     let worst = |tests: bool| {
         functions
             .iter()
@@ -481,6 +533,17 @@ pub fn measure_file(
         repeated_rules: None,
         rule_lines: None,
         repeats_run: false,
+        dead_facts: dead_facts.map(Box::new),
+        dead: Vec::new(),
+        test_only: Vec::new(),
+        dead_definitions: None,
+        dead_density: None,
+        dead_code_lines: (0, 0),
+        dead_high: None,
+        dead_medium: None,
+        dead_low: None,
+        test_only_definitions: None,
+        dead_run: false,
         facts,
     })
 }

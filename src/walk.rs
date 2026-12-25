@@ -30,7 +30,17 @@ pub struct SourceFile {
 /// files, and leaving out paths matching an `exclude` glob (gitignore syntax, relative to
 /// each root: `third_party/`, `**/generated/*.rs`).
 pub fn source_files(roots: &[PathBuf], exclude: &[String]) -> anyhow::Result<Vec<SourceFile>> {
+    Ok(walk_files(roots, exclude)?.0)
+}
+
+/// `source_files`, and with it the files without an extension (a script may be one: the dead-code
+/// sweep reads those whose first line is a shebang), from the same walk of the tree.
+pub fn walk_files(
+    roots: &[PathBuf],
+    exclude: &[String],
+) -> anyhow::Result<(Vec<SourceFile>, Vec<PathBuf>)> {
     let mut files = Vec::new();
+    let mut bare = Vec::new();
     for root in roots {
         let mut overrides = ignore::overrides::OverrideBuilder::new(root);
         for glob in exclude {
@@ -47,6 +57,9 @@ pub fn source_files(roots: &[PathBuf], exclude: &[String]) -> anyhow::Result<Vec
                 .strip_prefix(root)
                 .map_or_else(|_| entry.path().to_path_buf(), Path::to_path_buf);
             let path = tidy(entry.path());
+            if entry.path().extension().is_none() {
+                bare.push(entry.path().to_path_buf());
+            }
             if let Some((language, grammar)) = Language::of(&path) {
                 files.push(SourceFile {
                     path,
@@ -59,7 +72,9 @@ pub fn source_files(roots: &[PathBuf], exclude: &[String]) -> anyhow::Result<Vec
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
     files.dedup_by(|a, b| a.path == b.path);
-    Ok(files)
+    bare.sort();
+    bare.dedup();
+    Ok((files, bare))
 }
 
 /// What a project leaves out unless asked not to: directories of vendored code (`vendor/`,
@@ -253,7 +268,19 @@ pub fn measure_all_cached(
     tests: &crate::testcode::TestRules,
     cache: Option<&Cache>,
 ) -> anyhow::Result<(Vec<FileMetrics>, Vec<Skipped>)> {
-    let results: Vec<Result<FileMetrics, Skipped>> = source_files(roots, exclude)?
+    let (files, skipped, _) = measure_all_and_bare(roots, exclude, tests, cache)?;
+    Ok((files, skipped))
+}
+
+/// `measure_all_cached`, and the paths of the files without an extension the walk met.
+pub fn measure_all_and_bare(
+    roots: &[PathBuf],
+    exclude: &[String],
+    tests: &crate::testcode::TestRules,
+    cache: Option<&Cache>,
+) -> anyhow::Result<(Vec<FileMetrics>, Vec<Skipped>, Vec<PathBuf>)> {
+    let (sources, bare) = walk_files(roots, exclude)?;
+    let results: Vec<Result<FileMetrics, Skipped>> = sources
         .into_par_iter()
         .map(|f| measure_path(&f.path, &f.role, f.language, f.grammar, tests, cache))
         .collect();
@@ -265,7 +292,7 @@ pub fn measure_all_cached(
             Err(s) => skipped.push(s),
         }
     }
-    Ok((files, skipped))
+    Ok((files, skipped, bare))
 }
 
 /// Why `code` reads as machine-written, if it does: a generated-file header in its first lines

@@ -39,6 +39,16 @@ pub const METRICS: &[(&str, Extract)] = &[
         r.metrics.repeated_rules.map(|n| n as f64)
     }),
     ("rule_lines", |r| r.metrics.rule_lines.map(|n| n as f64)),
+    ("dead_definitions", |r| {
+        r.metrics.dead_definitions.map(|n| n as f64)
+    }),
+    ("dead_density", |r| r.metrics.dead_density),
+    ("dead_high", |r| r.metrics.dead_high.map(|n| n as f64)),
+    ("dead_medium", |r| r.metrics.dead_medium.map(|n| n as f64)),
+    ("dead_low", |r| r.metrics.dead_low.map(|n| n as f64)),
+    ("test_only_definitions", |r| {
+        r.metrics.test_only_definitions.map(|n| n as f64)
+    }),
     ("max_lcom4", |r| Some(r.metrics.max_lcom4 as f64)),
     ("panics", |r| Some(f64::from(r.metrics.hazards.panics))),
     ("swallowed", |r| {

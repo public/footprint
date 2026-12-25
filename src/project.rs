@@ -136,6 +136,7 @@ impl Project {
         let repo = history::repo_of(&roots[0]);
         let (config, guidance) =
             load_config(repo.as_deref(), &roots[0], options.config.as_deref())?;
+        config.dead.check()?;
         let rules = crate::testcode::TestRules::new(&config.tests)?
             .with_typing(&config.typing)?
             .with_clone_tokens(options.clones);
@@ -146,8 +147,16 @@ impl Project {
                 config.tests, config.typing, options.clones
             ));
         }
-        let (mut files, skipped) =
-            crate::walk::measure_all_cached(&roots, &exclude, &rules, options.cache.as_deref())?;
+        let (mut files, skipped, bare) =
+            crate::walk::measure_all_and_bare(&roots, &exclude, &rules, options.cache.as_deref())?;
+        // Before the clones: the facts are given back before that search holds its tokens.
+        if options.clones {
+            crate::dead::find(&mut files, &config.dead, &{
+                let mut p = crate::dead::sweep::Packaging::read(&roots[0]);
+                p.scripts = crate::dead::scripts::read(&bare);
+                p
+            });
+        }
         let clones = if options.clones {
             crate::clones::find(&mut files, &crate::clones::Params::default())
         } else {
@@ -282,6 +291,36 @@ impl Project {
                     .map(|f| f.rule_lines.unwrap_or(0))
                     .sum(),
             );
+        }
+        if self.files.iter().any(|f| f.dead_run) {
+            let sum = |get: fn(&crate::measure::FileMetrics) -> Option<u64>| -> Option<u64> {
+                Some(
+                    self.files
+                        .iter()
+                        .filter(|f| !f.is_test)
+                        .map(|f| get(f).unwrap_or(0))
+                        .sum(),
+                )
+            };
+            o.overall.dead_definitions = sum(|f| f.dead_definitions);
+            let (dead, code) = self.files.iter().filter(|f| !f.is_test && f.dead_run).fold(
+                (0u64, 0u64),
+                |(d, c), f| {
+                    (
+                        d + u64::from(f.dead_code_lines.0),
+                        c + u64::from(f.dead_code_lines.1),
+                    )
+                },
+            );
+            o.overall.dead_density = Some(if code == 0 {
+                0.0
+            } else {
+                dead as f64 / code as f64
+            });
+            o.overall.dead_high = sum(|f| f.dead_high);
+            o.overall.dead_medium = sum(|f| f.dead_medium);
+            o.overall.dead_low = sum(|f| f.dead_low);
+            o.overall.test_only_definitions = sum(|f| f.test_only_definitions);
         }
         if let Some(selection) = &self.selection {
             overview::add_over_selection(&mut o, &self.files, selection, self.history.as_deref());

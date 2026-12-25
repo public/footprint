@@ -22,7 +22,7 @@ Normalisation (set on the clean/messy pairs, not on the repositories read below)
 - A candidate has at least 5 nodes (a name, a literal or an operator 1, a member access or a call 2,
   counted on the tree as written), an operator, and a public field or a named constant. Statements
   are not candidates, which keeps `if not x: raise ValueError(...)` out. `&x`, `x?`, `x.await` and
-  `(x)` are part of the expression inside. In TypeScript `x?.price` is the same as `x.price`: the
+  `(x)` are part of the expression inside. In TypeScript a path `x?.price` (x, a.b, this) is the same as `x.price` (on a call or index result, `f(x)?.price` is not compared while `f(x).price` is): the
   same rule, allowing for a missing value. Known limit: `x!.price` (a non-null assertion) is not
   an expression fp compares, so a rule written with it is not found.
 
@@ -120,7 +120,7 @@ Wall time on wicket: 4.4 to 5.1 s on main, 4.1 to 4.8 s on the branch.
 
 ## Limits and known faults
 
-- TypeScript `x!.price` (non-null assertion) is not compared; `x?.price` is the same as `x.price`.
+- TypeScript `x!.price` (non-null assertion) is not compared; a path `x?.price` is the same as `x.price`, but `f(x)?.price` on a call or index result is not compared (`f(x).price` is).
 
 - `local.CONST` keeps the local's name in the hash (`y.PRICE` and `q.PRICE` are two patterns). Not
   changed; it hides some groups.

@@ -347,6 +347,22 @@ pub struct Overall {
     pub repeat_groups: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rule_lines: Option<u64>,
+    /// Definitions nothing reaches from the roots, by confidence, and the ones only tests
+    /// reach (`crate::dead`). Absent when the sweep did not run, which is not 0. High and medium
+    /// only: `dead_low` is its own number and is not in this count or in `dead_density`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dead_definitions: Option<u64>,
+    /// The lines of dead code over the lines of code of the files measured (tests left out).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dead_density: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dead_high: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dead_medium: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dead_low: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub test_only_definitions: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize)]

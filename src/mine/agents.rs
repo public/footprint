@@ -55,6 +55,16 @@ const METRICS: &[(&str, Extract)] = &[
     }),
     ("repeated_rules", |f| f.m.repeated_rules.map(|n| n as f64)),
     ("rule_lines", |f| f.m.rule_lines.map(|n| n as f64)),
+    ("dead_definitions", |f| {
+        f.m.dead_definitions.map(|n| n as f64)
+    }),
+    ("dead_density", |f| f.m.dead_density),
+    ("dead_high", |f| f.m.dead_high.map(|n| n as f64)),
+    ("dead_medium", |f| f.m.dead_medium.map(|n| n as f64)),
+    ("dead_low", |f| f.m.dead_low.map(|n| n as f64)),
+    ("test_only_definitions", |f| {
+        f.m.test_only_definitions.map(|n| n as f64)
+    }),
     ("max_lcom4", |f| Some(f.m.max_lcom4 as f64)),
     ("sequential_pairs", |f| Some(f.m.sequential_pairs as f64)),
     ("guarded_pairs", |f| Some(f.m.guarded_pairs as f64)),
@@ -347,7 +357,16 @@ pub(crate) fn results_from_values<K>(rows: &[(K, Cost, Vec<Option<f64>>)]) -> Ve
 pub(crate) fn is_clone_metric(name: &str) -> bool {
     matches!(
         name,
-        "duplicated_lines" | "duplicated_share" | "repeated_rules" | "rule_lines"
+        "duplicated_lines"
+            | "duplicated_share"
+            | "repeated_rules"
+            | "rule_lines"
+            | "dead_definitions"
+            | "dead_density"
+            | "dead_high"
+            | "dead_medium"
+            | "dead_low"
+            | "test_only_definitions"
     )
 }
 
@@ -458,8 +477,18 @@ mod tests {
             "duplicated_share",
             "repeated_rules",
             "rule_lines",
+            "dead_definitions",
+            "dead_density",
+            "dead_high",
+            "dead_medium",
+            "dead_low",
+            "test_only_definitions",
         ] {
             assert!(super::is_clone_metric(n), "{n}");
+            assert!(
+                super::METRICS.iter().any(|(m, _)| *m == n),
+                "{n} is a column"
+            );
         }
         // An older hazard measure that has a value whether or not copies were looked for.
         assert!(!super::is_clone_metric("repeated_lines"));

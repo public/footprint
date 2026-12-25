@@ -116,6 +116,22 @@ def extract_function_clones(report):
     )
 
 
+def extract_dead_items(report):
+    """Definitions no root reaches, found by mark and sweep (fp-78w.4); the names are the dead items'.
+
+    A method is named by its own name (`_add`), as the ground truth's markers allow.
+    """
+    overall = report.get("overall", {})
+    if "dead_definitions" not in overall:
+        return None
+    names = [d["name"] for f in code_files(report) for d in f.get("dead", [])]
+    value = overall["dead_definitions"]
+    by = ", ".join(
+        f"{overall.get('dead_' + c, 0)} {c}" for c in ("high", "medium", "low")
+    )
+    return Measurement(value, f"{value} ({by})", names)
+
+
 def extract_repeated_rules(report):
     """Groups of small repeated rules: expressions found in two or more functions (fp-78w.10).
 
@@ -187,7 +203,7 @@ EXPECTATIONS = [
         "dead items",
         "higher",
         {"small": "worse", "large": "worse"},
-        None,
+        extract_dead_items,
         "dead_items",
     ),
     Row(

@@ -10,6 +10,7 @@ pub mod cohesion;
 pub mod config;
 pub mod couple;
 pub mod db;
+pub mod dead;
 pub mod events;
 mod gitpath;
 pub mod graph;

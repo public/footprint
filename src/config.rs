@@ -72,6 +72,7 @@ pub struct Config {
     pub guidance: Guidance,
     pub couple: Couple,
     pub typing: Typing,
+    pub dead: crate::dead::Config,
 }
 
 /// What counts as a type escape, a type assertion and a type suppression, per language. A key

@@ -65,6 +65,27 @@ pub struct Metrics {
     pub repeated_rules: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rule_lines: Option<u64>,
+    /// Dead code (`crate::dead`), high and medium items only (not `dead_low`); `None` where the
+    /// sweep did not run, which is not 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dead_definitions: Option<u64>,
+    /// Lines of high and medium dead items over the code lines (low items left out); `None`
+    /// where the sweep did not run, which is not 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dead_density: Option<f64>,
+    /// Dead code (`crate::dead`); `None` where the sweep did not run, which is not 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dead_high: Option<u64>,
+    /// Dead code (`crate::dead`); `None` where the sweep did not run, which is not 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dead_medium: Option<u64>,
+    /// Dead code (`crate::dead`); `None` where the sweep did not run, which is not 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dead_low: Option<u64>,
+    /// Dead code (`crate::dead`); `None` where the sweep did not run, which is not 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_only_definitions: Option<u64>,
+
     /// Its interface: items it exports, and how many other files import by name.
     /// The most disconnected method groups in one of its types (LCOM4).
     #[serde(default)]
@@ -262,6 +283,12 @@ fn rows_for(commit: &CommitRecord, tree: &Path, options: &Options) -> Result<Vec
                 duplicated_share: f.duplicated_share,
                 repeated_rules: f.repeated_rules,
                 rule_lines: f.rule_lines,
+                dead_definitions: f.dead_definitions,
+                dead_density: f.dead_density,
+                dead_high: f.dead_high,
+                dead_medium: f.dead_medium,
+                dead_low: f.dead_low,
+                test_only_definitions: f.test_only_definitions,
                 max_lcom4: f.max_lcom4,
                 hazards: f.hazards.clone(),
                 exported_items: g.exported_items,
