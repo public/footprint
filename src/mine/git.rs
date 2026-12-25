@@ -224,6 +224,7 @@ pub struct FileChange {
 
 pub struct Options {
     pub max_files: usize,
+    /// Files to leave out: gitignore lines, from the repository's root.
     pub exclude: Vec<String>,
     /// Passed to `git log` (`--since=…`, a revision range); empty for all of HEAD's history.
     pub log_args: Vec<String>,
@@ -507,8 +508,11 @@ pub fn mine_cached(
     cache: Option<&Path>,
 ) -> Result<Vec<CommitRecord>> {
     let raws = raw_commits(repo, &options.log_args, cache)?;
-    let ignored = ignored_paths(&options.exclude)?;
-    let mut modules = Modules::new(repo);
+    let ignored = generated_paths()?;
+    let excluded = crate::globs::compile(&options.exclude, "--exclude")?;
+    // The paths git reports are from the repository's root, whatever directory `repo` is.
+    let root = crate::history::repo_of(repo);
+    let mut modules = Modules::new(root.as_deref().unwrap_or(repo));
 
     let mut out = Vec::new();
     for raw in raws {
@@ -525,7 +529,9 @@ pub fn mine_cached(
 
         let files: Vec<FileChange> = changes
             .into_iter()
-            .filter(|c| !is_ignored(&c.path, &ignored))
+            .filter(|c| {
+                !is_ignored(&c.path, &ignored) && !crate::globs::matches(&excluded, &c.path)
+            })
             .map(|c| {
                 let module = modules.of(&c.path);
                 let language = Language::of(Path::new(&c.path)).map(|(l, _)| l);
@@ -606,20 +612,10 @@ fn numstat_entries<'a>(
     out
 }
 
-fn ignored_paths(exclude: &[String]) -> Result<GlobSet> {
+fn generated_paths() -> Result<GlobSet> {
     let mut set = GlobSetBuilder::new();
-    for pattern in GENERATED
-        .iter()
-        .copied()
-        .chain(exclude.iter().map(String::as_str))
-    {
-        // A bare directory (`experiments/`) means everything under it.
-        let pattern = if pattern.ends_with('/') {
-            format!("{pattern}**")
-        } else {
-            pattern.to_owned()
-        };
-        set.add(Glob::new(&pattern).with_context(|| format!("bad glob {pattern}"))?);
+    for pattern in GENERATED {
+        set.add(Glob::new(pattern)?);
     }
     Ok(set.build()?)
 }
@@ -909,17 +905,16 @@ mod tests {
 
     #[test]
     fn ignored_files() {
-        let set = ignored_paths(&["experiments/".to_owned()]).unwrap();
+        let set = generated_paths().unwrap();
         assert!(is_ignored("Cargo.lock", &set));
         assert!(is_ignored("web/package-lock.json", &set));
         assert!(is_ignored("third_party/x/lib.rs", &set));
-        assert!(is_ignored("experiments/a/b.rs", &set));
         assert!(!is_ignored("src/lib.rs", &set));
     }
 
     #[test]
     fn vendor_directories_are_ignored_at_any_depth_but_files_named_like_them_are_not() {
-        let set = ignored_paths(&[]).unwrap();
+        let set = generated_paths().unwrap();
         assert!(is_ignored("_vendor/copied.py", &set));
         assert!(is_ignored("src/pip/_vendor/copied.py", &set));
         assert!(is_ignored("a/b/_vendor/sub/lib.rs", &set));

@@ -738,7 +738,7 @@ pub fn change_measures(
     let rules = crate::testcode::TestRules::new(&project.config.tests)?
         .with_typing(&project.config.typing)?
         .with_clone_tokens(true);
-    let visible = crate::walk::Visible::new(repo, &project.exclude)?;
+    let visible = crate::walk::Visible::new(repo, &project.exclude, project.left_out.clone())?;
     // The files the change touched that the project did not measure as they are in the result,
     // measured from their bytes at the result.
     let project_paths: std::collections::HashSet<&str> =

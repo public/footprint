@@ -2,6 +2,7 @@
 
 pub mod activity;
 pub mod activity_fetch;
+pub mod attributes;
 pub mod branches;
 pub mod calibrate;
 pub mod change;

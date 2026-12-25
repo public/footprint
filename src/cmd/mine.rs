@@ -248,8 +248,8 @@ pub struct GitArgs {
     /// Mark commits changing more files than this as skipped (sweeping changes).
     #[arg(long, default_value_t = 50)]
     max_files: usize,
-    /// Leave out files matching this glob, on top of lockfiles and the built-in generated and
-    /// vendored patterns; repeatable.
+    /// Leave out files matching this glob (gitignore syntax, from the repository's root), on
+    /// top of lockfiles and the built-in generated and vendored patterns; repeatable.
     #[arg(long, value_name = "GLOB")]
     exclude: Vec<String>,
     /// Arguments for `git log` after `--`: a revision range, `--since=…`.
@@ -268,7 +268,8 @@ pub struct JoinArgs {
     /// Commits changing more files than this aren't one change.
     #[arg(long, default_value_t = 50)]
     max_files: usize,
-    /// Leave out files matching this glob, from history and from measuring; repeatable.
+    /// Leave out files matching this glob, from history and from measuring (gitignore syntax,
+    /// from the repository's root, also when started in a subdirectory); repeatable.
     #[arg(long, value_name = "GLOB")]
     exclude: Vec<String>,
     /// How many dependency edges reach follows.
@@ -308,7 +309,8 @@ pub struct SzzArgs {
     /// Fix commits changing more files than this are left out (sweeping changes).
     #[arg(long, default_value_t = 50)]
     max_files: usize,
-    /// Leave out files matching this glob; repeatable.
+    /// Leave out files matching this glob (gitignore syntax, from the repository's root);
+    /// repeatable.
     #[arg(long, value_name = "GLOB")]
     exclude: Vec<String>,
 }
@@ -317,7 +319,7 @@ pub struct SzzArgs {
 pub struct AgentsArgs {
     /// Repositories to analyse, each on its own. Defaults to the current directory.
     repos: Vec<PathBuf>,
-    /// Leave out paths matching this glob; repeatable.
+    /// Leave out paths matching this glob (gitignore syntax, from each path given); repeatable.
     #[arg(long, value_name = "GLOB")]
     exclude: Vec<String>,
     /// Print as JSON.
@@ -351,7 +353,8 @@ pub struct ContextArgs {
 pub struct ReadsArgs {
     /// Repositories to analyse, each on its own. Defaults to the current directory.
     repos: Vec<PathBuf>,
-    /// Leave out paths matching this glob; repeatable.
+    /// Leave out paths matching this glob (gitignore syntax, from the repository's root);
+    /// repeatable.
     #[arg(long, value_name = "GLOB")]
     exclude: Vec<String>,
     /// How many dependency edges the reading list follows.

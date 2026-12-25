@@ -85,16 +85,24 @@ impl Base {
     /// separators; `None` outside it, where no setting's path matches. The empty base (the
     /// default) takes `path` as relative to it already.
     pub fn relative(&self, path: &Path) -> Option<String> {
-        let relative = if self.0.is_empty() {
-            path.strip_prefix(".").unwrap_or(path).to_path_buf()
+        self.split(path).map(|(_, relative)| relative)
+    }
+
+    /// `relative`, and the base directory it is from (empty for the empty base).
+    pub(crate) fn split(&self, path: &Path) -> Option<(&Path, String)> {
+        let (base, relative) = if self.0.is_empty() {
+            (
+                Path::new(""),
+                path.strip_prefix(".").unwrap_or(path).to_path_buf(),
+            )
         } else {
             let path = absolute(path);
-            self.0
-                .iter()
-                .find_map(|d| path.strip_prefix(d).ok())?
-                .to_path_buf()
+            self.0.iter().find_map(|d| {
+                let relative = path.strip_prefix(d).ok()?;
+                Some((d.as_path(), relative.to_path_buf()))
+            })?
         };
-        Some(relative.to_string_lossy().replace('\\', "/"))
+        Some((base, relative.to_string_lossy().replace('\\', "/")))
     }
 }
 

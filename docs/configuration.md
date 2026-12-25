@@ -6,7 +6,7 @@ optional, and these are the defaults or examples:
 
 ```toml
 [paths]
-exclude = ["tests/fixtures/", "docs/assets/vendor/"]   # on top of --exclude
+exclude = ["tests/fixtures/", "docs/assets/vendor/"]   # on top of --exclude; from the repository's root
 
 [tests]
 dirs = ["tests", "test", "__tests__", "testdata"]   # files under these are tests

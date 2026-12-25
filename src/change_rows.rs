@@ -128,7 +128,7 @@ fn one(
     let loaded = crate::project::measure_tree(&root, Some(cache), &Default::default(), &root);
     cache.evict_unused(KEEP_SNAPSHOTS);
     let tf = loaded.with_context(|| format!("measuring {commit}"))?;
-    let visible = crate::walk::Visible::new(&root, &tf.exclude)?;
+    let visible = crate::walk::Visible::new(&root, &tf.exclude, tf.left_out.clone())?;
     let mut edits = Vec::new();
     // Metadata and scripts that changed, with their bytes at the parent.
     let mut packaging = Vec::new();

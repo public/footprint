@@ -1,11 +1,16 @@
 //! Find the files to measure and measure them in parallel.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use ignore::WalkBuilder;
+use ignore::gitignore::Gitignore;
 use rayon::prelude::*;
 use serde::Serialize;
 
+use crate::attributes::Attributes;
+use crate::globs::{self, Base};
 use crate::lang::Language;
 use crate::measure::{FileMetrics, measure_file};
 
@@ -28,7 +33,8 @@ pub struct SourceFile {
 
 /// Every source file under `roots` that footprint reads, honouring .gitignore and hidden
 /// files, and leaving out paths matching an `exclude` glob (gitignore syntax, relative to
-/// each root: `third_party/`, `**/generated/*.rs`).
+/// each root: `third_party/`, `**/generated/*.rs`; `!` takes back). A root that is itself a
+/// file is read whatever the globs say.
 pub fn source_files(roots: &[PathBuf], exclude: &[String]) -> anyhow::Result<Vec<SourceFile>> {
     Ok(walk_files(roots, exclude)?.0)
 }
@@ -39,15 +45,74 @@ pub fn walk_files(
     roots: &[PathBuf],
     exclude: &[String],
 ) -> anyhow::Result<(Vec<SourceFile>, Vec<PathBuf>)> {
+    walk_without(roots, exclude, &LeftOut::default())
+}
+
+/// What a project itself says to leave out, whose paths count from `base`, the project's root,
+/// so that a file's answer doesn't depend on the directory measured.
+#[derive(Default)]
+pub struct LeftOut {
+    pub base: Base,
+    /// Lists of gitignore lines (`[paths] exclude`), each with what to call it.
+    pub lists: Vec<(&'static str, Gitignore)>,
+    /// What `.gitattributes` files mark vendored or generated, when that is left out.
+    pub attributes: Option<Attributes>,
+}
+
+impl LeftOut {
+    /// What leaves `path` out, if anything does.
+    fn by(&self, path: &Path) -> Option<&'static str> {
+        let (base, path) = self.base.split(path)?;
+        let listed = self.lists.iter().find(|(_, l)| globs::matches(l, &path));
+        listed.map(|(what, _)| *what).or_else(|| {
+            let marked = self.attributes.as_ref()?.marks(base, &path);
+            marked.then_some(".gitattributes")
+        })
+    }
+}
+
+fn walk_without(
+    roots: &[PathBuf],
+    exclude: &[String],
+    left_out: &LeftOut,
+) -> anyhow::Result<(Vec<SourceFile>, Vec<PathBuf>)> {
+    // Not the walker's own overrides: they can't take back with `!`, as history's reading of
+    // the same globs can.
+    let excluded = globs::compile(exclude, "--exclude")?;
     let mut files = Vec::new();
     let mut bare = Vec::new();
     for root in roots {
-        let mut overrides = ignore::overrides::OverrideBuilder::new(root);
-        for glob in exclude {
-            overrides.add(&format!("!{glob}"))?;
-        }
-        let walker = WalkBuilder::new(root).overrides(overrides.build()?).build();
-        for entry in walker.flatten() {
+        // For a root the project leaves wholly out: what did.
+        let mut kept = false;
+        let mut left_out_by = BTreeSet::new();
+        // The directories the project's lists kept the walk out of.
+        let skipped = Arc::new(Mutex::new(Vec::new()));
+        let mut walker = WalkBuilder::new(root);
+        walker.filter_entry({
+            let (root, excluded, skipped) = (root.clone(), excluded.clone(), skipped.clone());
+            let (base, lists) = (left_out.base.clone(), left_out.lists.clone());
+            move |entry| {
+                if !entry.file_type().is_some_and(|t| t.is_dir()) {
+                    return true;
+                }
+                let role = entry.path().strip_prefix(&root).unwrap_or(entry.path());
+                if skips(&excluded, &role.to_string_lossy()) {
+                    return false;
+                }
+                let Some(path) = base.relative(entry.path()) else {
+                    return true;
+                };
+                if !lists.iter().any(|(_, list)| skips(list, &path)) {
+                    return true;
+                }
+                skipped
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(entry.path().to_path_buf());
+                false
+            }
+        });
+        for entry in walker.build().flatten() {
             if !entry.file_type().is_some_and(|t| t.is_file()) {
                 continue;
             }
@@ -56,11 +121,21 @@ pub fn walk_files(
                 .path()
                 .strip_prefix(root)
                 .map_or_else(|_| entry.path().to_path_buf(), Path::to_path_buf);
+            // A file named as a root is read whatever is left out.
+            if entry.depth() > 0
+                && let Some(by) = exclusion(&excluded, left_out, &role, entry.path())
+            {
+                if Language::of(entry.path()).is_some() {
+                    left_out_by.extend(by);
+                }
+                continue;
+            }
             let path = tidy(entry.path());
             if entry.path().extension().is_none() {
                 bare.push(entry.path().to_path_buf());
             }
             if let Some((language, grammar)) = Language::of(&path) {
+                kept = true;
                 files.push(SourceFile {
                     path,
                     role,
@@ -68,6 +143,33 @@ pub fn walk_files(
                     grammar,
                 });
             }
+        }
+        // Never silently: it looks like a directory with no code in it. Only then are the
+        // directories skipped looked into, each as far as its first file of code.
+        if !kept {
+            let skipped = skipped
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for dir in skipped.iter() {
+                left_out_by.extend(
+                    WalkBuilder::new(dir)
+                        .build()
+                        .flatten()
+                        .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
+                        .filter(|e| Language::of(e.path()).is_some())
+                        .find_map(|e| {
+                            let role = e.path().strip_prefix(root).unwrap_or(e.path());
+                            exclusion(&excluded, left_out, role, e.path()).flatten()
+                        }),
+                );
+            }
+        }
+        if !kept && !left_out_by.is_empty() {
+            crate::sanitize::eprintln(format_args!(
+                "fp: {}: nothing to measure: code here is left out by {}",
+                root.display(),
+                left_out_by.into_iter().collect::<Vec<_>>().join(" and ")
+            ));
         }
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
@@ -77,23 +179,48 @@ pub fn walk_files(
     Ok((files, bare))
 }
 
+/// Whether the file at `full`, `role` from the path measured, is left out: the walk's answer,
+/// and [`Visible`]'s. `excluded` is `--exclude` and the vendored directories, which count from
+/// the path measured; `left_out` what the project says, which counts from its root and is named
+/// when it is what leaves the file out (`Some(Some(..))`).
+fn exclusion(
+    excluded: &Gitignore,
+    left_out: &LeftOut,
+    role: &Path,
+    full: &Path,
+) -> Option<Option<&'static str>> {
+    if globs::matches(excluded, &role.to_string_lossy()) {
+        return Some(None);
+    }
+    left_out.by(full).map(Some)
+}
+
+/// Whether `list` leaves out the whole directory `dir`, so that the walk needn't enter it: it
+/// names the directory and has no `!` line that could bring a file in it back.
+fn skips(list: &Gitignore, dir: &str) -> bool {
+    list.num_whitelists() == 0 && !dir.is_empty() && list.matched(dir, true).is_ignore()
+}
+
 /// Which files of a tree the walk measures: the answer for a path and its bytes without
 /// walking, for a file that is no longer in the tree (a deleted one) or only in an earlier
-/// version of it. Not under a hidden directory, not excluded by `exclude` (the globs the walk
-/// takes), and not machine-written. (The walk also reads `.gitignore`; an ignored file that was
-/// tracked is not told apart here.)
+/// version of it. Not under a hidden directory, not left out as the walk of `root` leaves out,
+/// and not machine-written. An earlier version of a file is judged by the `.gitattributes` of
+/// the tree as it is now, as it is by the configuration as it is now: under one set of rules, a
+/// change to them doesn't read as files added or deleted. (The walk also reads `.gitignore`;
+/// an ignored file that was tracked is not told apart here.)
 pub struct Visible {
-    overrides: ignore::overrides::Override,
+    root: PathBuf,
+    excluded: Gitignore,
+    left_out: Arc<LeftOut>,
 }
 
 impl Visible {
-    pub fn new(root: &Path, exclude: &[String]) -> anyhow::Result<Visible> {
-        let mut overrides = ignore::overrides::OverrideBuilder::new(root);
-        for glob in exclude {
-            overrides.add(&format!("!{glob}"))?;
-        }
+    /// `exclude` and `left_out` as the walk of `root` took them.
+    pub fn new(root: &Path, exclude: &[String], left_out: Arc<LeftOut>) -> anyhow::Result<Visible> {
         Ok(Visible {
-            overrides: overrides.build()?,
+            root: root.to_path_buf(),
+            excluded: globs::compile(exclude, "--exclude")?,
+            left_out,
         })
     }
 
@@ -104,51 +231,15 @@ impl Visible {
         let hidden = rel
             .components()
             .any(|c| c.as_os_str().to_string_lossy().starts_with('.'));
-        let excluded = self.overrides.matched(rel, false).is_ignore()
-            || rel
-                .ancestors()
-                .skip(1)
-                .filter(|a| !a.as_os_str().is_empty())
-                .any(|a| self.overrides.matched(a, true).is_ignore());
-        (!hidden && !excluded && machine_written(&bytes).is_none()).then_some(bytes)
+        let left_out = exclusion(&self.excluded, &self.left_out, rel, &self.root.join(rel));
+        (!hidden && left_out.is_none() && machine_written(&bytes).is_none()).then_some(bytes)
     }
 }
 
-/// What a project leaves out unless asked not to: directories of vendored code (`vendor/`,
-/// `third_party/`, `third-party/`, Python's `_vendor/`), and paths its root's `.gitattributes`
-/// marks `linguist-vendored` or `linguist-generated`. Code the project didn't write isn't
-/// what its agents should be guided to change. Globs in gitignore syntax, as `--exclude` takes.
-pub fn vendored(root: &Path) -> Vec<String> {
-    let mut globs: Vec<String> = ["vendor/", "third_party/", "third-party/", "_vendor/"]
-        .map(str::to_owned)
-        .to_vec();
-    let Ok(text) = std::fs::read_to_string(root.join(".gitattributes")) else {
-        return globs;
-    };
-    for line in text.lines() {
-        let line = line.trim();
-        if line.starts_with('#') {
-            continue;
-        }
-        let mut parts = line.split_whitespace();
-        let Some(pattern) = parts.next() else {
-            continue;
-        };
-        let marked = parts.any(|a| {
-            matches!(
-                a,
-                "linguist-vendored"
-                    | "linguist-vendored=true"
-                    | "linguist-generated"
-                    | "linguist-generated=true"
-            )
-        });
-        if marked {
-            globs.push(pattern.to_owned());
-        }
-    }
-    globs
-}
+/// Directories of vendored code, at any depth: left out, with what `.gitattributes` marks
+/// (`crate::attributes`), unless asked not to. Code the project didn't write isn't what its
+/// agents should be guided to change. Gitignore syntax, as `--exclude` takes.
+pub const VENDORED: [&str; 4] = ["vendor/", "third_party/", "third-party/", "_vendor/"];
 
 /// The form paths are reported in: relative to the working directory when under it, else
 /// absolute; without `.` components (`crates/x.rs`, as git prints it, not `./crates/x.rs`).
@@ -318,7 +409,18 @@ pub fn measure_all_and_bare(
     tests: &crate::testcode::TestRules,
     cache: Option<&Cache>,
 ) -> anyhow::Result<(Vec<FileMetrics>, Vec<Skipped>, Vec<PathBuf>)> {
-    let (sources, bare) = walk_files(roots, exclude)?;
+    measure_all_and_bare_without(roots, exclude, &LeftOut::default(), tests, cache)
+}
+
+/// `measure_all_and_bare`, leaving out also what the project says to (see [`LeftOut`]).
+pub fn measure_all_and_bare_without(
+    roots: &[PathBuf],
+    exclude: &[String],
+    left_out: &LeftOut,
+    tests: &crate::testcode::TestRules,
+    cache: Option<&Cache>,
+) -> anyhow::Result<(Vec<FileMetrics>, Vec<Skipped>, Vec<PathBuf>)> {
+    let (sources, bare) = walk_without(roots, exclude, left_out)?;
     let results: Vec<Result<FileMetrics, Skipped>> = sources
         .into_par_iter()
         .map(|f| measure_path(&f.path, &f.role, f.language, f.grammar, tests, cache))

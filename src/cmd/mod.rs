@@ -31,8 +31,10 @@ use crate::{Cli, Command};
 /// How to load a project: shared by the commands that measure one.
 #[derive(Args)]
 pub struct Load {
-    /// Leave out paths matching this glob (gitignore syntax, relative to each path given);
-    /// repeatable: `--exclude third_party/ --exclude '**/*_generated.rs'`.
+    /// Leave out paths matching this glob (gitignore syntax, relative to each path measured:
+    /// `plan`, `review` and `couple` measure the repository's root); repeatable:
+    /// `--exclude third_party/ --exclude '**/*_generated.rs'`. What footprint.toml's
+    /// `[paths] exclude` names counts from the repository's root instead.
     #[arg(long, value_name = "GLOB")]
     exclude: Vec<String>,
     /// How many dependency edges reach follows from each file.

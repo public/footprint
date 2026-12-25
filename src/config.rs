@@ -106,8 +106,9 @@ pub struct TypingLanguage {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Paths {
-    /// Globs (gitignore syntax, from the root) to leave out, on top of `--exclude`: code the
-    /// project keeps but didn't write (a copied library, test inputs).
+    /// Paths to leave out, on top of `--exclude`: code the project keeps but didn't write (a
+    /// copied library, test inputs). Gitignore syntax, from the repository's root (outside a
+    /// repository, from the directory measured).
     pub exclude: Vec<String>,
 }
 

@@ -2,6 +2,7 @@
 //! git history and what agents did. Every command starts here, so each sees the same picture.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -111,8 +112,10 @@ pub struct Project {
     pub strictness: crate::typing::Strictness,
     /// The files without an extension the walk met (maybe scripts).
     pub bare: Vec<PathBuf>,
-    /// The globs the walk left out (vendored code, the configuration's, the command's).
+    /// The globs the walk left out from each path measured (the command's and the vendored
+    /// directories), and what the project says to leave out.
     pub exclude: Vec<String>,
+    pub left_out: Arc<crate::walk::LeftOut>,
     /// Whether the files carry their clone tokens (`clones` or `clone_tokens` was on).
     pub clone_tokens: bool,
     /// The project's triggered guidance blocks, compiled from its configuration.
@@ -127,8 +130,9 @@ pub struct TreeFiles {
     pub bare: Vec<PathBuf>,
     pub config: crate::config::Config,
     pub rules: crate::testcode::TestRules,
-    /// The globs the walk left out (vendored code, the configuration's, the command's).
+    /// What the walk left out, as `Project` has it.
     pub exclude: Vec<String>,
+    pub left_out: Arc<crate::walk::LeftOut>,
 }
 
 /// Measure the tree at `root` with clone tokens on, the way `Project::load` does with the same
@@ -142,30 +146,49 @@ pub fn measure_tree(
     config_root: &Path,
 ) -> Result<TreeFiles> {
     let roots = [root.to_path_buf()];
-    let mut exclude = options.exclude.clone();
-    if !options.vendored {
-        exclude.extend(crate::walk::vendored(root));
-    }
     let config = crate::config::Config::load(config_root, options.config.as_deref())?;
     config.dead.check()?;
     let rules = crate::testcode::TestRules::new(&config.tests)?
         .with_typing(&config.typing)?
         .with_clone_tokens(true);
-    exclude.extend(config.paths.exclude.iter().cloned());
+    let anchor = crate::globs::Base::new(Some(config_root), &roots);
+    let (exclude, left_out) = exclusions(options, &config, anchor)?;
     if let Some(cache) = cache {
         cache.scope(&format!(
             "{:?} {:?} clones={}",
             config.tests, config.typing, true
         ));
     }
-    let (files, _, bare) = crate::walk::measure_all_and_bare(&roots, &exclude, &rules, cache)?;
+    let (files, _, bare) =
+        crate::walk::measure_all_and_bare_without(&roots, &exclude, &left_out, &rules, cache)?;
     Ok(TreeFiles {
         files,
         bare,
         config,
         rules,
         exclude,
+        left_out,
     })
+}
+
+/// What a measurement leaves out: the globs that count from each path measured (`--exclude`
+/// and the vendored directories), and what the project says, which counts from `anchor`.
+fn exclusions(
+    options: &Options,
+    config: &crate::config::Config,
+    anchor: crate::globs::Base,
+) -> Result<(Vec<String>, Arc<crate::walk::LeftOut>)> {
+    let mut exclude = options.exclude.clone();
+    if !options.vendored {
+        exclude.extend(crate::walk::VENDORED.map(str::to_owned));
+    }
+    let what = "[paths] exclude";
+    let left_out = crate::walk::LeftOut {
+        base: anchor,
+        lists: vec![(what, crate::globs::compile(&config.paths.exclude, what)?)],
+        attributes: (!options.vendored).then(Default::default),
+    };
+    Ok((exclude, Arc::new(left_out)))
 }
 
 /// Load the repository's config and compile its guidance blocks from the same root.
@@ -195,10 +218,6 @@ impl Project {
         } else {
             paths.to_vec()
         };
-        let mut exclude = options.exclude.clone();
-        if !options.vendored {
-            exclude.extend(crate::walk::vendored(&roots[0]));
-        }
         let repo = history::repo_of(&roots[0]);
         let (config, guidance) =
             load_config(repo.as_deref(), &roots[0], options.config.as_deref())?;
@@ -209,7 +228,7 @@ impl Project {
             .with_base(anchor.clone())
             .with_typing(&config.typing)?
             .with_clone_tokens(options.clones || options.clone_tokens);
-        exclude.extend(config.paths.exclude.iter().cloned());
+        let (exclude, left_out) = exclusions(options, &config, anchor.clone())?;
         if let Some(cache) = &options.cache {
             cache.scope(&format!(
                 "{:?} {:?} clones={}",
@@ -218,8 +237,13 @@ impl Project {
                 options.clones || options.clone_tokens
             ));
         }
-        let (mut files, skipped, bare) =
-            crate::walk::measure_all_and_bare(&roots, &exclude, &rules, options.cache.as_deref())?;
+        let (mut files, skipped, bare) = crate::walk::measure_all_and_bare_without(
+            &roots,
+            &exclude,
+            &left_out,
+            &rules,
+            options.cache.as_deref(),
+        )?;
         // Before the clones: the facts are given back before that search holds its tokens.
         if options.clones {
             crate::dead::find(&mut files, &config.dead, &{
@@ -320,6 +344,7 @@ impl Project {
         Ok(Project {
             bare,
             exclude,
+            left_out,
             clone_tokens: options.clones || options.clone_tokens,
             strictness,
             config,
