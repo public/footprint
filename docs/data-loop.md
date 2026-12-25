@@ -239,11 +239,16 @@ the box image has `tar` but no `zstd`, and the file is at most 128 KiB, so compr
 The manifest is `{"package","version","repo","format","bytes","sha256"}`, `bytes` and `sha256`
 being `activity.json`'s. (`pin`'s `PACKAGE.tar.zst` layout is for the research datasets.)
 
-In a box, when there is no local DB (`~/.local/share/footprint/footprint.db`, or `$XDG_DATA_HOME`'s) fp:
+In a box, when there is no local DB (`~/.local/share/footprint/footprint.db`, or `$XDG_DATA_HOME`'s)
+and the forge is set up, fp does what follows. Set up means that `MF_URL` is set and `origin` is
+`$MF_URL/git/R` (`.git` and a trailing `/` optional; scheme and host in any case, port and path as
+written, no user name in the URL). R, the repository's name, comes from there. Otherwise fp starts
+no `mf` and reads no cached summary; when `MF_URL` and `origin` are both there but don't match, it
+says so in one line on stderr (naming the user name as the reason when that is all that differs),
+with no user name or password from either (the installed hooks discard stderr). `footprint.toml` has no say in this: a cloned repository's file is somebody else's.
 
 1. reads `$XDG_CACHE_HOME/footprint/activity-REPO.json` when it is under 24 hours old;
-2. else, with `mf` on the PATH and the repository's name known (the `origin` remote's last
-   path segment), lists the versions with `mf --json package list fp-activity-R` (a JSON array, newest first, each
+2. else, with `mf` on the PATH, lists the versions with `mf --json package list fp-activity-R` (a JSON array, newest first, each
    with `version`, `pinned`, `created` and `files[]` of `name`, `size`, `sha256`: checked against
    `mf --json package list fp-main` on 2026-12-22), takes the newest and
    downloads, as `scripts/datasets/get` does, within 5 s for the whole fetch (`mf` is killed past it):

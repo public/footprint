@@ -26,6 +26,9 @@ fn git(repo: &Path, args: &[&str]) {
     assert!(ok, "git {args:?}");
 }
 
+/// The forge the test repository's `origin` is on.
+const FORGE: &str = "https://forge.example:20000";
+
 struct Box {
     dir: PathBuf,
     repo: PathBuf,
@@ -110,6 +113,7 @@ exit 1
             .env("XDG_DATA_HOME", self.dir.join("xdg"))
             .env("XDG_CACHE_HOME", self.dir.join("cache"))
             .env("FP_MF", mf)
+            .env("MF_URL", FORGE)
             .env_remove("FP_ACTIVITY")
             .current_dir(&self.repo)
             .args(args)
@@ -261,4 +265,239 @@ fn a_cached_summary_is_used_without_mf_and_a_failure_is_not_retried_at_once() {
         text(&c.fp(failing.to_str().unwrap(), &[]));
     }
     assert!(c.calls() <= 3, "{}", c.calls());
+}
+
+impl Box {
+    /// The fake `mf` as the only setting: it is first on PATH, `FP_MF` unset, and `MF_URL` as
+    /// given (`None`: unset). Returns the exit code, standard output and standard error.
+    fn on_path(&self, mf_url: Option<&str>, args: &[&str]) -> Ran {
+        let path = std::env::join_paths(std::iter::once(self.dir.clone()).chain(
+            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+        ))
+        .unwrap();
+        let mut c = Command::new(env!("CARGO_BIN_EXE_fp"));
+        c.env("XDG_DATA_HOME", self.dir.join("xdg"))
+            .env("XDG_CACHE_HOME", self.dir.join("cache"))
+            .env("PATH", path)
+            .env_remove("FP_MF")
+            .env_remove("FP_ACTIVITY")
+            .env_remove("MF_URL")
+            .current_dir(&self.repo)
+            .args(args);
+        if let Some(url) = mf_url {
+            c.env("MF_URL", url);
+        }
+        ran(c.output().unwrap())
+    }
+
+    /// The same command with the summary switched off: what fp says when there is none.
+    fn off(&self, args: &[&str]) -> Ran {
+        ran(Command::new(env!("CARGO_BIN_EXE_fp"))
+            .env("XDG_DATA_HOME", self.dir.join("xdg"))
+            .env("XDG_CACHE_HOME", self.dir.join("cache"))
+            .env("FP_ACTIVITY", "off")
+            .current_dir(&self.repo)
+            .args(args)
+            .output()
+            .unwrap())
+    }
+
+    fn clear_cache(&self) {
+        let _ = std::fs::remove_dir_all(self.dir.join("cache"));
+    }
+}
+
+type Ran = (Option<i32>, String, String);
+
+fn ran(o: Output) -> Ran {
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    (o.status.code(), text(&o.stdout), text(&o.stderr))
+}
+
+/// What fp says about an `origin` that isn't on `MF_URL`; both as printed.
+fn left_out(origin: &str, forge: &str) -> String {
+    format!("fp: activity summary left out: origin {origin} isn't on MF_URL {forge} (/git/NAME)\n")
+}
+
+/// One command of each kind that reads the summary.
+const COMMANDS: [&[&str]; 8] = [
+    &[],
+    &["plan", "src/a.rs"],
+    &["review"],
+    &["review", "--staged", "--hint"],
+    &["show", "src/a.rs"],
+    &["couple", "one", "two"],
+    &["check", "--findings", "all"],
+    &["--json"],
+];
+
+#[test]
+fn mf_is_started_only_where_the_forge_is_set_up() {
+    let b = Box::new("setup");
+    b.mf(&Box::summary(1), false);
+    // Two branches for couple, and a staged change for the commit hook's review.
+    git(&b.repo, &["branch", "one"]);
+    git(&b.repo, &["branch", "two"]);
+    std::fs::write(b.repo.join("src/a.rs"), "pub fn a() -> u32 {\n    3\n}\n").unwrap();
+    git(&b.repo, &["add", "-A"]);
+
+    let mut wrong = Vec::new();
+    for args in COMMANDS {
+        let off = b.off(args);
+        assert!(matches!(off.0, Some(0 | 1)), "{args:?}: {off:?}");
+
+        b.clear_cache();
+        let before = b.calls();
+        let got = b.on_path(None, args);
+        if b.calls() != before {
+            wrong.push(format!("{args:?}: mf was started without MF_URL"));
+        }
+        if got != off {
+            wrong.push(format!("{args:?}: output differs from FP_ACTIVITY=off"));
+        }
+
+        // The same command does ask once the forge is set up, so the count above means something.
+        b.clear_cache();
+        let before = b.calls();
+        b.on_path(Some(FORGE), args);
+        assert_eq!(b.calls() - before, 3, "{args:?}: list, manifest, summary");
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn another_forge_an_empty_setting_or_no_origin_starts_no_mf() {
+    let b = Box::new("elsewhere");
+    b.mf(&Box::summary(1), false);
+    let ok = format!("{FORGE}/git/demo.git");
+    let off = b.off(&[]);
+    // MF_URL, origin, and origin as the line on stderr shows it (`None`: no line).
+    let shown_as_is = |url: &'static str, origin: &'static str| (url, origin, Some(origin));
+    let cases = [
+        (
+            "https://other.example:20000",
+            ok.as_str(),
+            Some(ok.as_str()),
+        ),
+        ("", ok.as_str(), None),
+        shown_as_is(FORGE, "https://forge.example:20001/git/demo.git"),
+        shown_as_is(FORGE, "https://forge.example:200000/git/demo.git"),
+        shown_as_is(FORGE, "https://forge.example/git/demo.git"),
+        shown_as_is(FORGE, "https://forge.example.evil:20000/git/demo.git"),
+        shown_as_is(FORGE, "https://forge.example:20000/git/a/demo.git"),
+        (
+            FORGE,
+            "git@forge.example:git/demo.git",
+            Some("forge.example:git/demo.git"),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (url, origin, shown) in cases {
+        git(&b.repo, &["remote", "set-url", "origin", origin]);
+        b.clear_cache();
+        let got = b.on_path(Some(url), &[]);
+        let line = shown.map_or_else(String::new, |o| left_out(o, url));
+        if b.calls() != 0 {
+            wrong.push(format!("mf was started: MF_URL={url:?} origin={origin}"));
+            std::fs::remove_file(b.dir.join("mf.log")).unwrap();
+        }
+        if (got.0, &got.1, &got.2) != (off.0, &off.1, &(off.2.clone() + &line)) {
+            wrong.push(format!(
+                "MF_URL={url:?} origin={origin}: wanted {line:?}, got {:?}",
+                got.2
+            ));
+        }
+    }
+    // On the forge but for the user name: that is what the line says, and it shows neither.
+    git(
+        &b.repo,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://bob:s3cret@forge.example:20000/git/demo.git",
+        ],
+    );
+    b.clear_cache();
+    let got = b.on_path(Some(FORGE), &[]);
+    let line = "fp: activity summary left out: origin's URL holds a user name (expected MF_URL/git/NAME without one)\n";
+    assert!(
+        !got.2.contains("bob") && !got.2.contains("s3cret"),
+        "{}",
+        got.2
+    );
+    if b.calls() != 0 || (got.0, &got.1, &got.2) != (off.0, &off.1, &(off.2.clone() + line)) {
+        wrong.push(format!("userinfo: {:?}", got.2));
+    }
+    git(&b.repo, &["remote", "remove", "origin"]);
+    b.clear_cache();
+    let got = b.on_path(Some(FORGE), &[]);
+    if b.calls() != 0 || got != b.off(&[]) {
+        wrong.push(format!("no origin: {:?}", got.2));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn the_line_about_another_forge_is_printed_once_and_only_when_it_is_the_reason() {
+    let b = Box::new("line");
+    b.mf(&Box::summary(1), false);
+    git(&b.repo, &["branch", "one"]);
+    git(&b.repo, &["branch", "two"]);
+    std::fs::write(b.repo.join("src/a.rs"), "pub fn a() -> u32 {\n    3\n}\n").unwrap();
+    git(&b.repo, &["add", "-A"]);
+    let other = "https://other.example:20000";
+    let line = left_out("https://forge.example:20000/git/demo.git", other);
+    let mut wrong = Vec::new();
+    for args in COMMANDS {
+        let off = b.off(args);
+        let got = b.on_path(Some(other), args);
+        if (got.0, &got.1, &got.2) != (off.0, &off.1, &(off.2.clone() + &line)) {
+            wrong.push(format!("{args:?}: {:?}", got.2));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+
+    // Left out for another reason: nothing to say.
+    let no_agents = b.on_path(Some(other), &["--no-agents"]);
+    assert_eq!(no_agents, b.off(&["--no-agents"]));
+    assert!(!no_agents.2.contains("activity summary"), "{}", no_agents.2);
+    let off = b.off(&[]);
+    assert!(!off.2.contains("activity summary"), "{}", off.2);
+    let switched_off = ran(Command::new(env!("CARGO_BIN_EXE_fp"))
+        .env("XDG_DATA_HOME", b.dir.join("xdg"))
+        .env("XDG_CACHE_HOME", b.dir.join("cache"))
+        .env("MF_URL", other)
+        .env("FP_ACTIVITY", "off")
+        .current_dir(&b.repo)
+        .output()
+        .unwrap());
+    assert_eq!(switched_off, off);
+    // A local database wins over the summary.
+    std::fs::create_dir_all(b.dir.join("xdg/footprint")).unwrap();
+    drop(
+        footprint::db::open(
+            &b.dir.join("xdg/footprint/footprint.db"),
+            Default::default(),
+        )
+        .unwrap(),
+    );
+    let with_db = b.on_path(Some(other), &[]);
+    assert!(!with_db.2.contains("activity summary"), "{}", with_db.2);
+    assert_eq!(b.calls(), 0);
+}
+
+#[test]
+fn a_cached_summary_is_not_read_without_the_setting_and_is_kept() {
+    let b = Box::new("cached-unset");
+    b.mf(&Box::summary(1), false);
+    let (_, with, _) = b.on_path(Some(FORGE), &[]);
+    assert!(with.contains("from the activity summary of"), "{with}");
+    let file = b.dir.join("cache/footprint/activity-demo.json");
+    assert!(file.is_file());
+
+    let without = b.on_path(None, &[]);
+    assert_eq!(without, b.off(&[]));
+    assert!(!without.1.contains("activity summary"), "{}", without.1);
+    assert!(file.is_file(), "the cache is left alone");
 }

@@ -2,6 +2,9 @@
 //! section 5): the repository's own package `fp-activity-NAME`, fetched with `mf`, cached for a
 //! day, and used only while it is at most a week old. Every failure is silent and quick: fp
 //! runs inside hooks, so a missing `mf`, a 403, a bad hash or a slow forge changes nothing.
+//!
+//! fp is not only run in our boxes, and `mf` is also other programs' name, so it is started only
+//! where the forge is set up: `MF_URL` is set and `origin` is a repository on it.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -82,13 +85,22 @@ pub fn today() -> String {
 }
 
 /// The summary for the repository at `root`, if there is one to use: not switched off
-/// (`FP_ACTIVITY=off`), the repository's `origin` names it, and a cached or fetched file is at
-/// most `STALE_DAYS` old.
+/// (`FP_ACTIVITY=off`), `MF_URL` is set and the repository's `origin` is on that forge, and a
+/// cached or fetched file is at most `STALE_DAYS` old. Without `MF_URL` or an `origin` nothing
+/// is said; an `origin` elsewhere gets one line on stderr, so the summary isn't lost silently.
 pub fn load(root: &Path) -> Option<(RepoActivity, SummaryInfo)> {
     if std::env::var("FP_ACTIVITY").is_ok_and(|v| v == "off") {
         return None;
     }
-    let name = repo_name(root)?;
+    let forge = std::env::var("MF_URL").ok().filter(|u| !u.is_empty())?;
+    let origin = origin_url(root)?;
+    let Some(name) = name_on_forge(&origin, &forge) else {
+        crate::sanitize::eprintln(format_args!(
+            "fp: activity summary left out: {}",
+            why_left_out(&origin, &forge)
+        ));
+        return None;
+    };
     let dir = cache_dir()?;
     let file = dir.join(format!("activity-{name}.json"));
     let fresh = age(&file).is_some_and(|a| a < FRESH);
@@ -172,8 +184,8 @@ fn cache_dir() -> Option<PathBuf> {
     Some(base.join("footprint"))
 }
 
-/// The last path segment of `origin`'s URL, without `.git`.
-fn repo_name(root: &Path) -> Option<String> {
+/// `origin`'s URL as the repository's configuration has it, if there is one.
+fn origin_url(root: &Path) -> Option<String> {
     let out = Command::new("git")
         .arg("-C")
         .arg(root)
@@ -182,13 +194,67 @@ fn repo_name(root: &Path) -> Option<String> {
         .output()
         .ok()?;
     let url = String::from_utf8(out.stdout).ok()?;
-    let last = url.trim().trim_end_matches('/').rsplit(['/', ':']).next()?;
+    Some(url.trim().to_owned()).filter(|u| !u.is_empty())
+}
+
+/// NAME, when `origin` is `FORGE/git/NAME` (`.git` and a trailing `/` optional): the same scheme
+/// and host in any case, the same port as written, the same path, and no user name or password.
+fn name_on_forge(origin: &str, forge: &str) -> Option<String> {
+    let (scheme, rest) = origin.split_once("://")?;
+    let (forge_scheme, forge_rest) = forge.split_once("://")?;
+    let (host, path) = rest.split_once('/')?;
+    let (forge_host, forge_path) = forge_rest.split_once('/').unwrap_or((forge_rest, ""));
+    if !scheme.eq_ignore_ascii_case(forge_scheme)
+        || !host.eq_ignore_ascii_case(forge_host)
+        || host.contains('@')
+    {
+        return None;
+    }
+    let forge_path = forge_path.strip_suffix('/').unwrap_or(forge_path);
+    let path = if forge_path.is_empty() {
+        path
+    } else {
+        path.strip_prefix(forge_path)?.strip_prefix('/')?
+    };
+    let last = path.strip_prefix("git/")?;
+    let last = last.strip_suffix('/').unwrap_or(last);
     let name = last.strip_suffix(".git").unwrap_or(last);
     (!name.is_empty()
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)))
     .then(|| name.to_owned())
+}
+
+/// Why `origin`, which `name_on_forge` refused, has no summary. When the user name is all
+/// that is in the way, say so: the two URLs printed without it would look the same.
+fn why_left_out(origin: &str, forge: &str) -> String {
+    let only_a_user_name = origin.split_once("://").is_some_and(|(scheme, rest)| {
+        let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+        authority.rsplit_once('@').is_some_and(|(_, host)| {
+            name_on_forge(&format!("{scheme}://{host}/{path}"), forge).is_some()
+        })
+    });
+    if only_a_user_name {
+        "origin's URL holds a user name (expected MF_URL/git/NAME without one)".to_owned()
+    } else {
+        format!(
+            "origin {} isn't on MF_URL {} (/git/NAME)",
+            without_secrets(origin),
+            without_secrets(forge)
+        )
+    }
+}
+
+/// A URL fit to print: without what may hold a token (user name, password, query, fragment).
+/// Everything up to the last `@` goes, so a `/` or `@` inside a password doesn't leak it.
+fn without_secrets(url: &str) -> String {
+    let (scheme, rest) = url
+        .find("://")
+        .map_or(("", url), |i| url.split_at(i + "://".len()));
+    let rest = rest.rsplit_once('@').map_or(rest, |(_, after)| after);
+    let rest = rest.split(['?', '#']).next().unwrap_or_default();
+    format!("{scheme}{rest}")
 }
 
 /// Run `mf` in `root` with the time left; its standard output, if it succeeded.
@@ -291,6 +357,63 @@ mod tests {
             r#"{{"format":"fp-activity","version":{version},"repo":"r","from":"2026-09-23","to":"2026-12-21","generated":"{generated}","head":"h","sessions":2,"tasks":3,"truncated":false,
             "files":[{{"path":"src/a.rs","reads":4,"read_bytes":90000,"edits":1,"edited_in":1,"failed_edits":0,"failed_checks":0,"tasks":3,"future_field":1}}]}}"#
         )
+    }
+
+    #[test]
+    fn only_a_repository_on_the_forge_has_a_name() {
+        let forge = "https://forge.example:20000";
+        for origin in [
+            "https://forge.example:20000/git/demo.git",
+            "https://forge.example:20000/git/demo",
+            "https://forge.example:20000/git/demo.git/",
+            "HTTPS://Forge.Example:20000/git/demo.git",
+        ] {
+            for forge in [forge.to_owned(), format!("{forge}/")] {
+                assert_eq!(
+                    name_on_forge(origin, &forge).as_deref(),
+                    Some("demo"),
+                    "{origin} {forge}"
+                );
+            }
+        }
+        assert_eq!(
+            name_on_forge("http://h/Mf/git/demo", "http://h/Mf/").as_deref(),
+            Some("demo")
+        );
+        assert_eq!(name_on_forge("http://h/mf/git/demo", "http://h/Mf"), None);
+        for origin in [
+            "https://forge.example:20001/git/demo.git",
+            "https://forge.example/git/demo.git",
+            "https://forge.example:200000/git/demo.git",
+            "https://forge.example:20000.evil/git/demo.git",
+            "https://forge.example.evil:20000/git/demo.git",
+            "http://forge.example:20000/git/demo.git",
+            "https://u:t@forge.example:20000/git/demo.git",
+            "https://forge.example:20000/git/a/demo.git",
+            "https://forge.example:20000/Git/demo.git",
+            "https://forge.example:20000/gitx/demo.git",
+            "https://forge.example:20000/git/",
+            "https://forge.example:20000/git/.git",
+            "git@forge.example:git/demo.git",
+            "/srv/git/demo.git",
+        ] {
+            assert_eq!(name_on_forge(origin, forge), None, "{origin}");
+        }
+        assert_eq!(name_on_forge("https://forge.example/git/demo", ""), None);
+    }
+
+    #[test]
+    fn a_printed_url_holds_no_user_name_password_or_query() {
+        for (url, shown) in [
+            ("https://github.com/a/b", "https://github.com/a/b"),
+            ("https://bob:s3cret@h:1/a/b.git", "https://h:1/a/b.git"),
+            ("https://bob:s3/c@ret@h/a", "https://h/a"),
+            ("https://h/a?token=s3cret#x", "https://h/a"),
+            ("git@github.com:a/b.git", "github.com:a/b.git"),
+            ("/srv/git/b.git", "/srv/git/b.git"),
+        ] {
+            assert_eq!(without_secrets(url), shown);
+        }
     }
 
     #[test]

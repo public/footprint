@@ -32,6 +32,14 @@ fp license               # footprint's licence and the third-party notices
 - what agents did, whenever the database (see `fp hook`) has records for the
   repository: what they read, how much, and what they changed.
 
+With no database, what agents did can come from a summary that the repository's forge publishes
+([docs/data-loop.md](docs/data-loop.md), section 5). In the overview, `plan`, `review`, `show`,
+`couple` and `check`, fp itself opens no connection: it runs `git`, and it runs `mf`, for that
+summary, only when `MF_URL` is set and `origin` is a repository on that forge (`$MF_URL/git/NAME`).
+With `MF_URL` set and `origin` elsewhere, one line on stderr says that the summary is left out;
+with no `MF_URL` or no `origin` it is left out silently. `--no-agents` or `FP_ACTIVITY=off` turns
+it off.
+
 It lists the files that need attention, each with *findings*: a statement,
 the numbers behind it, and a suggested action. Each finding is tagged with its
 *purpose*, the question about agents' work it answers, and how well that is
