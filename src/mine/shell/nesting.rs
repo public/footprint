@@ -1,9 +1,17 @@
-//! What a shell is still inside at a point of a command line: quotes and substitutions,
-//! nested in each other as deep as they go.
+//! What a shell is still inside at a point of a command line: quotes, substitutions and
+//! extglob patterns, nested in each other as deep as they go.
 //!
 //! The splitter reads one level of quotes, so it cuts `"$(cat "a b")"` into words and may cut
 //! it into commands. This follows the same characters and says where such a cut falls, so that
 //! a value can be taken whole. A quoted or escaped `$(`, bracket or backtick is only text.
+//!
+//! What stands in `${…}` is text too, as in `${v#a|b}`, except in a `$(…)` or backticks in it.
+//!
+//! `@(…)`, `?(…)`, `*(…)`, `+(…)` and `!(…)` are read as the patterns bash takes them for
+//! after `shopt -s extglob`, which an earlier line may have run: a pattern's content is text,
+//! so its words are part of a value and a `|` in it starts no command. Without extglob,
+//! `!(a && b)` runs `a` and `b`: they are then recorded as `unknown`.
+//!
 //! Where the splitter takes for quoted what a shell does not (`$'a\'b'`, a quote in a comment),
 //! it has run words together, and from there on neither where a value ends nor which word is a
 //! command can be told.
@@ -13,9 +21,10 @@
 pub(crate) enum Within {
     /// Nothing: the word ends there for a shell too.
     Nothing,
-    /// A `$(…)`, `${…}`, `=(…)` or backticks: the next word is part of the same value.
+    /// A `$(…)`, `=(…)` or backticks: the next word is part of the same value.
     Substitution,
-    /// Quotes: the split is wrong there, and what was taken for words or commands is text.
+    /// Quotes, `${…}` or an extglob pattern: the split is wrong there, and what was taken for
+    /// words or commands is text.
     Quotes,
 }
 
@@ -28,6 +37,8 @@ enum Inside {
     Paren,
     Brace,
     Backtick,
+    /// An extglob pattern, or a bracket in one.
+    Glob,
 }
 
 /// Fed the line a character at a time.
@@ -56,8 +67,12 @@ pub(super) struct Nesting {
     in_body: bool,
 }
 
-fn is_quote(inside: &Inside) -> bool {
-    matches!(inside, Inside::Single | Inside::Ansi | Inside::Double)
+/// Whether what stands directly inside is text, not words or commands.
+fn is_text(inside: &Inside) -> bool {
+    matches!(
+        inside,
+        Inside::Single | Inside::Ansi | Inside::Double | Inside::Brace | Inside::Glob
+    )
 }
 
 impl Nesting {
@@ -66,7 +81,7 @@ impl Nesting {
             return Within::Quotes;
         }
         match self.stack.last() {
-            Some(top) if is_quote(top) => Within::Quotes,
+            Some(top) if is_text(top) => Within::Quotes,
             Some(_) => Within::Substitution,
             None => Within::Nothing,
         }
@@ -148,31 +163,44 @@ impl Nesting {
                 self.stack.pop();
             }
             '`' => self.stack.push(Inside::Backtick),
-            // In `${x:-(}` a `(` is text.
-            '(' if before == '$'
-                || (top != Some(Inside::Brace) && (before == '=' || top.is_some())) =>
-            {
-                self.stack.push(Inside::Paren);
+            '(' if before == '$' => self.stack.push(Inside::Paren),
+            // Directly in `${…}` a `(` is text, as in `${x:-(}`: there bash reads no pattern,
+            // and the `+` of `${v:+(}` is the expansion's operator.
+            '(' if top == Some(Inside::Brace) => {}
+            '(' if top == Some(Inside::Glob) || matches!(before, '@' | '?' | '*' | '+' | '!') => {
+                self.stack.push(Inside::Glob);
             }
+            '(' if before == '=' || top.is_some() => self.stack.push(Inside::Paren),
             '{' if before == '$' => self.stack.push(Inside::Brace),
-            ')' if top == Some(Inside::Paren) => {
+            ')' if matches!(top, Some(Inside::Paren | Inside::Glob)) => {
                 self.stack.pop();
             }
             '}' if top == Some(Inside::Brace) => {
                 self.stack.pop();
             }
-            '#' if top != Some(Inside::Brace)
+            '#' if !matches!(top, Some(Inside::Brace | Inside::Glob))
                 && (before.is_whitespace() || matches!(before, '\0' | ';' | '|' | '&' | '(')) =>
             {
                 self.comment = true;
             }
-            // In `$((1<<n))` it is a shift.
-            '<' if before == '<' && !self.stack.ends_with(&[Inside::Paren, Inside::Paren]) => {
+            '<' if before == '<' && !self.in_arithmetic() => {
+                // The splitter reads a heredoc even in a pattern, and may take its `)`.
+                self.lost |= top == Some(Inside::Glob);
                 self.delimiter = Some(String::new());
                 self.delimited = false;
             }
             _ => {}
         }
+    }
+
+    /// Whether this is inside `$((…))`, where `<<` is a shift. A `*(` there looks like a
+    /// pattern.
+    fn in_arithmetic(&self) -> bool {
+        let mut stack = self.stack.as_slice();
+        while let [outer @ .., Inside::Glob] = stack {
+            stack = outer;
+        }
+        stack.ends_with(&[Inside::Paren, Inside::Paren])
     }
 
     /// Whether `c` belongs to a heredoc's delimiter or body, where quotes and brackets are

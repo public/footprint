@@ -610,6 +610,30 @@ mod tests {
     }
 
     #[test]
+    fn an_extglob_pattern_is_part_of_the_value_it_is_in() {
+        assert_names(&[
+            ("sudo -p @(a b hunter2) make", "make"),
+            ("sudo -p ?(a b hunter2) make", "make"),
+            ("sudo -p *(a b hunter2) make", "make"),
+            ("sudo -p +(a b hunter2) make", "make"),
+            ("sudo -p !(a b hunter2) make", "make"),
+            ("A=x@(a hunter2) make", "make"),
+            ("sudo -p @((a) hunter2 (b)) make", "make"),
+            ("sudo -p @(a *(b) hunter2) make", "make"),
+            ("sudo -p @(a #b hunter2) make", "make"),
+            ("sudo -p @(')' hunter2) make", "make"),
+            ("sudo -p $(ls !(a hunter2)) make", "make"),
+            // A `|`, `&` or `;` in a pattern cuts the command: the rest of it is text.
+            ("sudo -p @(a|hunter2) make", "unknown"),
+            ("A=?(a|hunter2|b) make", "unknown"),
+            // To the splitter a heredoc, whose delimiter takes the `)`.
+            ("sudo -p @( <<) make hunter2", "unknown"),
+            // Never closed.
+            ("sudo -p @(hunter2 make", "unknown"),
+        ]);
+    }
+
+    #[test]
     fn quotes_nested_in_a_substitution_stay_in_the_value() {
         assert_names(&[
             (r#""$(cat "my hunter2 file")" make"#, "unknown"),

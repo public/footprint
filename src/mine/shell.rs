@@ -1350,6 +1350,114 @@ mod tests {
     }
 
     #[test]
+    fn what_stands_in_an_extglob_pattern_is_no_command() {
+        let run = |program: &str| Act::Run {
+            program: program.to_owned(),
+        };
+        for glob in ['@', '?', '*', '+', '!'] {
+            for line in [
+                format!("sudo -p {glob}(a|hunter2|b) make"),
+                format!("sudo -p {glob}(a b|hunter2) make"),
+                format!("x {glob}(a;hunter2;b)"),
+                format!("x {glob}((a|hunter2|b))"),
+                format!("x {glob}(a|$(y)|hunter2|b)"),
+                format!("echo ${{v#{glob}(a|hunter2|b)}}"),
+            ] {
+                for act in classify(&line) {
+                    assert!(
+                        [run("unknown"), run("x"), run("echo"), run("y")].contains(&act),
+                        "{line}: {act:?}"
+                    );
+                }
+            }
+        }
+        // The commands after the pattern's line are read.
+        assert_eq!(
+            classify("x !(a|hunter2); make"),
+            [run("x"), run("unknown"), run("make")]
+        );
+        // None of these brackets starts a pattern.
+        for line in [
+            "! (cd a && make)",
+            "[ -d a ] && (cd a && make)",
+            "[[ $x =~ (a|b) ]] && make",
+            "true *;(make)",
+            "true *|(make)",
+            "true *&&(make)",
+            "true $((2*(3+1))) && make",
+            // A shift, not a heredoc whose body would take the rest.
+            "true $((a*(1<<2)))\n2)))\nmake",
+        ] {
+            let acts = classify(line);
+            let allowed = [
+                run("true"),
+                run("make"),
+                run("unknown"),
+                run("[["),
+                run("["),
+            ];
+            assert!(acts.contains(&run("make")), "{line}: {acts:?}");
+            assert!(acts.iter().all(|a| allowed.contains(a)), "{line}: {acts:?}");
+        }
+    }
+
+    #[test]
+    fn what_stands_in_a_parameter_expansion_is_no_command() {
+        let run = |program: &str| Act::Run {
+            program: program.to_owned(),
+        };
+        for value in [
+            "${v#a|hunter2}",
+            "${v#a|hunter2|b}",
+            "${v:-a;hunter2}",
+            "${v:-a;hunter2 b}",
+            "${v:-a && hunter2}",
+            "${v:-a && hunter2 b}",
+            "${v/a|b/hunter2 c}",
+        ] {
+            for line in [
+                format!("A={value} make"),
+                format!("sudo -p {value} make"),
+                format!("echo {value}"),
+            ] {
+                let allowed = [run("unknown"), run("echo"), run("make")];
+                let acts = classify(&line);
+                assert!(acts.iter().all(|a| allowed.contains(a)), "{line}: {acts:?}");
+            }
+        }
+        // A `$(…)` or backticks in one still run their commands, and what follows the
+        // expansion's line is read.
+        for (line, want) in [
+            ("echo ${v:-$(x; y | z )}", ["echo", "y", "z"]),
+            ("echo ${v:-`x; y | z `}", ["echo", "y", "z"]),
+            ("echo ${v:-a|hunter2}; make", ["echo", "unknown", "make"]),
+        ] {
+            assert_eq!(classify(line), want.map(run), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_bracket_after_an_expansions_operator_opens_no_pattern() {
+        let run = |program: &str| Act::Run {
+            program: program.to_owned(),
+        };
+        for value in [
+            "${v:+(}",
+            "\"${v:+(}\"",
+            "${v:+(}${w}",
+            "${v:?(}",
+            "${v:-*(}",
+            "${v:-?(}",
+            "${v:-!(}",
+            "${v@(}",
+            "${!v*(}",
+        ] {
+            let line = format!("echo {value} ; make");
+            assert_eq!(classify(&line), ["echo", "make"].map(run), "{line}");
+        }
+    }
+
+    #[test]
     fn cd_wrappers_pipes_and_edits() {
         assert_eq!(
             classify("cd crates/x && timeout 5 cat src/lib.rs | head -3"),
