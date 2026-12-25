@@ -10,7 +10,7 @@ exclude = ["tests/fixtures/", "docs/assets/vendor/"]   # on top of --exclude
 
 [tests]
 dirs = ["tests", "test", "__tests__", "testdata"]   # files under these are tests
-files = ["**/*.stories.ts"]                         # and files matching these (globs)
+files = ["**/*.stories.ts"]                         # and files matching these (path patterns, below)
 mirror_dirs = ["unit", "integration", "functional", "e2e"]
 generic_names = ["mod", "lib", "main", "common", "tests", "test", "__init__", "conftest"]
 max_steps = 3              # how far a test named for a file may sit from it
@@ -18,13 +18,13 @@ wrapper_max_tokens = 150   # a thin wrapper's size, in tokens of code
 wrapper_max_functions = 1
 
 [couple]
-global = ["Cargo.lock", "package.json", ".github/"]   # files every build reads (fp couple); this replaces the default list
+global = ["Cargo.lock", "package.json", "/.github/"]  # files every build reads (fp couple; path patterns, below); this replaces the default list
 
 # dead_definitions and dead_density count high and medium items; dead_low is its own number (note 34)
 # precision: about 6 in 10 reported Python items (high+medium) were dead, 4 of 5 high in Rust clap; a name reached through a registry or a string is the usual wrong one (note 34)
 [dead]
 kind = "library"                 # library | application: instead of what fp infers (note 34)
-roots = ["src/plugins/*.py", "src/hooks.py::on_start"]   # more roots: a glob (every definition of the files) or glob::name
+roots = ["src/plugins/*.py", "src/hooks.py::on_start"]   # more roots: path patterns (below; every definition of the files), or pattern::name
 
 [selection]
 tool = "determinator"                  # determinator | nextest-rdeps | cargo-test
@@ -55,10 +55,40 @@ files = ["docs/defect-shapes.md"]   # markdown blocks guarded by <!-- trigger: {
 [[guidance.block]]
 title = "Path keys"                  # inline block: title, text, and what fires it
 text = "Key maps by relative path, not by resolved path."
-paths = ["clients/path-*.ts"]        # gitignore-style globs from the repository root
+paths = ["clients/path-*.ts"]        # path patterns (below)
 diff = 'PathKeyedMap|path\.resolve\('   # regex over added lines
 # always = true                      # fires for every file list or change
 ```
+
+## Path patterns
+
+`[tests] files`, `[couple] global`, `[dead] roots`, `[copies] skip` and guidance `paths` are
+lists of paths in gitignore syntax, read one way:
+
+- They count from the repository's root, whatever directory fp is started in.
+- A name with no slash matches at any depth (`gen.py`). A slash at the start or in the middle
+  anchors the pattern at the root (`/gen.py`, `plugins/*.py`).
+- A directory pattern matches the files under it (`docs/`, or `docs`).
+- `*` and `?` stop at `/`; `**` spans directories (`src/**/*.py`). Braces are alternatives
+  (`*.{ts,tsx}`).
+- `!` takes back: of the lines that match a file, the last wins, and a line that matches the
+  file itself counts over one that matches a directory above it. So unlike git, `!` can bring
+  back a file under a matched directory.
+
+A pattern that doesn't parse is an error naming the setting. A list of only `!` lines matches
+nothing. (A guidance block is different: with no other trigger, such `paths` would never fire,
+so it is an error.)
+
+For `[tests] files`, `[couple] global` and `[dead] roots`, a file outside the repository matches
+nothing; outside any repository, paths count from the directory measured (for a file named by
+itself, from its directory).
+
+`!` in `[tests] files` takes a file out of that list only: `dirs` and the language's naming
+conventions still make it a test. A `[dead] roots` entry may name one definition,
+`pattern::name`: the name is exact, not a pattern, and the entries that apply to a definition
+are read as above, so `!src/hooks.py::on_stop` takes one back.
+
+## Copies
 
 `[copies]` sets the advice on copies ("whoever changes this function should look at that one
 too"). It is **off by default**: on our own three repositories the first reader found 33 of 40
@@ -68,7 +98,7 @@ true` a pair is advised when the shared run is at least 80% of the shorter funct
 (one cut, in `src/clones/advice.rs`). The reading counted pairs before the next rule existed: a
 closure and the function around it that say the same thing are one finding, and the plan names
 the pair with more tokens in its shorter function, so the 33 of 40 was not measured after it.
-`skip` lists gitignore-style paths whose copies are never
+`skip` lists [paths](#path-patterns) whose copies are never
 advised; a pair with either side there is left out. The default names count at any depth
 (`examples/` also skips `crates/a/examples/b.rs`). A list you give replaces the default whole,
 so repeat the names you want kept; `!examples/shared/` brings a path back. `fp --json` and
@@ -83,13 +113,11 @@ that changed each file, so a commit that touched two of them counts twice. It is
 takes a place from a finding, with any `--top`; without a history it is not printed; `--json` is
 unchanged.
 
+## Guidance
+
 `[guidance]` holds triggered guidance blocks: project-specific text shown when a file list
 or a change matches it. Inline blocks are `[[guidance.block]]` tables with `title`, `text`, and
-at least one trigger: `paths` (gitignore-style globs from the repository root: a bare name
-matches at any depth, a leading `/` anchors it at the root, a directory pattern matches the
-files under it, and `!` negates; brace alternatives such as `src/*.{ts,tsx}` also work (our one
-addition to gitignore), and unlike git a `!` pattern can bring back a file under an ignored
-directory), `diff`
+at least one trigger: `paths` ([path patterns](#path-patterns)), `diff`
 (a regex over added lines, from `git diff -U0`, untracked files included), or `always`. `files`
 names markdown files (from the repository root) whose blocks are guarded by pi-lens's
 `<!-- trigger: {json} -->` lines, each with the nearest heading above as its title and text up
@@ -112,6 +140,8 @@ against the others, how many of each were fixed later, and the Mantel-Haenszel r
 quartiles of lines changed with its 95% interval, so a block that fires on changes no more
 fixed than others of their size shows it. Always-on blocks are listed without a ratio, and blocks
 are told apart by title. The calibration file keeps the table under `guidance`.
+
+## Selection
 
 Without `[selection]`, fp finds a determinator rules file by what it holds (`[[path-rule]]`
 tables) and CI's commands in every forge's workflow directory (`.<forge>/workflows`), `ci/`,

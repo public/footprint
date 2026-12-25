@@ -131,8 +131,9 @@ pub fn tidy(path: &Path) -> PathBuf {
 /// Measurements kept across loads of versions of one project (`fp mine tokens` measures a
 /// snapshot per task, and consecutive snapshots differ in a few files): a file whose path
 /// within its root and whose contents are unchanged is not measured again. A file's
-/// measurements depend only on those and on the project's test configuration, so the cache
-/// empties itself when that changes (`scope`).
+/// measurements depend only on those, on whether `[tests] files` names it (which counts from
+/// the repository's root) and on the project's test configuration, so the cache empties
+/// itself when that changes (`scope`).
 #[derive(Default)]
 pub struct Cache {
     scope: std::sync::Mutex<String>,
@@ -147,8 +148,9 @@ struct Entry {
     used: u64,
 }
 
-/// A file's path within its root, and the length and hash of its contents.
-type CacheKey = (PathBuf, usize, u64);
+/// A file's path within its root, the length and hash of its contents, and whether `[tests]
+/// files` names it.
+type CacheKey = (PathBuf, usize, u64, bool);
 
 impl std::fmt::Debug for Cache {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -204,12 +206,12 @@ impl Cache {
         self.len() == 0
     }
 
-    fn key(role: &Path, code: &[u8]) -> CacheKey {
+    fn key(role: &Path, code: &[u8], listed_test: bool) -> CacheKey {
         use std::hash::{Hash, Hasher};
         // SipHash with fixed keys: the same contents hash the same in every run.
         let mut h = std::hash::DefaultHasher::new();
         code.hash(&mut h);
-        (role.to_path_buf(), code.len(), h.finish())
+        (role.to_path_buf(), code.len(), h.finish(), listed_test)
     }
 
     fn get(&self, key: &CacheKey, path: &Path) -> Option<Result<FileMetrics, Skipped>> {
@@ -338,7 +340,7 @@ fn measure_path(
     let Some(cache) = cache else {
         return measure_code(path, role, language, grammar, tests, &code);
     };
-    let key = Cache::key(role, &code);
+    let key = Cache::key(role, &code, tests.lists(role, path));
     if let Some(found) = cache.get(&key, path) {
         return found;
     }
@@ -513,12 +515,38 @@ mod tests {
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 
+    /// The same file at the same place within two roots, one of which `[tests] files` names.
+    #[test]
+    fn cache_keeps_apart_a_file_that_tests_files_names() {
+        let tmp = std::env::temp_dir().join(format!("fp-walk-listed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        for dir in ["a", "b"] {
+            std::fs::create_dir_all(tmp.join(dir)).unwrap();
+            std::fs::write(tmp.join(dir).join("m.py"), "x = 1\n").unwrap();
+        }
+        let config = crate::config::Tests {
+            files: vec!["/b/m.py".into()],
+            ..crate::config::Tests::default()
+        };
+        let roots = [tmp.join("a"), tmp.join("b")];
+        let rules = crate::testcode::TestRules::new(&config)
+            .unwrap()
+            .with_base(crate::globs::Base::new(Some(&tmp), &roots));
+        let cache = Cache::default();
+        for (root, is_test) in [(&roots[0], false), (&roots[1], true)] {
+            let (files, _) =
+                measure_all_cached(std::slice::from_ref(root), &[], &rules, Some(&cache)).unwrap();
+            assert_eq!(files[0].is_test, is_test, "{root:?}");
+        }
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
     #[test]
     fn cache_drops_entries_unused_by_recent_snapshots() {
         let cache = Cache::default();
         let entry = |path: &str| {
             (
-                Cache::key(Path::new(path), path.as_bytes()),
+                Cache::key(Path::new(path), path.as_bytes(), false),
                 Err(Skipped {
                     path: path.to_owned(),
                     reason: "test".into(),

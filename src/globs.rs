@@ -1,7 +1,8 @@
 //! Gitignore-syntax path lists, compiled one way for everything that takes them from
-//! `footprint.toml` (guidance `paths`, `[copies] skip`).
+//! `footprint.toml` (guidance `paths`, `[copies] skip`, `[tests] files`, `[couple] global`,
+//! `[dead] roots`), and what their paths count from ([`Base`]).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use ignore::Match;
@@ -47,6 +48,60 @@ pub fn matches(set: &Gitignore, path: &str) -> bool {
             _ => return false,
         }
     }
+}
+
+/// What a setting's paths count from: the repository's root, or outside a repository the
+/// directory measured (a named file's directory). So a file's answer doesn't depend on the
+/// directory fp is started in, or on how much of the repository it measures.
+#[derive(Clone, Debug, Default)]
+pub struct Base(Vec<PathBuf>);
+
+impl Base {
+    /// `repo` is the root of the repository whose configuration is read, if it is in one;
+    /// `roots` are the paths measured.
+    pub fn new(repo: Option<&Path>, roots: &[PathBuf]) -> Base {
+        match repo {
+            Some(repo) => Base(vec![absolute(repo)]),
+            None => Base(
+                roots
+                    .iter()
+                    .map(|r| {
+                        let mut r = absolute(r);
+                        if r.is_file() {
+                            r.pop();
+                        }
+                        r
+                    })
+                    .collect(),
+            ),
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// `path` (as given, so from the current directory or absolute) from this base, with `/`
+    /// separators; `None` outside it, where no setting's path matches. The empty base (the
+    /// default) takes `path` as relative to it already.
+    pub fn relative(&self, path: &Path) -> Option<String> {
+        let relative = if self.0.is_empty() {
+            path.strip_prefix(".").unwrap_or(path).to_path_buf()
+        } else {
+            let path = absolute(path);
+            self.0
+                .iter()
+                .find_map(|d| path.strip_prefix(d).ok())?
+                .to_path_buf()
+        };
+        Some(relative.to_string_lossy().replace('\\', "/"))
+    }
+}
+
+fn absolute(path: &Path) -> PathBuf {
+    std::path::absolute(path)
+        .map(|p| crate::resolve::normalise(&p))
+        .unwrap_or_else(|_| path.to_path_buf())
 }
 
 #[cfg(test)]

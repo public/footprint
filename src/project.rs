@@ -144,7 +144,10 @@ impl Project {
         let (config, guidance) =
             load_config(repo.as_deref(), &roots[0], options.config.as_deref())?;
         config.dead.check()?;
+        // What the settings' paths count from.
+        let anchor = crate::globs::Base::new(repo.as_deref(), &roots);
         let rules = crate::testcode::TestRules::new(&config.tests)?
+            .with_base(anchor.clone())
             .with_typing(&config.typing)?
             .with_clone_tokens(options.clones);
         exclude.extend(config.paths.exclude.iter().cloned());
@@ -161,6 +164,7 @@ impl Project {
             crate::dead::find(&mut files, &config.dead, &{
                 let mut p = crate::dead::sweep::Packaging::read(&roots[0]);
                 p.scripts = crate::dead::scripts::read(&bare);
+                p.base = anchor;
                 p
             });
         }

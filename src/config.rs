@@ -11,7 +11,7 @@
 //!
 //! [tests]
 //! dirs = ["tests", "test", "__tests__", "testdata"]   # files under these are tests
-//! files = ["**/*.stories.ts"]                         # and files matching these (globs)
+//! files = ["**/*.stories.ts"]                         # and files matching these (gitignore syntax)
 //! mirror_dirs = ["unit", "integration", "functional", "e2e"]
 //! generic_names = ["mod", "lib", "main", "common", "tests", "test", "__init__", "conftest"]
 //! max_steps = 3              # how far a test named for a file may sit from it
@@ -117,7 +117,7 @@ pub struct Paths {
 pub struct Tests {
     /// Directories whose files are all tests.
     pub dirs: Vec<String>,
-    /// Globs (gitignore syntax, from the root) of more test files.
+    /// More test files: paths in gitignore syntax (`crate::globs`), from the repository's root.
     pub files: Vec<String>,
     /// Directories a mirrored test tree may add before the code's own path
     /// (`tests/unit/core/` for `pkg/core/`).
@@ -187,8 +187,8 @@ impl Default for Decide {
 #[serde(default, deny_unknown_fields)]
 pub struct Couple {
     /// Files every build reads, so a change to one touches everything: manifests, lockfiles,
-    /// lint and CI configuration. Globs in gitignore syntax, from the root; a name with no
-    /// slash matches at any depth, a trailing slash is a directory. Replaces the default list.
+    /// lint and CI configuration. Paths in gitignore syntax (`crate::globs`), from the
+    /// repository's root. Replaces the default list.
     pub global: Vec<String>,
 }
 
@@ -223,8 +223,9 @@ impl Default for Couple {
                 "tox.ini",
                 "Makefile",
                 "justfile",
-                ".github/",
-                ".mf/",
+                "**/requirements*/**/*.txt",
+                "/.github/",
+                "/.mf/",
                 "footprint.toml",
             ]
             .map(str::to_owned)

@@ -25,7 +25,10 @@ pub fn is_test_file(language: Language, path: &Path) -> bool {
 #[derive(Clone, Debug)]
 pub struct TestRules {
     dirs: Vec<String>,
-    files: globset::GlobSet,
+    files: ignore::gitignore::Gitignore,
+    /// What `files` counts from, for a file measured by its path (empty: by its path within
+    /// the project).
+    base: crate::globs::Base,
     /// What counts as a type escape, assertion and suppression (`crate::typing`): measuring a
     /// file takes these rules along with the test rules.
     pub typing: crate::typing::Rules,
@@ -42,13 +45,10 @@ impl Default for TestRules {
 
 impl TestRules {
     pub fn new(config: &crate::config::Tests) -> anyhow::Result<Self> {
-        let mut files = globset::GlobSetBuilder::new();
-        for g in &config.files {
-            files.add(globset::Glob::new(g.trim_start_matches('/'))?);
-        }
         Ok(TestRules {
             dirs: config.dirs.clone(),
-            files: files.build()?,
+            files: crate::globs::compile(&config.files, "[tests] files")?,
+            base: crate::globs::Base::default(),
             typing: crate::typing::Rules::default(),
             clone_tokens: true,
         })
@@ -66,9 +66,36 @@ impl TestRules {
         self
     }
 
-    /// Whether `path` (within the measured project) is a test file.
+    /// These rules, matching `files` from `base`.
+    pub fn with_base(mut self, base: crate::globs::Base) -> Self {
+        self.base = base;
+        self
+    }
+
+    /// Whether `path`, from the repository's root, is a test file.
     pub fn is_test_file(&self, language: Language, path: &Path) -> bool {
-        self.files.is_match(path) || by_convention(language, path, &self.dirs)
+        self.matches_files(&crate::globs::Base::default(), path)
+            || by_convention(language, path, &self.dirs)
+    }
+
+    /// Whether a measured file is a test: by its language's conventions on `role`, its path
+    /// within the measured project, or by `files` on `path`, where it is.
+    pub(crate) fn is_measured_test(&self, language: Language, role: &Path, path: &Path) -> bool {
+        self.lists(role, path) || by_convention(language, role, &self.dirs)
+    }
+
+    /// Whether `files` names a measured file. Without a base, `role` counts as its path from
+    /// the repository's root.
+    pub(crate) fn lists(&self, role: &Path, path: &Path) -> bool {
+        let path = if self.base.is_empty() { role } else { path };
+        self.matches_files(&self.base, path)
+    }
+
+    fn matches_files(&self, base: &crate::globs::Base, path: &Path) -> bool {
+        !self.files.is_empty()
+            && base
+                .relative(path)
+                .is_some_and(|p| crate::globs::matches(&self.files, &p))
     }
 }
 

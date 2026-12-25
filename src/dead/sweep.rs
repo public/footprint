@@ -3,6 +3,8 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use ignore::gitignore::Gitignore;
+
 use super::{Confidence, Dead, Def, Facts, Form, Kind as DefKind, TestOnly, Use};
 use crate::lang::Language;
 use crate::measure::FileMetrics;
@@ -18,8 +20,10 @@ pub enum Kind {
 #[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
-    /// More roots: `path::name` (a definition of that name in the files the glob matches) or a
-    /// glob alone (every definition of the files).
+    /// More roots: `path::name` (a definition of that name in the files the path matches) or a
+    /// path alone (every definition of the files). The path is in gitignore syntax
+    /// (`crate::globs`), from the repository's root; of the entries for a definition, the last
+    /// that matches wins, so a `!` one takes roots back.
     pub roots: Vec<String>,
     /// `"library"` or `"application"`: instead of what fp infers.
     pub kind: Option<String>,
@@ -36,13 +40,53 @@ impl Config {
                 "footprint.toml [dead] kind = {k:?}: expected \"library\" or \"application\""
             );
         }
-        for r in &self.roots {
-            let path = r.split_once("::").map_or(r.as_str(), |(p, _)| p);
-            if let Err(e) = globset::Glob::new(path.trim_start_matches('/')) {
-                anyhow::bail!("footprint.toml [dead] roots = [{r:?}]: bad glob: {e}");
+        self.compiled_roots()?;
+        Ok(())
+    }
+
+    fn compiled_roots(&self) -> anyhow::Result<Roots> {
+        const SETTING: &str = "footprint.toml [dead] roots";
+        let entries: Vec<(&str, Option<&str>)> = self
+            .roots
+            .iter()
+            .map(|r| match r.split_once("::") {
+                Some((path, name)) => (path, Some(name)),
+                None => (r.as_str(), None),
+            })
+            .collect();
+        // The lines that speak of a definition called `name`, in the order written.
+        let set = |name: Option<&str>| {
+            let lines: Vec<&str> = entries
+                .iter()
+                .filter(|(_, n)| n.is_none() || *n == name)
+                .map(|(path, _)| *path)
+                .collect();
+            crate::globs::compile(&lines, SETTING)
+        };
+        let mut named = HashMap::new();
+        for name in entries.iter().filter_map(|(_, n)| *n) {
+            if !named.contains_key(name) {
+                named.insert(name.to_owned(), set(Some(name))?);
             }
         }
-        Ok(())
+        Ok(Roots {
+            any: set(None)?,
+            named,
+        })
+    }
+}
+
+/// `[dead] roots`, compiled: the paths whose definitions are roots, for each name the entries
+/// give and for every other name.
+struct Roots {
+    any: Gitignore,
+    named: HashMap<String, Gitignore>,
+}
+
+impl Roots {
+    /// Whether the definition `name` of the file at `path` (from the repository's root) is one.
+    fn holds(&self, path: &str, name: &str) -> bool {
+        crate::globs::matches(self.named.get(name).unwrap_or(&self.any), path)
     }
 }
 
@@ -58,12 +102,20 @@ pub struct Packaging {
     pub python_entries: HashSet<String>,
     /// The scripts with a Python shebang and no extension (note 34): entry points.
     pub scripts: super::scripts::Scripts,
+    /// What `[dead] roots` counts from: the repository `dir` is in, or `dir`.
+    pub base: crate::globs::Base,
 }
 
 impl Packaging {
     /// Reads the metadata files in `dir` (and its parent when `dir` is itself a package).
     pub fn read(dir: &Path) -> Packaging {
-        let mut p = Packaging::default();
+        let mut p = Packaging {
+            base: crate::globs::Base::new(
+                crate::history::repo_of(dir).as_deref(),
+                &[dir.to_path_buf()],
+            ),
+            ..Packaging::default()
+        };
         let mut dirs: Vec<PathBuf> = vec![dir.to_path_buf()];
         if dir.join("__init__.py").exists()
             && let Some(up) = dir.parent()
@@ -275,20 +327,6 @@ impl World<'_> {
 
 fn lang_of(f: &FileMetrics) -> Language {
     f.language.family()
-}
-
-/// Whether `glob` matches the file's path or a tail of it (paths are as given on the command line).
-fn path_matches(glob: &globset::GlobMatcher, path: &str) -> bool {
-    let mut rest = path.trim_start_matches("./");
-    loop {
-        if glob.is_match(rest) {
-            return true;
-        }
-        match rest.split_once('/') {
-            Some((_, tail)) => rest = tail,
-            None => return false,
-        }
-    }
 }
 
 /// The Rust crate structure: for each file, whether it is reached from a `lib.rs` through `pub
@@ -576,18 +614,11 @@ pub fn find(files: &mut [FileMetrics], config: &Config, pack: &Packaging) {
         .flat_map(|d| d.strings.iter().map(String::as_str))
         .chain(pack.scripts.strings.iter().map(String::as_str))
         .collect();
-    let root_globs: Vec<(globset::GlobMatcher, Option<String>)> = config
-        .roots
+    // `check` rejects a `[dead]` that doesn't compile before anything is measured.
+    let roots = config.compiled_roots().ok();
+    let from_base: Vec<Option<String>> = files
         .iter()
-        .filter_map(|r| {
-            let (path, name) = match r.split_once("::") {
-                Some((p, n)) => (p, Some(n.to_owned())),
-                None => (r.as_str(), None),
-            };
-            globset::Glob::new(path.trim_start_matches('/'))
-                .ok()
-                .map(|g| (g.compile_matcher(), name))
-        })
+        .map(|f| pack.base.relative(Path::new(&f.path)))
         .collect();
 
     // The world.
@@ -825,9 +856,10 @@ pub fn find(files: &mut [FileMetrics], config: &Config, pack: &Packaging) {
 
     let configured_root = |g: Gid| -> bool {
         let (fi, _) = world.at[g];
-        root_globs.iter().any(|(m, name)| {
-            path_matches(m, &files[fi].path)
-                && name.as_ref().is_none_or(|n| n == &world.def(g).name)
+        roots.as_ref().is_some_and(|r| {
+            from_base[fi]
+                .as_deref()
+                .is_some_and(|p| r.holds(p, &world.def(g).name))
         })
     };
     let side_file = |g: Gid| {

@@ -381,7 +381,7 @@ pub fn measure_file(
 
     let mut functions = Vec::new();
     collect_functions(&unit, &mut Vec::new(), &mut functions);
-    let is_test = tests.is_test_file(language, role_path);
+    let is_test = tests.is_measured_test(language, role_path, path);
     let types = crate::cohesion::types(language, ast.as_tree_sitter(), code);
     let sequential: std::collections::BTreeSet<String> = types
         .iter()

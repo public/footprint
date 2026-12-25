@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
-use globset::{Glob, GlobSet, GlobSetBuilder};
+use ignore::gitignore::Gitignore;
 use serde::Serialize;
 
 use crate::lang::Language;
@@ -90,28 +90,15 @@ pub struct Coupling {
 }
 
 /// The global files of a project: paths matching the `[couple] global` globs.
-pub struct Globals(GlobSet);
+pub struct Globals(Gitignore);
 
 impl Globals {
     pub fn new(globs: &[String]) -> Result<Self> {
-        let mut builder = GlobSetBuilder::new();
-        for g in globs {
-            // Gitignore style: no slash matches at any depth; a trailing slash is a directory.
-            let anchored = g.starts_with('/');
-            let mut pattern = g.trim_start_matches('/').to_owned();
-            if pattern.ends_with('/') {
-                pattern.push_str("**");
-            }
-            if !anchored && !pattern.contains('/') {
-                pattern.insert_str(0, "**/");
-            }
-            builder.add(Glob::new(&pattern).with_context(|| format!("bad global glob {g:?}"))?);
-        }
-        Ok(Globals(builder.build()?))
+        Ok(Globals(crate::globs::compile(globs, "[couple] global")?))
     }
 
     pub fn is_global(&self, path: &str) -> bool {
-        self.0.is_match(path)
+        crate::globs::matches(&self.0, path)
     }
 }
 
@@ -814,5 +801,49 @@ mod tests {
         assert!(!g.is_global("sub/rust-toolchain.toml"));
         assert!(g.is_global(".github/workflows/ci.yml"));
         assert!(!g.is_global("src/lib.rs"));
+    }
+
+    /// The default list's answers, which reading it as gitignore must not change.
+    #[test]
+    fn the_default_global_files_are_these() {
+        let g = Globals::new(&crate::config::Couple::default().global).unwrap();
+        for path in [
+            "Cargo.toml",
+            "crates/x/Cargo.lock",
+            "web/tsconfig.base.json",
+            "web/eslint.config.mjs",
+            ".eslintrc.json",
+            "a/.prettierrc",
+            "requirements.txt",
+            "requirements-dev.txt",
+            "requirements/dev.txt",
+            "requirements/ci/lint.txt",
+            "sub/requirements-test/dev.txt",
+            "a/b/requirements_old.txt",
+            "Makefile",
+            "sub/Makefile",
+            "sub/footprint.toml",
+            ".github/workflows/ci.yml",
+            ".github/CODEOWNERS",
+            ".mf/config.toml",
+            ".mf/workflows/ci.yml",
+        ] {
+            assert!(g.is_global(path), "{path}");
+        }
+        for path in [
+            "sub/.github/workflows/ci.yml",
+            "sub/.mf/config.toml",
+            ".github",
+            "a/.mf",
+            "requirements/dev.in",
+            "myrequirements.txt",
+            "docs/requirements.md",
+            "makefile",
+            "src/lib.rs",
+            "Cargo.toml.orig",
+            "config/eslint.js",
+        ] {
+            assert!(!g.is_global(path), "{path}");
+        }
     }
 }

@@ -142,8 +142,8 @@ none lowers it. A score of 0 means no signal fired and never claims safety: the 
 still runs. Signals 2 to 4 read the project as checked out, so a file a branch adds has no
 imports or history; methods and fields a branch removes are not names (`symbols` reads top-level
 items). The global files are configuration, not code: `[couple] global` in `footprint.toml`
-(gitignore-style globs from the root; it replaces the default list of manifests, lockfiles and
-lint, build and CI configuration).
+([path patterns](configuration.md#path-patterns) from the root; it replaces the default list of
+manifests, lockfiles and lint, build and CI configuration).
 
 `--json` prints, with `schema_version` 1 (fields are added within a version, never changed or
 removed):
