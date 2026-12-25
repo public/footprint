@@ -1,0 +1,352 @@
+{
+"helix": {
+"pool": 37,
+"sel": [
+{
+"a": [
+"helix-tui/src/backend/termina.rs",
+"TerminaBackend.disable_mouse_capture",
+280
+],
+"b": [
+"helix-tui/src/backend/termina.rs",
+"TerminaBackend.enable_mouse_capture",
+265
+],
+"group": "('helix-tui/src/backend/termina.rs', 'TerminaBackend.enable_mouse_capture', 265)",
+"sim": 1.0,
+"run": 57,
+"tokens": 57,
+"shared": 14
+},
+{
+"a": [
+"helix-view/src/keyboard.rs",
+"KeyModifiers.from",
+41
+],
+"b": [
+"helix-view/src/keyboard.rs",
+"KeyModifiers.from",
+89
+],
+"group": "('helix-view/src/keyboard.rs', 'KeyModifiers.from', 89)",
+"sim": 0.99,
+"run": 93,
+"tokens": 100,
+"shared": 17
+},
+{
+"a": [
+"helix-core/src/line_ending.rs",
+"LineEnding.from_char",
+57
+],
+"b": [
+"helix-core/src/line_ending.rs",
+"LineEnding.from_str",
+82
+],
+"group": "('helix-core/src/line_ending.rs', 'LineEnding.from_str', 82)",
+"sim": 1.0,
+"run": 123,
+"tokens": 127,
+"shared": 18
+},
+{
+"a": [
+"helix-term/src/commands.rs",
+"goto_next_tabstop_impl.<anonymous>",
+6942
+],
+"b": [
+"helix-term/src/ui/editor.rs",
+"EditorView.clear_completion.<anonymous>",
+1141
+],
+"group": "('helix-term/src/ui/editor.rs', 'EditorView.clear_completion.<anonymous>', 1141)",
+"sim": 1.0,
+"run": 63,
+"tokens": 72,
+"shared": 9
+},
+{
+"a": [
+"helix-vcs/src/lib.rs",
+"DiffProviderRegistry.get_current_head_name.<anonymous>",
+52
+],
+"b": [
+"helix-vcs/src/lib.rs",
+"DiffProviderRegistry.get_diff_base.<anonymous>",
+36
+],
+"group": "('helix-vcs/src/lib.rs', 'DiffProviderRegistry.get_diff_base.<anonymous>', 36)",
+"sim": 0.98,
+"run": 45,
+"tokens": 51,
+"shared": 8
+},
+{
+"a": [
+"helix-term/src/commands/lsp.rs",
+"code_action.<anonymous>",
+632
+],
+"b": [
+"helix-term/src/handlers/code_action_hint.rs",
+"request_code_action_hint.<anonymous>",
+61
+],
+"group": "('helix-term/src/handlers/code_action_hint.rs', 'request_code_action_hint.<anonymous>', 61)",
+"sim": 1.0,
+"run": 68,
+"tokens": 72,
+"shared": 15
+},
+{
+"a": [
+"helix-term/src/commands.rs",
+"changed_file_picker.<anonymous>",
+3551
+],
+"b": [
+"helix-term/src/ui/mod.rs",
+"file_explorer.<anonymous>",
+346
+],
+"group": "('helix-term/src/ui/mod.rs', 'file_explorer.<anonymous>', 346)",
+"sim": 0.987,
+"run": 68,
+"tokens": 78,
+"shared": 11
+},
+{
+"a": [
+"helix-vcs/src/lib.rs",
+"DiffProviderRegistry.get_current_head_name.<anonymous>",
+52
+],
+"b": [
+"helix-vcs/src/lib.rs",
+"DiffProviderRegistry.get_diff_base",
+33
+],
+"group": "('helix-vcs/src/lib.rs', 'DiffProviderRegistry.get_diff_base.<anonymous>', 36)",
+"sim": 0.981,
+"run": 47,
+"tokens": 53,
+"shared": 10
+},
+{
+"a": [
+"helix-term/src/commands.rs",
+"goto_next_tabstop_impl.<anonymous>",
+6942
+],
+"b": [
+"helix-term/src/ui/editor.rs",
+"EditorView.clear_completion",
+1124
+],
+"group": "('helix-term/src/ui/editor.rs', 'EditorView.clear_completion.<anonymous>', 1141)",
+"sim": 1.0,
+"run": 63,
+"tokens": 72,
+"shared": 9
+},
+{
+"a": [
+"helix-term/src/commands.rs",
+"file_picker",
+3180
+],
+"b": [
+"helix-term/src/commands.rs",
+"file_picker_in_current_directory",
+3216
+],
+"group": "('helix-term/src/commands.rs', 'file_explorer_in_current_directory', 3266)",
+"sim": 0.95,
+"run": 51,
+"tokens": 60,
+"shared": 9
+}
+]
+},
+"mitmproxy": {
+"pool": 14,
+"sel": [
+{
+"a": [
+"mitmproxy/contrib/kaitaistruct/exif.py",
+"Exif.ExifBody.Ifd._read_be",
+74
+],
+"b": [
+"mitmproxy/contrib/kaitaistruct/exif.py",
+"Exif.ExifBody.Ifd._read_le",
+66
+],
+"group": "('mitmproxy/contrib/kaitaistruct/exif.py', 'Exif.ExifBody.Ifd._read_le', 66)",
+"sim": 0.969,
+"run": 53,
+"tokens": 65,
+"shared": 5
+},
+{
+"a": [
+"mitmproxy/addons/browser.py",
+"Browser.launch_chrome",
+53
+],
+"b": [
+"mitmproxy/addons/browser.py",
+"Browser.launch_edge",
+105
+],
+"group": "('mitmproxy/addons/browser.py', 'Browser.launch_edge', 105)",
+"sim": 1.0,
+"run": 102,
+"tokens": 124,
+"shared": 37
+},
+{
+"a": [
+"web/src/js/components/Modes/Dns.tsx",
+"DnsRow",
+38
+],
+"b": [
+"web/src/js/components/Modes/Transparent.tsx",
+"TransparentRow",
+50
+],
+"group": "('web/src/js/components/Modes/Wireguard.tsx', 'WireGuardRow', 43)",
+"sim": 1.0,
+"run": 202,
+"tokens": 202,
+"shared": 46
+},
+{
+"a": [
+"mitmproxy/http.py",
+"Request._set_query",
+846
+],
+"b": [
+"mitmproxy/http.py",
+"Request.path_components",
+897
+],
+"group": "('mitmproxy/http.py', 'Request.path_components', 897)",
+"sim": 0.981,
+"run": 49,
+"tokens": 54,
+"shared": 3
+},
+{
+"a": [
+"web/src/js/components/Modes/Regular.tsx",
+"RegularRow",
+42
+],
+"b": [
+"web/src/js/components/Modes/Socks.tsx",
+"SocksRow",
+44
+],
+"group": "('web/src/js/components/Modes/Wireguard.tsx', 'WireGuardRow', 43)",
+"sim": 1.0,
+"run": 202,
+"tokens": 202,
+"shared": 46
+},
+{
+"a": [
+"mitmproxy/tools/console/consoleaddons.py",
+"ConsoleAddon.console_choose",
+232
+],
+"b": [
+"mitmproxy/tools/console/consoleaddons.py",
+"ConsoleAddon.console_choose_cmd",
+256
+],
+"group": "('mitmproxy/tools/console/consoleaddons.py', 'ConsoleAddon.console_choose_cmd', 256)",
+"sim": 1.0,
+"run": 75,
+"tokens": 75,
+"shared": 7
+},
+{
+"a": [
+"web/src/js/filt/command.js",
+"<anonymous>.peg$parse.peg$parsecc",
+763
+],
+"b": [
+"web/src/js/filt/command.js",
+"<anonymous>.peg$parse.peg$parsews",
+743
+],
+"group": "('web/src/js/filt/command.js', '<anonymous>.peg$parse.peg$parseUnquotedStringChar', 646)",
+"sim": 1.0,
+"run": 89,
+"tokens": 89,
+"shared": 17
+},
+{
+"a": [
+"mitmproxy/proxy/layers/quic/_stream_layers.py",
+"ServerQuicLayer.event_to_child",
+397
+],
+"b": [
+"mitmproxy/proxy/layers/tls.py",
+"ServerTLSLayer.event_to_child",
+496
+],
+"group": "('mitmproxy/proxy/layers/tls.py', 'ServerTLSLayer.event_to_child', 496)",
+"sim": 1.0,
+"run": 58,
+"tokens": 58,
+"shared": 11
+},
+{
+"a": [
+"mitmproxy/proxy/layer.py",
+"Layer.__process",
+186
+],
+"b": [
+"mitmproxy/proxy/layer.py",
+"Layer.handle_event",
+131
+],
+"group": "('mitmproxy/proxy/layer.py', 'Layer.handle_event', 131)",
+"sim": 1.0,
+"run": 85,
+"tokens": 85,
+"shared": 22
+},
+{
+"a": [
+"web/src/js/filt/command.js",
+"<anonymous>.peg$parse.peg$parseDoubleStringChar",
+510
+],
+"b": [
+"web/src/js/filt/command.js",
+"<anonymous>.peg$parse.peg$parseSingleStringChar",
+578
+],
+"group": "('web/src/js/filt/command.js', '<anonymous>.peg$parse.peg$parseUnquotedStringChar', 646)",
+"sim": 1.0,
+"run": 304,
+"tokens": 304,
+"shared": 65
+}
+]
+}
+}

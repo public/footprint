@@ -1,0 +1,3 @@
+wicket pool 36 pairs from 29 groups
+microforge pool 22 pairs from 12 groups
+footprint pool 7 pairs from 7 groups

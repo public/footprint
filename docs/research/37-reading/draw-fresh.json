@@ -1,0 +1,688 @@
+{
+"wicket": [
+{
+"a": [
+"wicket/crates/wicket-llm/src/llm.rs",
+"openai_chat_usage",
+2204
+],
+"b": [
+"wicket/crates/wicket-llm/src/llm.rs",
+"openai_usage",
+2189
+],
+"group": 201,
+"sim": 1.0,
+"run": 59,
+"tokens": 59,
+"shared": 10
+},
+{
+"a": [
+"wicket/ci/console-browsers/checks.mjs",
+"check.<anonymous>",
+59
+],
+"b": [
+"wicket/ci/console-browsers/test.mjs",
+"session.<anonymous>",
+239
+],
+"group": 5,
+"sim": 1.0,
+"run": 113,
+"tokens": 113,
+"shared": 8
+},
+{
+"a": [
+"wicket/crates/wicket-feed/src/token.rs",
+"Replica<BoxAuthority>.decide_inner.<anonymous>",
+529
+],
+"b": [
+"wicket/crates/wicket-feed/src/token.rs",
+"Replica<BoxAuthority>.decide_tool.<anonymous>",
+452
+],
+"group": 172,
+"sim": 1.0,
+"run": 49,
+"tokens": 50,
+"shared": 5
+},
+{
+"a": [
+"wicket/crates/wicket-cli/src/daemon/mod.rs",
+"Place.drop",
+196
+],
+"b": [
+"wicket/crates/wicket-console/src/net.rs",
+"PerIpGuard.drop",
+268
+],
+"group": 42,
+"sim": 1.0,
+"run": 61,
+"tokens": 61,
+"shared": 9
+},
+{
+"a": [
+"wicket/crates/wicket-store/src/rebinds.rs",
+"rebind_effect",
+206
+],
+"b": [
+"wicket/crates/wicket-store/src/standing.rs",
+"zone_digest",
+217
+],
+"group": 102,
+"sim": 0.948,
+"run": 63,
+"tokens": 77,
+"shared": 7
+},
+{
+"a": [
+"wicket/ci/console-browsers/checks.mjs",
+"check.<anonymous>.<anonymous>",
+61
+],
+"b": [
+"wicket/ci/console-browsers/test.mjs",
+"session.<anonymous>",
+239
+],
+"group": 5,
+"sim": 1.0,
+"run": 93,
+"tokens": 97,
+"shared": 5
+},
+{
+"a": [
+"wicket/crates/wicket-chan/src/oci.rs",
+"hex_of",
+50
+],
+"b": [
+"wicket/crates/wicket-store/src/digestgrant.rs",
+"valid_digest",
+128
+],
+"group": 32,
+"sim": 0.981,
+"run": 43,
+"tokens": 52,
+"shared": 3
+},
+{
+"a": [
+"wicket/crates/wicket-authz/src/token.rs",
+"grant_prefix",
+182
+],
+"b": [
+"wicket/crates/wicket-authz/src/token.rs",
+"grant_standing",
+172
+],
+"group": 21,
+"sim": 0.985,
+"run": 56,
+"tokens": 66,
+"shared": 5
+},
+{
+"a": [
+"wicket/crates/wicket-control/src/nodelink.rs",
+"human",
+128
+],
+"b": [
+"wicket/crates/wicket-control/src/nodeview.rs",
+"span",
+205
+],
+"group": 60,
+"sim": 1.0,
+"run": 67,
+"tokens": 67,
+"shared": 8
+},
+{
+"a": [
+"wicket/crates/wicket-control/src/noderun.rs",
+"secrets_changed.<anonymous>",
+3340
+],
+"b": [
+"wicket/crates/wicket-control/src/noderun.rs",
+"session.<anonymous>",
+2110
+],
+"group": 116,
+"sim": 1.0,
+"run": 60,
+"tokens": 60,
+"shared": 5
+},
+{
+"a": [
+"wicket/crates/wicket-control/src/noderun.rs",
+"secrets_changed",
+3339
+],
+"b": [
+"wicket/crates/wicket-control/src/noderun.rs",
+"session.<anonymous>",
+2110
+],
+"group": 116,
+"sim": 1.0,
+"run": 54,
+"tokens": 60,
+"shared": 5
+},
+{
+"a": [
+"wicket/ci/console-browsers/checks.mjs",
+"check.<anonymous>",
+51
+],
+"b": [
+"wicket/ci/console-browsers/test.mjs",
+"session.<anonymous>",
+227
+],
+"group": 4,
+"sim": 1.0,
+"run": 58,
+"tokens": 58,
+"shared": 5
+},
+{
+"a": [
+"wicket/ci/console-browsers/agents.mjs",
+"check.<anonymous>",
+763
+],
+"b": [
+"wicket/ci/console-browsers/inbox.mjs",
+"check.<anonymous>",
+537
+],
+"group": 1,
+"sim": 1.0,
+"run": 95,
+"tokens": 95,
+"shared": 2
+},
+{
+"a": [
+"wicket/ci/console-browsers/activity.mjs",
+"check.<anonymous>",
+513
+],
+"b": [
+"wicket/ci/console-browsers/words.mjs",
+"check.<anonymous>",
+29
+],
+"group": 1,
+"sim": 1.0,
+"run": 86,
+"tokens": 86,
+"shared": 2
+},
+{
+"a": [
+"wicket/crates/wicket-store/src/lib.rs",
+"Ledger.open",
+458
+],
+"b": [
+"wicket/crates/wicket-store/src/lib.rs",
+"Ledger.open_in_memory",
+564
+],
+"group": 264,
+"sim": 0.988,
+"run": 277,
+"tokens": 328,
+"shared": 40
+},
+{
+"a": [
+"wicket/crates/wicket-control/src/run.rs",
+"notify_agent_unhealthy",
+6052
+],
+"b": [
+"wicket/crates/wicket-control/src/run.rs",
+"report_turn",
+5718
+],
+"group": 125,
+"sim": 0.962,
+"run": 46,
+"tokens": 53,
+"shared": 7
+},
+{
+"a": [
+"wicket/ci/acceptance/acp/agent.py",
+"call_tool",
+100
+],
+"b": [
+"wicket/ci/acceptance/linger/agent.py",
+"call_tool",
+26
+],
+"group": 0,
+"sim": 1.0,
+"run": 171,
+"tokens": 171,
+"shared": 13
+},
+{
+"a": [
+"wicket/crates/wicket-control/src/nodeview.rs",
+"span",
+205
+],
+"b": [
+"wicket/crates/wicket-home/src/audit_export.rs",
+"ago",
+703
+],
+"group": 60,
+"sim": 1.0,
+"run": 67,
+"tokens": 67,
+"shared": 8
+},
+{
+"a": [
+"wicket/crates/wicket-control/src/run.rs",
+"mark_unhealthy",
+6037
+],
+"b": [
+"wicket/crates/wicket-control/src/run.rs",
+"note_takeover",
+6025
+],
+"group": 124,
+"sim": 1.0,
+"run": 87,
+"tokens": 93,
+"shared": 9
+}
+],
+"microforge": [
+{
+"a": [
+"microforge/src/client/tokens.rs",
+"Client.grant_rm",
+104
+],
+"b": [
+"microforge/src/client/tokens.rs",
+"Client.identity_remove",
+68
+],
+"group": 38,
+"sim": 1.0,
+"run": 63,
+"tokens": 63,
+"shared": 5
+},
+{
+"a": [
+"microforge/src/base.rs",
+"mark_queue_dirty",
+330
+],
+"b": [
+"microforge/src/forge.rs",
+"mark_board_dirty",
+75
+],
+"group": 6,
+"sim": 0.965,
+"run": 72,
+"tokens": 85,
+"shared": 11
+},
+{
+"a": [
+"microforge/src/merge_queue.rs",
+"when_green_for_root.<anonymous>",
+677
+],
+"b": [
+"microforge/src/merge_queue.rs",
+"when_green_requests.<anonymous>",
+661
+],
+"group": 77,
+"sim": 1.0,
+"run": 65,
+"tokens": 65,
+"shared": 1
+},
+{
+"a": [
+"microforge/src/backup.rs",
+"save_chain_state",
+1082
+],
+"b": [
+"microforge/src/backup.rs",
+"save_log_index",
+803
+],
+"group": 4,
+"sim": 0.986,
+"run": 59,
+"tokens": 70,
+"shared": 6
+},
+{
+"a": [
+"microforge/src/merge_queue.rs",
+"take_when_green.<anonymous>",
+707
+],
+"b": [
+"microforge/src/merge_queue.rs",
+"when_green_requests.<anonymous>",
+661
+],
+"group": 77,
+"sim": 1.0,
+"run": 65,
+"tokens": 65,
+"shared": 1
+},
+{
+"a": [
+"microforge/src/server.rs",
+"json_resp",
+25
+],
+"b": [
+"microforge/src/server.rs",
+"lfs_json",
+1263
+],
+"group": 65,
+"sim": 0.985,
+"run": 58,
+"tokens": 65,
+"shared": 5
+},
+{
+"a": [
+"microforge/src/wake.rs",
+"event.<anonymous>",
+165
+],
+"b": [
+"microforge/src/wake.rs",
+"send_each",
+1327
+],
+"group": 107,
+"sim": 1.0,
+"run": 78,
+"tokens": 80,
+"shared": 6
+},
+{
+"a": [
+"microforge/src/forge.rs",
+"Forge.run_artifact.<anonymous>",
+2718
+],
+"b": [
+"microforge/src/forge.rs",
+"Forge.run_summary.<anonymous>",
+2848
+],
+"group": 51,
+"sim": 0.987,
+"run": 62,
+"tokens": 75,
+"shared": 6
+},
+{
+"a": [
+"microforge/src/ci_line.rs",
+"kick_all",
+760
+],
+"b": [
+"microforge/src/ci_line.rs",
+"run_ended",
+744
+],
+"group": 24,
+"sim": 0.985,
+"run": 60,
+"tokens": 66,
+"shared": 6
+},
+{
+"a": [
+"microforge/src/forge.rs",
+"Forge.merge_queue_view.<anonymous>",
+1692
+],
+"b": [
+"microforge/src/forge.rs",
+"Forge.queue_with.<anonymous>",
+1858
+],
+"group": 48,
+"sim": 1.0,
+"run": 55,
+"tokens": 55,
+"shared": 8
+},
+{
+"a": [
+"microforge/src/store.rs",
+"spool_waiting",
+1918
+],
+"b": [
+"microforge/src/store.rs",
+"tokens",
+447
+],
+"group": 60,
+"sim": 1.0,
+"run": 50,
+"tokens": 54,
+"shared": 5
+},
+{
+"a": [
+"microforge/src/wake.rs",
+"event.<anonymous>",
+165
+],
+"b": [
+"microforge/src/wake.rs",
+"send_each.<anonymous>",
+1332
+],
+"group": 107,
+"sim": 1.0,
+"run": 78,
+"tokens": 80,
+"shared": 6
+},
+{
+"a": [
+"microforge/src/review.rs",
+"run",
+69
+],
+"b": [
+"microforge/src/review.rs",
+"with_stdin",
+77
+],
+"group": 88,
+"sim": 0.988,
+"run": 71,
+"tokens": 84,
+"shared": 7
+},
+{
+"a": [
+"microforge/src/forge.rs",
+"board_cache_put",
+391
+],
+"b": [
+"microforge/src/forge.rs",
+"queue_cache_put",
+362
+],
+"group": 53,
+"sim": 0.977,
+"run": 70,
+"tokens": 87,
+"shared": 11
+}
+],
+"footprint": [
+{
+"a": [
+"footprint/src/activity_fetch.rs",
+"cache_dir",
+167
+],
+"b": [
+"footprint/src/db.rs",
+"default_path",
+142
+],
+"group": 2,
+"sim": 1.0,
+"run": 52,
+"tokens": 63,
+"shared": 7
+},
+{
+"a": [
+"footprint/src/mine/context.rs",
+"median",
+372
+],
+"b": [
+"footprint/src/mine/reads.rs",
+"median",
+416
+],
+"group": 28,
+"sim": 1.0,
+"run": 70,
+"tokens": 70,
+"shared": 12
+},
+{
+"a": [
+"footprint/src/graph.rs",
+"Graph.affected_tests",
+854
+],
+"b": [
+"footprint/src/graph.rs",
+"Graph.reach",
+883
+],
+"group": 15,
+"sim": 0.982,
+"run": 46,
+"tokens": 56,
+"shared": 11
+},
+{
+"a": [
+"footprint/src/dead/facts.rs",
+"DeadPass<'a>.whole_name",
+360
+],
+"b": [
+"footprint/src/hazards.rs",
+"is_name",
+860
+],
+"group": 12,
+"sim": 1.0,
+"run": 53,
+"tokens": 56,
+"shared": 9
+},
+{
+"a": [
+"footprint/src/cmd/plan.rs",
+"run.<anonymous>",
+72
+],
+"b": [
+"footprint/src/cmd/review.rs",
+"review.<anonymous>",
+66
+],
+"group": 9,
+"sim": 1.0,
+"run": 62,
+"tokens": 62,
+"shared": 6
+},
+{
+"a": [
+"footprint/src/calibrate.rs",
+"chrono_free_date",
+1292
+],
+"b": [
+"footprint/src/calibrate.rs",
+"civil",
+1277
+],
+"group": 3,
+"sim": 0.987,
+"run": 135,
+"tokens": 152,
+"shared": 13
+},
+{
+"a": [
+"footprint/src/cohesion.rs",
+"descendants",
+178
+],
+"b": [
+"footprint/src/hazards.rs",
+"descendants_of",
+1334
+],
+"group": 10,
+"sim": 1.0,
+"run": 68,
+"tokens": 68,
+"shared": 10
+}
+]
+}

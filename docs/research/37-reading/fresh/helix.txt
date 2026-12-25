@@ -1,0 +1,10 @@
+h1 R the mouse modes enabled and reset must be the same list
+h2 R the modifier mapping for termina and for crossterm; a new modifier belongs in both
+h3 R the table of line endings is in from_char and from_str; a new ending belongs in both
+h4 R the placeholder-replacing key handler is written in commands and in the editor view
+h5 W two provider loops that log different messages
+h6 R dropping disabled code actions is written in two places; a fix belongs in both
+h7 R the could-not-open error text is written in two pickers
+h8 W two provider loops that log different messages (as h5)
+h9 R same placeholder key handler as h4, third place
+h10 W two pickers for different roots, meant to differ

@@ -1,0 +1,5 @@
+Rule for verdicts (fixed from here on; the blind reader gets the same text).
+RIGHT: the shown part of one place states something that must stay equal to the other: the same decision, the same fix, or the same row of one struct or record written twice. Whoever changes one should open the other and would be glad to be told.
+WRONG: the shape is the same by chance or by idiom (field tests, NotFound arms, lookups, filters, thin wrappers that share only a call), or the two are meant to differ (printers, tables for different languages or different tables, tests with different aims, per-level lists).
+Test: if I fixed a bug in the shown part of A, would I search for B? Identical bodies in two files: RIGHT. A shared name or call alone: WRONG.
+UNCLEAR: I cannot tell from the shown code; counts as wrong, shown apart.

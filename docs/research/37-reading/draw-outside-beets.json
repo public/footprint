@@ -1,0 +1,92 @@
+{
+"beets": {
+"pool": 5,
+"sel": [
+{
+"a": [
+"beetsplug/bpsync.py",
+"BPSyncPlugin.commands",
+35
+],
+"b": [
+"beetsplug/mbsync.py",
+"MBSyncPlugin.commands",
+29
+],
+"group": "('beetsplug/mpdstats.py', 'MPDStatsPlugin.commands', 412)",
+"sim": 1.0,
+"run": 133,
+"tokens": 133,
+"shared": 34
+},
+{
+"a": [
+"beetsplug/export.py",
+"ExportPlugin.run.collect_data",
+169
+],
+"b": [
+"beetsplug/info.py",
+"InfoPlugin.run",
+203
+],
+"group": "('beetsplug/info.py', 'InfoPlugin.run', 203)",
+"sim": 0.983,
+"run": 56,
+"tokens": 60,
+"shared": 10
+},
+{
+"a": [
+"beetsplug/web/static/jquery.js",
+"<anonymous>.<anonymous>.\"\"",
+4311
+],
+"b": [
+"beetsplug/web/static/jquery.js",
+"<anonymous>.<anonymous>.\"~\"",
+4325
+],
+"group": "('beetsplug/web/static/jquery.js', '<anonymous>.<anonymous>.\"~\"', 4325)",
+"sim": 1.0,
+"run": 62,
+"tokens": 62,
+"shared": 11
+},
+{
+"a": [
+"beetsplug/bpsync.py",
+"BPSyncPlugin.func",
+71
+],
+"b": [
+"beetsplug/mbsync.py",
+"MBSyncPlugin.func",
+65
+],
+"group": "('beetsplug/mbsync.py', 'MBSyncPlugin.func', 65)",
+"sim": 1.0,
+"run": 61,
+"tokens": 61,
+"shared": 5
+},
+{
+"a": [
+"beetsplug/tidal/api.py",
+"TidalAPI.get_albums",
+108
+],
+"b": [
+"beetsplug/tidal/api.py",
+"TidalAPI.get_tracks",
+71
+],
+"group": "('beetsplug/tidal/api.py', 'TidalAPI.get_tracks', 71)",
+"sim": 0.991,
+"run": 96,
+"tokens": 111,
+"shared": 20
+}
+]
+}
+}

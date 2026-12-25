@@ -1,0 +1,177 @@
+{
+"streamlink": {
+"pool": 100,
+"sel": [
+{
+"a": [
+"src/streamlink/webbrowser/cdp/devtools/debugger.py",
+"evaluate_on_call_frame",
+438
+],
+"b": [
+"src/streamlink/webbrowser/cdp/devtools/network.py",
+"delete_cookies",
+2757
+],
+"group": "('src/streamlink/webbrowser/cdp/devtools/runtime.py', 'query_objects', 1172)",
+"sim": 1.0,
+"run": 72,
+"tokens": 80,
+"shared": 16
+},
+{
+"a": [
+"src/streamlink/webbrowser/cdp/devtools/emulation.py",
+"set_user_agent_override",
+1485
+],
+"b": [
+"src/streamlink/webbrowser/cdp/devtools/input_.py",
+"synthesize_tap_gesture",
+656
+],
+"group": "('src/streamlink/webbrowser/cdp/devtools/runtime.py', 'query_objects', 1172)",
+"sim": 1.0,
+"run": 62,
+"tokens": 68,
+"shared": 13
+},
+{
+"a": [
+"src/streamlink/webbrowser/cdp/devtools/dom.py",
+"describe_node",
+678
+],
+"b": [
+"src/streamlink/webbrowser/cdp/devtools/dom.py",
+"get_document",
+899
+],
+"group": "('src/streamlink/webbrowser/cdp/devtools/page.py', 'capture_screenshot', 2072)",
+"sim": 1.0,
+"run": 52,
+"tokens": 58,
+"shared": 11
+},
+{
+"a": [
+"src/streamlink/webbrowser/cdp/devtools/emulation.py",
+"SensorMetadata.from_json",
+327
+],
+"b": [
+"src/streamlink/webbrowser/cdp/devtools/network.py",
+"DirectUDPSocketOptions.from_json",
+2134
+],
+"group": "('src/streamlink/webbrowser/cdp/devtools/security.py', 'SecurityStateChanged.from_json', 502)",
+"sim": 0.981,
+"run": 46,
+"tokens": 52,
+"shared": 5
+},
+{
+"a": [
+"src/streamlink/webbrowser/cdp/devtools/page.py",
+"Viewport.from_json",
+1083
+],
+"b": [
+"src/streamlink/webbrowser/cdp/devtools/page.py",
+"VisualViewport.from_json",
+1040
+],
+"group": "('src/streamlink/webbrowser/cdp/devtools/security.py', 'SecurityStateChanged.from_json', 502)",
+"sim": 1.0,
+"run": 49,
+"tokens": 54,
+"shared": 8
+},
+{
+"a": [
+"src/streamlink/webbrowser/cdp/devtools/dom.py",
+"get_document",
+899
+],
+"b": [
+"src/streamlink/webbrowser/cdp/devtools/dom.py",
+"get_flattened_document",
+924
+],
+"group": "('src/streamlink/webbrowser/cdp/devtools/page.py', 'capture_screenshot', 2072)",
+"sim": 0.983,
+"run": 49,
+"tokens": 58,
+"shared": 11
+},
+{
+"a": [
+"src/streamlink/webbrowser/cdp/devtools/debugger.py",
+"step_into",
+1138
+],
+"b": [
+"src/streamlink/webbrowser/cdp/devtools/emulation.py",
+"set_emulated_media",
+970
+],
+"group": "('src/streamlink/webbrowser/cdp/devtools/emulation.py', 'set_emulated_media', 970)",
+"sim": 1.0,
+"run": 56,
+"tokens": 56,
+"shared": 10
+},
+{
+"a": [
+"src/streamlink/webbrowser/cdp/devtools/network.py",
+"CrossOriginEmbedderPolicyStatus.to_json",
+2319
+],
+"b": [
+"src/streamlink/webbrowser/cdp/devtools/network.py",
+"CrossOriginOpenerPolicyStatus.to_json",
+2276
+],
+"group": "('src/streamlink/webbrowser/cdp/devtools/network.py', 'CrossOriginOpenerPolicyStatus.to_json', 2276)",
+"sim": 1.0,
+"run": 64,
+"tokens": 64,
+"shared": 8
+},
+{
+"a": [
+"src/streamlink/plugins/vidio.py",
+"VidioAPI.get_signature",
+74
+],
+"b": [
+"src/streamlink/plugins/zdf_mediathek.py",
+"ZDFMediathek._get_api_token",
+166
+],
+"group": "('src/streamlink/plugins/vidio.py', 'VidioAPI.get_signature', 74)",
+"sim": 1.0,
+"run": 58,
+"tokens": 67,
+"shared": 13
+},
+{
+"a": [
+"src/streamlink/plugins/kick.py",
+"Kick._get_streams_vod",
+313
+],
+"b": [
+"src/streamlink/plugins/zdf_mediathek.py",
+"ZDFMediathek._get_api_token",
+166
+],
+"group": "('src/streamlink/plugins/vidio.py', 'VidioAPI.get_signature', 74)",
+"sim": 0.985,
+"run": 58,
+"tokens": 67,
+"shared": 13
+}
+]
+}
+}

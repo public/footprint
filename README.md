@@ -381,8 +381,9 @@ diff = 'PathKeyedMap|path\.resolve\('   # regex over added lines
 ```
 
 `[copies]` sets the advice on copies ("whoever changes this function should look at that one
-too"). It is **off by default**: on our own three repositories the advice was right 33 of 40
-times, on two other projects 7 of 20 (docs/research/37-advice-on-copies.md). With `advice =
+too"). It is **off by default**: on our own three repositories the first reader found 33 of 40
+pairs right (31 with a second reader's verdicts on 16 of them), on two other projects 7 of 20
+(5); see docs/research/37-advice-on-copies.md. With `advice =
 true` a pair is advised when the shared run is at least 80% of the shorter function's tokens
 (one cut, in `src/clones/advice.rs`). `skip` lists gitignore-style paths whose copies are never
 advised; a pair with either side there is left out. The default names count at any depth

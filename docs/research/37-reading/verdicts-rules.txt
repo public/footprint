@@ -1,0 +1,150 @@
+fr1 W the same JSON key read-and-compare idiom across miners; no rule to keep together
+fr2 W two overlap tests written differently for different data
+fr3 R the exclude rule (!is_excluded) is applied in three functions of priors.rs; a change to it belongs in all
+fr4 W line number from a tree-sitter row plus one; an idiom
+fr5 W two language checks for different reasons
+fr6 W unrelated filters
+fr7 R the same hop-2-not-dependent leaves-out rule in two files; a change belongs in both
+fr8 R the confidence-intervals-do-not-overlap test is written in call and in compare; a change belongs in both
+fr9 R both scripts read X-RateLimit-Remaining to decide to wait; a change to the rate-limit rule belongs in both
+fr10 W lexer peek idiom
+fr11 W kind equality over different lists
+fr12 W two time-window tests with different bounds
+fr13 W the same emptiness test twice in one function; trivial
+fr14 R the lookup of a row by metric and outcome is written three times in one printer; a change belongs in all
+fr15 W depth == 1 in two passes for different purposes
+fr16 R what counts as fixed later (non-empty fixed_later) is written four times; a change belongs in all
+fr17 R the decides_in call that decides whether a finding counts is in plan and in review; a change belongs in both
+fr18 R which commits are eligible (not skipped, has a parent) is written in join and szz; a change belongs in both
+fr19 W two argument-count checks
+fr20 W line number from a row plus one; an idiom
+fr21 R the delay between inducing and fix time is computed in two places; a change to the definition belongs in both
+fr22 W a name equality test in unrelated functions
+fr23 R lines changed as added plus deleted in three places; a change belongs in all
+fr24 R the file-count limit test is written twice in one script; a change belongs in both
+fr25 W one test is >= and the other <= on different sides
+fr26 R "has inline tests" is derived from test_regions in two places; a change belongs in both
+fr27 W the same emptiness test in two unrelated printers
+fr28 W two comparisons with different bounds
+fr29 R how a cd command is handled is decided in four functions of shell.rs; a change to it belongs in all
+fr30 W two cutoff filters on fix time for different loads
+fr31 R "a function touches the changed lines" is written in plan.rs twice and in tokens; a change belongs in all
+fr32 W emptiness tests of unrelated path lists
+fr33 W tree-sitter node type tests in one script
+fr34 R the same trunc to CMD_MAX in two conversion scripts; a change belongs in both
+fr35 W unrelated path comparisons
+fr36 R which commits count (not skipped, not bot) is written twice in history.rs; a change belongs in both
+fr37 R what counts as tested is written in join and in findings; a change belongs in both
+fr38 R the "wide change" test code_files >= wide is in three functions of review.rs; a change belongs in all
+fr39 W emptiness tests of unrelated paths
+fr40 R leave-one-task-out is written in ranking and in reads; a change belongs in both
+fr41 R the links > 1 split is in ranking and in reading three times; a change belongs in all
+fr42 R inline tests are tied to Rust in measure and in testcode; a new language belongs in both
+fr43 W ImportKind::Declare tests in three resolvers; a kind comparison
+fr44 W changes >= different thresholds for different purposes
+fr45 W two lookups of a manifest key
+fr46 W is_test == tests filter in two unrelated places
+fr47 R what counts as cited is written in three arms of one function; a change belongs in all
+fr48 W !is_test in nine places; a field test, not a rule
+fr49 R the overlap of a function with a changed line range in five places; a change belongs in all
+fr50 W !is_test again in seven places
+mr1 R the Ed25519 public key length and prefix check is written in backup and release; a change belongs in both
+mr2 R "in progress" (queued or running on this sha) is written twice in forge.rs; a change belongs in both
+mr3 U a zero until means unset in two functions; a sentinel that one change would touch in both
+mr4 W deadline comparison idiom
+mr5 W two role checks for different purposes
+mr6 R the IN_FLIGHT removal by repo, sha and spool is written in two drop guards; a change to the key belongs in both
+mr7 W role == Owner in many unrelated checks
+mr8 R "an open entry is rebased" is written twice in merge_queue.rs; a change belongs in both
+mr9 W two different entry tests
+mr10 R push is kept only for Write and above, in resolve and in set_role; a change belongs in both
+mr11 R the github_boxes limit test is in two senders; a change belongs in both
+mr12 R same IN_FLIGHT removal as mr6 (the two guards); a change belongs in both
+mr13 R keep the latest verdict per actor in approved and in owner_verdicts; a change belongs in both
+mr14 R the read-only-or-not-owner guard is in quarantine and unquarantine; a change belongs in both
+mr15 R seconds since a timestamp is computed in two places; a change belongs in both
+mr16 W timeouts of unrelated things
+mr17 W state string comparisons in 38 places; a field test, not a rule
+mr18 R the key and key id mismatch test is in two backup checks; a change belongs in both
+mr19 R hours into seconds for the schedulers in three jobs; a change belongs in all
+mr20 W verdict string comparisons over many functions; a field test, not a rule
+mr21 W role == Owner in eight unrelated checks
+mr22 R "the CI note passed for this sha" is written in three places; a change belongs in all
+mr23 R reading the box result up to RESULT_MAX is written in two files; a change belongs in both
+mr24 W the NotFound arm; an idiom of 22 functions
+mr25 R finding an open queue entry for a repo and ref is written in four functions; a change belongs in all
+mr26 R "a job box or a zone" is written in three places of ci_spawn; a change belongs in all
+mr27 W job lookup by name; an idiom
+mr28 R proxy-from-env unless local is set up in three HTTP clients; a change to the policy belongs in all
+mr29 R "no config file means do nothing" is checked in five places; a change belongs in all
+mr30 R the same release-the-slot line in two drop guards; a change belongs in both
+mr31 R "pass with warnings" is counted in ci.rs and named in merge_queue.rs; a change belongs in both
+mr32 W job lookup by id; an idiom
+mr33 W dedup by insert into a seen set; an idiom
+mr34 W three unrelated lookups
+mr35 W two list removals for different lists
+mr36 R the held-and-open entries filter is in three functions of hold.rs; a change belongs in all
+mr37 R the size-and-hash mismatch test is in three backup checks; a change belongs in all
+mr38 R the JobCtx is built the same way in three places of run.rs; a new field belongs in all
+mr39 W two tests of the warm list for different purposes
+mr40 R a cache put ignores an older start; written for two caches; a change belongs in both
+mr41 W seven owner checks for different actions
+mr42 W two status comparisons for different purposes
+mr43 R "needs review when reviewers are configured" is written in four places; a change belongs in all
+mr44 R finding or adding an entry by ref in the queue in six places; a change belongs in all
+mr45 W two unrelated filters
+mr46 W git_ref against MAIN in four places for different purposes
+mr47 R "read-only or reader" is decided in of_token and in cap_flags; a change belongs in both
+mr48 R the MAX_OPEN guard is pasted into two streams; a change belongs in both
+mr49 R waiting past its expiry shows as expired, written twice in passkeys.rs; a change belongs in both
+mr50 W two slices after a marker in one file
+wr1 R the "no /tmp or /etc/hosts mount yet" additions are written in build_args and in create_body; a change belongs in both
+wr2 W two unrelated time computations
+wr3 W two visibility tests for different pages
+wr4 W two lock-and-replace lines for different cells
+wr5 R the seconds-to-words helper is copied into the console and the experiments; a change belongs in all
+wr6 W two budget tests for different purposes
+wr7 W two unrelated datagram sends
+wr8 R the allow/deny wording of a decision is written in several console files; a change belongs in all
+wr9 R "this fd is a socket" is checked in two node files; a change belongs in both
+wr10 R "this tenant or the shared tenant" filter is written in two control files; a change belongs in both
+wr11 R the HEADS_KEPT trim is written in the feed and in its experiment; a change belongs in both
+wr12 W test assertions in a table of cases
+wr13 W harness == Acp tests in four places for different purposes
+wr14 W the Interrupted retry arm; an idiom
+wr15 W two sets of the same field in one file
+wr16 W unrelated expressions
+wr17 R the WAKE_SKEW_SECS expiry rule is in the CLI and in the control; a change belongs in both
+wr18 W lists of hosts to drop that are meant to differ per level
+wr19 R the narrows test is copied across three experiments; a change belongs in all
+wr20 R the nav aria-current rule is copied in two console variants; a change belongs in both
+wr21 R the terminal width ioctl is written in the CLI and in the control; a change belongs in both
+wr22 W deadline idiom
+wr23 R the Show condition is copied in two solid variants; a change belongs in both
+wr24 R how a deny differs from an approve in the wording is written in console and signing; a change belongs in all
+wr25 R the "organisation rules" line is copied across the console and its variants; a change belongs in all
+wr26 R the check that a key is revoked by a compiled zone is in the replica and in the state; a change belongs in both
+wr27 R "the link's calls are not connected" is tested in edge and in forward; a change belongs in both
+wr28 W one probe pasted twice in one test file
+wr29 R the "no tool call was in flight" rule is copied in the cards and in the console variants; a change belongs in all
+wr30 W scope == standing in unrelated places
+wr31 R the inject row text is written twice in manifest.js; a change belongs in both
+wr32 R "a reach rule is an MCP rule" is written in five crates; a change belongs in all
+wr33 R the pointer count line is repeated in five renderers; a change belongs in all
+wr34 R "the switch lost runs" is tested in handed and in update; a change belongs in both
+wr35 W type !== tests in unrelated places
+wr36 W calls with different arguments in one harness
+wr37 R the signature algorithm check is in the feed, the release and the experiment; a change belongs in all
+wr38 W a one-line difference between two solid variants
+wr39 W two sentences about widening in one file
+wr40 R "a grant is live when not revoked and not expired" is written in two crates; a change belongs in both
+wr41 R the known-node check is in egress and in noderun; a change belongs in both
+wr42 R the "limits must not widen" comparison is in the console and in three experiment copies; a change belongs in all
+wr43 W two different record counts
+wr44 W two sequence comparisons for different logs
+wr45 W two offsets in one file
+wr46 W host equality in six unrelated places
+wr47 R finding the children of a sandbox is written twice in one file; a change belongs in both
+wr48 R "the window has reset" test is in the gate and in mark_key; a change belongs in both
+wr49 W two chain checks in different tool paths
+wr50 W two path expressions in one script

@@ -1,0 +1,2515 @@
+{
+"wicket": [
+{
+"id": "w1",
+"repo": "wicket",
+"a": [
+"wicket/crates/wicket-cli/src/nodeops.rs",
+"Remote<'a>.sha",
+114
+],
+"b": [
+"wicket/crates/wicket-cli/src/nodeops.rs",
+"Remote<'a>.switch",
+105
+],
+"a_end": 119,
+"b_end": 111,
+"sim": 0.981,
+"run": 30,
+"tokens": 52,
+"shared_lines": 6,
+"rel": "same file",
+"group": 51,
+"gsize": 10
+},
+{
+"id": "w2",
+"repo": "wicket",
+"a": [
+"wicket/crates/wicket-store/src/export.rs",
+"Ledger.export_cursor",
+96
+],
+"b": [
+"wicket/crates/wicket-store/src/inbox.rs",
+"Ledger.operator_message",
+64
+],
+"a_end": 112,
+"b_end": 89,
+"sim": 0.931,
+"run": 45,
+"tokens": 101,
+"shared_lines": 17,
+"rel": "same crate/dir",
+"group": 254,
+"gsize": 16
+},
+{
+"id": "w3",
+"repo": "wicket",
+"a": [
+"wicket/crates/wicket-broker/src/sqlite.rs",
+"sandbox_row.<anonymous>",
+244
+],
+"b": [
+"wicket/crates/wicket-store/src/standing.rs",
+"Ledger.standing_evidence.<anonymous>",
+346
+],
+"a_end": 260,
+"b_end": 357,
+"sim": 0.992,
+"run": 27,
+"tokens": 119,
+"shared_lines": 15,
+"rel": "other crate",
+"group": 26,
+"gsize": 11
+},
+{
+"id": "w4",
+"repo": "wicket",
+"a": [
+"wicket/ci/console-browsers/activity.mjs",
+"go",
+34
+],
+"b": [
+"wicket/ci/console-browsers/lists.mjs",
+"go.<anonymous>.moving",
+25
+],
+"a_end": 38,
+"b_end": 25,
+"sim": 1.0,
+"run": 50,
+"tokens": 52,
+"shared_lines": 2,
+"rel": "same crate/dir",
+"group": 2,
+"gsize": 16
+},
+{
+"id": "w5",
+"repo": "wicket",
+"a": [
+"wicket/ci/console-browsers/secret.mjs",
+"stubs.hex",
+70
+],
+"b": [
+"wicket/ci/console-browsers/signing.mjs",
+"stubs.hex",
+238
+],
+"a_end": 70,
+"b_end": 238,
+"sim": 1.0,
+"run": 54,
+"tokens": 54,
+"shared_lines": 1,
+"rel": "same crate/dir",
+"group": 9,
+"gsize": 2
+},
+{
+"id": "w6",
+"repo": "wicket",
+"a": [
+"wicket/crates/wicket-control/src/hibernate.rs",
+"first_state_failed",
+659
+],
+"b": [
+"wicket/crates/wicket-control/src/hibernate.rs",
+"first_state_waits_handover",
+793
+],
+"a_end": 682,
+"b_end": 806,
+"sim": 0.966,
+"run": 40,
+"tokens": 178,
+"shared_lines": 19,
+"rel": "same file",
+"group": 104,
+"gsize": 4
+},
+{
+"id": "w7",
+"repo": "wicket",
+"a": [
+"wicket/ci/console-browsers/names.mjs",
+"go.<anonymous>",
+24
+],
+"b": [
+"wicket/ci/console-browsers/secret.mjs",
+"go.<anonymous>",
+29
+],
+"a_end": 28,
+"b_end": 33,
+"sim": 1.0,
+"run": 138,
+"tokens": 138,
+"shared_lines": 5,
+"rel": "same crate/dir",
+"group": 2,
+"gsize": 16
+},
+{
+"id": "w8",
+"repo": "wicket",
+"a": [
+"wicket/crates/wicket-store/src/export.rs",
+"Ledger.audit_of_kind",
+160
+],
+"b": [
+"wicket/crates/wicket-store/src/triggers.rs",
+"Ledger.audit_records_of_kinds.<anonymous>",
+484
+],
+"a_end": 179,
+"b_end": 495,
+"sim": 1.0,
+"run": 87,
+"tokens": 90,
+"shared_lines": 13,
+"rel": "same crate/dir",
+"group": 260,
+"gsize": 13
+},
+{
+"id": "w9",
+"repo": "wicket",
+"a": [
+"wicket/crates/wicket-store/src/messages.rs",
+"Ledger.take_for_run.<anonymous>",
+301
+],
+"b": [
+"wicket/crates/wicket-store/src/messages.rs",
+"Ledger.take_session_message_in_flight.<anonymous>",
+265
+],
+"a_end": 303,
+"b_end": 265,
+"sim": 1.0,
+"run": 53,
+"tokens": 55,
+"shared_lines": 1,
+"rel": "same file",
+"group": 260,
+"gsize": 13
+},
+{
+"id": "w10",
+"repo": "wicket",
+"a": [
+"wicket/crates/wicket-store/src/names.rs",
+"Ledger.owned_records",
+1253
+],
+"b": [
+"wicket/crates/wicket-store/src/names.rs",
+"Ledger.owned_records_of",
+1279
+],
+"a_end": 1261,
+"b_end": 1302,
+"sim": 0.982,
+"run": 55,
+"tokens": 165,
+"shared_lines": 9,
+"rel": "same file",
+"group": 268,
+"gsize": 8
+},
+{
+"id": "w11",
+"repo": "wicket",
+"a": [
+"wicket/crates/wicket-store/src/inbox.rs",
+"Ledger.operator_inbox",
+39
+],
+"b": [
+"wicket/crates/wicket-store/src/inbox.rs",
+"Ledger.operator_message.<anonymous>",
+75
+],
+"a_end": 61,
+"b_end": 86,
+"sim": 1.0,
+"run": 105,
+"tokens": 108,
+"shared_lines": 13,
+"rel": "same file",
+"group": 254,
+"gsize": 16
+},
+{
+"id": "w12",
+"repo": "wicket",
+"a": [
+"wicket/crates/wicket-identity/src/lib.rs",
+"verify_signed",
+478
+],
+"b": [
+"wicket/crates/wicket-identity/src/node.rs",
+"NodeCertClaims.key",
+64
+],
+"a_end": 490,
+"b_end": 68,
+"sim": 0.99,
+"run": 78,
+"tokens": 104,
+"shared_lines": 6,
+"rel": "same crate/dir",
+"group": 197,
+"gsize": 5
+},
+{
+"id": "w13",
+"repo": "wicket",
+"a": [
+"wicket/crates/wicket-store/src/placements.rs",
+"Ledger.boxes_in_flight",
+392
+],
+"b": [
+"wicket/crates/wicket-store/src/placements.rs",
+"Ledger.running_boxes.<anonymous>",
+361
+],
+"a_end": 403,
+"b_end": 363,
+"sim": 1.0,
+"run": 54,
+"tokens": 57,
+"shared_lines": 3,
+"rel": "same file",
+"group": 272,
+"gsize": 4
+},
+{
+"id": "w14",
+"repo": "wicket",
+"a": [
+"wicket/crates/wicket-egress/src/egress/mod.rs",
+"Egress.serve_on",
+493
+],
+"b": [
+"wicket/crates/wicket-llm/src/llm.rs",
+"Llm.serve_on",
+385
+],
+"a_end": 504,
+"b_end": 413,
+"sim": 0.968,
+"run": 69,
+"tokens": 94,
+"shared_lines": 9,
+"rel": "other crate",
+"group": 160,
+"gsize": 5
+},
+{
+"id": "w15",
+"repo": "wicket",
+"a": [
+"wicket/crates/wicket-dns/src/names.rs",
+"renew_from",
+328
+],
+"b": [
+"wicket/crates/wicket-grants/src/linkgrants.rs",
+"revoke.<anonymous>",
+118
+],
+"a_end": 359,
+"b_end": 126,
+"sim": 0.937,
+"run": 16,
+"tokens": 95,
+"shared_lines": 18,
+"rel": "other crate",
+"group": 154,
+"gsize": 2
+},
+{
+"id": "w16",
+"repo": "wicket",
+"a": [
+"wicket/crates/wicket-cli/src/nodeops.rs",
+"Remote<'a>.pointer",
+87
+],
+"b": [
+"wicket/crates/wicket-cli/src/nodeops.rs",
+"Remote<'a>.publish_current",
+194
+],
+"a_end": 92,
+"b_end": 204,
+"sim": 0.98,
+"run": 23,
+"tokens": 50,
+"shared_lines": 6,
+"rel": "same file",
+"group": 51,
+"gsize": 10
+},
+{
+"id": "w17",
+"repo": "wicket",
+"a": [
+"wicket/crates/wicket-home/src/exitcause.rs",
+"pressure",
+164
+],
+"b": [
+"wicket/crates/wicket-home/src/exitcause.rs",
+"tmp_pressure",
+194
+],
+"a_end": 185,
+"b_end": 211,
+"sim": 0.935,
+"run": 16,
+"tokens": 77,
+"shared_lines": 16,
+"rel": "same file",
+"group": 189,
+"gsize": 2
+},
+{
+"id": "w18",
+"repo": "wicket",
+"a": [
+"wicket/crates/wicket-store/src/names.rs",
+"Ledger.owned_records.<anonymous>",
+1256
+],
+"b": [
+"wicket/crates/wicket-store/src/names.rs",
+"Ledger.owned_records_by",
+1306
+],
+"a_end": 1258,
+"b_end": 1316,
+"sim": 1.0,
+"run": 57,
+"tokens": 62,
+"shared_lines": 3,
+"rel": "same file",
+"group": 268,
+"gsize": 8
+},
+{
+"id": "w19",
+"repo": "wicket",
+"a": [
+"wicket/crates/wicket-control/src/run.rs",
+"record_run_node",
+836
+],
+"b": [
+"wicket/crates/wicket-control/src/run.rs",
+"save_timings",
+245
+],
+"a_end": 845,
+"b_end": 250,
+"sim": 0.946,
+"run": 37,
+"tokens": 56,
+"shared_lines": 6,
+"rel": "same file",
+"group": 126,
+"gsize": 2
+},
+{
+"id": "w20",
+"repo": "wicket",
+"a": [
+"wicket/crates/wicket-console/src/static/agents.js",
+"renderAgentHead",
+261
+],
+"b": [
+"wicket/crates/wicket-console/src/static/agents.js",
+"renderAgentSession",
+336
+],
+"a_end": 272,
+"b_end": 357,
+"sim": 0.955,
+"run": 52,
+"tokens": 89,
+"shared_lines": 11,
+"rel": "same file",
+"group": 83,
+"gsize": 2
+},
+{
+"id": "w21",
+"repo": "wicket",
+"a": [
+"wicket/crates/wicket-chunker/src/manifest.rs",
+"Manifest.total_size",
+49
+],
+"b": [
+"wicket/crates/wicket-chunker/src/manifest.rs",
+"validate",
+118
+],
+"a_end": 57,
+"b_end": 144,
+"sim": 0.941,
+"run": 13,
+"tokens": 51,
+"shared_lines": 9,
+"rel": "same file",
+"group": 33,
+"gsize": 2
+},
+{
+"id": "w22",
+"repo": "wicket",
+"a": [
+"wicket/crates/wicket-store/src/runs.rs",
+"Ledger.running_runs_of",
+442
+],
+"b": [
+"wicket/crates/wicket-store/src/runs.rs",
+"Ledger.runs.<anonymous>",
+387
+],
+"a_end": 450,
+"b_end": 389,
+"sim": 1.0,
+"run": 64,
+"tokens": 67,
+"shared_lines": 3,
+"rel": "same file",
+"group": 275,
+"gsize": 8
+},
+{
+"id": "w23",
+"repo": "wicket",
+"a": [
+"wicket/crates/wicket-console/src/static/inbox.js",
+"renderLinkGrants",
+309
+],
+"b": [
+"wicket/crates/wicket-console/src/static/inbox.js",
+"renderRebinds",
+255
+],
+"a_end": 319,
+"b_end": 265,
+"sim": 0.992,
+"run": 109,
+"tokens": 133,
+"shared_lines": 11,
+"rel": "same file",
+"group": 88,
+"gsize": 3
+},
+{
+"id": "w24",
+"repo": "wicket",
+"a": [
+"wicket/crates/wicket-store/src/invariants.rs",
+"check.<anonymous>",
+175
+],
+"b": [
+"wicket/crates/wicket-store/src/invariants.rs",
+"check.<anonymous>",
+202
+],
+"a_end": 178,
+"b_end": 205,
+"sim": 1.0,
+"run": 59,
+"tokens": 59,
+"shared_lines": 4,
+"rel": "same file",
+"group": 262,
+"gsize": 3
+},
+{
+"id": "w25",
+"repo": "wicket",
+"a": [
+"wicket/crates/wicket-console/src/webauthn.rs",
+"decision_challenge",
+56
+],
+"b": [
+"wicket/crates/wicket-home/src/s3.rs",
+"hmac",
+631
+],
+"a_end": 63,
+"b_end": 645,
+"sim": 0.945,
+"run": 14,
+"tokens": 55,
+"shared_lines": 8,
+"rel": "other crate",
+"group": 95,
+"gsize": 3
+},
+{
+"id": "w26",
+"repo": "wicket",
+"a": [
+"wicket/crates/wicket-store/src/placements.rs",
+"Ledger.boxes_in_flight.<anonymous>",
+399
+],
+"b": [
+"wicket/crates/wicket-store/src/placements.rs",
+"Ledger.running_boxes.<anonymous>",
+361
+],
+"a_end": 401,
+"b_end": 363,
+"sim": 1.0,
+"run": 57,
+"tokens": 57,
+"shared_lines": 3,
+"rel": "same file",
+"group": 272,
+"gsize": 4
+},
+{
+"id": "w27",
+"repo": "wicket",
+"a": [
+"wicket/crates/wicket-store/src/agents.rs",
+"Ledger.waiting_messages_by_session",
+1086
+],
+"b": [
+"wicket/crates/wicket-store/src/messages.rs",
+"Ledger.waiting_peer_messages",
+432
+],
+"a_end": 1094,
+"b_end": 442,
+"sim": 1.0,
+"run": 40,
+"tokens": 86,
+"shared_lines": 9,
+"rel": "same crate/dir",
+"group": 247,
+"gsize": 6
+},
+{
+"id": "w28",
+"repo": "wicket",
+"a": [
+"wicket/crates/wicket-store/src/agents.rs",
+"Ledger.live_agents",
+250
+],
+"b": [
+"wicket/crates/wicket-store/src/requests.rs",
+"Ledger.decided",
+239
+],
+"a_end": 257,
+"b_end": 246,
+"sim": 0.954,
+"run": 36,
+"tokens": 65,
+"shared_lines": 7,
+"rel": "same crate/dir",
+"group": 245,
+"gsize": 4
+},
+{
+"id": "w29",
+"repo": "wicket",
+"a": [
+"wicket/crates/wicket-control/src/spawn.rs",
+"card.<anonymous>",
+2005
+],
+"b": [
+"wicket/crates/wicket-core/src/text.rs",
+"shown_list",
+53
+],
+"a_end": 2012,
+"b_end": 60,
+"sim": 0.968,
+"run": 14,
+"tokens": 62,
+"shared_lines": 8,
+"rel": "other crate",
+"group": 131,
+"gsize": 3
+},
+{
+"id": "w30",
+"repo": "wicket",
+"a": [
+"wicket/crates/wicket-broker/src/sqlite.rs",
+"sandbox_row",
+241
+],
+"b": [
+"wicket/crates/wicket-store/src/names.rs",
+"Ledger.owned_records_of.<anonymous>",
+1286
+],
+"a_end": 277,
+"b_end": 1295,
+"sim": 1.0,
+"run": 45,
+"tokens": 91,
+"shared_lines": 15,
+"rel": "other crate",
+"group": 26,
+"gsize": 11
+},
+{
+"id": "w31",
+"repo": "wicket",
+"a": [
+"wicket/crates/wicket-feed/src/token.rs",
+"Issuer.publish",
+873
+],
+"b": [
+"wicket/crates/wicket-feed/src/token.rs",
+"Issuer.record",
+856
+],
+"a_end": 910,
+"b_end": 869,
+"sim": 0.931,
+"run": 46,
+"tokens": 101,
+"shared_lines": 14,
+"rel": "same file",
+"group": 171,
+"gsize": 2
+},
+{
+"id": "w32",
+"repo": "wicket",
+"a": [
+"wicket/crates/wicket-store/src/triggers.rs",
+"Ledger.firing_of_run.<anonymous>",
+737
+],
+"b": [
+"wicket/crates/wicket-store/src/triggers.rs",
+"Ledger.firings_where.<anonymous>",
+781
+],
+"a_end": 749,
+"b_end": 793,
+"sim": 1.0,
+"run": 98,
+"tokens": 98,
+"shared_lines": 13,
+"rel": "same file",
+"group": 277,
+"gsize": 4
+},
+{
+"id": "w33",
+"repo": "wicket",
+"a": [
+"wicket/crates/wicket-control/src/egress.rs",
+"decide_change",
+126
+],
+"b": [
+"wicket/crates/wicket-control/src/noderun.rs",
+"decide_forget",
+6817
+],
+"a_end": 143,
+"b_end": 6843,
+"sim": 0.93,
+"run": 53,
+"tokens": 100,
+"shared_lines": 11,
+"rel": "same crate/dir",
+"group": 100,
+"gsize": 2
+},
+{
+"id": "w34",
+"repo": "wicket",
+"a": [
+"wicket/ci/console-browsers/cards.mjs",
+"check.<anonymous>",
+37
+],
+"b": [
+"wicket/ci/console-browsers/nodes.mjs",
+"check.<anonymous>",
+64
+],
+"a_end": 44,
+"b_end": 73,
+"sim": 1.0,
+"run": 71,
+"tokens": 118,
+"shared_lines": 8,
+"rel": "same crate/dir",
+"group": 3,
+"gsize": 5
+},
+{
+"id": "w35",
+"repo": "wicket",
+"a": [
+"wicket/crates/wicket-cli/src/daemon/proto.rs",
+"user_name",
+338
+],
+"b": [
+"wicket/crates/wicket-cli/src/rootcopy.rs",
+"Account.wicket",
+52
+],
+"a_end": 350,
+"b_end": 76,
+"sim": 0.93,
+"run": 60,
+"tokens": 129,
+"shared_lines": 10,
+"rel": "same crate/dir",
+"group": 44,
+"gsize": 4
+},
+{
+"id": "w36",
+"repo": "wicket",
+"a": [
+"wicket/crates/wicket-delegate/src/decide.rs",
+"carve",
+223
+],
+"b": [
+"wicket/crates/wicket-delegate/src/decide.rs",
+"uncarve",
+244
+],
+"a_end": 239,
+"b_end": 258,
+"sim": 0.953,
+"run": 41,
+"tokens": 149,
+"shared_lines": 15,
+"rel": "same file",
+"group": 150,
+"gsize": 3
+},
+{
+"id": "w37",
+"repo": "wicket",
+"a": [
+"wicket/crates/wicket-egress/src/egress/hosts.rs",
+"Egress.refuse",
+173
+],
+"b": [
+"wicket/crates/wicket-egress/src/egress/hosts.rs",
+"Egress.refuse_unproxied_port",
+188
+],
+"a_end": 183,
+"b_end": 209,
+"sim": 0.964,
+"run": 25,
+"tokens": 84,
+"shared_lines": 11,
+"rel": "same file",
+"group": 159,
+"gsize": 4
+},
+{
+"id": "w38",
+"repo": "wicket",
+"a": [
+"wicket/crates/wicket-store/src/runs.rs",
+"Ledger.run_row.<anonymous>",
+398
+],
+"b": [
+"wicket/crates/wicket-store/src/runs.rs",
+"Ledger.runs",
+383
+],
+"a_end": 407,
+"b_end": 391,
+"sim": 0.985,
+"run": 62,
+"tokens": 68,
+"shared_lines": 5,
+"rel": "same file",
+"group": 275,
+"gsize": 8
+},
+{
+"id": "w39",
+"repo": "wicket",
+"a": [
+"wicket/crates/wicket-control/src/hibernate.rs",
+"first_state_waits",
+809
+],
+"b": [
+"wicket/crates/wicket-control/src/hibernate.rs",
+"first_state_waits_handover",
+793
+],
+"a_end": 831,
+"b_end": 806,
+"sim": 1.0,
+"run": 108,
+"tokens": 178,
+"shared_lines": 13,
+"rel": "same file",
+"group": 104,
+"gsize": 4
+},
+{
+"id": "w40",
+"repo": "wicket",
+"a": [
+"wicket/crates/wicket-console/src/manifests.rs",
+"own_widening",
+436
+],
+"b": [
+"wicket/crates/wicket-core/src/manifest.rs",
+"ZoneSpec.own_violations",
+1659
+],
+"a_end": 450,
+"b_end": 1686,
+"sim": 0.945,
+"run": 46,
+"tokens": 181,
+"shared_lines": 15,
+"rel": "other crate",
+"group": 77,
+"gsize": 2
+}
+],
+"microforge": [
+{
+"id": "m1",
+"repo": "microforge",
+"a": [
+"microforge/src/client/tokens.rs",
+"Client.passkey_enrol",
+194
+],
+"b": [
+"microforge/src/client/tokens.rs",
+"Client.repo_import",
+123
+],
+"a_end": 198,
+"b_end": 144,
+"sim": 1.0,
+"run": 15,
+"tokens": 70,
+"shared_lines": 15,
+"rel": "same file",
+"group": 45,
+"gsize": 3
+},
+{
+"id": "m2",
+"repo": "microforge",
+"a": [
+"microforge/src/s3.rs",
+"Client.get_digest",
+190
+],
+"b": [
+"microforge/src/s3.rs",
+"Client.get_string",
+181
+],
+"a_end": 206,
+"b_end": 186,
+"sim": 0.983,
+"run": 24,
+"tokens": 58,
+"shared_lines": 6,
+"rel": "same file",
+"group": 91,
+"gsize": 2
+},
+{
+"id": "m3",
+"repo": "microforge",
+"a": [
+"microforge/src/store.rs",
+"issue_ci_state",
+2685
+],
+"b": [
+"microforge/src/store.rs",
+"main_failure",
+2357
+],
+"a_end": 2691,
+"b_end": 2363,
+"sim": 1.0,
+"run": 46,
+"tokens": 70,
+"shared_lines": 7,
+"rel": "same file",
+"group": 97,
+"gsize": 5
+},
+{
+"id": "m4",
+"repo": "microforge",
+"a": [
+"microforge/src/base.rs",
+"repo",
+346
+],
+"b": [
+"microforge/src/forge.rs",
+"Forge.repo_create",
+619
+],
+"a_end": 352,
+"b_end": 636,
+"sim": 0.931,
+"run": 25,
+"tokens": 58,
+"shared_lines": 7,
+"rel": "same crate/dir",
+"group": 7,
+"gsize": 2
+},
+{
+"id": "m5",
+"repo": "microforge",
+"a": [
+"microforge/src/ci/run.rs",
+"Run.adopted_end",
+764
+],
+"b": [
+"microforge/src/ci/run.rs",
+"Run.parked_end",
+792
+],
+"a_end": 786,
+"b_end": 806,
+"sim": 0.941,
+"run": 165,
+"tokens": 322,
+"shared_lines": 17,
+"rel": "same file",
+"group": 13,
+"gsize": 2
+},
+{
+"id": "m6",
+"repo": "microforge",
+"a": [
+"microforge/src/wake.rs",
+"follow_up_s",
+1219
+],
+"b": [
+"microforge/src/wake.rs",
+"gateway_for_root",
+75
+],
+"a_end": 1221,
+"b_end": 78,
+"sim": 0.945,
+"run": 43,
+"tokens": 55,
+"shared_lines": 4,
+"rel": "same file",
+"group": 108,
+"gsize": 2
+},
+{
+"id": "m7",
+"repo": "microforge",
+"a": [
+"microforge/src/store.rs",
+"identities",
+2412
+],
+"b": [
+"microforge/src/store.rs",
+"lfs_objects",
+2945
+],
+"a_end": 2416,
+"b_end": 2951,
+"sim": 0.954,
+"run": 20,
+"tokens": 87,
+"shared_lines": 5,
+"rel": "same file",
+"group": 74,
+"gsize": 11
+},
+{
+"id": "m8",
+"repo": "microforge",
+"a": [
+"microforge/src/ci_nodes.rs",
+"text",
+119
+],
+"b": [
+"microforge/src/ci_spawn.rs",
+"warm_report.<anonymous>",
+1947
+],
+"a_end": 127,
+"b_end": 1952,
+"sim": 1.0,
+"run": 18,
+"tokens": 55,
+"shared_lines": 8,
+"rel": "same crate/dir",
+"group": 25,
+"gsize": 2
+},
+{
+"id": "m9",
+"repo": "microforge",
+"a": [
+"microforge/src/git.rs",
+"mktree_one",
+854
+],
+"b": [
+"microforge/src/git.rs",
+"write_blob",
+838
+],
+"a_end": 862,
+"b_end": 851,
+"sim": 0.94,
+"run": 65,
+"tokens": 133,
+"shared_lines": 14,
+"rel": "same file",
+"group": 20,
+"gsize": 4
+},
+{
+"id": "m10",
+"repo": "microforge",
+"a": [
+"microforge/src/store.rs",
+"gone",
+2891
+],
+"b": [
+"microforge/src/store.rs",
+"pins",
+2846
+],
+"a_end": 2895,
+"b_end": 2850,
+"sim": 1.0,
+"run": 27,
+"tokens": 58,
+"shared_lines": 5,
+"rel": "same file",
+"group": 74,
+"gsize": 11
+},
+{
+"id": "m11",
+"repo": "microforge",
+"a": [
+"microforge/src/ci_causes.rs",
+"enc",
+373
+],
+"b": [
+"microforge/src/ci_github.rs",
+"Http.runs.<anonymous>",
+1334
+],
+"a_end": 375,
+"b_end": 1334,
+"sim": 0.961,
+"run": 47,
+"tokens": 51,
+"shared_lines": 1,
+"rel": "same crate/dir",
+"group": 15,
+"gsize": 3
+},
+{
+"id": "m12",
+"repo": "microforge",
+"a": [
+"microforge/src/store.rs",
+"branch_caller",
+2538
+],
+"b": [
+"microforge/src/store.rs",
+"issue_ci_state",
+2685
+],
+"a_end": 2544,
+"b_end": 2691,
+"sim": 1.0,
+"run": 46,
+"tokens": 70,
+"shared_lines": 7,
+"rel": "same file",
+"group": 97,
+"gsize": 5
+},
+{
+"id": "m13",
+"repo": "microforge",
+"a": [
+"microforge/src/ci_spawn.rs",
+"first_run_id",
+1754
+],
+"b": [
+"microforge/src/ci_spawn.rs",
+"run_ids",
+1700
+],
+"a_end": 1758,
+"b_end": 1711,
+"sim": 0.937,
+"run": 36,
+"tokens": 63,
+"shared_lines": 7,
+"rel": "same file",
+"group": 34,
+"gsize": 3
+},
+{
+"id": "m14",
+"repo": "microforge",
+"a": [
+"microforge/src/wake.rs",
+"ci_finished.<anonymous>",
+850
+],
+"b": [
+"microforge/src/wake.rs",
+"review_changes.<anonymous>",
+340
+],
+"a_end": 923,
+"b_end": 354,
+"sim": 0.973,
+"run": 60,
+"tokens": 225,
+"shared_lines": 15,
+"rel": "same file",
+"group": 105,
+"gsize": 2
+},
+{
+"id": "m15",
+"repo": "microforge",
+"a": [
+"microforge/src/ci_github.rs",
+"Setting.load",
+83
+],
+"b": [
+"microforge/src/scrub.rs",
+"stored",
+150
+],
+"a_end": 88,
+"b_end": 155,
+"sim": 0.944,
+"run": 43,
+"tokens": 54,
+"shared_lines": 6,
+"rel": "same crate/dir",
+"group": 18,
+"gsize": 2
+},
+{
+"id": "m16",
+"repo": "microforge",
+"a": [
+"microforge/src/forge.rs",
+"queue_build_once.Finish<'_>.drop",
+168
+],
+"b": [
+"microforge/src/forge.rs",
+"BuildClaim.drop",
+193
+],
+"a_end": 174,
+"b_end": 199,
+"sim": 0.95,
+"run": 26,
+"tokens": 60,
+"shared_lines": 7,
+"rel": "same file",
+"group": 54,
+"gsize": 2
+},
+{
+"id": "m17",
+"repo": "microforge",
+"a": [
+"microforge/src/ci_github.rs",
+"hash_blob",
+332
+],
+"b": [
+"microforge/src/git.rs",
+"write_blob",
+838
+],
+"a_end": 340,
+"b_end": 851,
+"sim": 0.992,
+"run": 69,
+"tokens": 133,
+"shared_lines": 9,
+"rel": "same crate/dir",
+"group": 20,
+"gsize": 4
+},
+{
+"id": "m18",
+"repo": "microforge",
+"a": [
+"microforge/src/forge.rs",
+"Forge.head",
+723
+],
+"b": [
+"microforge/src/forge.rs",
+"Forge.review_head",
+733
+],
+"a_end": 729,
+"b_end": 742,
+"sim": 0.986,
+"run": 40,
+"tokens": 73,
+"shared_lines": 7,
+"rel": "same file",
+"group": 47,
+"gsize": 2
+},
+{
+"id": "m19",
+"repo": "microforge",
+"a": [
+"microforge/src/git.rs",
+"is_ancestor",
+203
+],
+"b": [
+"microforge/src/git.rs",
+"merge_bases",
+690
+],
+"a_end": 212,
+"b_end": 698,
+"sim": 0.953,
+"run": 19,
+"tokens": 64,
+"shared_lines": 10,
+"rel": "same file",
+"group": 58,
+"gsize": 2
+},
+{
+"id": "m20",
+"repo": "microforge",
+"a": [
+"microforge/src/maintenance.rs",
+"git_config",
+152
+],
+"b": [
+"microforge/src/merge_queue.rs",
+"same_tree",
+1158
+],
+"a_end": 155,
+"b_end": 1164,
+"sim": 0.933,
+"run": 38,
+"tokens": 75,
+"shared_lines": 4,
+"rel": "same crate/dir",
+"group": 37,
+"gsize": 4
+},
+{
+"id": "m21",
+"repo": "microforge",
+"a": [
+"microforge/src/merge_queue/pause.rs",
+"pause",
+44
+],
+"b": [
+"microforge/src/merge_queue/pause.rs",
+"resume",
+65
+],
+"a_end": 61,
+"b_end": 76,
+"sim": 0.938,
+"run": 41,
+"tokens": 129,
+"shared_lines": 15,
+"rel": "same file",
+"group": 78,
+"gsize": 2
+},
+{
+"id": "m22",
+"repo": "microforge",
+"a": [
+"microforge/src/forge.rs",
+"warm_boards",
+444
+],
+"b": [
+"microforge/src/forge.rs",
+"warm_merge_views",
+428
+],
+"a_end": 457,
+"b_end": 441,
+"sim": 0.984,
+"run": 49,
+"tokens": 64,
+"shared_lines": 14,
+"rel": "same file",
+"group": 55,
+"gsize": 2
+},
+{
+"id": "m23",
+"repo": "microforge",
+"a": [
+"microforge/src/wake.rs",
+"notice_owner",
+792
+],
+"b": [
+"microforge/src/wake.rs",
+"owner_of.<anonymous>",
+284
+],
+"a_end": 805,
+"b_end": 287,
+"sim": 1.0,
+"run": 52,
+"tokens": 55,
+"shared_lines": 4,
+"rel": "same file",
+"group": 110,
+"gsize": 3
+},
+{
+"id": "m24",
+"repo": "microforge",
+"a": [
+"microforge/src/ci_spawn.rs",
+"Ticker.probe_done",
+4143
+],
+"b": [
+"microforge/src/ci_spawn.rs",
+"Ticker.queued_done",
+4128
+],
+"a_end": 4154,
+"b_end": 4140,
+"sim": 0.949,
+"run": 30,
+"tokens": 78,
+"shared_lines": 13,
+"rel": "same file",
+"group": 32,
+"gsize": 2
+},
+{
+"id": "m25",
+"repo": "microforge",
+"a": [
+"microforge/src/prior_failures.rs",
+"from_jsonl.<anonymous>",
+170
+],
+"b": [
+"microforge/src/watch.rs",
+"seen_of",
+63
+],
+"a_end": 177,
+"b_end": 80,
+"sim": 0.944,
+"run": 26,
+"tokens": 71,
+"shared_lines": 8,
+"rel": "same crate/dir",
+"group": 86,
+"gsize": 2
+},
+{
+"id": "m26",
+"repo": "microforge",
+"a": [
+"microforge/src/store.rs",
+"outbox_row",
+2579
+],
+"b": [
+"microforge/src/store.rs",
+"quarantined_row",
+1573
+],
+"a_end": 2594,
+"b_end": 1591,
+"sim": 0.941,
+"run": 26,
+"tokens": 136,
+"shared_lines": 18,
+"rel": "same file",
+"group": 98,
+"gsize": 5
+},
+{
+"id": "m27",
+"repo": "microforge",
+"a": [
+"microforge/src/client.rs",
+"origin_url",
+279
+],
+"b": [
+"microforge/src/merge_queue.rs",
+"same_tree",
+1158
+],
+"a_end": 282,
+"b_end": 1164,
+"sim": 0.97,
+"run": 39,
+"tokens": 66,
+"shared_lines": 4,
+"rel": "same crate/dir",
+"group": 37,
+"gsize": 4
+},
+{
+"id": "m28",
+"repo": "microforge",
+"a": [
+"microforge/src/grants.rs",
+"migrate",
+81
+],
+"b": [
+"microforge/src/grants.rs",
+"type_principals",
+514
+],
+"a_end": 105,
+"b_end": 555,
+"sim": 0.941,
+"run": 98,
+"tokens": 222,
+"shared_lines": 25,
+"rel": "same file",
+"group": 61,
+"gsize": 4
+},
+{
+"id": "m29",
+"repo": "microforge",
+"a": [
+"microforge/src/logstream.rs",
+"LogTail.read",
+155
+],
+"b": [
+"microforge/src/watch.rs",
+"WatchStream.read",
+412
+],
+"a_end": 170,
+"b_end": 427,
+"sim": 1.0,
+"run": 121,
+"tokens": 121,
+"shared_lines": 16,
+"rel": "same crate/dir",
+"group": 69,
+"gsize": 2
+},
+{
+"id": "m30",
+"repo": "microforge",
+"a": [
+"microforge/src/forge.rs",
+"Forge.request_review",
+2624
+],
+"b": [
+"microforge/src/forge.rs",
+"Forge.review_draft",
+2542
+],
+"a_end": 2697,
+"b_end": 2565,
+"sim": 0.935,
+"run": 43,
+"tokens": 262,
+"shared_lines": 24,
+"rel": "same file",
+"group": 50,
+"gsize": 2
+},
+{
+"id": "m31",
+"repo": "microforge",
+"a": [
+"microforge/src/ci_spawn.rs",
+"BoxRecord.ended",
+929
+],
+"b": [
+"microforge/src/ci_spawn.rs",
+"BoxRecord.learned",
+914
+],
+"a_end": 934,
+"b_end": 927,
+"sim": 0.933,
+"run": 18,
+"tokens": 60,
+"shared_lines": 9,
+"rel": "same file",
+"group": 30,
+"gsize": 2
+},
+{
+"id": "m32",
+"repo": "microforge",
+"a": [
+"microforge/src/scrub.rs",
+"ScrubReport.summary",
+67
+],
+"b": [
+"microforge/src/token_renewal.rs",
+"action",
+88
+],
+"a_end": 83,
+"b_end": 94,
+"sim": 0.961,
+"run": 11,
+"tokens": 51,
+"shared_lines": 11,
+"rel": "same crate/dir",
+"group": 95,
+"gsize": 2
+},
+{
+"id": "m33",
+"repo": "microforge",
+"a": [
+"microforge/src/lfs.rs",
+"Lfs.fetch_manifest",
+767
+],
+"b": [
+"microforge/src/lfs.rs",
+"Lfs.read_manifest",
+1217
+],
+"a_end": 778,
+"b_end": 1221,
+"sim": 0.957,
+"run": 21,
+"tokens": 70,
+"shared_lines": 10,
+"rel": "same file",
+"group": 67,
+"gsize": 2
+},
+{
+"id": "m34",
+"repo": "microforge",
+"a": [
+"microforge/src/wake.rs",
+"notice_owner.<anonymous>",
+799
+],
+"b": [
+"microforge/src/wake.rs",
+"owner_of.<anonymous>",
+284
+],
+"a_end": 803,
+"b_end": 287,
+"sim": 1.0,
+"run": 54,
+"tokens": 55,
+"shared_lines": 4,
+"rel": "same file",
+"group": 110,
+"gsize": 3
+},
+{
+"id": "m35",
+"repo": "microforge",
+"a": [
+"microforge/src/client/tokens.rs",
+"Client.identity_add",
+53
+],
+"b": [
+"microforge/src/client/tokens.rs",
+"Client.repo_import",
+123
+],
+"a_end": 57,
+"b_end": 144,
+"sim": 1.0,
+"run": 40,
+"tokens": 95,
+"shared_lines": 5,
+"rel": "same file",
+"group": 45,
+"gsize": 3
+},
+{
+"id": "m36",
+"repo": "microforge",
+"a": [
+"microforge/src/client/queue.rs",
+"Client.merge.<anonymous>",
+740
+],
+"b": [
+"microforge/src/client/reviews.rs",
+"whoami_text",
+233
+],
+"a_end": 746,
+"b_end": 248,
+"sim": 0.982,
+"run": 31,
+"tokens": 56,
+"shared_lines": 7,
+"rel": "same crate/dir",
+"group": 43,
+"gsize": 2
+},
+{
+"id": "m37",
+"repo": "microforge",
+"a": [
+"microforge/src/store.rs",
+"lfs_gc_last",
+3016
+],
+"b": [
+"microforge/src/store.rs",
+"package_hash_get",
+2904
+],
+"a_end": 3021,
+"b_end": 2906,
+"sim": 0.981,
+"run": 16,
+"tokens": 52,
+"shared_lines": 3,
+"rel": "same file",
+"group": 101,
+"gsize": 2
+},
+{
+"id": "m38",
+"repo": "microforge",
+"a": [
+"microforge/src/lfs.rs",
+"gc_pass",
+1507
+],
+"b": [
+"microforge/src/lfs.rs",
+"status_pass",
+1610
+],
+"a_end": 1515,
+"b_end": 1616,
+"sim": 0.985,
+"run": 60,
+"tokens": 67,
+"shared_lines": 7,
+"rel": "same file",
+"group": 68,
+"gsize": 2
+},
+{
+"id": "m39",
+"repo": "microforge",
+"a": [
+"microforge/src/ci.rs",
+"candidate_is",
+3302
+],
+"b": [
+"microforge/src/merge_queue.rs",
+"one_commit_on",
+1153
+],
+"a_end": 3304,
+"b_end": 1155,
+"sim": 0.943,
+"run": 45,
+"tokens": 70,
+"shared_lines": 3,
+"rel": "same crate/dir",
+"group": 9,
+"gsize": 2
+},
+{
+"id": "m40",
+"repo": "microforge",
+"a": [
+"microforge/src/merge_queue.rs",
+"insert",
+188
+],
+"b": [
+"microforge/src/store.rs",
+"remote_add",
+2321
+],
+"a_end": 194,
+"b_end": 2328,
+"sim": 1.0,
+"run": 53,
+"tokens": 65,
+"shared_lines": 7,
+"rel": "same crate/dir",
+"group": 73,
+"gsize": 2
+}
+],
+"footprint": [
+{
+"id": "f1",
+"repo": "footprint",
+"a": [
+"footprint/src/graph.rs",
+"shared_literals.<anonymous>.<anonymous>",
+702
+],
+"b": [
+"footprint/src/history.rs",
+"analyse.<anonymous>",
+142
+],
+"a_end": 713,
+"b_end": 158,
+"sim": 1.0,
+"run": 35,
+"tokens": 66,
+"shared_lines": 12,
+"rel": "same crate/dir",
+"group": 16,
+"gsize": 4
+},
+{
+"id": "f2",
+"repo": "footprint",
+"a": [
+"footprint/src/mine/waste.rs",
+"git",
+58
+],
+"b": [
+"footprint/src/review.rs",
+"git",
+96
+],
+"a_end": 73,
+"b_end": 112,
+"sim": 0.946,
+"run": 44,
+"tokens": 92,
+"shared_lines": 16,
+"rel": "same crate/dir",
+"group": 4,
+"gsize": 8
+},
+{
+"id": "f3",
+"repo": "footprint",
+"a": [
+"footprint/src/mine/shell_eval.rs",
+"git",
+330
+],
+"b": [
+"footprint/src/validate.rs",
+"git",
+843
+],
+"a_end": 345,
+"b_end": 859,
+"sim": 1.0,
+"run": 36,
+"tokens": 85,
+"shared_lines": 16,
+"rel": "same crate/dir",
+"group": 4,
+"gsize": 8
+},
+{
+"id": "f4",
+"repo": "footprint",
+"a": [
+"footprint/src/db.rs",
+"editing_tasks",
+610
+],
+"b": [
+"footprint/src/db.rs",
+"task_activity.<anonymous>",
+793
+],
+"a_end": 646,
+"b_end": 799,
+"sim": 0.984,
+"run": 31,
+"tokens": 64,
+"shared_lines": 10,
+"rel": "same file",
+"group": 11,
+"gsize": 11
+},
+{
+"id": "f5",
+"repo": "footprint",
+"a": [
+"footprint/src/mine/claude.rs",
+"mine_mapped",
+152
+],
+"b": [
+"footprint/src/mine/pi.rs",
+"mine_mapped",
+33
+],
+"a_end": 159,
+"b_end": 40,
+"sim": 1.0,
+"run": 52,
+"tokens": 52,
+"shared_lines": 8,
+"rel": "same crate/dir",
+"group": 26,
+"gsize": 2
+},
+{
+"id": "f6",
+"repo": "footprint",
+"a": [
+"footprint/src/resolve/rust/cargo.rs",
+"Packages.package_at",
+98
+],
+"b": [
+"footprint/src/resolve/rust/cargo.rs",
+"Packages.workspace_at",
+137
+],
+"a_end": 111,
+"b_end": 147,
+"sim": 0.95,
+"run": 55,
+"tokens": 100,
+"shared_lines": 13,
+"rel": "same file",
+"group": 36,
+"gsize": 2
+},
+{
+"id": "f7",
+"repo": "footprint",
+"a": [
+"footprint/src/mine/hook.rs",
+"git",
+545
+],
+"b": [
+"footprint/src/splits.rs",
+"git",
+39
+],
+"a_end": 550,
+"b_end": 49,
+"sim": 0.98,
+"run": 45,
+"tokens": 50,
+"shared_lines": 6,
+"rel": "same crate/dir",
+"group": 29,
+"gsize": 5
+},
+{
+"id": "f8",
+"repo": "footprint",
+"a": [
+"footprint/src/imports/python.rs",
+"Pass<'a>.finish",
+51
+],
+"b": [
+"footprint/src/imports/typescript.rs",
+"Pass<'a>.finish",
+72
+],
+"a_end": 57,
+"b_end": 78,
+"sim": 1.0,
+"run": 54,
+"tokens": 54,
+"shared_lines": 7,
+"rel": "same crate/dir",
+"group": 22,
+"gsize": 2
+},
+{
+"id": "f9",
+"repo": "footprint",
+"a": [
+"footprint/src/review.rs",
+"changed_names",
+165
+],
+"b": [
+"footprint/src/review.rs",
+"changes",
+119
+],
+"a_end": 192,
+"b_end": 161,
+"sim": 0.981,
+"run": 73,
+"tokens": 161,
+"shared_lines": 33,
+"rel": "same file",
+"group": 37,
+"gsize": 3
+},
+{
+"id": "f10",
+"repo": "footprint",
+"a": [
+"footprint/src/mine/join.rs",
+"export",
+186
+],
+"b": [
+"footprint/src/mine/snapshot_tree.rs",
+"update_tree",
+300
+],
+"a_end": 212,
+"b_end": 386,
+"sim": 0.961,
+"run": 83,
+"tokens": 179,
+"shared_lines": 26,
+"rel": "same crate/dir",
+"group": 30,
+"gsize": 2
+},
+{
+"id": "f11",
+"repo": "footprint",
+"a": [
+"footprint/src/cmd/db.rs",
+"DbPath.open",
+60
+],
+"b": [
+"footprint/src/cmd/db.rs",
+"DbPath.open_read",
+74
+],
+"a_end": 65,
+"b_end": 82,
+"sim": 1.0,
+"run": 33,
+"tokens": 50,
+"shared_lines": 6,
+"rel": "same file",
+"group": 7,
+"gsize": 2
+},
+{
+"id": "f12",
+"repo": "footprint",
+"a": [
+"footprint/src/plan.rs",
+"pickup.<anonymous>",
+860
+],
+"b": [
+"footprint/src/splits.rs",
+"git",
+39
+],
+"a_end": 870,
+"b_end": 49,
+"sim": 1.0,
+"run": 62,
+"tokens": 62,
+"shared_lines": 11,
+"rel": "same crate/dir",
+"group": 29,
+"gsize": 5
+},
+{
+"id": "f13",
+"repo": "footprint",
+"a": [
+"footprint/src/resolve/go.rs",
+"dir_suffixes",
+144
+],
+"b": [
+"footprint/src/resolve/python.rs",
+"dotted_suffixes",
+296
+],
+"a_end": 152,
+"b_end": 310,
+"sim": 0.972,
+"run": 51,
+"tokens": 72,
+"shared_lines": 9,
+"rel": "same crate/dir",
+"group": 34,
+"gsize": 3
+},
+{
+"id": "f14",
+"repo": "footprint",
+"a": [
+"footprint/src/typing.rs",
+"go",
+375
+],
+"b": [
+"footprint/src/typing.rs",
+"rust",
+415
+],
+"a_end": 386,
+"b_end": 460,
+"sim": 0.947,
+"run": 47,
+"tokens": 76,
+"shared_lines": 12,
+"rel": "same file",
+"group": 39,
+"gsize": 3
+},
+{
+"id": "f15",
+"repo": "footprint",
+"a": [
+"footprint/src/events.rs",
+"Event.fill_at",
+273
+],
+"b": [
+"footprint/src/events.rs",
+"Event.set_agent",
+261
+],
+"a_end": 285,
+"b_end": 270,
+"sim": 1.0,
+"run": 33,
+"tokens": 64,
+"shared_lines": 10,
+"rel": "same file",
+"group": 14,
+"gsize": 2
+},
+{
+"id": "f16",
+"repo": "footprint",
+"a": [
+"footprint/src/imports/rust.rs",
+"declared_file",
+525
+],
+"b": [
+"footprint/src/imports/rust.rs",
+"inline_modules",
+720
+],
+"a_end": 557,
+"b_end": 734,
+"sim": 1.0,
+"run": 65,
+"tokens": 97,
+"shared_lines": 16,
+"rel": "same file",
+"group": 23,
+"gsize": 2
+},
+{
+"id": "f17",
+"repo": "footprint",
+"a": [
+"footprint/src/clones/tokens.rs",
+"literal_kind",
+53
+],
+"b": [
+"footprint/src/nesting.rs",
+"opens_block",
+15
+],
+"a_end": 78,
+"b_end": 53,
+"sim": 0.934,
+"run": 20,
+"tokens": 91,
+"shared_lines": 23,
+"rel": "same crate/dir",
+"group": 6,
+"gsize": 4
+},
+{
+"id": "f18",
+"repo": "footprint",
+"a": [
+"footprint/src/clones/tokens.rs",
+"is_function",
+192
+],
+"b": [
+"footprint/src/nesting.rs",
+"opens_block",
+15
+],
+"a_end": 212,
+"b_end": 53,
+"sim": 0.975,
+"run": 24,
+"tokens": 80,
+"shared_lines": 20,
+"rel": "same crate/dir",
+"group": 6,
+"gsize": 4
+},
+{
+"id": "f19",
+"repo": "footprint",
+"a": [
+"footprint/src/mine/context.rs",
+"tasks.<anonymous>",
+64
+],
+"b": [
+"footprint/src/mine/loops.rs",
+"tasks.<anonymous>",
+72
+],
+"a_end": 74,
+"b_end": 80,
+"sim": 0.988,
+"run": 30,
+"tokens": 83,
+"shared_lines": 11,
+"rel": "same crate/dir",
+"group": 11,
+"gsize": 11
+},
+{
+"id": "f20",
+"repo": "footprint",
+"a": [
+"footprint/src/graph.rs",
+"shared_literals.<anonymous>",
+699
+],
+"b": [
+"footprint/src/history.rs",
+"analyse.<anonymous>",
+142
+],
+"a_end": 715,
+"b_end": 158,
+"sim": 1.0,
+"run": 35,
+"tokens": 86,
+"shared_lines": 17,
+"rel": "same crate/dir",
+"group": 16,
+"gsize": 4
+},
+{
+"id": "f21",
+"repo": "footprint",
+"a": [
+"footprint/src/typing.rs",
+"go",
+375
+],
+"b": [
+"footprint/src/typing.rs",
+"typescript",
+279
+],
+"a_end": 386,
+"b_end": 299,
+"sim": 0.961,
+"run": 50,
+"tokens": 76,
+"shared_lines": 15,
+"rel": "same file",
+"group": 39,
+"gsize": 3
+},
+{
+"id": "f22",
+"repo": "footprint",
+"a": [
+"footprint/src/mine/shell.rs",
+"check_failed",
+207
+],
+"b": [
+"footprint/src/mine/steps.rs",
+"failed_output.<anonymous>",
+183
+],
+"a_end": 224,
+"b_end": 192,
+"sim": 0.983,
+"run": 14,
+"tokens": 59,
+"shared_lines": 11,
+"rel": "same crate/dir",
+"group": 17,
+"gsize": 5
+},
+{
+"id": "f23",
+"repo": "footprint",
+"a": [
+"footprint/src/review.rs",
+"changes",
+119
+],
+"b": [
+"footprint/src/validate.rs",
+"changed_files",
+822
+],
+"a_end": 161,
+"b_end": 841,
+"sim": 0.93,
+"run": 60,
+"tokens": 172,
+"shared_lines": 32,
+"rel": "same crate/dir",
+"group": 37,
+"gsize": 3
+},
+{
+"id": "f24",
+"repo": "footprint",
+"a": [
+"footprint/src/calibrate.rs",
+"ranks",
+1308
+],
+"b": [
+"footprint/src/stats.rs",
+"ranks",
+5
+],
+"a_end": 1325,
+"b_end": 22,
+"sim": 1.0,
+"run": 124,
+"tokens": 165,
+"shared_lines": 18,
+"rel": "same crate/dir",
+"group": 5,
+"gsize": 2
+},
+{
+"id": "f25",
+"repo": "footprint",
+"a": [
+"footprint/src/model_report.rs",
+"text",
+372
+],
+"b": [
+"footprint/src/validate.rs",
+"text.<anonymous>",
+935
+],
+"a_end": 435,
+"b_end": 949,
+"sim": 0.938,
+"run": 16,
+"tokens": 96,
+"shared_lines": 36,
+"rel": "same crate/dir",
+"group": 33,
+"gsize": 2
+},
+{
+"id": "f26",
+"repo": "footprint",
+"a": [
+"footprint/scripts/github-prs/text/text.py",
+"collect.comments",
+203
+],
+"b": [
+"footprint/scripts/github-prs/text/text.py",
+"collect.review_comments",
+212
+],
+"a_end": 210,
+"b_end": 224,
+"sim": 0.94,
+"run": 40,
+"tokens": 84,
+"shared_lines": 7,
+"rel": "same file",
+"group": 1,
+"gsize": 2
+},
+{
+"id": "f27",
+"repo": "footprint",
+"a": [
+"footprint/src/hazards.rs",
+"documented.<anonymous>",
+1525
+],
+"b": [
+"footprint/src/mine/steps.rs",
+"failed_output.<anonymous>",
+183
+],
+"a_end": 1546,
+"b_end": 192,
+"sim": 0.949,
+"run": 16,
+"tokens": 59,
+"shared_lines": 13,
+"rel": "same crate/dir",
+"group": 17,
+"gsize": 5
+},
+{
+"id": "f28",
+"repo": "footprint",
+"a": [
+"footprint/src/mine/claude.rs",
+"result_text",
+1035
+],
+"b": [
+"footprint/src/mine/shell_eval.rs",
+"text_of",
+83
+],
+"a_end": 1047,
+"b_end": 93,
+"sim": 0.934,
+"run": 40,
+"tokens": 76,
+"shared_lines": 13,
+"rel": "same crate/dir",
+"group": 27,
+"gsize": 2
+},
+{
+"id": "f29",
+"repo": "footprint",
+"a": [
+"footprint/src/resolve/go.rs",
+"path_suffixes",
+137
+],
+"b": [
+"footprint/src/resolve/python.rs",
+"dotted_suffixes",
+296
+],
+"a_end": 142,
+"b_end": 310,
+"sim": 0.935,
+"run": 36,
+"tokens": 62,
+"shared_lines": 6,
+"rel": "same crate/dir",
+"group": 34,
+"gsize": 3
+}
+]
+}

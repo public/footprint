@@ -1,0 +1,40 @@
+w1 R openai chat vs responses usage: same cached-subtract logic; a fix belongs in both
+w2 R identical mock ACP socket in two browser tests
+w3 R the usable-grant filter is in two decision paths; same decision
+w4 R identical per-key count release in two drop guards (CLI, console)
+w5 W two different digests over different JSON
+w6 R same mock handler as w2 (second pair of the group)
+w7 R the sha256 digest validity test is written in two crates
+w8 R same sign-and-add flow for prefix and standing grants; a fix belongs in both
+w9 R identical seconds-to-words ladder in nodelink and nodeview
+w10 R identical release closure in two places of noderun
+w11 R same closure (pair of w10 group)
+w12 R identical credentials stub in two browser tests
+w13 R identical /api/me route stub in two browser tests
+w14 R same stub, third copy
+w15 R the list of schemas to create is in open and open_in_memory; a new schema belongs in both
+w16 W two notifiers sending different notices
+w17 R identical call_tool helper in two acceptance agents
+w18 R third copy of the seconds ladder in another crate
+w19 W two state-marking functions for different events
+m1 W two thin client commands that share only the call shape
+m2 R marking the board dirty (create dir, write marker) is written in base and forge; a fix belongs in both
+m3 R the WhenGreen row is built the same in two queries
+m4 R write-to-tmp-then-rename of a state file, twice in backup.rs; a fix (sync) belongs in both
+m5 R the WhenGreen row mapping, third copy
+m6 W two responders with different content types
+m7 R sending the message and logging its receipt is written twice in wake.rs; a fix belongs in both
+m8 R decoding run output dir names is written in run_artifact and run_summary; a fix belongs in both
+m9 R collecting all lines under the lock is written twice; a fix belongs in both
+m10 R identical CiNote parse with the same warning in two views
+m11 W two list queries of different tables
+m12 R same send-and-log block as m7 in the same file
+m13 R the failure message of the git runners in review.rs is the same in run and with_stdin; a fix belongs in both
+m14 R cache put that ignores an older start, written for two caches; a fix belongs in both
+f1 W two XDG lookups for different directories, meant to differ
+f2 R identical median in two miners
+f3 R building the dependency sets of the graph is written in affected_tests and reach; a fix belongs in both
+f4 R identical identifier test in dead facts and hazards
+f5 R identical path shortener in two commands
+f6 R civil date conversion written twice in one file
+f7 R identical descendants walk in two files

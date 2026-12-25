@@ -1,0 +1,10 @@
+m1 W generated parser, little-endian vs big-endian, meant to differ
+m2 R launching Chrome and Edge share the same flow; a fix belongs in both
+m3 R the mode row component (error, toggle, args) is the same in DNS and Transparent; a fix belongs in both
+m4 R rebuilding self.path with urlunparse is written in two setters
+m5 R the mode row, Regular and Socks
+m6 R the choose callback is written in console_choose and console_choose_cmd; a fix belongs in both
+m7 W generated PEG parser rules for different tokens
+m8 R the wait-for-clienthello swallow is written in the QUIC and the TLS server layers
+m9 R handle_event holds a marked inlined copy of __process; a fix belongs in both
+m10 W generated parser rules for different string quotes

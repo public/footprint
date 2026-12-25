@@ -1,0 +1,109 @@
+f1 R same reach-closure DFS written twice; a fix to the walk applies to both
+f2 R git helper that runs git with core.quotePath; a change to how git is called belongs in both
+f3 R same git helper again (differs only in context text); change to one applies to the other
+f4 W a SQL builder against a three-line row mapper; same shape by chance
+f5 W identical thin wrapper around each harness's own mine_mapped_into; nothing to change together
+f6 R both read and parse Cargo.toml then cache; a change to the reading applies to both
+f7 R two git helpers returning Option<String>; a change to the invocation belongs in both
+f8 R same dedup of imports per language pass; a change to the key applies to both
+f9 R changed_names repeats the diff/ls-files name collection of changes; a fix to one is needed in the other
+f10 W git archive + tar against a diff-tree updater; shared only the Command boilerplate
+f11 R open and open_read resolve the db path the same way; a change to the "no database path" rule belongs in both
+f12 R git helper written again (closure in plan, fn in splits); a change to how git is run belongs in both
+f13 W per-language path-suffix builders; share only the segment filter
+f14 W per-language visitors of typing rules; same shape, different rules
+f15 U set-at / set-agent match over the variants; new variant touches both, but it is a table of arms
+f16 R declared_file repeats inline_modules' walk up through mod items; a fix to one applies to the other
+f17 W per-language lists of node kinds; tables that are meant to differ
+f18 W per-language lists of node kinds; tables that are meant to differ
+f19 W row mappers of two different queries
+f20 R the same reach-closure as f1 (the closure and its inner part); fix to one applies to the other
+f21 W per-language visitors of typing rules; same shape, different rules
+f22 W two lists of failure markers, meant to differ
+f23 R both list the changed names with git diff --name-only -z --no-renames; a change to that listing belongs in both
+f24 R the same ranks function twice (only the base of the rank differs); a tie fix is needed in both
+f25 W two text printers, shared only formatting calls
+f26 W two row mappers of different GitHub endpoints
+f27 W two unrelated line predicates
+f28 R both pull text out of a content array of blocks; a new block type belongs in both
+f29 U two suffix builders for import lookup, different separators and inputs
+m1 W two print wrappers of different commands
+m2 W streaming digest against a plain string read; they share only the request and check calls
+m3 W two row lookups with the no-rows-is-None idiom; different queries
+m4 W path check against repo creation; shared only the repo_path call
+m5 R adopted_end and parked_end build the same job context and end the same way; a fix to the ending belongs in both
+m6 R both read the [wake] section of the config the same long way; a change to the section belongs in both
+m7 W two row mappers of different tables
+m8 W two text formatters, one-line joins
+m9 R both spawn git with piped stdin and read the result; a fix to the piping or error text belongs in both
+m10 W two row mappers of different tables
+m11 R same percent-encoder written twice (one keeps '/'); a fix to the escaping belongs in both
+m12 W two row lookups with the no-rows-is-None idiom; different queries
+m13 R both parse a run id out of text with the same rule; a change to what an id looks like belongs in both
+m14 W two notifier threads that follow one outline but tell different events
+m15 W two load-or-None wrappers over different stores
+m16 R the same release-the-claim drop written twice; a fix to one is needed in the other
+m17 R hash_blob is write_blob again; a fix to the git piping belongs in both
+m18 R review_head is head plus the archive fallback; a change to head's checks belongs in both
+m19 W two different readings of git merge-base's exit codes
+m20 W two thin git runners that share only the Command call
+m21 W pause and resume share a preamble only
+m22 R two warm loops that list repos and report errors the same way; a change to the listing belongs in both
+m23 R the assignee lookup is written in owner_of and again in notice_owner; a change to who is owner belongs in both
+m24 R probe_done and queued_done follow one rule (defer while stepping, else apply and wake); a change to it belongs in both
+m25 W two JSON-to-struct mappers of different data
+m26 W two row mappers of different tables
+m27 W two small git runners that share only the Command call
+m28 R both migrations use the same done-flag and transaction skeleton; a fix to one belongs in the other
+m29 R identical Read impls of two streams; a fix to the chunking belongs in both
+m30 W two review handlers sharing only the first lines
+m31 W two store calls of a box record with their own messages
+m32 W two unrelated text formatters
+m33 R fetch_manifest and read_manifest both fetch and parse a manifest; a change to the format handling belongs in both
+m34 R same assignee lookup as m23 (owner_of and notice_owner); a change to who is owner belongs in both
+m35 W two client print wrappers of different commands
+m36 W two unrelated text formatters
+m37 W two optional row lookups of different tables
+m38 R both open with the same no-config means no LFS rule (its comment says why); a change to the rule belongs in both
+m39 W two thin git runners that share only the Command call
+m40 W two inserts into different tables
+w1 W two thin dispatchers over ctl or ssh, different commands
+w2 W two row mappers of different tables
+w3 W two tuple row mappers of different tables
+w4 R the "view transition in progress" wait is written in activity.mjs and again in lists.mjs; a fix belongs in both
+w5 R the same hex helper pasted into two browser stubs; a fix belongs in both
+w6 R both rewrite the save-attempt note with the same counting; a change to the counting belongs in both
+w7 R the same go-to-hash helper pasted into two browser tests; a fix belongs in both
+w8 R both map the audit table's eight columns into AuditRecord; a new column belongs in both
+w9 R the StoredMessage row mapping written twice in one file; a new column belongs in both
+w10 W two different selects over name_records with their own columns
+w11 R InboxMessage row mapping with the priority default written twice; a new column belongs in both
+w12 R the cnf key extraction is written in verify_signed and in NodeCertClaims.key; a fix belongs in both
+w13 R RunningBox row mapping written twice in one file; a new column belongs in both
+w14 R the accept-admit-spawn loop of two proxies; a fix to the admission belongs in both
+w15 W two different grant handlers that share an audit shape
+w16 W two dispatchers over ctl or shell for different commands
+w17 R memory and /tmp pressure warnings follow one rule (warn once at a share); a change to it belongs in both
+w18 R owned_records and owned_records_by map the same columns to Record; a change belongs in both
+w19 R both read, change and write ctl/run.json; a fix to how it is stored belongs in both
+w20 W two render functions of one page
+w21 W two different manifest checks
+w22 R RunRow row mapping written twice; a new column belongs in both
+w23 R renderLinkGrants and renderRebinds are one skeleton (card list, pointer, layout-moved key); a fix to it belongs in both
+w24 R the same zone lookup pasted twice in one function; a fix belongs in both
+w25 W two hash routines that share only the Sha256 calls
+w26 R same RunningBox row mapping as w13; a new column belongs in both
+w27 W two different selects that share the deliverable filter
+w28 W two list queries of different tables
+w29 R both cut a list to "and N more"; shown_list is the shared form; a change to the wording belongs in both
+w30 W two tuple row mappers of different tables
+w31 W two methods of one issuer that share a field list
+w32 R Firing row mapping written twice; a new column belongs in both
+w33 R both decide a grant with the same refuse-and-audit flow; a change to the flow belongs in both
+w34 R the same mocked API routes pasted into two browser tests; a new default reply belongs in both
+w35 R two unsafe libc passwd lookups with the same buffer handling; a fix to the buffer belongs in both
+w36 R carve and uncarve are inverses over the same quota fields; a new quota field belongs in both
+w37 R both emit a forbidden egress event then a 403; a change to the event belongs in both
+w38 R RunRow row mapping again (as w22); a new column belongs in both
+w39 R first_state_waits and its handover variant count tries and waits the same way; a change to the counting belongs in both
+w40 R the same "limits must not widen" rule written in the console and in the manifest; a new limit belongs in both

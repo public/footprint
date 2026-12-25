@@ -1,0 +1,10 @@
+s1 W generated CDP command (header: DO NOT EDIT, generated from the CDP specification), written per command, meant to differ
+s2 W generated CDP commands, same
+s3 W generated CDP commands, same
+s4 W generated CDP from_json of two types, same
+s5 W generated CDP from_json of two types, same
+s6 W generated CDP commands, same
+s7 W generated CDP commands, same
+s8 W generated CDP to_json of two types, same
+s9 W the same page-scrape idiom for a different key on two sites' plugins, meant to differ per site
+s10 W as s9, the Kick and the ZDF plugin

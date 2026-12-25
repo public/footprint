@@ -1,0 +1,11 @@
+# after copies 1-40 (footprint 1-29 + microforge 1-11): re-read f5 f6 f10 f15 f23: changed f5 W->R (identical function in two files, a change to its signature or body belongs in both), f23 R->W (shares only the git diff call; validate diffs two commits)
+f5 R identical function in two files; a change to its signature or body belongs in both
+f23 W shares only the git diff --name-only call; the other diffs two commits
+# after copies 41-80: re-read m5 m6 m22 m24 m28: changed m6 R->W (two readers of different keys, shared only the accessor chain), m22 R->W (two loops that call different warmers)
+m6 W two readers of different keys; they share only the accessor chain
+m22 W two loops that call different warmers
+# after copies 81-109: re-read w1 w5 w8 w10 w14 (and w13 w17 w23): no change
+# rules, after footprint 1-50 and microforge 1-50: re-read fr3 fr7 fr21 fr29 fr40 mr25 mr26 mr28 mr36 mr41: changed fr21 R->W, fr40 R->W (idiom, not one rule); microforge no change
+fr21 W delay uses the same two fields as a window test, but nothing to keep together
+fr40 W leave-one-task-out is a filter idiom
+# rules after wicket 1-50: re-read wr10 wr21 wr26 wr33 wr37: no change
