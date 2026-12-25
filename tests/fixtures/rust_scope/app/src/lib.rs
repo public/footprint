@@ -3,32 +3,46 @@ mod util {
     pub fn x() {}
 }
 
-pub mod a {
-    use self::b::X;
+// A path starting with the name of an inline module declared in the same scope.
+pub mod outer {
+    pub mod left {
+        pub fn value() -> u8 {
+            1
+        }
 
-    pub mod b {
-        pub struct X;
+        pub mod deep {
+            pub fn bottom() -> u8 {
+                super::value()
+            }
+        }
     }
 
-    pub mod c {
-        pub struct Y;
+    pub mod right {
+        pub fn twice() -> u8 {
+            2
+        }
     }
 
-    pub struct Z {
-        pub x: X,
-        pub y: c::Y,
+    pub fn total() -> u8 {
+        right::twice() + left::deep::bottom()
     }
 }
 
-pub mod alpha {
+// A `use` of an inline module declared right beside it.
+pub mod metrics {
     use chrono::Utc;
-    use delta::ATrait;
+    use gauge::read;
 
-    mod delta {
-        pub trait ATrait {}
+    mod gauge {
+        pub struct Reading;
+
+        pub fn read() -> Reading {
+            Reading
+        }
     }
 
     pub fn now() -> Option<Utc> {
+        let _ = read();
         None
     }
 }

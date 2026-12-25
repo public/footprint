@@ -6,13 +6,13 @@ mod event;
 mod m;
 mod model;
 mod node;
-mod orphans;
 mod parser;
+mod strays;
 mod util;
 
 pub use node::Parsed;
 
 pub fn run() {
     // A path dependency whose directory isn't named for its package.
-    otherpackage::dummy();
+    outside::ping();
 }

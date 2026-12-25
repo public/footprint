@@ -1,0 +1,22 @@
+# Crates linked into fp that ship no licence file in the crate itself (fp-8h5). A crate's entry holds
+# for that name and version only: a new version, or a crate no longer linked, fails
+# scripts/third-party-notices.py --check until the entry is checked again.
+#   licence   the licence taken (SPDX)
+#   text      a licence text kept here, copied from the crate's upstream repository at its tag
+#             (source = that repository and tag, sha256 = the text's hash), or
+#   same_as   another linked crate whose licence file covers this one (same repository)
+
+[[crate]]
+name = "big-code-analysis-ast"
+version = "2.6.0"
+licence = "MPL-2.0"
+same_as = "big-code-analysis"
+source = "https://github.com/dekobon/big-code-analysis: one repository, one LICENSE, shared with big-code-analysis"
+
+[[crate]]
+name = "tree-sitter-typescript"
+version = "0.23.2"
+licence = "MIT"
+text = "third-party/licenses/tree-sitter-typescript.txt"
+source = "https://github.com/tree-sitter/tree-sitter-typescript/blob/v0.23.2/LICENSE (commit f975a621f4e7f532fe322e13c4f79495e0a7b2e7)"
+sha256 = "49bf33cf78ef5897e4e161ce1517df7de1ae5042a65b6bcfd44401e0fc606559"

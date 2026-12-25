@@ -75,8 +75,10 @@ fn reach() {
 }
 
 // Cases borrowed from other tools' test suites (docs/research/04-borrowed-test-cases.md),
-// rewritten as small layouts: grimp and import-linter (BSD-2-Clause, Copyright (c) 2018 and
-// 2019 David Seddon) and pydeps (BSD-2-Clause, Copyright (c) 2014 Bjorn).
+// as small layouts, rewritten (with two lines of tests/fixtures/python_forms copied from grimp):
+// grimp and import-linter (BSD-2-Clause, Copyright (c) 2018 and 2019 David Seddon) and pydeps
+// (BSD-2-Clause, Copyright (c) 2014 Bjorn). Which is which, file by file:
+// third-party/sources.toml.
 
 /// Namespace packages (directories without `__init__.py`) and no project marker
 /// (tests/fixtures/python_namespace; grimp test_namespace_packages.py and test_scanning.py).

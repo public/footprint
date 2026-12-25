@@ -20,6 +20,7 @@ fp show src/store.rs src/api.rs   # what to read first to change them, then each
 fp check --max-cognitive 50 --findings cycle   # exit 1 past limits or on findings
 fp --json > overview.json # the same overview, and every metric, for programs
 fp --exclude third_party/ --exclude 'experiments/**'   # leave vendored code out
+fp license               # footprint's licence and the third-party notices
 ```
 
 **`fp`** gives one overview of a project, from everything it has:
@@ -877,4 +878,4 @@ cargo build --release   # binary at target/release/fp
 cargo test
 ```
 
-MIT licensed. big-code-analysis, a dependency, is MPL-2.0.
+MIT licensed. big-code-analysis, a dependency, is MPL-2.0. The code and tests that follow other projects, and the licences of every crate in the binary, are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md); `fp license` prints them.

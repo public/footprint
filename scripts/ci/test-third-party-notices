@@ -1,0 +1,317 @@
+#!/usr/bin/env python3
+"""Tests scripts/third-party-notices.py (fp-8h5) on a throwaway workspace of path dependencies:
+the check passes once the file was generated, and fails when a crate is added or removed, bumps
+its version, changes its licence field or loses its licence file, when sources.toml has an entry
+without a commit or without a path or with a missing path, or its licence text no longer matches
+the recorded hash. Python 3 standard library only; needs cargo and rustc, works offline."""
+import hashlib
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(os.path.dirname(HERE))
+SCRIPT = os.path.join(REPO, "scripts", "third-party-notices.py")
+
+MARKERS = (
+    "# Third-party notices\n\nhand-written head\n\n"
+    "<!-- BEGIN GENERATED NOTICES: scripts/third-party-notices.py -->\n"
+    "<!-- END GENERATED NOTICES -->\n"
+)
+MIT = ("MIT License\n\nCopyright (c) 2026 Somebody\n\nPermission is hereby granted, free of charge, to any\n"
+       "person obtaining a copy of this software and associated documentation files.\n")
+
+
+def write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+class Work:
+    def __init__(self, base):
+        self.root = os.path.join(base, "ws")
+        for rel in ("scripts", "third-party/licenses"):
+            os.makedirs(os.path.join(self.root, rel))
+        shutil.copy(SCRIPT, os.path.join(self.root, "scripts", "third-party-notices.py"))
+        for name in os.listdir(os.path.join(REPO, "third-party", "licenses")):
+            if name.startswith("rust-std-"):
+                shutil.copy(os.path.join(REPO, "third-party", "licenses", name),
+                            os.path.join(self.root, "third-party", "licenses", name))
+        write(self.p("THIRD-PARTY-NOTICES.md"), MARKERS)
+        write(self.p("third-party/sources.toml"), "")
+        write(self.p("third-party/crate-licences.toml"), "")
+        self.crate("one", "1.0.0", "MIT", licence_file=True)
+        self.crate("two", "2.0.0", "MIT OR Apache-2.0", licence_file=True)
+        self.manifest(["one", "two"])
+
+    def p(self, rel):
+        return os.path.join(self.root, rel)
+
+    def crate(self, name, version, licence, licence_file=True):
+        write(self.p(f"{name}/Cargo.toml"),
+              f'[package]\nname = "{name}"\nversion = "{version}"\nedition = "2021"\n'
+              f'license = "{licence}"\n')
+        write(self.p(f"{name}/src/lib.rs"), "")
+        lic = self.p(f"{name}/LICENSE")
+        if licence_file:
+            write(lic, MIT.replace("Somebody", name))
+        elif os.path.exists(lic):
+            os.remove(lic)
+
+    def manifest(self, deps):
+        lines = '[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\n'
+        for d in deps:
+            lines += f'{d} = {{ path = "{d}" }}\n'
+        write(self.p("Cargo.toml"), lines)
+        write(self.p("src/lib.rs"), "")
+        self.run(["cargo", "generate-lockfile", "--offline"], must=True)
+
+    def run(self, cmd, must=False):
+        r = subprocess.run(cmd, cwd=self.root, text=True, capture_output=True)
+        if must and r.returncode != 0:
+            sys.exit(f"setup failed: {cmd}\n{r.stdout}\n{r.stderr}")
+        return r
+
+    def script(self, *args):
+        env = dict(os.environ)
+        return subprocess.run(
+            [sys.executable, "-I", self.p("scripts/third-party-notices.py"), *args],
+            cwd=self.root, text=True, capture_output=True, env=env)
+
+    def generate(self):
+        r = self.script()
+        assert r.returncode == 0, f"generate failed:\n{r.stdout}\n{r.stderr}"
+
+    def passes(self):
+        r = self.script("--check")
+        assert r.returncode == 0, f"check should pass:\n{r.stdout}\n{r.stderr}"
+
+    def breaks(self, needle):
+        """Both --check and generating fail, with this very message."""
+        for args in (["--check"], []):
+            r = self.script(*args)
+            out = r.stdout + r.stderr
+            assert r.returncode != 0 and needle in out, f"{args}: no {needle!r} in:\n{out}"
+
+    def fails(self, why, needle=None):
+        r = self.script("--check")
+        assert r.returncode != 0, f"check should fail: {why}\n{r.stdout}"
+        if needle:
+            assert needle in r.stdout + r.stderr, f"{why}: no {needle!r} in:\n{r.stdout}\n{r.stderr}"
+
+
+def case(name, fn):
+    with tempfile.TemporaryDirectory() as base:
+        w = Work(base)
+        w.generate()
+        w.passes()
+        fn(w)
+    print("ok:", name)
+
+
+def added(w):
+    w.crate("three", "3.0.0", "MIT")
+    w.manifest(["one", "two", "three"])
+    w.fails("a crate was added", "three")
+    w.generate()
+    w.passes()
+    assert "`three` | 3.0.0" in open(w.p("THIRD-PARTY-NOTICES.md"), encoding="utf-8").read()
+
+
+def removed(w):
+    w.manifest(["one"])
+    w.fails("a crate was removed")
+    w.generate()
+    w.passes()
+    assert "`two`" not in open(w.p("THIRD-PARTY-NOTICES.md"), encoding="utf-8").read()
+
+
+def bumped(w):
+    w.crate("one", "1.0.1", "MIT")
+    w.manifest(["one", "two"])
+    w.fails("a version changed")
+    w.generate()
+    w.passes()
+
+
+def relicensed(w):
+    # The field says Apache-2.0 now, the only file is still the MIT text: the script itself sees
+    # it, in the check and when generating, not only the changed table.
+    w.crate("one", "1.0.0", "Apache-2.0")
+    w.manifest(["one", "two"])
+    for args in (["--check"], []):
+        r = w.script(*args)
+        out = r.stdout + r.stderr
+        assert r.returncode != 0, out
+        assert "one 1.0.0: no licence file recognisable as Apache-2.0" in out, out
+    write(w.p("one/LICENSE-APACHE"), "Apache License\nVersion 2.0, January 2004\n")
+    w.generate()
+    w.passes()
+
+
+def lost_file(w):
+    os.remove(w.p("one/LICENSE"))
+    w.fails("a crate lost its licence file", "one 1.0.0")
+
+
+def lost_file_with_entry(w):
+    os.remove(w.p("one/LICENSE"))
+    write(w.p("third-party/licenses/one.txt"), MIT)
+    write(w.p("third-party/crate-licences.toml"),
+          '[[crate]]\nname = "one"\nversion = "1.0.0"\nlicence = "MIT"\n'
+          'text = "third-party/licenses/one.txt"\nsource = "https://example.invalid/one"\n'
+          f'sha256 = "{hashlib.sha256(MIT.encode()).hexdigest()}"\n')
+    w.generate()
+    w.passes()
+    # the version moves on: the entry no longer applies and has to be checked again
+    w.crate("one", "1.0.1", "MIT", licence_file=False)
+    w.manifest(["one", "two"])
+    w.fails("an entry for another version", "one")
+
+
+def stale_entry(w):
+    write(w.p("third-party/crate-licences.toml"),
+          '[[crate]]\nname = "gone"\nversion = "1.0.0"\nlicence = "MIT"\nsame_as = "one"\n'
+          'source = "https://example.invalid/gone"\n')
+    w.fails("an entry for a crate that is not linked", "gone 1.0.0 is not linked")
+
+
+def source_entry(commit, with_path, text_hash=None, path="README.md"):
+    text = "[[project]]\nname = \"proj\"\nrepo = \"https://example.invalid/proj\"\n"
+    if commit:
+        text += f'commit = "{commit}"\n'
+    text += ('licence = "MIT"\ncopyright = "Copyright (c) 2026 Somebody"\n'
+             'licence_text = "third-party/licenses/proj.txt"\n')
+    text += f'sha256 = "{text_hash or hashlib.sha256(MIT.encode()).hexdigest()}"\n'
+    if with_path:
+        text += f'\n[[project.path]]\npath = "{path}"\nclass = "copied"\n'
+    return text
+
+
+def sources(w, **kw):
+    write(w.p("third-party/licenses/proj.txt"), MIT)
+    write(w.p("README.md"), "x\n")
+    write(w.p("third-party/sources.toml"), source_entry(**kw))
+
+
+GOOD = "a" * 40
+
+
+def sources_ok(w):
+    sources(w, commit=GOOD, with_path=True)
+    w.generate()
+    w.passes()
+    body = open(w.p("THIRD-PARTY-NOTICES.md"), encoding="utf-8").read()
+    assert "Copyright (c) 2026 Somebody" in body and "README.md" in body and GOOD in body
+
+
+def good_then(w, change):
+    """Generate with a valid entry (so --check passes), then break it: what fails is the rule."""
+    sources(w, commit=GOOD, with_path=True)
+    w.generate()
+    w.passes()
+    change()
+
+
+def sources_no_commit(w):
+    good_then(w, lambda: write(w.p("third-party/sources.toml"),
+                               source_entry(commit=None, with_path=True)))
+    w.breaks("proj: no commit (40 hex digits)")
+
+
+def sources_no_path(w):
+    good_then(w, lambda: write(w.p("third-party/sources.toml"),
+                               source_entry(commit=GOOD, with_path=False)))
+    w.breaks("proj: no path")
+
+
+def sources_missing_path(w):
+    good_then(w, lambda: os.remove(w.p("README.md")))
+    w.breaks("proj: path README.md does not exist")
+
+
+def sources_bad_hash(w):
+    sources(w, commit=GOOD, with_path=True)
+    w.generate()
+    w.passes()
+    write(w.p("third-party/licenses/proj.txt"), MIT + "changed\n")
+    w.fails("a licence text no longer matches its hash", "proj")
+
+
+def copied_needs_text(w):
+    good_then(w, lambda: os.remove(w.p("third-party/licenses/proj.txt")))
+    w.breaks("proj: licence text third-party/licenses/proj.txt is missing")
+
+
+def entry_now_ships_a_file(w):
+    # The crate has an entry, then ships its own licence file: the entry must go.
+    write(w.p("third-party/licenses/one.txt"), MIT)
+    w.crate("one", "1.0.0", "MIT", licence_file=False)
+    w.manifest(["one", "two"])
+    write(w.p("third-party/crate-licences.toml"),
+          '[[crate]]\nname = "one"\nversion = "1.0.0"\nlicence = "MIT"\n'
+          'text = "third-party/licenses/one.txt"\nsource = "https://example.invalid/one"\n'
+          f'sha256 = "{hashlib.sha256(MIT.encode()).hexdigest()}"\n')
+    w.generate()
+    w.passes()
+    write(w.p("one/LICENSE"), MIT.replace("Somebody", "one"))
+    w.breaks("one 1.0.0 ships a licence file now: delete the entry")
+
+
+def recorded_other_toolchain(w):
+    path = w.p("THIRD-PARTY-NOTICES.md")
+    text = open(path, encoding="utf-8").read()
+    ver = subprocess.run(["rustc", "-V"], text=True, capture_output=True).stdout.split()[1]
+    assert ver in text, "the notices name the toolchain version"
+    write(path, text.replace(ver, "0.0.1"))
+    return path, ver
+
+
+def toolchain(w):
+    # The runner's toolchain is not ours to pin: another rustc is a warning naming both
+    # versions, not a failure (the crates and the ported code are).
+    path, ver = recorded_other_toolchain(w)
+    r = w.script("--check")
+    out = r.stdout + r.stderr
+    assert r.returncode == 0, out
+    assert "WARNING" in out and "0.0.1" in out and ver in out, out
+
+
+def toolchain_generate_keeps_the_recorded_version(w):
+    # Generating on another toolchain has not compared the std texts: same warning, version kept.
+    path, ver = recorded_other_toolchain(w)
+    r = w.script()
+    out = r.stdout + r.stderr
+    assert r.returncode == 0, out
+    assert "WARNING" in out and "0.0.1" in out and ver in out, out
+    assert "Rust toolchain 0.0.1" in open(path, encoding="utf-8").read()
+    # Only when told the texts were compared does the new version go in.
+    r = w.script("--std-compared")
+    assert r.returncode == 0 and "WARNING" not in r.stdout + r.stderr, r.stdout + r.stderr
+    assert f"Rust toolchain {ver}" in open(path, encoding="utf-8").read()
+    w.passes()
+
+
+for name, fn in [
+    ("a crate added", added),
+    ("a crate removed", removed),
+    ("a version changed", bumped),
+    ("a licence changed", relicensed),
+    ("a licence file lost", lost_file),
+    ("a licence file lost, then recorded in crate-licences.toml", lost_file_with_entry),
+    ("a stale crate-licences entry", stale_entry),
+    ("a project entry", sources_ok),
+    ("a project without a commit", sources_no_commit),
+    ("a project without a path", sources_no_path),
+    ("a project with a missing path", sources_missing_path),
+    ("a project's licence text changed", sources_bad_hash),
+    ("a project's licence text missing", copied_needs_text),
+    ("an entry for a crate that now ships a licence file", entry_now_ships_a_file),
+    ("another toolchain version is a warning", toolchain),
+    ("generating on another toolchain keeps the recorded version", toolchain_generate_keeps_the_recorded_version),
+]:
+    case(name, fn)
+print("all passed")

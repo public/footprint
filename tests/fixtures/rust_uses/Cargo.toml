@@ -1,2 +1,2 @@
 [workspace]
-members = ["demo", "core", "dependency"]
+members = ["demo", "core", "extras"]

@@ -71,6 +71,9 @@ enum Command {
     /// zstd).
     #[command(hide = true)]
     UnpackZst(cmd::unpack_zst::UnpackZstArgs),
+    /// Print footprint's licence and the third-party notices (the code it follows, the Rust
+    /// standard library and the crates it is built from).
+    License,
     /// Compress a file to zstd (for scripts/datasets/pin where there is no zstd).
     #[command(hide = true)]
     PackZst(cmd::pack_zst::PackZstArgs),

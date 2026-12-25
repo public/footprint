@@ -1,0 +1,355 @@
+# Where fp's ported code and its borrowed test layouts come from (fp-8h5). scripts/third-party-notices.py
+# prints this file into THIRD-PARTY-NOTICES.md and `--check` fails when an entry has no commit or no
+# path, a listed path is missing, a licence text doesn't match its sha256, or a path is copied or
+# rewritten from a project whose text isn't kept. It can NOT notice that something was copied and
+# nobody listed it here: copied something? add it to this file.
+#
+# [[project]]
+#   name, repo, commit (40 hex, the commit read side by side), licence (SPDX), copyright (the
+#   project's own line, as in its licence file; "" when the file has none), kind ("code", "tests"
+#   or "data"; data would take its licence, authors and source here too, e.g. CC-BY-4.0),
+#   licence_text + sha256 (the text from the pinned commit, third-party/licenses/<name>.txt;
+#   needed when a path is copied or rewritten), note (free text).
+# [[project.path]]
+#   path (in this repository, a file or a directory), class:
+#     copied    the text, or lines of it, is in the file (identical or reformatted)
+#     translated code translated line by line into another language
+#     rewritten same cases and some identical lines, bodies written afresh
+#     idea      the case or approach only; no text of the project is in the file
+#   note (what is identical)
+
+[[project]]
+name = "ast-metrics"
+repo = "https://github.com/Halleck45/ast-metrics"
+commit = "3088370c6c441877af810fa4b6ca511f8323ea47"
+licence = "MIT"
+copyright = "Copyright (c) 2023 Jean-François Lépine"
+kind = "code"
+licence_text = "third-party/licenses/ast-metrics.txt"
+sha256 = "bff92c9773fb68f2b21f538ea9a2c7dd5bc3865b06577a141bc94f8b117fdcc1"
+note = "Translated line by line from ast-metrics' Go into Rust: Index (src/resolve/mod.rs), path_suffixes (src/resolve/go.rs), dotted_suffixes and Dirs::module_of (src/resolve/python.rs), substitutes, is_relative and EXTENSIONS (src/resolve/typescript.rs), join, walk_use, inline_modules, from_file_module and split_leaf (src/imports/rust.rs). The rest of fp's import extraction, file resolution and file dependency graph follows ast-metrics' design (names, steps, what is resolved first) in code written afresh."
+
+[[project.path]]
+path = "src/resolve/mod.rs"
+class = "translated"
+note = "Index, from internal/engine/dependency/index.go; the rest follows internal/engine/dependency/resolver.go"
+
+[[project.path]]
+path = "src/resolve/go.rs"
+class = "translated"
+note = "path_suffixes, from internal/engine/golang/deps/resolver.go; the rest follows the resolver and golang/module; the go.mod variants in its tests are the cases of module_test.go, with fp's own text"
+
+[[project.path]]
+path = "src/resolve/python.rs"
+class = "translated"
+note = "dotted_suffixes and Dirs::module_of (with is_package and project_root_above), from internal/engine/python/deps/resolver.go and python/module/module.go; the rest follows them"
+
+[[project.path]]
+path = "src/resolve/typescript.rs"
+class = "translated"
+note = "substitutes, is_relative and EXTENSIONS, from internal/engine/typescript/deps/resolver.go; the rest follows it"
+
+[[project.path]]
+path = "src/imports/rust.rs"
+class = "translated"
+note = "join, walk_use, inline_modules, from_file_module and split_leaf, from internal/engine/rust/tree_sitter_rust_adapter.go; the rest follows it"
+
+[[project.path]]
+path = "src/resolve/rust.rs"
+class = "idea"
+note = "follows internal/engine/rust/deps/resolver.go and rust/module/module.go; written afresh"
+
+[[project.path]]
+path = "src/imports/mod.rs"
+class = "idea"
+note = "shaped after LangAdapter.Imports (internal/engine/treesitter/lang_adapter.go)"
+
+[[project.path]]
+path = "src/imports/python.rs"
+class = "idea"
+note = "follows the Python adapter (internal/engine/python/tree_sitter_python_adapter.go)"
+
+[[project.path]]
+path = "src/imports/typescript.rs"
+class = "idea"
+note = "follows the TypeScript adapter (internal/engine/typescript)"
+
+[[project.path]]
+path = "src/imports/go.rs"
+class = "idea"
+note = "follows the Go adapter (internal/engine/golang/tree_sitter_go_adapter.go)"
+
+[[project.path]]
+path = "src/graph.rs"
+class = "idea"
+note = "follows FileDependencyAnalyzer (internal/analyzer/file_dependency_analyzer.go)"
+
+[[project.path]]
+path = "tests/fixtures/rust_uses/demo"
+class = "rewritten"
+note = "internal/engine/conformance/dependency_conformance_test.go, the Rust scenarios (re-exported twice, mutual re-export, grouped and nested use, aliased import beside a declaration, pub(crate) and pub(super) use): the same file layout and fifteen identical lines (for example `use crate::model::{self, inner::{Deep}, User as U};`, `pub(super) use super::b::Thing;`); the project is rust_uses' own workspace"
+
+[[project.path]]
+path = "tests/fixtures/ts_cases/no_root_fallback"
+class = "idea"
+note = "the bare-specifier case of internal/engine/typescript/deps/resolver_test.go; the text is fp's own"
+
+[[project.path]]
+path = "tests/typescript_graph.rs"
+class = "idea"
+note = "extension-substitution cases follow internal/engine/typescript/deps/resolver_test.go; the text is fp's own"
+
+[[project]]
+name = "goda"
+repo = "https://github.com/loov/goda"
+commit = "b7bc747d8003d6619f66aed2027b9a8ff377cd9b"
+licence = "MIT"
+copyright = "Copyright (c) 2018 Egon Elbre <egonelbre@gmail.com>"
+kind = "tests"
+licence_text = "third-party/licenses/goda.txt"
+sha256 = "12c7495958ec0ce51de0824ad76ea38311ff06c024df14a6ca4c25240635e0c9"
+
+[[project.path]]
+path = "tests/fixtures/go_alpha"
+class = "copied"
+note = "internal/testdata/alpha.test: eight files byte-identical, tool/migrate/main.go differs in three lines"
+
+[[project]]
+name = "golang/tools"
+repo = "https://github.com/golang/tools"
+commit = "31a69d9c4ab3fd361814e45118ac5e6e08c9637f"
+licence = "BSD-3-Clause"
+copyright = "Copyright 2009 The Go Authors"
+kind = "tests"
+licence_text = "third-party/licenses/golang-tools.txt"
+sha256 = "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad"
+note = "The Go project also publishes a PATENTS file beside its licence: https://github.com/golang/tools/blob/31a69d9c4ab3fd361814e45118ac5e6e08c9637f/PATENTS"
+
+[[project.path]]
+path = "tests/fixtures/go_modules/app/vendor/modules.txt"
+class = "copied"
+note = "three lines identical to TestIssue37629's (the format is go's); the path example.com/extra/v2/geez/help.go is from internal/packagestest/testdata/groups/two (path only)"
+
+[[project.path]]
+path = "tests/fixtures/go_dotless"
+class = "idea"
+note = "TestIssue70394's case; the text is fp's own"
+
+[[project.path]]
+path = "tests/fixtures/go_build"
+class = "idea"
+note = "the `// +build ignore` case; the combinations are fp's own"
+
+[[project]]
+name = "grimp"
+repo = "https://github.com/python-grimp/grimp"
+commit = "dde21ee26acde02132a70220699657d3c1f05f93"
+licence = "BSD-2-Clause"
+copyright = "Copyright (c) 2018 David Seddon"
+kind = "tests"
+licence_text = "third-party/licenses/grimp.txt"
+sha256 = "79e413debda5ce0a3d47690b7dc1328264d0efc0cd0ecd05dc90567059d53f3d"
+
+[[project.path]]
+path = "tests/fixtures/python_namespace"
+class = "rewritten"
+note = "after tests/assets/namespacepackages: same tree for the namespace cases and three identical import lines (`from mynamespace.green import alpha`, `from . import beta`, `from ....bar.beta import orange`); bodies are fp's"
+
+[[project.path]]
+path = "tests/fixtures/python_forms/pkg/enc/sjis.py"
+class = "copied"
+note = "the coding cookie and the import line with its two Shift-JIS bytes, as in encodingpackage/shift_jis_importer.py"
+
+[[project.path]]
+path = "tests/fixtures/python_forms/pkg/syntax.py"
+class = "copied"
+note = "one line (`x = 42  # \"\"\"`), the \"weird input\" of import_parsing.rs"
+
+[[project.path]]
+path = "tests/fixtures/python_forms"
+class = "idea"
+note = "the other forms: lazy imports, imports in strings, multi-line and `;`-separated forms follow the cases of test_scanning.py, test_lazy_imports.py and test_encoding_handling.py; the text is fp's own"
+
+[[project]]
+name = "pydeps"
+repo = "https://github.com/thebjorn/pydeps"
+commit = "9f086edb4edc1ad5cafc56d26f36d16c116baafa"
+licence = "BSD-2-Clause"
+copyright = "Copyright (c) 2014 Bjorn"
+kind = "tests"
+licence_text = "third-party/licenses/pydeps.txt"
+sha256 = "7ea9fc3a5c8a417d95c1fcdff1c8233d1035ad166fdb729a44c04c0c3030edc3"
+
+[[project.path]]
+path = "tests/fixtures/python_pep420"
+class = "rewritten"
+note = "tests/test_namespace_packages.py: the same tree and every import line; the bodies are fp's"
+
+[[project.path]]
+path = "tests/fixtures/python_forms/pkg/io.py"
+class = "idea"
+note = "the relative-import case `import io`"
+
+[[project]]
+name = "import-linter"
+repo = "https://github.com/seddonym/import-linter"
+commit = "4a2827d8453d361a105d3772467c87509f8bcf36"
+licence = "BSD-2-Clause"
+copyright = "Copyright (c) 2019 David Seddon"
+kind = "tests"
+
+[[project.path]]
+path = "tests/fixtures/python_forms"
+class = "idea"
+note = "the names of the cycle cases only"
+
+[[project]]
+name = "dependency-cruiser"
+repo = "https://github.com/sverweij/dependency-cruiser"
+commit = "4a364f63fcb23cf85e6412f280b65a1a668d4343"
+licence = "MIT"
+copyright = "Copyright (c) 2016-2026 Sander Verweij"
+kind = "tests"
+licence_text = "third-party/licenses/dependency-cruiser.txt"
+sha256 = "046799de79c54f5366624ef97e3d5518afbefcd784a23aa74ef58d8f8bfcb2be"
+
+[[project.path]]
+path = "tests/fixtures/ts_cases/nested_paths"
+class = "copied"
+note = "test/extract/__mocks__/ts-config-paths-without-baseurl, reformatted: the same paths, tsconfig and files except src/b.ts"
+
+[[project.path]]
+path = "tests/fixtures/ts_cases/paths_prefix"
+class = "rewritten"
+note = "ts-config-with-path: the same tsconfig paths, file names (tree.ts, daddayaddaya.ts) and the two specifiers; contents are fp's"
+
+[[project.path]]
+path = "tests/fixtures/ts_cases/subpath_imports"
+class = "rewritten"
+note = "workspaces-mono-repo-aliases: the `\"#*\": \"./libs/*\"` entry and `#mies/index.js`; sources are fp's"
+
+[[project.path]]
+path = "tests/fixtures/ts_cases/extensions"
+class = "idea"
+note = "the resolve-to-cts, -mts and -d-cts cases; names and text are fp's"
+
+[[project]]
+name = "madge"
+repo = "https://github.com/pahen/madge"
+commit = "456057b85c2d063dad9c10147d7686ded4fc5ce5"
+licence = "MIT"
+copyright = "Copyright (c) 2017 Patrik Henningsson"
+kind = "tests"
+licence_text = "third-party/licenses/madge.txt"
+sha256 = "c522c4f66bf892c20ac5d5b9fd3a6e10c3ab384bbeb2efb3cc09cffb69fa56c0"
+
+[[project.path]]
+path = "tests/fixtures/ts_cases/star_default"
+class = "rewritten"
+note = "test/es6/re-export: the lines `export * from './a'` and `import { named } from './b-star'`, `import star from './b-star'`; bodies differ"
+
+[[project]]
+name = "knip"
+repo = "https://github.com/webpro-nl/knip"
+commit = "7550a0f68d3a3bd3a6a89904db3a31ba9bd2018b"
+licence = "ISC"
+copyright = "Copyright (c) 2022-2026 Lars Kappert"
+kind = "tests"
+licence_text = "third-party/licenses/knip.txt"
+sha256 = "2f654153561e7d8b90fdbf448a7de09725f936533fc9c7b485190c036d089341"
+
+[[project.path]]
+path = "tests/fixtures/ts_cases/renames"
+class = "rewritten"
+note = "re-exports/default-renamed: the line `export { default as pear } from './pear'`"
+
+[[project.path]]
+path = "tests/fixtures/ts_cases/barrel"
+class = "rewritten"
+note = "re-exports/export-ns: `import { fnB } from './branch'`, two `export *` lines; names changed"
+
+[[project.path]]
+path = "tests/fixtures/ts_cases/chains"
+class = "rewritten"
+note = "re-exports/deep and recursive: the same chain of seven files and the recursive barrel, identifiers renamed"
+
+[[project.path]]
+path = "tests/fixtures/ts_cases/extends"
+class = "rewritten"
+note = "resolution/tsconfig-paths-extends: tsconfig.json is the same, tsconfig.base.json a subset, sources shortened"
+
+[[project.path]]
+path = "tests/fixtures/ts_cases/subpath_imports"
+class = "rewritten"
+note = "subpath-patterns and subpath-import: the package.json `imports` entries (`#internals/*`, the conditions of `#cond/*`, `#dep`); sources are fp's"
+
+[[project]]
+name = "rust-analyzer"
+repo = "https://github.com/rust-lang/rust-analyzer"
+commit = "a5b1db36a3d8d04c832aa3370108d8b30eefcf63"
+licence = "MIT"
+copyright = ""
+kind = "tests"
+licence_text = "third-party/licenses/rust-analyzer.txt"
+sha256 = "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+note = "rust-analyzer is MIT OR Apache-2.0; fp takes it under MIT. Its licence file names no copyright holder."
+
+[[project.path]]
+path = "tests/fixtures/rust_scope/paths"
+class = "rewritten"
+note = "crates/hir-def/src/nameres/tests/mod_resolution.rs: the `#[path]` attributes `bar/baz/foo.rs`, `models`, `module/m2.rs` and `qwe.rs`; bodies are fp's"
+
+[[project.path]]
+path = "tests/fixtures/rust_manifest"
+class = "idea"
+note = "a crate root that is not src/lib.rs (`[lib] path`), after mod_resolution.rs; the text is fp's own"
+
+[[project]]
+name = "cargo-modules"
+repo = "https://github.com/regexident/cargo-modules"
+commit = "8c0252fb5a2eb7e6908ad92743a71a2673c38e87"
+licence = "MPL-2.0"
+copyright = ""
+kind = "tests"
+note = "The git history before this file was added holds tests/fixtures/rust_scope and tests/fixtures/rust_uses with test layouts after cargo-modules (MPL-2.0), source at https://github.com/regexident/cargo-modules at 8c0252fb5a2eb7e6908ad92743a71a2673c38e87. They have since been written afresh from the cases alone; the cases remain."
+
+[[project.path]]
+path = "tests/fixtures/rust_scope"
+class = "idea"
+note = "inline modules as names in scope (issues 102 and 172)"
+
+[[project.path]]
+path = "tests/fixtures/rust_uses"
+class = "idea"
+note = "a path dependency in a differently named directory (issue 222); modules declared but not used (orphans)"
+
+[[project]]
+name = "guppy"
+repo = "https://github.com/guppy-rs/guppy"
+commit = "0cbe52c4cbf4ac55bc2fa9ba7f8f5d14288fe478"
+licence = "MIT OR Apache-2.0"
+copyright = "Copyright (c) The cargo-guppy Contributors"
+kind = "code"
+
+[[project.path]]
+path = "src/selection.rs"
+class = "idea"
+note = "the determinator's rules-file format (path-rule tables with globs, mark-changed, post-rule) and its dependency rules; no text"
+
+[[project.path]]
+path = "tests/selection.rs"
+class = "idea"
+note = "rules files written as inline strings in the determinator's format; no text"
+
+[[project]]
+name = "chrome-devtools-mcp"
+repo = "https://github.com/ChromeDevTools/chrome-devtools-mcp"
+commit = "264c4c889c22aea63ea6f0b068f6f547ca756e43"
+licence = "BSD-3-Clause"
+copyright = "Copyright 2026 The Chromium Authors"
+kind = "tests"
+
+[[project.path]]
+path = "tests/fixtures/ts_cases/outdir"
+class = "idea"
+note = "scripts and tests import a build output under out/Default/gen that is not in the repository; compared with its tsconfig.json and package.json: no text shared"

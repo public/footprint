@@ -144,20 +144,23 @@ fn manifest_targets_renamed_dependencies_and_copies_of_one_crate() {
 
 #[test]
 fn inline_modules_are_names_in_scope() {
-    // app/src/lib.rs has an inline `mod util` while the package depends on the util crate,
-    // `c::Y` names a sibling inline module, and `use delta::ATrait` an inline child
-    // (cargo-modules issues 102 and 172, rewritten). None of them leaves the file.
+    // app/src/lib.rs has an inline `mod util` while the package depends on the util crate;
+    // `right::twice()` and `left::deep::bottom()` start with the name of an inline module
+    // declared in the same scope, and `use gauge::read` names an inline module declared beside
+    // it. None of them leaves the file, and none is a library.
     let fx = Fixture::load("rust_scope");
     let lib = fx.id("app/src/lib.rs");
     assert!(fx.graph.files[lib].dependencies.is_empty());
     assert_eq!(fx.graph.files[lib].libraries, ["chrono"]);
+    // Every path resolves: to an inline module of the file itself, not to nothing.
+    assert_eq!(fx.graph.files[lib].unresolved, 0);
     assert_eq!(fx.file("app/src/main.rs").dependencies, [lib]);
 }
 
 #[test]
 fn path_attributes_place_modules() {
-    // rust-analyzer's mod_resolution cases, rewritten: `#[path]` on a file module, inside an
-    // inline module (relative to its directory, the file's stem included for a non-mod.rs
+    // rust-analyzer's mod_resolution cases, rewritten (the same attributes, bodies fp's):
+    // `#[path]` on a file module, inside an inline module (relative to its directory, the file's stem included for a non-mod.rs
     // file), on an inline module (its children's directory), and the children of a file loaded
     // through `#[path]` (in that file's directory, used through the declared name).
     let fx = Fixture::load("rust_scope");
@@ -184,7 +187,7 @@ fn path_attributes_place_modules() {
 #[test]
 fn uses_fp_agrees_on_with_other_tools() {
     // Cases from ast-metrics' and cargo-modules' suites (docs/research/04-borrowed-test-cases.md,
-    // R7, R9-R13, R17, R20, orphans, issue 222), rewritten as one workspace.
+    // R7, R9-R13, R17, R20, orphans, issue 222) as one workspace; the layout is fp's own.
     let fx = Fixture::load("rust_uses");
     assert_eq!(
         fx.edges(),
@@ -209,18 +212,18 @@ fn uses_fp_agrees_on_with_other_tools() {
             // `pub(crate) use` and `pub(super) use` (R13).
             edge("demo/src/m/a.rs", "demo/src/m/b.rs"),
             edge("demo/src/m/c.rs", "demo/src/m/b.rs"),
-            // A path dependency in a directory not named for its package (issue 222).
-            edge("demo/src/lib.rs", "dependency/src/lib.rs"),
+            // A path dependency in a directory not named for its package (issue 222's case).
+            edge("demo/src/lib.rs", "extras/src/lib.rs"),
         ])
     );
     assert_eq!(fx.cycles(), [["demo/src/a.rs", "demo/src/b.rs"]]);
-    // Orphans under a declared module, and a file named `_`.
+    // Files under a declared module that nothing declares, and a file named `_`.
     assert_eq!(
         fx.undeclared(),
         [
             "demo/src/_.rs",
-            "demo/src/orphans/bar.rs",
-            "demo/src/orphans/foo/mod.rs"
+            "demo/src/strays/loose.rs",
+            "demo/src/strays/pair/mod.rs"
         ]
     );
     assert!(fx.graph.files.iter().all(|f| f.libraries.is_empty()));

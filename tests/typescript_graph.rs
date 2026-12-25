@@ -1,8 +1,11 @@
 //! The TypeScript dependency graph of a small project (tests/fixtures/typescript), edge by
 //! edge, and of one small project per case (tests/fixtures/ts_cases).
 //!
-//! The cases are rewritten from other tools' tests, cited at each one (see
-//! docs/research/04-borrowed-test-cases.md):
+//! The cases come from other tools' tests, cited at each one (see
+//! docs/research/04-borrowed-test-cases.md): `nested_paths` is a copy of dependency-cruiser's
+//! `ts-config-paths-without-baseurl`, reformatted; the others are rewritten (the same cases and
+//! some identical lines, bodies fp's), or follow only the idea. Which is which, file by file:
+//! third-party/sources.toml. The projects:
 //!
 //! - dependency-cruiser: MIT, Copyright (c) 2016-2026 Sander Verweij;
 //! - madge: MIT, Copyright (c) 2017 Patrik Henningsson;

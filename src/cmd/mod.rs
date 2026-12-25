@@ -7,6 +7,7 @@ pub mod couple;
 pub mod db;
 pub mod githook;
 pub mod hook;
+pub mod license;
 pub mod mine;
 pub mod overview;
 pub mod pack_zst;
@@ -112,5 +113,6 @@ pub fn dispatch(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         Some(Command::RepeatPatterns(args)) => done(repeat_patterns::run(args, out)),
         Some(Command::PackZst(args)) => done(pack_zst::run(args)),
         Some(Command::UnpackZst(args)) => done(unpack_zst::run(args)),
+        Some(Command::License) => done(license::run()),
     }
 }

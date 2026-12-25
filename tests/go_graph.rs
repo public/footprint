@@ -54,8 +54,10 @@ fn coupling_and_no_cycles() {
 }
 
 // Cases borrowed from other tools' test suites (docs/research/04-borrowed-test-cases.md),
-// rewritten as small layouts: golang-tools' go/packages tests (BSD-3-Clause, Copyright 2009
-// The Go Authors) and goda's alpha.test module (MIT, Copyright (c) 2018 Egon Elbre).
+// as small layouts: golang-tools' go/packages tests (BSD-3-Clause, Copyright 2009 The Go
+// Authors; the cases only, plus three lines of vendor/modules.txt) and goda's alpha.test module
+// (MIT, Copyright (c) 2018 Egon Elbre), whose files tests/fixtures/go_alpha are COPIED. Which is
+// which, file by file: third-party/sources.toml.
 
 /// A module path without a dot (golang-tools TestIssue70394): its packages aren't the
 /// standard library, so a missing one is unresolved; `math` still is.

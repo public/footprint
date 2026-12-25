@@ -9,8 +9,14 @@ jobs:
         run: cargo fmt --check
       - name: verify release checker
         run: python3 scripts/ci/test-verify-release
+      - name: third-party notices checker
+        run: python3 scripts/ci/test-third-party-notices
       - name: build
         run: cargo build --offline --locked
+      # The crates linked into fp, their licences and the ported code listed in
+      # third-party/sources.toml are in THIRD-PARTY-NOTICES.md (fp-8h5).
+      - name: third-party notices
+        run: python3 scripts/third-party-notices.py --check
       - name: clippy
         run: cargo clippy --offline --locked --all-targets -- -D warnings
       - name: tests
