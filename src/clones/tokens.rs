@@ -23,6 +23,8 @@ pub struct FnTokens {
     pub ids: Vec<u32>,
     /// The line of each token, counted from the function's first line (saturating).
     pub rows: Vec<u16>,
+    /// The function's repeated-rule candidates (`crate::repeats`), when they were collected.
+    pub subs: Vec<crate::repeats::subtrees::Sub>,
 }
 
 /// A kept name's id has this bit set; no other token's does.
@@ -48,7 +50,7 @@ fn hash(text: &[u8], salt: u8) -> u32 {
     (h & !(NAMED | DATA)).max(16)
 }
 
-fn literal_kind(language: Language, kind: &str) -> bool {
+pub fn literal_kind(language: Language, kind: &str) -> bool {
     match language {
         Language::Rust => matches!(
             kind,
@@ -221,6 +223,9 @@ pub struct Tokenise<'a> {
     language: Language,
     code: &'a [u8],
     out: Vec<((usize, usize), FnTokens)>,
+    /// Where the functions being walked are in `out`, innermost last.
+    open: Vec<usize>,
+    paths: crate::repeats::subtrees::Paths,
 }
 
 impl<'a> Tokenise<'a> {
@@ -229,6 +234,8 @@ impl<'a> Tokenise<'a> {
             language,
             code,
             out: Vec::new(),
+            open: Vec::new(),
+            paths: crate::repeats::paths(),
         }
     }
 
@@ -237,9 +244,48 @@ impl<'a> Tokenise<'a> {
     }
 }
 
+impl Tokenise<'_> {
+    fn is_fn(&self, n: Node<'_>) -> bool {
+        n.is_named() && is_function(self.language, n.kind()) && n.kind() != "lambda"
+    }
+
+    /// The candidate subtrees of the expression that starts at `at`, if it is the outermost of
+    /// its run, go to the innermost function it is in.
+    fn repeats(&mut self, at: &crate::passes::At<'_>) {
+        let Some(&slot) = self.open.last() else {
+            return;
+        };
+        let mut ex = crate::repeats::subtrees::Extract {
+            language: self.language,
+            code: self.code,
+            paths: self.paths,
+            out: Vec::new(),
+        };
+        if !ex.is_expression(at.node) || at.parent.is_some_and(|p| ex.is_expression(p)) {
+            return;
+        }
+        ex.candidates(at.node);
+        self.out[slot].1.subs.append(&mut ex.out);
+    }
+}
+
 impl<'t> crate::passes::Visitor<'t> for Tokenise<'_> {
+    fn wants_exit(&self) -> bool {
+        true
+    }
+
+    fn exit(&mut self, node: Node<'t>) {
+        if self.is_fn(node) {
+            self.open.pop();
+        }
+    }
+
     fn enter(&mut self, at: &crate::passes::At<'t>) -> bool {
         let n = at.node;
+        if !self.is_fn(n) {
+            self.repeats(at);
+            return true;
+        }
         // A Python lambda has no function of its own in the file's list; its tokens are read as
         // part of the function it is in.
         // (`function` the keyword is a node of kind "function" too, but an unnamed one.)
@@ -254,6 +300,7 @@ impl<'t> crate::passes::Visitor<'t> for Tokenise<'_> {
             // One entry for every function, in document order, empty when it is too short: the
             // file's function list is matched to them by position among the functions that
             // start and end on the same rows.
+            self.open.push(self.out.len());
             self.out
                 .push(((n.start_position().row, n.end_position().row), t));
         }

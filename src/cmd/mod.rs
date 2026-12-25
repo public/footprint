@@ -11,6 +11,7 @@ pub mod mine;
 pub mod overview;
 pub mod pack_zst;
 pub mod plan;
+pub mod repeat_patterns;
 pub mod report;
 pub mod review;
 pub mod show;
@@ -106,6 +107,7 @@ pub fn dispatch(cli: Cli, out: &mut impl Write) -> Result<ExitCode> {
         }
         Some(Command::Db(command)) => done(db::run(command, out)),
         Some(Command::Activity(command)) => done(activity::run(command, out)),
+        Some(Command::RepeatPatterns(args)) => done(repeat_patterns::run(args, out)),
         Some(Command::PackZst(args)) => done(pack_zst::run(args)),
         Some(Command::UnpackZst(args)) => done(unpack_zst::run(args)),
     }

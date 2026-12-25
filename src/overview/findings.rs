@@ -854,6 +854,10 @@ mod tests {
             duplicated_lines: 0,
             duplicated_share: 0.0,
             clones_run: false,
+            repeats: Vec::new(),
+            repeated_rules: None,
+            rule_lines: None,
+            repeats_run: false,
             clone_tokens: Vec::new(),
             facts: Default::default(),
         }

@@ -116,6 +116,30 @@ def extract_function_clones(report):
     )
 
 
+def extract_repeated_rules(report):
+    """Groups of small repeated rules: expressions found in two or more functions (fp-78w.10).
+
+    Kept apart from the function clones. The names are the functions that hold a place of a
+    group; with the ground truth that over-counts (two marker functions in a group don't make it
+    that rule), so read the groups themselves for what is found.
+    """
+    overall = report.get("overall", {})
+    if "repeat_groups" not in overall:
+        return None
+    names = [
+        p["function"]
+        for f in code_files(report)
+        for p in f.get("repeats", [])
+    ]
+    groups = overall["repeat_groups"]
+    lines = overall.get("rule_lines", 0)
+    return Measurement(
+        groups,
+        f"{groups} groups, {lines} lines, {len(set(names))} functions",
+        sorted(set(names)),
+    )
+
+
 # The one table of expectations: metric beads change a row here, not the code around it.
 EXPECTATIONS = [
     Row(
@@ -152,10 +176,10 @@ EXPECTATIONS = [
     ),
     Row(
         "duplication: small repeated expressions",
-        "small repeated expressions",
+        "groups of expressions found in two or more functions",
         "higher",
         {"small": "worse", "large": "worse"},
-        None,
+        extract_repeated_rules,
         "duplicated_rules",
     ),
     Row(

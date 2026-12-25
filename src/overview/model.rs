@@ -341,6 +341,12 @@ pub struct Overall {
     pub duplicated_share: f64,
     /// Groups of functions that resemble each other (`crate::clones::groups`).
     pub clone_groups: usize,
+    /// Small repeated rules (`crate::repeats`): expressions found in two or more functions, and
+    /// the lines of code files they cover. Absent when the detector did not run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repeat_groups: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rule_lines: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize)]

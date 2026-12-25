@@ -53,6 +53,8 @@ const METRICS: &[(&str, Extract)] = &[
     ("duplicated_share", |f| {
         f.m.clones_run.then_some(f.m.duplicated_share)
     }),
+    ("repeated_rules", |f| f.m.repeated_rules.map(|n| n as f64)),
+    ("rule_lines", |f| f.m.rule_lines.map(|n| n as f64)),
     ("max_lcom4", |f| Some(f.m.max_lcom4 as f64)),
     ("sequential_pairs", |f| Some(f.m.sequential_pairs as f64)),
     ("guarded_pairs", |f| Some(f.m.guarded_pairs as f64)),
@@ -343,7 +345,7 @@ pub(crate) fn results_from_values<K>(rows: &[(K, Cost, Vec<Option<f64>>)]) -> Ve
 
 /// Whether `name` is a duplication measure, which has no value when copies weren't looked for.
 pub(crate) fn is_clone_metric(name: &str) -> bool {
-    name.starts_with("duplicated_")
+    name.starts_with("duplicated_") || name.starts_with("repeated_")
 }
 
 /// The correlations for one metric over (value, cost, size) rows.

@@ -44,3 +44,10 @@ small app has no function copies in the degradation document; fp reports one pai
 equal). That is a known false match (see ground-truth.json), so the small row fails its tie.
 Ground-truth "found" matches the names of functions with copies against rule names and
 markers, so it can over-count.
+
+Small repeated expressions row (fp-78w.10): `overall.repeat_groups` and `rule_lines`, kept apart
+from the function clones: expressions that occur in two or more functions, with the paths of
+fields collapsed to their end. Messy should show more groups than clean on both sizes. The
+ground-truth "found" count for duplicated rules takes the functions of both rows together and
+matches by name, so it over-counts; the groups themselves (`fp --json`, each file's `repeats`)
+say which rule a group is. `scripts/repeats/sample` writes groups with their code to read.

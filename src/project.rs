@@ -81,6 +81,8 @@ pub struct Project {
     pub graph: Graph,
     /// The copies among its functions, and their groups.
     pub clones: crate::clones::Clones,
+    /// The small repeated rules (`crate::repeats`), found whenever the clones are.
+    pub repeats: crate::repeats::Repeats,
     /// Per file, same order; `None` when not read.
     pub history: Option<Vec<FileHistory>>,
     /// Commits of history read.
@@ -148,6 +150,11 @@ impl Project {
             crate::clones::find(&mut files, &crate::clones::Params::default())
         } else {
             crate::clones::Clones::default()
+        };
+        let repeats = if options.clones {
+            crate::repeats::find(&mut files, &crate::repeats::Params::default())
+        } else {
+            crate::repeats::Repeats::default()
         };
         let graph = graph::build(&files, options.hops, &config.tests);
         let base = match &repo {
@@ -242,6 +249,7 @@ impl Project {
             skipped,
             graph,
             clones,
+            repeats,
             history,
             commits,
             agents,
@@ -262,6 +270,16 @@ impl Project {
             calibration.as_ref(),
         );
         o.overall.clone_groups = self.clones.groups.len();
+        if self.files.iter().any(|f| f.repeats_run) {
+            o.overall.repeat_groups = Some(self.repeats.groups.len());
+            o.overall.rule_lines = Some(
+                self.files
+                    .iter()
+                    .filter(|f| !f.is_test)
+                    .map(|f| f.rule_lines.unwrap_or(0))
+                    .sum(),
+            );
+        }
         if let Some(selection) = &self.selection {
             overview::add_over_selection(&mut o, &self.files, selection, self.history.as_deref());
         }

@@ -35,6 +35,10 @@ pub const METRICS: &[(&str, Extract)] = &[
         Some(r.metrics.duplicated_lines as f64)
     }),
     ("duplicated_share", |r| Some(r.metrics.duplicated_share)),
+    ("repeated_rules", |r| {
+        r.metrics.repeated_rules.map(|n| n as f64)
+    }),
+    ("rule_lines", |r| r.metrics.rule_lines.map(|n| n as f64)),
     ("max_lcom4", |r| Some(r.metrics.max_lcom4 as f64)),
     ("panics", |r| Some(f64::from(r.metrics.hazards.panics))),
     ("swallowed", |r| {

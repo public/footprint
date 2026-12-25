@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""Draw a random sample of repeated-rule groups from a repository, to read.
+
+    python3 -I scripts/repeats/sample --fp FP --repo DIR --out FILE [--count 50] [--seed 20261224]
+
+Runs `fp --json` on DIR twice (paths collapsed to a public last field, the default, and to
+one symbol, `FP_REPEATS_PATHS=path`), draws COUNT groups of the default run with a fixed seed,
+and writes for each: its number, nodes, functions, how many of the idiom table's projects have
+the pattern (or "not weighted"), whether the `path` run has a group holding two or more of the
+same places (and how many functions that group has), and the code at every place. The reader
+marks each group "one rule written twice" or not; nothing is decided here.
+"""
+
+import argparse
+import json
+import os
+import random
+import subprocess
+import sys
+from pathlib import Path
+
+CONTEXT = 3  # lines shown of a place (the first lines of its span)
+
+
+def groups(fp, repo, mode):
+    env = dict(os.environ)
+    if mode:
+        env["FP_REPEATS_PATHS"] = mode
+    run = subprocess.run(
+        [fp, "--json", "--no-history", "--no-agents", str(repo)],
+        capture_output=True, text=True, env=env,
+    )
+    if run.returncode != 0:
+        sys.exit(f"fp failed: {run.stderr}")
+    report = json.loads(run.stdout)
+    out = {}
+    for f in report["files"]:
+        for p in f.get("repeats", []):
+            out.setdefault(p["rule"], {"pattern": p["pattern"], "functions": p["functions"],
+                                       "projects": p.get("projects"), "places": []})
+            out[p["rule"]]["places"].append((f["path"], p["function"], p["line"], p["end_line"]))
+    return out, report["overall"]
+
+
+def text(path, first, last, limit=8):
+    try:
+        lines = Path(path).read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return ["?"]
+    shown = lines[first - 1:last][:limit]
+    return [line.rstrip()[:160] for line in shown] + (["..."] if last - first + 1 > limit else [])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--fp", default="fp")
+    parser.add_argument("--repo", required=True, type=Path)
+    parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--count", type=int, default=50)
+    parser.add_argument("--seed", type=int, default=20261224)
+    args = parser.parse_args()
+
+    field, overall = groups(args.fp, args.repo, None)
+    whole, _ = groups(args.fp, args.repo, "path")
+    where = {}
+    for number, g in whole.items():
+        for place in g["places"]:
+            where[place] = number
+    chosen = sorted(field)
+    random.Random(args.seed).shuffle(chosen)
+    chosen = chosen[: args.count]
+    lines = [
+        f"# {args.repo}: {len(field)} groups with `field` ({len(whole)} with `path`); "
+        f"{len(chosen)} drawn, seed {args.seed}",
+        f"# overall: {json.dumps(overall)}",
+        "",
+    ]
+    for rank, number in enumerate(chosen, 1):
+        g = field[number]
+        # the path-run groups that hold places of this group
+        hit = {}
+        for place in g["places"]:
+            if place in where:
+                hit.setdefault(where[place], []).append(place)
+        both = [n for n, p in hit.items() if len(p) >= 2]
+        weight = "not weighted" if g["projects"] is None else f"{g['projects']} projects"
+        path_note = (
+            "path: no group holds two of its places"
+            if not both
+            else "path: found, in groups of " + ", ".join(str(whole[n]["functions"]) for n in both) + " functions"
+        )
+        lines.append(f"## {rank}. group {number}: {g['functions']} functions, {len(g['places'])} places, {weight}; {path_note}")
+        for path, function, first, last in g["places"][:12]:
+            lines.append(f"  - {path}:{first}-{last} {function}")
+            lines += [f"      {l}" for l in text(path, first, last)]
+        if len(g["places"]) > 12:
+            lines.append(f"  - ... {len(g['places']) - 12} more places")
+        lines.append("")
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(f"{args.out}: {len(chosen)} of {len(field)} groups", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

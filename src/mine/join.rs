@@ -59,6 +59,12 @@ pub struct Metrics {
     pub duplicated_lines: u64,
     #[serde(default)]
     pub duplicated_share: f64,
+    /// Rules of its functions repeated in other functions, and the lines they cover
+    /// (`crate::repeats`); `None` in a dump made before, which is not 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeated_rules: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule_lines: Option<u64>,
     /// Its interface: items it exports, and how many other files import by name.
     /// The most disconnected method groups in one of its types (LCOM4).
     #[serde(default)]
@@ -254,6 +260,8 @@ fn rows_for(commit: &CommitRecord, tree: &Path, options: &Options) -> Result<Vec
                 max_nesting: f.max_nesting,
                 duplicated_lines: f.duplicated_lines,
                 duplicated_share: f.duplicated_share,
+                repeated_rules: f.repeated_rules,
+                rule_lines: f.rule_lines,
                 max_lcom4: f.max_lcom4,
                 hazards: f.hazards.clone(),
                 exported_items: g.exported_items,

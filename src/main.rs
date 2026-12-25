@@ -74,6 +74,10 @@ enum Command {
     /// Compress a file to zstd (for scripts/datasets/pin where there is no zstd).
     #[command(hide = true)]
     PackZst(cmd::pack_zst::PackZstArgs),
+    /// The patterns of the small-repeated-rule detector found in a project, for the idiom
+    /// tables (scripts/repeats/idioms).
+    #[command(hide = true)]
+    RepeatPatterns(cmd::repeat_patterns::RepeatPatternsArgs),
 }
 
 fn main() -> ExitCode {

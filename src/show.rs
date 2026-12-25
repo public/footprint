@@ -240,6 +240,16 @@ pub fn text(s: &Shown<'_>) -> String {
             }
         );
     }
+    if f.repeated_rules.unwrap_or(0) > 0 {
+        let _ = writeln!(
+            out,
+            "  repeated    {} small rule{} ({} lines) also written in other functions: {}",
+            f.repeated_rules.unwrap_or(0),
+            if f.repeated_rules == Some(1) { "" } else { "s" },
+            f.rule_lines.unwrap_or(0),
+            repeat_places(f)
+        );
+    }
     let _ = writeln!(
         out,
         "  coupling    depends on {}, used by {} code files and {} test files",
@@ -412,4 +422,19 @@ pub fn text(s: &Shown<'_>) -> String {
         }
     }
     out
+}
+
+/// The first few places of a file's repeated rules, `function:line (rule in N functions)`.
+fn repeat_places(f: &crate::measure::FileMetrics) -> String {
+    const SHOWN: usize = 4;
+    let mut shown: Vec<String> = f
+        .repeats
+        .iter()
+        .take(SHOWN)
+        .map(|p| format!("{}:{} (in {} functions)", p.function, p.line, p.functions))
+        .collect();
+    if f.repeats.len() > SHOWN {
+        shown.push(format!("{} more", f.repeats.len() - SHOWN));
+    }
+    shown.join(", ")
 }

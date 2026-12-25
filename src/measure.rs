@@ -80,6 +80,19 @@ pub struct FileMetrics {
     /// when it did not, which is not a measure of 0. Not part of the output.
     #[serde(skip)]
     pub clones_run: bool,
+    /// Its places of rules repeated in other functions (`crate::repeats`), the rules among them
+    /// and the lines they cover; filled in with the clones. `None` (left out of the JSON) when the
+    /// detector did not run, which is not a measured 0.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub repeats: Vec<crate::repeats::Place>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repeated_rules: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rule_lines: Option<u64>,
+    /// Whether the repeated-rule detector ran over the project this file is in. Not part of the
+    /// output.
+    #[serde(skip)]
+    pub repeats_run: bool,
     /// The first line where its parser found a syntax error, if it found one: what fp measured
     /// past it may be partial, so a clean result for the file isn't one fp can vouch for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -464,6 +477,10 @@ pub fn measure_file(
         duplicated_lines: 0,
         duplicated_share: 0.0,
         clones_run: false,
+        repeats: Vec::new(),
+        repeated_rules: None,
+        rule_lines: None,
+        repeats_run: false,
         facts,
     })
 }
@@ -523,7 +540,7 @@ fn clone_tokens_of(
             continue;
         }
         if let Some(mut t) = taken
-            && !t.ids.is_empty()
+            && (!t.ids.is_empty() || !t.subs.is_empty())
         {
             t.function = i;
             out.push(t);
