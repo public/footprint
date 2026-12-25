@@ -132,6 +132,41 @@ pub struct Reason {
     pub spots: Vec<Spot>,
 }
 
+/// A planned file: its id, the lines judged, and whether the target named the part.
+#[derive(Clone, Copy)]
+struct PlannedPart {
+    id: usize,
+    range: Option<(usize, usize)>,
+    named: bool,
+}
+
+/// A function of the planned part and its advised copies (note 37).
+#[derive(Clone, Debug, Serialize)]
+pub struct CopiedFunction {
+    pub function: String,
+    pub line: usize,
+    pub copies: Vec<CopyPlace>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct CopyPlace {
+    pub path: String,
+    pub line: usize,
+    pub function: String,
+    pub run: u32,
+    pub tokens: u32,
+}
+
+impl CopiedFunction {
+    /// The share of the shorter function the best copy shares in one run.
+    fn best(&self) -> f64 {
+        self.copies
+            .iter()
+            .map(|c| f64::from(c.run) / f64::from(c.tokens.max(1)))
+            .fold(0.0, f64::max)
+    }
+}
+
 /// What `fp plan` says about one file.
 #[derive(Clone, Debug, Serialize)]
 pub struct Planned {
@@ -147,6 +182,10 @@ pub struct Planned {
     /// What its findings add up to in agent turns, for reference (never the verdict).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expected_turns: Option<crate::priors::ExpectedTurns>,
+    /// The functions of the planned part that have near copies, best first (`Advice`: only
+    /// with `[copies] advice = true`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub copies: Vec<CopiedFunction>,
     /// The files that changed with it most often, with the share of its changes.
     pub partners: Vec<(String, f64)>,
     /// Its other partners, below `PARTNER_MIN_SHARE`: named only with `--all`.
@@ -211,6 +250,8 @@ pub fn plan(
     let mut partners_all = std::collections::BTreeSet::new();
     let mut match_paths = Vec::new();
     let mut not_measured = Vec::new();
+    // For each planned file: its id, the part, and whether the target named the part.
+    let mut planned_parts: Vec<PlannedPart> = Vec::new();
     for t in targets {
         let Some(id) = project.find(&t.path) else {
             let name = show(&t.path.to_string_lossy());
@@ -396,6 +437,11 @@ pub fn plan(
             .map(|(p, share)| (show(&project.files[p].path), share))
             .collect();
         named.insert(id);
+        planned_parts.push(PlannedPart {
+            id,
+            range: lines,
+            named: t.part != Part::Whole,
+        });
         let g = &project.graph.files[id];
         let test_file = g
             .tested_by
@@ -412,6 +458,7 @@ pub fn plan(
                 findings.iter().map(|x| x.kind),
                 cal.as_ref(),
             ),
+            copies: Vec::new(),
             partners,
             weak_partners,
             parse_error: f.parse_error,
@@ -431,6 +478,12 @@ pub fn plan(
             findings,
         });
     }
+    for (planned, copies) in files
+        .iter_mut()
+        .zip(copied_functions(project, &planned_parts, show))
+    {
+        planned.copies = copies;
+    }
     let code = |i: &usize| !project.files[*i].is_test;
     let code_files = named.iter().filter(|i| code(i)).count();
     let with_partners = named.union(&partners_all).filter(|i| code(i)).count();
@@ -448,6 +501,155 @@ pub fn plan(
         agents: project.agents.as_ref().and_then(|a| a.summary.clone()),
         guidance: project.guidance.fired_paths(&match_paths),
     })
+}
+
+/// The advised copies of the functions in each planned part, one list per planned file.
+///
+/// A copy inside a part the target names (`FILE#function`, `FILE:START-END`) is left out: the
+/// agent has it in hand. A file listed whole does not say that two of its functions are copies
+/// of each other, so those pairs are shown, once per run, from the function that comes first.
+fn copied_functions(
+    project: &Project,
+    parts: &[PlannedPart],
+    show: &dyn Fn(&str) -> String,
+) -> Vec<Vec<CopiedFunction>> {
+    use crate::clones::advice::Advice;
+    let Ok(advice) = Advice::new(&project.config.copies) else {
+        return vec![Vec::new(); parts.len()];
+    };
+    if !advice.is_on() {
+        return vec![Vec::new(); parts.len()];
+    }
+    use crate::clones::FnRef;
+    let pairs = advice.pairs(&project.files, &project.clones, &project.base);
+    let overlaps = |g: &crate::measure::FunctionMetrics, range: Option<(usize, usize)>| {
+        range.is_none_or(|(a, b)| g.start_line <= b && a <= g.end_line)
+    };
+    // Whether a function lies in a planned part (or a named one).
+    let in_part = |r: FnRef, named_only: bool| {
+        parts.iter().any(|&PlannedPart { id, range, named }| {
+            (named || !named_only)
+                && id == r.file as usize
+                && project.files[id]
+                    .functions
+                    .get(r.function as usize)
+                    .is_some_and(|g| overlaps(g, range))
+        })
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    for &PlannedPart { id, range, .. } in parts {
+        let f = &project.files[id];
+        let mut list = Vec::new();
+        for (gi, g) in f.functions.iter().enumerate() {
+            let me = FnRef {
+                file: id as u32,
+                function: gi as u32,
+            };
+            if !overlaps(g, range) || !seen.insert(me) {
+                continue;
+            }
+            let mut places: Vec<CopyPlace> = pairs
+                .iter()
+                .filter_map(|p| {
+                    let other = if p.a == me {
+                        p.b
+                    } else if p.b == me {
+                        p.a
+                    } else {
+                        return None;
+                    };
+                    // A pair is shown once: from the end that comes first when both are in
+                    // whole files; from a named function always, because its copy in a whole
+                    // file leaves the pair out on that side.
+                    if other == me
+                        || in_part(other, true)
+                        || (in_part(other, false) && other < me && !in_part(me, true))
+                    {
+                        return None;
+                    }
+                    let of = &project.files[other.file as usize];
+                    let theirs = of.functions.get(other.function as usize)?;
+                    Some(CopyPlace {
+                        path: show(&of.path),
+                        line: theirs.start_line,
+                        function: theirs.name.clone(),
+                        run: p.run,
+                        tokens: p.tokens,
+                    })
+                })
+                .collect();
+            if places.is_empty() {
+                continue;
+            }
+            let share = |c: &CopyPlace| f64::from(c.run) / f64::from(c.tokens.max(1));
+            places.sort_by(|a, b| {
+                share(b)
+                    .total_cmp(&share(a))
+                    .then_with(|| a.path.cmp(&b.path))
+                    .then(a.line.cmp(&b.line))
+                    .then_with(|| a.function.cmp(&b.function))
+            });
+            list.push(CopiedFunction {
+                function: g.name.clone(),
+                line: g.start_line,
+                copies: places,
+            });
+        }
+        list.sort_by(|a, b| b.best().total_cmp(&a.best()).then(a.line.cmp(&b.line)));
+        out.push(list);
+    }
+    out
+}
+
+/// The lines of text for a file's copied functions: at most three functions and three places
+/// each, unless `all`.
+fn copies_text(out: &mut String, list: &[CopiedFunction], all: bool, command: &str) {
+    use std::fmt::Write;
+    const LINES: usize = 3;
+    const PLACES: usize = 3;
+    let shown = if all {
+        list.len()
+    } else {
+        LINES.min(list.len())
+    };
+    for c in &list[..shown] {
+        let cut = if all {
+            c.copies.len()
+        } else {
+            PLACES.min(c.copies.len())
+        };
+        let mut places: Vec<String> = c.copies[..cut]
+            .iter()
+            .map(|p| format!("{}:{}", p.path, p.line))
+            .collect();
+        let rest = c.copies.len() - cut;
+        let mut last = places.pop().unwrap_or_default();
+        if rest > 0 {
+            last.push_str(&format!(" and {rest} more"));
+        }
+        places.push(last);
+        let _ = writeln!(
+            out,
+            "  copies    {} (line {}) has {}: {}; check whether the change belongs there too",
+            c.function,
+            c.line,
+            if c.copies.len() == 1 {
+                "1 near copy".to_owned()
+            } else {
+                format!("{} near copies", c.copies.len())
+            },
+            places.join(", ")
+        );
+    }
+    if shown < list.len() {
+        let more = list.len() - shown;
+        let _ = writeln!(
+            out,
+            "  copies    and {more} more {} with near copies ({command})",
+            if more == 1 { "function" } else { "functions" }
+        );
+    }
 }
 
 /// A file's partners with enough history to name: the files that changed with it, and their
@@ -615,6 +817,7 @@ pub fn text(p: &Plan, detail: Detail) -> String {
                 partners.join(", ")
             );
         }
+        copies_text(&mut out, &f.copies, detail.all, detail.command);
         // Inline tests are the narrowest a file has; otherwise its smallest test file.
         // A test file is its own test: no line for it.
         if !f.is_test {
@@ -981,6 +1184,7 @@ mod tests {
             reasons: Vec::new(),
             cost: Vec::new(),
             expected_turns: None,
+            copies: Vec::new(),
             partners: Vec::new(),
             weak_partners: Vec::new(),
             parse_error: None,
@@ -1018,6 +1222,7 @@ mod tests {
                     reasons: Vec::new(),
                     cost: Vec::new(),
                     expected_turns: None,
+                    copies: Vec::new(),
                     partners: Vec::new(),
                     weak_partners: Vec::new(),
                     parse_error: None,
@@ -1097,6 +1302,7 @@ mod tests {
                 reasons: Vec::new(),
                 cost: Vec::new(),
                 expected_turns: None,
+                copies: Vec::new(),
                 partners: vec![("b.py".into(), 0.8)],
                 weak_partners: vec![("c.py".into(), 0.5)],
                 parse_error: None,
@@ -1140,6 +1346,7 @@ mod tests {
                         mean: 0.110,
                     },
                 ],
+                copies: Vec::new(),
                 partners: Vec::new(),
                 parse_error: None,
                 unstudied: Vec::new(),
@@ -1177,6 +1384,7 @@ mod tests {
             reasons: Vec::new(),
             cost: Vec::new(),
             expected_turns: None,
+            copies: Vec::new(),
             partners: Vec::new(),
             parse_error: None,
             unstudied: Vec::new(),
@@ -1244,6 +1452,7 @@ mod tests {
                 ],
                 cost: Vec::new(),
                 expected_turns: None,
+                copies: Vec::new(),
                 partners: Vec::new(),
                 parse_error: Some(12),
                 unstudied: vec!["config_gates", "paired_state"],

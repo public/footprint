@@ -102,6 +102,16 @@ are of Rust and Go, `language` in `priors.toml`) when `fp calibrate` hasn't meas
 Paths fp doesn't read (docs, scripts, data) are named once on a `not measured` line instead of
 failing the plan; the rest are planned as usual. It is advice and always exits 0.
 
+**Copies.** With `[copies] advice = true` (off by default, see the config below), `fp plan` names
+the near copies of what is about to change, up to 3 functions per file and 3 places each:
+`copies    normalise_path (line 40) has 2 near copies: src/a.rs:88, src/b.rs:120; check whether the
+change belongs there too`. Only copies the advice lets through (the shared run is at least 80%
+of the shorter function, neither side in a skipped directory). It never moves the verdict and is
+silent when there is nothing. `FILE#function` or `FILE:START-END` narrows it to the functions
+there, and leaves out copies inside a part you named; a file listed whole shows the pairs inside
+it once. `--all` lists every function and place; `--json` has them in full. With the advice off
+`fp plan` doesn't search for copies at all.
+
 **Partners.** `fp plan` names a partner when the file has changed at least 8 times, they changed
 together in at least 4, and they were in at least 70% of its changes (`PARTNER_MIN_SHARE`);
 lower shares are behind `--all`. Measured out of sample (partners from the history before a
@@ -394,11 +404,14 @@ too"). It is **off by default**: on our own three repositories the first reader 
 pairs right (31 with a second reader's verdicts on 16 of them), on two other projects 7 of 20
 (5); see docs/research/37-advice-on-copies.md. With `advice =
 true` a pair is advised when the shared run is at least 80% of the shorter function's tokens
-(one cut, in `src/clones/advice.rs`). `skip` lists gitignore-style paths whose copies are never
+(one cut, in `src/clones/advice.rs`). The reading counted pairs before the next rule existed: a
+closure and the function around it that say the same thing are one finding, and the plan names
+the pair with more tokens in its shorter function, so the 33 of 40 was not measured after it.
+`skip` lists gitignore-style paths whose copies are never
 advised; a pair with either side there is left out. The default names count at any depth
 (`examples/` also skips `crates/a/examples/b.rs`). A list you give replaces the default whole,
 so repeat the names you want kept; `!examples/shared/` brings a path back. `fp --json` and
-`fp show` always give every pair.
+`fp show` list each function's copies, advised or not, the 20 most alike, with `copy_count` for how many it has.
 
 `[guidance]` holds triggered guidance blocks: project-specific text shown when a file list
 or a change matches it. Inline blocks are `[[guidance.block]]` tables with `title`, `text`, and

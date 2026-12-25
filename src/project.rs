@@ -121,6 +121,13 @@ fn load_config(
     Ok((config, guidance))
 }
 
+/// The repository's configuration as `Project::load` reads it, for a command that must know a
+/// setting (`[copies] advice`) before it chooses what to measure.
+pub fn config_of(root: &Path, explicit: Option<&Path>) -> Result<crate::config::Config> {
+    let repo = history::repo_of(root);
+    crate::config::Config::load(repo.as_deref().unwrap_or(root), explicit)
+}
+
 impl Project {
     /// Measure `paths` (the current directory when empty) and load what `options` asks for.
     pub fn load(paths: &[PathBuf], options: &Options) -> Result<Project> {

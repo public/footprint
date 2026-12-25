@@ -66,7 +66,11 @@ pub fn run(args: PlanArgs, out: &mut impl Write) -> Result<()> {
         .unwrap_or_else(|| show::root_for(&targets[0].path));
     let mut options = args.load.options(true);
     options.splits = false;
-    options.clones = false;
+    // The clone search only runs when the advice on copies is on (`[copies] advice`).
+    let copies = footprint::project::config_of(&root, options.config.as_deref())?.copies;
+    // A bad `skip` glob fails here, before anything is measured, whether the advice is on or not.
+    footprint::clones::advice::Advice::new(&copies)?;
+    options.clones = copies.is_on();
     let project = Project::load(&[root], &options)?;
     let cwd = std::env::current_dir()?;
     let shown = |p: &str| -> String {
