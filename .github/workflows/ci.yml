@@ -1,0 +1,74 @@
+# footprint's CI on GitHub. The steps are in scripts/ci/checks (shared with .mf/workflows/ci.yml);
+# this file adds what a plain runner lacks: a pinned toolchain, the crates, jq, zstd and ast-grep.
+# No secrets are used, the token is read-only, and no release is built or published here.
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  # a newer push to a pull request replaces its run; a push to main never cancels another
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  CARGO_TERM_COLOR: never
+  RUSTUP_TOOLCHAIN: "1.99.1"
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: toolchain 1.99.1 (the one our own CI builds with)
+        run: rustup toolchain install 1.99.1 --profile minimal --component clippy,rustfmt --no-self-update
+      - name: tools the tests call (git, python3, tar and sh are on the image)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends jq zstd
+      - name: ast-grep 0.51.4 (without it the lint-rules self-test only skips)
+        run: |
+          npm install -g @ast-grep/cli@0.51.4
+          ast-grep --version
+      - name: fetch crates
+        run: cargo fetch --locked
+      - name: format
+        run: sh scripts/ci/checks format
+      - name: ci scripts' tests
+        run: sh scripts/ci/checks scripts
+      - name: build
+        run: sh scripts/ci/checks build
+      - name: third-party notices
+        run: sh scripts/ci/checks notices
+      - name: doc links
+        run: sh scripts/ci/checks links
+      - name: clippy
+        run: sh scripts/ci/checks clippy
+      - name: tests (git's default branch master, as on a plain machine)
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: init.defaultBranch
+          GIT_CONFIG_VALUE_0: master
+        run: sh scripts/ci/checks tests
+      - name: research scripts (with ast-grep)
+        run: sh scripts/ci/checks research
+  # Builds with the oldest Rust Cargo.toml declares (rust-version). Not a required check until
+  # it has passed once on GitHub.
+  msrv:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: "1.94"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: toolchain 1.94
+        run: rustup toolchain install 1.94 --profile minimal --no-self-update
+      - name: fetch crates
+        run: cargo fetch --locked
+      - name: build with 1.94
+        run: cargo build --locked

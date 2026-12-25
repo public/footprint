@@ -26,18 +26,26 @@ clone's setup, so a new worktree needs neither.
 
 ## Gates
 
-What CI runs (`.mf/workflows/ci.yml`), last of all `cargo fmt --check`:
+CI's steps are in one script, `scripts/ci/checks`, which both workflows call step by step
+(`.mf/workflows/ci.yml` on our forge, `.github/workflows/ci.yml` on GitHub):
 
 ```sh
-cargo build --offline --locked
-cargo clippy --offline --locked --all-targets -- -D warnings
-cargo test --offline --locked
-cargo fmt --check
+sh scripts/ci/checks STEP   # format scripts build notices links clippy tests research
 ```
 
-The test step runs `scripts/ci/prior-failures-test.sh`: with `MF_PRIOR_FAILURES` (a JSON Lines file of
-this job's earlier failed tests) it runs those first, then the rest; with `MF_BISECT=1` it stops after
-them if any still failed, else runs the rest. Unset or empty, it is plain `cargo test --offline --locked`.
+`format` is `cargo fmt --check`; `scripts` runs the tests of the CI scripts (`scripts/ci/test-*`);
+`build`, `clippy` (`-D warnings`, all targets) and `tests` are cargo with `CARGO_FLAGS` (default
+`--offline --locked`); `notices` checks THIRD-PARTY-NOTICES.md; `links` checks the links in the
+docs; `research` runs the self-tests of the research scripts (the lint-rules one only skips
+without `ast-grep`). On an empty crate cache run `cargo fetch --locked` first, as the GitHub
+workflow does, then everything works offline. A new check goes into `scripts/ci/checks` and one
+line in each workflow; `scripts/ci/test-checks` fails when a workflow misses a step or a failing
+command does not fail its step.
+
+The `tests` step runs `scripts/ci/prior-failures-test.sh`: with `MF_PRIOR_FAILURES` (a JSON Lines
+file of this job's earlier failed tests) it runs those first, then the rest; with `MF_BISECT=1` it
+stops after them if any still failed, else runs the rest. Unset or empty, it is plain
+`cargo test $CARGO_FLAGS` (`--offline --locked` unless `CARGO_FLAGS` says otherwise).
 
 ## Third-party notices
 

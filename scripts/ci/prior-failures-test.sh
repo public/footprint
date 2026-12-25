@@ -5,7 +5,7 @@
 #   CARGO              cargo to run (tests substitute a fake)
 set -u
 CARGO=${CARGO:-cargo}
-FLAGS="--offline --locked"
+FLAGS=${CARGO_FLAGS:---offline --locked}
 
 # One JSON line on stdin -> the failed test's name: microforge's "name" field (the JUnit
 # testcase name, e.g. "ci::tests::a_test"). "classname", "file" and "line" are ignored: libtest's

@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 
 const TEMPLATES: [&str; 6] = [
     "    if a > 0 and b > 0:\n        r = r + a * b\n    else:\n        log.warn(\"bad\", a)\n",
@@ -29,9 +30,25 @@ fn shape(k: usize, name: &str) -> String {
     s
 }
 
+/// One commit time for every commit of this test process: two repositories made one after the
+/// other have the same ages, whichever side of a second the clock is on. Taken from the clock
+/// now (not a fixed old date), so no history window cuts the commits off.
+fn commit_date() -> &'static str {
+    static DATE: OnceLock<String> = OnceLock::new();
+    DATE.get_or_init(|| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        format!("@{now} +0000")
+    })
+}
+
 fn git(root: &Path, args: &[&str]) {
     let out = Command::new("git")
         .current_dir(root)
+        .env("GIT_AUTHOR_DATE", commit_date())
+        .env("GIT_COMMITTER_DATE", commit_date())
         .env("GIT_AUTHOR_NAME", "t")
         .env("GIT_AUTHOR_EMAIL", "t@t.invalid")
         .env("GIT_COMMITTER_NAME", "t")

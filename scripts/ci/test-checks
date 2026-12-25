@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""Tests of scripts/ci/checks: an unknown or missing step fails with usage; every step a
+workflow calls exists in the script; with stand-in cargo and python3 on PATH, each step runs
+all its commands, turns red when any ONE of them fails (the first and the middle ones too),
+and CARGO_FLAGS reaches build, clippy and tests. Python 3 standard library only."""
+import glob
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+script = os.path.join(root, "scripts/ci/checks")
+text = open(script, encoding="utf-8").read()
+steps = re.findall(r"^([a-z]+)\)$", text, re.M)
+assert steps == ["format", "scripts", "notices", "links", "build", "clippy", "tests", "research"], steps
+
+for args in ([], ["nope"]):
+    p = subprocess.run(["sh", script, *args], capture_output=True, text=True)
+    assert p.returncode == 2 and "usage:" in p.stderr, (args, p.returncode, p.stderr)
+usage = re.search(r"usage: sh scripts/ci/checks ([a-z|]+)", text).group(1).split("|")
+assert usage == steps, (usage, steps)
+
+called = {}
+for wf in glob.glob(os.path.join(root, ".mf/workflows/ci.yml")) + glob.glob(os.path.join(root, ".github/workflows/*.yml")):
+    for step in re.findall(r"scripts/ci/checks ([a-z]+)", open(wf, encoding="utf-8").read()):
+        called.setdefault(os.path.relpath(wf, root), set()).add(step)
+for wf, got in called.items():
+    assert got <= set(steps), (wf, got - set(steps))
+    # the ci workflows run every step
+    if wf.endswith("ci.yml"):
+        assert got == set(steps), (wf, set(steps) - got)
+assert called, "no workflow calls scripts/ci/checks"
+
+# Stand-ins: each logs its command line and fails when FAIL_ON is a substring of it.
+STAND_IN = """#!/bin/sh
+line="$(basename "$0") $*"
+echo "$line" >> "$STAND_IN_LOG"
+case "$line" in *"${FAIL_ON:-@@none@@}"*) exit 1 ;; esac
+exit 0
+"""
+PY = "python3 scripts/"
+COMMANDS = {
+    "format": ["cargo fmt --check"],
+    "scripts": [PY + "ci/test-verify-release", PY + "ci/test-third-party-notices",
+                PY + "ci/test-check-doc-links", PY + "ci/test-checks"],
+    "notices": [PY + "third-party-notices.py --check"],
+    "links": [PY + "ci/check-doc-links"],
+    "build": ["cargo build --offline --locked"],
+    "clippy": ["cargo clippy --offline --locked --all-targets -- -D warnings"],
+    "tests": ["cargo test --offline --locked"],
+    "research": [PY + "github-prs/join --self-test", PY + "github-prs/lint-rules --self-test"],
+}
+assert list(COMMANDS) == steps, "COMMANDS must list every step, in order"
+
+
+def run_step(step, bindir, log, fail_on=None, flags=None):
+    open(log, "w").close()
+    env = dict(os.environ, PATH=bindir + os.pathsep + os.environ["PATH"], STAND_IN_LOG=log)
+    # nothing a CI sets for its own job may reach the stand-ins
+    for name in ("CARGO_FLAGS", "FAIL_ON", "CARGO", "MF_PRIOR_FAILURES", "MF_BISECT"):
+        env.pop(name, None)
+    if fail_on:
+        env["FAIL_ON"] = fail_on
+    if flags is not None:
+        env["CARGO_FLAGS"] = flags
+    p = subprocess.run(["sh", script, step], capture_output=True, text=True, env=env, cwd=root)
+    return p.returncode, open(log, encoding="utf-8").read().splitlines()
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    # A hostile caller environment, as a CI job that reruns after a failed test has: the steps
+    # must behave the same (run_step clears these).
+    failures = os.path.join(tmp, "failures.jsonl")
+    open(failures, "w").write('{"name": "ci::tests::a_test"}\n')
+    os.environ.update(MF_PRIOR_FAILURES=failures, MF_BISECT="1", CARGO="/bin/true")
+    bindir = os.path.join(tmp, "bin")
+    os.mkdir(bindir)
+    for name in ("cargo", "python3"):
+        path = os.path.join(bindir, name)
+        open(path, "w").write(STAND_IN)
+        os.chmod(path, 0o755)
+    log = os.path.join(tmp, "log")
+    for step, cmds in COMMANDS.items():
+        rc, ran = run_step(step, bindir, log)
+        assert rc == 0 and ran == cmds, (step, "all commands run, in order", rc, ran)
+        for cmd in cmds:
+            rc, ran = run_step(step, bindir, log, fail_on=cmd)
+            assert rc != 0, (step, "must turn red when this one fails", cmd, ran)
+    # CARGO_FLAGS reaches build, clippy and tests; unset means --offline --locked (checked above)
+    for step, want in (("build", "cargo build --x --y"),
+                       ("clippy", "cargo clippy --x --y --all-targets -- -D warnings"),
+                       ("tests", "cargo test --x --y")):
+        rc, ran = run_step(step, bindir, log, flags="--x --y")
+        assert rc == 0 and ran == [want], (step, ran)
+
+print("checks self-test: ok (%d steps, %d workflows)" % (len(steps), len(called)))

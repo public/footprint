@@ -143,7 +143,7 @@ before pushing.
 transcripts lack: the commit and dirty state when each task began, and the
 files each task changed. It prints nothing, always exits 0, and takes about
 20 ms. Records go to a SQLite database, `~/.local/share/footprint/footprint.db`
-(see [events.md](events.md); `fp db stats`, `fp db export`, or plain SQL). `fp db branches
+(the records are described above; `fp db stats`, `fp db export`, or plain SQL). `fp db branches
 [--by-issue]` says what agents spent on each branch, or each issue (`[beads] branch` in [configuration.md](configuration.md)):
 model calls, tokens and edits, each charged to the branch its task was editing then. `fp db
 models` says the same per model, as main agent and as subagents. To turn it on

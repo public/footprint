@@ -1,34 +1,28 @@
-# footprint's CI. The `rust` runner profile provides stable Rust (with clippy and
-# rustfmt) and a read-only crate cache, so everything runs offline.
+# footprint's CI on our own forge. The `rust` runner profile provides stable Rust (with clippy and
+# rustfmt) and a read-only crate cache, so everything runs offline. The steps themselves are in
+# scripts/ci/checks, which .github/workflows/ci.yml calls too.
 jobs:
   test:
     runs-on: rust
     timeout-minutes: 20
     steps:
       - name: format
-        run: cargo fmt --check
-      - name: verify release checker
-        run: python3 scripts/ci/test-verify-release
-      - name: third-party notices checker
-        run: python3 scripts/ci/test-third-party-notices
-      - name: doc links checker
-        run: python3 scripts/ci/test-check-doc-links
-      - name: doc links
-        run: python3 scripts/ci/check-doc-links
+        run: sh scripts/ci/checks format
+      - name: ci scripts' tests
+        run: sh scripts/ci/checks scripts
       - name: build
-        run: cargo build --offline --locked
+        run: sh scripts/ci/checks build
       # The crates linked into fp, their licences and the ported code listed in
       # third-party/sources.toml are in THIRD-PARTY-NOTICES.md (fp-8h5).
       - name: third-party notices
-        run: python3 scripts/third-party-notices.py --check
+        run: sh scripts/ci/checks notices
+      - name: doc links
+        run: sh scripts/ci/checks links
       - name: clippy
-        run: cargo clippy --offline --locked --all-targets -- -D warnings
+        run: sh scripts/ci/checks clippy
       - name: tests
-        run: sh scripts/ci/prior-failures-test.sh
+        run: sh scripts/ci/checks tests
       # lint-rules --self-test skips itself with a clear NOT-tested message when ast-grep is
       # absent; any other failure fails this step.
       - name: research scripts
-        run: |
-          set -eu
-          python3 scripts/github-prs/join --self-test
-          python3 scripts/github-prs/lint-rules --self-test
+        run: sh scripts/ci/checks research

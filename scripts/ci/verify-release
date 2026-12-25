@@ -11,9 +11,10 @@ The pinned key is release-signing.pub at the repository root, a copy of microfor
 deploy/release-signing.pub. That key signs several repositories' builds, so a valid signature
 alone does not prove the file is fp's; the claims checks above do. A key rotation replaces this
 pin together with microforge's copy and the server's [release] key; an older pin refuses builds
-signed by the new key. mf release verify checks the Ed25519 signature, file hash, artifact name
-and claims version, but only prints the repo, ref and environment without refusing another
-repo's signature made with the same key. Python 3 standard library only; works offline.
+signed by the new key. This script always checks repo, ref and environment, and the commit when
+given, offline and without mf. A current mf does the same with `mf release verify` and the
+options --claim-repo footprint, --ref refs/heads/main, --environment mf-ci and --commit.
+Python 3 standard library only; works offline.
 """
 import argparse
 import base64

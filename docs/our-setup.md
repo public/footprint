@@ -19,6 +19,8 @@ python3 scripts/ci/verify-release fp fp.sig --commit "$commit"
 `release-signing.pub`, a copy of microforge's `deploy/release-signing.pub`; it checks the
 signature, the file's sha256 and name `fp`, and the claims repo `footprint`, ref
 `refs/heads/main`, environment `mf-ci` and commit. The script's docstring covers pin rotation
-and why `mf release verify` alone is not enough (it prints repo, ref and environment but does not
-refuse another repo's signature made with the same key). CI runs `scripts/ci/test-verify-release`
-in the format step to check the verifier.
+and why a valid signature alone is not enough: that key signs several repositories' builds, so it
+does not prove the file is fp's. With a current `mf`, `mf release verify` checks the
+same claims when given them (`--claim-repo footprint`, `--ref refs/heads/main`, `--environment
+mf-ci`, `--commit`). CI runs `scripts/ci/test-verify-release`
+in the scripts step to check the verifier.
