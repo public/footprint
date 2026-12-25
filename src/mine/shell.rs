@@ -9,11 +9,16 @@
 
 mod hits;
 mod lex;
-
-use std::path::Path;
+mod nesting;
 mod python;
 
+use std::path::Path;
+
+use crate::wrappers::{self, Program};
+
+pub(crate) use lex::split_simple;
 pub use lex::{split, split_piped};
+pub(crate) use nesting::Within;
 
 /// What one command line did.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,16 +41,6 @@ pub enum Act {
     Run {
         program: String,
     },
-}
-
-/// Words that run another command (`sudo cat x`, `timeout 5 grep …`), and how many arguments
-/// of their own they take before it.
-fn wrapper_args(word: &str) -> Option<usize> {
-    match word {
-        "sudo" | "nice" | "nohup" | "time" | "command" | "exec" | "env" | "xargs" => Some(0),
-        "timeout" => Some(1),
-        _ => None,
-    }
 }
 
 /// What each simple command in `line` did. `cd` changes the directory later relative paths
@@ -232,12 +227,13 @@ fn commands(line: &str) -> Vec<(Command, Vec<String>)> {
         words,
         piped,
         heredoc,
+        within,
     } in lex::split_simple(line)
     {
-        let Some(words) = command_words(words) else {
+        let Some(words) = command_words(words, &within) else {
             continue;
         };
-        let program = crate::events::program_name(&words[0]);
+        let program = crate::events::bare_name(&words[0]);
         let (args, redirects) = split_redirects(&words[1..]);
         let cmd = Command {
             program,
@@ -605,9 +601,9 @@ fn git_parts(cmd: &Command) -> (Option<String>, &[String]) {
 }
 
 /// The words of the program a simple command runs: shell grammar (`do`, `then`, subshell
-/// parentheses), leading assignments and wrappers (`sudo`, `timeout 5`) taken off; `None` when
+/// parentheses), leading assignments and wrappers (`sudo -u x`, `timeout 5`) taken off; `None` when
 /// it runs nothing (`done`, `for …`).
-fn command_words(mut words: Vec<String>) -> Option<Vec<String>> {
+fn command_words(mut words: Vec<String>, within: &[Within]) -> Option<Vec<String>> {
     strip_subshell(&mut words);
     // `do cmd`, `then cmd` run `cmd`.
     while words.first().is_some_and(|w| {
@@ -627,7 +623,9 @@ fn command_words(mut words: Vec<String>) -> Option<Vec<String>> {
     }) {
         return None;
     }
-    strip_prefixes(&mut words);
+    // Only words at the front have been dropped.
+    let within = &within[within.len() - words.len()..];
+    strip_prefixes(&mut words, within);
     (!words.is_empty()).then_some(words)
 }
 
@@ -648,19 +646,21 @@ fn strip_subshell(words: &mut [String]) {
     }
 }
 
-/// Leading assignments (`FOO=1 cmd`) and wrappers, with their flags and arguments.
-fn strip_prefixes(words: &mut Vec<String>) {
-    while let Some(first) = words.first() {
-        if first.contains('=') && !first.starts_with('-') && !first.starts_with('=') {
-            words.remove(0);
-        } else if let Some(n) = wrapper_args(first) {
-            words.remove(0);
-            while words.first().is_some_and(|w| w.starts_with('-')) {
-                words.remove(0);
+/// Leading assignments (`FOO=1 cmd`) and wrappers, with their options and arguments. When it
+/// can't be told which word is the program, the command is a run of `unknown`: none of its
+/// words are kept, only its redirections.
+fn strip_prefixes(words: &mut Vec<String>, within: &[Within]) {
+    match wrappers::program(words, within) {
+        Program::At(i) => {
+            words.drain(..i);
+        }
+        Program::Absent => words.clear(),
+        Program::Unclear => {
+            let (_, targets) = split_redirects(words);
+            *words = vec!["unknown".to_owned()];
+            for target in targets {
+                words.extend([">".to_owned(), target]);
             }
-            words.drain(..n.min(words.len()));
-        } else {
-            break;
         }
     }
 }
@@ -1242,6 +1242,111 @@ mod tests {
                 path: Some(".".into())
             }]
         );
+    }
+
+    #[test]
+    fn wrapper_option_values_are_not_the_command() {
+        let run = |program: &str| Act::Run {
+            program: program.to_owned(),
+        };
+        let mut wrong = Vec::new();
+        for (line, want) in [
+            ("sudo -u bob cargo test", vec![run("cargo")]),
+            ("timeout -s KILL 10 pytest", vec![run("pytest")]),
+            ("env -u X npm test", vec![run("npm")]),
+            (
+                "sudo -nu bob cat src/a.rs",
+                vec![r("src/a.rs", None, None, "cat")],
+            ),
+            (
+                "ls | xargs -n 1 make",
+                vec![
+                    Act::Search {
+                        via: "ls".into(),
+                        pattern: None,
+                        path: None,
+                    },
+                    run("make"),
+                ],
+            ),
+            ("\"/home/bob/My Tools/run\" x", vec![run("run")]),
+            ("REV=$(git rev-parse HEAD) make", vec![run("make")]),
+            // Unclear: a run of nothing known, and its redirection still writes.
+            ("sudo --frobnicate bob cat src/a.rs", vec![run("unknown")]),
+            (
+                "env -S 'cat src/a.rs' > out.log",
+                vec![
+                    Act::Edit {
+                        path: "out.log".into(),
+                        via: "unknown >".into(),
+                    },
+                    run("unknown"),
+                ],
+            ),
+        ] {
+            let got = classify(line);
+            if got != want {
+                wrong.push(format!("{line:?}: {got:?}"));
+            }
+        }
+        for (line, want) in [
+            ("sudo -u bob cargo test", ("test", "cargo")),
+            ("timeout -s KILL 10 pytest", ("test", "pytest")),
+            ("env -u X npm test", ("test", "npm")),
+        ] {
+            let got = check(line);
+            if got != Some((want.0, want.1.to_owned())) {
+                wrong.push(format!("check {line:?}: {got:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn literal_and_nested_quotes_do_not_move_where_a_value_ends() {
+        let run = |program: &str| Act::Run {
+            program: program.to_owned(),
+        };
+        for line in [
+            r"sudo -p 'a`b' make 'x`y' hunter2",
+            r"sudo -p 'a$(b' make 'x)y' hunter2",
+            r"sudo -p '$(' make ')' hunter2",
+            r"A='x`y' make 'p`q' hunter2",
+            r"sudo -p a\`b make x\`y hunter2",
+            r#"A="\$(" make ")" hunter2"#,
+            r#"sudo -p "$(echo "a b) hunter2 c")" make"#,
+            r#"A="$(cat "my hunter2 file")" make"#,
+        ] {
+            assert_eq!(classify(line), [run("make")], "{line}");
+        }
+        // A separator inside nested quotes is text: no command starts there.
+        assert_eq!(
+            classify(r#"sudo -p "$(echo "x | hunter2 y")" make"#),
+            [run("unknown"), run("unknown")]
+        );
+        // What is cut off inside quotes is text, even where it looks like an assignment.
+        assert_eq!(
+            classify(r##"nice -n a make "$(echo "# ;b=" \()x" hunter2"##),
+            [run("make"), run("unknown")]
+        );
+        // An assignment alone runs nothing: the `)` its value ends in is not a subshell's.
+        assert_eq!(classify("T=$(mktemp -d)"), []);
+        // A line of a heredoc inside quotes is text, though the split cuts there.
+        let body = "A=\"$(cat <<'EOF'\nx \"\nhunter2\nEOF\n)\" make";
+        for act in classify(body) {
+            assert!(
+                [run("unknown"), run("cat"), run("make")].contains(&act),
+                "{act:?}"
+            );
+        }
+        // A `(` in `${…}` is text.
+        assert_eq!(
+            classify(r#"A="$(echo "${U:-(}; hunter2 y")" make"#),
+            [run("unknown"), run("unknown")]
+        );
+        // Commands after a quoted message are still read.
+        let message = "git commit -m \"$(cat <<'EOF'\nit's (done\nEOF\n)\" && cargo test";
+        assert_eq!(classify(message), [run("git"), run("cargo")], "{message}");
     }
 
     #[test]

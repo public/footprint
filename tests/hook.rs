@@ -120,3 +120,64 @@ fn hook_has_no_pi_mode() {
         "{out:?}"
     );
 }
+
+#[test]
+fn a_hooks_records_hold_no_value_of_a_wrappers_option() {
+    let root = temp("wrappers");
+    let repo = repo(&root);
+    let dir = root.join("events");
+    let cwd = repo.to_string_lossy();
+    let commands = [
+        "sudo -u bobby cargo test",
+        "timeout -s KILL 10 pytest",
+        "env -u HUNTER2 npm test",
+        "sudo -nu bobby -p 'hunter2 please' make",
+        "env -C /home/bobby/work nice -n 7 make",
+        "xargs -a /home/bobby/list rm",
+        "TOKEN=$(cat /home/bobby/hunter2) make",
+        "sudo --frobnicate bobby make",
+        "sudo -p 'a`b' make 'x`y' hunter2",
+        "sudo -p 'a$(b' make 'x)y' hunter2",
+        "sudo -p '$(' make ')' hunter2",
+        "A='x`y' make 'p`q' hunter2",
+        "sudo -p a\\`b make x\\`y hunter2",
+        "A=\"\\$(\" make \")\" hunter2",
+        "sudo -p \"$(echo \"a b) hunter2 c\")\" make",
+        "sudo -p \"$(echo \"x | hunter2 y\")\" make",
+    ];
+    for (i, command) in commands.iter().enumerate() {
+        let payload = serde_json::json!({
+            "session_id": "s1", "cwd": cwd, "hook_event_name": "PostToolUse",
+            "tool_name": "Bash", "tool_use_id": format!("t{i}"),
+            "tool_input": {"command": command}, "tool_response": {"stdout": ""},
+        });
+        let out = hook(&dir, &repo, &[], &payload.to_string());
+        assert!(out.status.success(), "{out:?}");
+    }
+
+    let conn =
+        footprint::db::open(&dir.join("footprint.db"), std::time::Duration::from_secs(5)).unwrap();
+    let events = footprint::db::export(&conn, Some("s1"), Some("hook")).unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+    let programs: Vec<&str> = events
+        .iter()
+        .filter_map(|e| match e {
+            footprint::events::Event::Run { program, .. }
+            | footprint::events::Event::Check { program, .. } => Some(program.as_str()),
+            _ => None,
+        })
+        .collect();
+    // A test run is recorded as a run and as a check, so its program comes twice.
+    assert_eq!(
+        programs,
+        [
+            "cargo", "cargo", "pytest", "pytest", "npm", "npm", "make", "make", "rm", "make",
+            "unknown", "make", "make", "make", "make", "make", "make", "make", "unknown",
+            "unknown"
+        ]
+    );
+    let written = serde_json::to_string(&events).unwrap();
+    for value in ["bobby", "hunter2", "HUNTER2", "KILL", "/home"] {
+        assert!(!written.contains(value), "{value}: {written}");
+    }
+}

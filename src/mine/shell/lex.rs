@@ -4,6 +4,8 @@
 use std::iter::Peekable;
 use std::str::Chars;
 
+use super::nesting::{Nesting, Within};
+
 /// Split a command line into simple commands (separated by `|`, `&&`, `||`, `;` and
 /// newlines), each a list of words with quotes removed. Redirections stay as words (`>`,
 /// `>>`, `<`, `2>&1`). Heredoc bodies and `$(…)` contents are not interpreted.
@@ -29,15 +31,22 @@ pub struct Simple {
     /// The body of a heredoc it reads (`<<EOF` … `EOF`), without the delimiter's line: its
     /// input, not commands.
     pub heredoc: Option<String>,
+    /// For each word, what a shell is still inside where it ends.
+    pub(crate) within: Vec<Within>,
 }
 
 /// As `split`, with each command's pipe mark and heredoc body.
 pub fn split_simple(line: &str) -> Vec<Simple> {
     let mut lexer = Lexer {
-        chars: line.chars().peekable(),
+        chars: Source {
+            chars: line.chars().peekable(),
+            nesting: Nesting::default(),
+        },
         commands: Vec::new(),
         piped: false,
         words: Vec::new(),
+        within: Vec::new(),
+        in_quotes: false,
         word: String::new(),
         has_word: false,
         heredoc: None,
@@ -59,13 +68,46 @@ pub fn split_simple(line: &str) -> Vec<Simple> {
     lexer.commands
 }
 
+/// The line's characters, each one also read for what it opens or closes.
+struct Source<'a> {
+    chars: Peekable<Chars<'a>>,
+    nesting: Nesting,
+}
+
+impl Iterator for Source<'_> {
+    type Item = char;
+
+    fn next(&mut self) -> Option<char> {
+        let c = self.chars.next()?;
+        self.nesting.read(c);
+        Some(c)
+    }
+}
+
+impl Source<'_> {
+    fn peek(&mut self) -> Option<&char> {
+        self.chars.peek()
+    }
+
+    fn next_if(&mut self, want: impl Fn(char) -> bool) -> Option<char> {
+        match self.peek() {
+            Some(&c) if want(c) => self.next(),
+            _ => None,
+        }
+    }
+}
+
 /// The state of reading one command line.
 struct Lexer<'a> {
-    chars: Peekable<Chars<'a>>,
+    chars: Source<'a>,
     commands: Vec<Simple>,
     /// Whether the command being read follows a `|`.
     piped: bool,
     words: Vec<String>,
+    within: Vec<Within>,
+    /// Whether the command being read was cut off inside quotes: it is no command at all, and
+    /// each of its words is text of a value.
+    in_quotes: bool,
     word: String,
     /// Whether a word has started (`''` is an empty word, not none).
     has_word: bool,
@@ -84,6 +126,11 @@ impl Lexer<'_> {
     fn end_word(&mut self) {
         if self.has_word {
             self.words.push(std::mem::take(&mut self.word));
+            self.within.push(if self.in_quotes {
+                Within::Quotes
+            } else {
+                self.chars.nesting.within()
+            });
             self.has_word = false;
         }
     }
@@ -103,17 +150,20 @@ impl Lexer<'_> {
                 words: std::mem::take(&mut self.words),
                 piped: self.piped,
                 heredoc: None,
+                within: std::mem::take(&mut self.within),
             });
         }
         self.piped = piped;
+        self.in_quotes = self.chars.nesting.within() == Within::Quotes;
     }
 
     fn single_quoted(&mut self) {
         self.has_word = true;
-        for n in self.chars.by_ref() {
+        while let Some(n) = self.chars.next() {
             if n == '\'' {
                 break;
             }
+            self.chars.nesting.still_quoted();
             self.word.push(n);
         }
     }
@@ -121,6 +171,9 @@ impl Lexer<'_> {
     fn double_quoted(&mut self) {
         self.has_word = true;
         while let Some(n) = self.chars.next() {
+            if n != '"' {
+                self.chars.nesting.still_quoted();
+            }
             match n {
                 '"' => break,
                 // In double quotes a backslash only escapes $ ` " \ and a newline.
@@ -203,6 +256,7 @@ impl Lexer<'_> {
             self.chars.next();
             self.end_word();
             self.words.push("<<<".into());
+            self.within.push(self.chars.nesting.within());
             return;
         }
         if self.chars.peek() == Some(&'-') {
@@ -233,12 +287,12 @@ impl Lexer<'_> {
             self.end_word();
         }
         self.word.push(c);
-        if let Some(n) = self.chars.next_if_eq(&'>') {
+        if let Some(n) = self.chars.next_if(|d| d == '>') {
             self.word.push(n);
         }
-        if let Some(n) = self.chars.next_if_eq(&'&') {
+        if let Some(n) = self.chars.next_if(|d| d == '&') {
             self.word.push(n);
-            while let Some(d) = self.chars.next_if(|d| d.is_ascii_digit() || *d == '-') {
+            while let Some(d) = self.chars.next_if(|d| d.is_ascii_digit() || d == '-') {
                 self.word.push(d);
             }
         }

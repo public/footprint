@@ -1,3 +1,6 @@
 # footprint's mf settings, read from main.
 # Beads keeps Dolt's bookkeeping branches here; they aren't code.
 ignore_branches = ["__dolt_*"]
+# Squash commits carry this author and committer. mf reads it from main, so it counts from
+# the merge after the one that brings it in.
+commit_author = "Alex Stapleton <alexs@prol.etari.at>"

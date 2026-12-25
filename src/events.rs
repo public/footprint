@@ -8,6 +8,7 @@
 //! command line can carry secrets. Paths are relative to the repository root; activity outside
 //! the repository isn't recorded. See docs/events.md.
 
+use crate::wrappers;
 use serde::{Deserialize, Serialize};
 
 /// Version of the record shapes. Bump it when a field changes meaning or goes away.
@@ -353,11 +354,11 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
-/// The bare program name of a recorded command: the basename of its first word, after
-/// leading environment assignments and the wrappers `env`, `sudo`, `nice`, `nohup`, `time`,
-/// `command`, `exec`, `xargs` and `timeout` (with their flags). Arguments, paths and
-/// assignments (which can carry secrets) are never kept. A `tool:name` stays as it is; a word
-/// with anything but name characters is recorded as `unknown`.
+/// The bare program name of a recorded command: the basename of the word that names it, after
+/// leading environment assignments and wrappers with their options and those options' values
+/// (`wrappers`). Arguments, paths and assignments (which can carry secrets) are never kept. A
+/// `tool:name` stays as it is; a command whose program can't be told, or a word with anything
+/// but name characters, is recorded as `unknown`.
 pub fn program_name(command: &str) -> String {
     let trimmed = command.trim();
     if let Some(tool) = trimmed.strip_prefix("tool:")
@@ -365,34 +366,34 @@ pub fn program_name(command: &str) -> String {
     {
         return trimmed.to_owned();
     }
-    let mut words = trimmed.split_whitespace().peekable();
-    while let Some(w) = words.peek().copied() {
-        let w = w.trim_matches(['"', '\'']);
-        let assignment = w.split_once('=').is_some_and(|(k, _)| {
-            !k.is_empty() && k.chars().all(|c| c.is_alphanumeric() || c == '_')
-        });
-        if assignment
-            || w.starts_with('-')
-            || matches!(
-                w,
-                "env" | "sudo" | "nice" | "nohup" | "time" | "command" | "exec" | "xargs"
-            )
-        {
-            words.next();
-        } else if w == "timeout" {
-            words.next();
-            while let Some(f) = words.next_if(|f| f.starts_with('-')) {
-                if matches!(f, "-s" | "-k" | "--signal" | "--kill-after") {
-                    words.next();
-                }
-            }
-            words.next();
-        } else {
-            break;
+    // Split as a shell would, so a quoted value stays one word.
+    for command in crate::mine::shell::split_simple(&keep_backslashes(trimmed)) {
+        match wrappers::program(&command.words, &command.within) {
+            wrappers::Program::At(i) => return bare_name(&command.words[i]),
+            wrappers::Program::Absent => {}
+            wrappers::Program::Unclear => break,
         }
     }
-    let first = words.next().unwrap_or("").trim_matches(['"', '\'']);
-    let base = first.rsplit('/').next().unwrap_or(first);
+    "unknown".to_owned()
+}
+
+/// Double each backslash before a letter or digit, so that splitting doesn't remove it: a
+/// Windows path would otherwise run together into one name, user name and all.
+fn keep_backslashes(command: &str) -> String {
+    let mut out = String::with_capacity(command.len());
+    let mut chars = command.chars().peekable();
+    while let Some(c) = chars.next() {
+        out.push(c);
+        if c == '\\' && chars.peek().is_some_and(|n| n.is_alphanumeric()) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The program named by one word of a command, its quotes already removed.
+pub(crate) fn bare_name(word: &str) -> String {
+    let base = word.rsplit('/').next().unwrap_or(word);
     if is_name(base) {
         base.to_owned()
     } else {
@@ -449,10 +450,231 @@ mod tests {
             ("tool:Task", "tool:Task"),
             ("", "unknown"),
             ("$(curl evil)", "unknown"),
+            (r"C:\Users\bob\tool.exe --all", "unknown"),
             ("A=b", "unknown"),
         ] {
             assert_eq!(program_name(given), want, "{given}");
         }
+    }
+
+    /// Every case is tried, so a failure lists all that are wrong.
+    fn assert_names(cases: &[(&str, &str)]) {
+        let wrong: Vec<String> = cases
+            .iter()
+            .filter(|(given, want)| program_name(given) != *want)
+            .map(|(given, want)| format!("{given:?}: {:?}, not {want:?}", program_name(given)))
+            .collect();
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn a_wrapper_options_value_is_never_the_program() {
+        // The options that take a value, from each wrapper's manual.
+        let wrappers: [(&str, &str, &[&str], &str); 7] = [
+            (
+                "sudo",
+                "aCcDghpRrTtUu",
+                &[
+                    "auth-type",
+                    "chdir",
+                    "chroot",
+                    "close-from",
+                    "command-timeout",
+                    "group",
+                    "host",
+                    "login-class",
+                    "other-user",
+                    "prompt",
+                    "role",
+                    "type",
+                    "user",
+                ],
+                "",
+            ),
+            ("env", "auCP", &["argv0", "chdir", "unset"], ""),
+            ("timeout", "ks", &["kill-after", "signal"], "10 "),
+            ("nice", "n", &["adjustment"], ""),
+            ("time", "fo", &["format", "output"], ""),
+            ("exec", "a", &[], ""),
+            (
+                "xargs",
+                "adEILnPsJRS",
+                &[
+                    "arg-file",
+                    "delimiter",
+                    "max-args",
+                    "max-chars",
+                    "max-procs",
+                    "process-slot-var",
+                ],
+                "",
+            ),
+        ];
+        let mut cases = Vec::new();
+        for (wrapper, short, long, operand) in wrappers {
+            let mut forms = Vec::new();
+            for o in short.chars() {
+                forms.push(format!("-{o} hunter2"));
+                forms.push(format!("-{o}hunter2"));
+                forms.push(format!("-{o} /home/bob/x"));
+                forms.push(format!("-{o}/home/bob/x"));
+                forms.push(format!("-{o} 'bob and alice'"));
+                forms.push(format!("-{o} \"$(id -un bob)\""));
+                forms.push(format!("-{o} $(id -un bob)"));
+            }
+            for o in long {
+                forms.push(format!("--{o} hunter2"));
+                forms.push(format!("--{o}=hunter2"));
+                forms.push(format!("--{o} 'bob and alice'"));
+                forms.push(format!("--{o}='bob and alice'"));
+            }
+            for f in forms {
+                cases.push(format!("{wrapper} {f} {operand}cargo test"));
+                cases.push(format!("{wrapper} {f} -- {operand}cargo test"));
+            }
+        }
+        let cases: Vec<(&str, &str)> = cases.iter().map(|c| (c.as_str(), "cargo")).collect();
+        assert_names(&cases);
+    }
+
+    #[test]
+    fn wrapper_flags_and_values_are_passed_over() {
+        assert_names(&[
+            ("sudo -u bob cargo test", "cargo"),
+            ("timeout -s KILL 10 pytest", "pytest"),
+            ("env -u X npm test", "npm"),
+            // Flags and a value in one word.
+            ("sudo -nu bob cargo test", "cargo"),
+            ("sudo -EHnubob cargo test", "cargo"),
+            ("env -iu X npm test", "npm"),
+            ("timeout -vk 5 10 pytest", "pytest"),
+            ("exec -cla bob make", "make"),
+            ("xargs -0rn 1 rm", "rm"),
+            ("xargs -I {} rm {}", "rm"),
+            ("xargs -i rm {}", "rm"),
+            ("xargs -d '\\n' rm", "rm"),
+            // Several, and wrappers inside wrappers.
+            (
+                "sudo -u bob -g staff env -C /home/bob A=1 timeout -k 5 -s INT 10 nice -n 5 make",
+                "make",
+            ),
+            ("sudo -u bob VAR=x cargo test", "cargo"),
+            ("sudo --preserve-env=HOME -u bob cargo", "cargo"),
+            ("env --ignore-signal=INT a.b=hunter2 make", "make"),
+            ("env - A=1 npm test", "npm"),
+            ("nice -10 make", "make"),
+            ("nice --10 make", "make"),
+            ("command -p make", "make"),
+            ("time -p make", "make"),
+            ("nohup -- ./server", "server"),
+            ("sudo -- cargo test", "cargo"),
+            ("timeout -- 10 pytest", "pytest"),
+        ]);
+    }
+
+    #[test]
+    fn values_holding_spaces_are_not_the_program() {
+        assert_names(&[
+            ("TOKEN='abc hunter2' cargo test", "cargo"),
+            ("env A=\"x hunter2 y\" make", "make"),
+            ("sudo -p \"Password for bob:\" make", "make"),
+            ("REV=$(git rev-parse HEAD) make", "make"),
+            ("REV=`git rev-parse HEAD` make", "make"),
+            ("OUT=${OUT:-/home/bob/My Files} make", "make"),
+            ("N=$(( (1 + 2) * 3 )) make", "make"),
+            ("sudo -u `id -un bob` make", "make"),
+            ("timeout $(( 5 * 60 )) make", "make"),
+            ("\"/home/bob/My Tools/run\" --all", "run"),
+            ("FILES=(a hunter2 c) make", "make"),
+            ("A=1\nmake", "make"),
+        ]);
+    }
+
+    #[test]
+    fn a_quoted_or_escaped_bracket_is_text() {
+        assert_names(&[
+            (r"sudo -p 'a`b' make 'x`y' hunter2", "make"),
+            (r"sudo -p 'a$(b' make 'x)y' hunter2", "make"),
+            (r"sudo -p '$(' make ')' hunter2", "make"),
+            (r"sudo -p '${' make '}' hunter2", "make"),
+            (r"A='x`y' make 'p`q' hunter2", "make"),
+            (r"A='$(' make ')' hunter2", "make"),
+            (r"A='=(' make ')' hunter2", "make"),
+            (r"sudo -p a\`b make x\`y hunter2", "make"),
+            (r#"sudo -p "a\`b" make "x\`y" hunter2"#, "make"),
+            (r"A=\$\( make \) hunter2", "make"),
+            (r#"A="\$(" make ")" hunter2"#, "make"),
+            (r#"sudo -p "it's" make "'" hunter2"#, "make"),
+            (r"sudo -p $'a(' make hunter2", "make"),
+        ]);
+    }
+
+    #[test]
+    fn quotes_nested_in_a_substitution_stay_in_the_value() {
+        assert_names(&[
+            (r#""$(cat "my hunter2 file")" make"#, "unknown"),
+            (r#"A="$(cat "my hunter2 file")" make"#, "make"),
+            (r#"sudo -p "$(cat "my hunter2 file")" make"#, "make"),
+            (r#"sudo -p "$(echo "a b) hunter2 c")" make"#, "make"),
+            (r#"A="$(echo "a b) hunter2 c")" make"#, "make"),
+            (r#"A="$(dirname "$(which cc)")" make"#, "make"),
+            (r#"A="`cat "a b" hunter2`" make"#, "make"),
+            ("A=$(echo a # )\n) hunter2", "unknown"),
+            ("A=\"$(cat <<'EOF'\nit's (hunter2\nEOF\n)\" make", "make"),
+            // A separator inside the nested quotes cuts the command in two.
+            (r#"sudo -p "$(echo "x | hunter2 y")" make"#, "unknown"),
+            (r#"A="$(echo "x; hunter2")" make"#, "unknown"),
+            // A heredoc inside quotes holds a quote of its own.
+            (
+                "sudo -p \"$(cat <<'EOF'\nit's (\" )\nEOF\n)\" make a'=(' hunter2",
+                "unknown",
+            ),
+            (
+                "A=\"$(cat <<'EOF'\nhunter2 \"\nhunter2\nEOF\n)\" make",
+                "unknown",
+            ),
+            // The splitter runs words together here: `$'…\'…'`, and a quote in a comment.
+            (r#"A=$'\'' make \'\=\# "hunter2""#, "unknown"),
+            (r"env -u $'\'' make a'$({\' hunter2", "unknown"),
+            ("A=$(echo a # '\n) make 'q' hunter2", "unknown"),
+            // A redirection where the value should be.
+            ("sudo -p >hunter2 x make", "unknown"),
+            ("timeout 2>hunter2 5 make", "unknown"),
+            // Text cut off as a command inside quotes, even where it starts like one.
+            (
+                r##"nice -n a make "$(echo "# ;b=" \()${U:-{}#" hunter2"##,
+                "make",
+            ),
+            // A case pattern's `)` closes nothing.
+            (
+                r#"A="$(case x in a) echo "b) hunter2";; esac)" make"#,
+                "unknown",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn an_unclear_command_names_no_program() {
+        assert_names(&[
+            // Options not in the manuals: whether the next word is theirs can't be told.
+            ("sudo --frobnicate hunter2 cargo", "unknown"),
+            ("sudo -Z hunter2 cargo", "unknown"),
+            ("env --frobnicate=1 hunter2", "unknown"),
+            ("timeout --frobnicate hunter2 5 make", "unknown"),
+            // The command is inside a string.
+            ("env -S 'hunter2 --all'", "unknown"),
+            ("env --split-string='cargo hunter2' x", "unknown"),
+            // The operands are files to edit.
+            ("sudo -e /home/bob/notes", "unknown"),
+            ("sudo -u bob -e /home/bob/notes", "unknown"),
+            // No command.
+            ("sudo -u bob", "unknown"),
+            ("sudo -p hunter2", "unknown"),
+            ("timeout -s KILL 10", "unknown"),
+            // A value that never closes.
+            ("sudo -u $(id -un hunter2", "unknown"),
+            ("A=$(cat /home/bob/key | head) make", "unknown"),
+        ]);
     }
 
     #[test]
