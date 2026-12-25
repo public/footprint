@@ -106,6 +106,29 @@ impl Index {
         share: f64,
         rare: usize,
     ) -> Vec<(u32, u32, u32)> {
+        self.candidates_of(id, grams, share, rare, true)
+    }
+
+    /// As [`Index::candidates`], from the functions with a lower id as well (the other
+    /// functions of the pair `id` is in, whichever has the lower id).
+    pub fn neighbours(
+        &self,
+        id: u32,
+        grams: &[u64],
+        share: f64,
+        rare: usize,
+    ) -> Vec<(u32, u32, u32)> {
+        self.candidates_of(id, grams, share, rare, false)
+    }
+
+    fn candidates_of(
+        &self,
+        id: u32,
+        grams: &[u64],
+        share: f64,
+        rare: usize,
+        higher_only: bool,
+    ) -> Vec<(u32, u32, u32)> {
         let mut counts: Map<u32, (u32, u32)> = Map::default();
         for g in grams {
             let Some(p) = self.postings.get(g) else {
@@ -116,7 +139,7 @@ impl Index {
             }
             let is_rare = p.len() <= rare;
             for &o in p {
-                if o > id {
+                if o > id || (!higher_only && o != id) {
                     let c = counts.entry(o).or_default();
                     c.0 += 1;
                     c.1 += u32::from(is_rare);

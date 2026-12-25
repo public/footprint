@@ -303,7 +303,7 @@ fn entry_names(text: &str, with_key: bool, out: &mut HashSet<String>) {
 type Gid = usize;
 
 struct World<'a> {
-    files: &'a [FileMetrics],
+    files: &'a [&'a FileMetrics],
     /// (file, def) of each global index.
     at: Vec<(usize, usize)>,
     first: Vec<usize>,
@@ -341,7 +341,7 @@ struct Crate {
     side: bool,
 }
 
-fn rust_crates(files: &[FileMetrics]) -> Vec<Crate> {
+fn rust_crates(files: &[&FileMetrics]) -> Vec<Crate> {
     let index: HashMap<String, usize> = files
         .iter()
         .enumerate()
@@ -420,7 +420,7 @@ fn norm(p: &str) -> String {
 
 /// The package roots: the `__init__.py` files nearest to the top of the measured tree. Only
 /// their `__all__` narrows the API.
-fn python_roots(files: &[FileMetrics]) -> Vec<usize> {
+fn python_roots(files: &[&FileMetrics]) -> Vec<usize> {
     let is_init = |f: &FileMetrics| {
         lang_of(f) == Language::Python
             && f.dead_facts.is_some()
@@ -454,9 +454,10 @@ fn python_roots(files: &[FileMetrics]) -> Vec<usize> {
 }
 
 /// Python: the kind of the project.
-fn python_kind(files: &[FileMetrics], pack: &Packaging) -> Kind {
+fn python_kind(files: &[&FileMetrics], pack: &Packaging) -> Kind {
     let py: Vec<&FileMetrics> = files
         .iter()
+        .copied()
         .filter(|f| lang_of(f) == Language::Python && f.dead_facts.is_some())
         .collect();
     let entry = pack.python_scripts
@@ -499,22 +500,118 @@ impl Marks {
     }
 }
 
-/// Finds the dead definitions of the files that have facts, and writes each file's measures.
-pub fn find(files: &mut [FileMetrics], config: &Config, pack: &Packaging) {
-    let forced = match config.kind.as_deref() {
+/// Whether Python is read as a library, and each Rust file by its path (see [`kinds`]).
+pub type Kinds = (bool, std::collections::BTreeMap<String, bool>);
+
+/// Whether the sweep reads each part of the project as a library (its public items are roots)
+/// rather than an application: Python as a whole, Rust crate by crate (by each Rust file's
+/// path). When this differs between two versions of a project, the roots moved.
+pub fn kinds(files: &[&FileMetrics], config: &Config, pack: &Packaging) -> Kinds {
+    let forced = forced_kind(config);
+    let py = forced.unwrap_or_else(|| python_kind(files, pack)) == Kind::Library;
+    let crates = rust_crates(files);
+    let rust = files
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| lang_of(f) == Language::Rust && f.dead_facts.is_some())
+        .map(|(i, f)| {
+            (
+                f.path.clone(),
+                rust_kind(forced, &crates[i]) == Kind::Library,
+            )
+        })
+        .collect();
+    (py, rust)
+}
+
+/// The kind the configuration forces, if it does.
+fn forced_kind(config: &Config) -> Option<Kind> {
+    match config.kind.as_deref() {
         Some("library") => Some(Kind::Library),
         Some("application") => Some(Kind::Application),
         _ => None,
+    }
+}
+
+/// Whether the sweep reads a Rust file's crate as a library: the one rule `find` and `kinds`
+/// share.
+fn rust_kind(forced: Option<Kind>, krate: &Crate) -> Kind {
+    forced.unwrap_or(if krate.lib || (!krate.bin && !krate.side) {
+        Kind::Library
+    } else {
+        Kind::Application
+    })
+}
+
+/// Finds the dead definitions of the files that have facts, and writes each file's measures.
+pub fn find(files: &mut [FileMetrics], config: &Config, pack: &Packaging) {
+    find_with_reach(files, config, pack);
+}
+
+/// What the sweep found in one file that has facts.
+pub struct Swept {
+    pub dead: Vec<Dead>,
+    pub test_only: Vec<TestOnly>,
+    /// The code lines of the dead definitions it counts, and the file's own code lines.
+    pub dead_lines: u32,
+    pub code_lines: u32,
+}
+
+/// `find`, and which definitions the sweep reached: per file, per definition (in the order of
+/// its facts), whether it is live, and whether it is live without the tests' help.
+pub fn find_with_reach(
+    files: &mut [FileMetrics],
+    config: &Config,
+    pack: &Packaging,
+) -> Vec<Vec<(bool, bool)>> {
+    let (reach, swept) = {
+        let view: Vec<&FileMetrics> = files.iter().collect();
+        sweep(&view, config, pack)
     };
+    for (f, swept) in files.iter_mut().zip(swept) {
+        let Some(Swept {
+            dead,
+            test_only: tests,
+            dead_lines: lines,
+            code_lines,
+        }) = swept
+        else {
+            continue;
+        };
+        f.dead_run = true;
+        let count = |c: Confidence| dead.iter().filter(|d| d.confidence == c).count() as u64;
+        f.dead_definitions = Some(count(Confidence::High) + count(Confidence::Medium));
+        f.dead_high = Some(count(Confidence::High));
+        f.dead_medium = Some(count(Confidence::Medium));
+        f.dead_low = Some(count(Confidence::Low));
+        f.test_only_definitions = Some(tests.len() as u64);
+        f.dead_density = Some(if code_lines == 0 {
+            0.0
+        } else {
+            f64::from(lines) / f64::from(code_lines)
+        });
+        f.dead_code_lines = (lines, code_lines);
+        f.dead = dead;
+        f.test_only = tests;
+        // Nothing after the sweep reads the facts: give their memory back.
+        f.dead_facts = None;
+    }
+    reach
+}
+
+/// Per file, per definition, whether it is live and live without tests (see [`find_with_reach`]).
+type Reach = Vec<Vec<(bool, bool)>>;
+
+/// The sweep itself, on files it only reads: the reach, and per file with facts what it found.
+pub fn sweep(
+    files: &[&FileMetrics],
+    config: &Config,
+    pack: &Packaging,
+) -> (Reach, Vec<Option<Swept>>) {
+    let forced = forced_kind(config);
     let py_kind = forced.unwrap_or_else(|| python_kind(files, pack));
     let crates = rust_crates(files);
-    let rust_kind = |i: usize| -> Kind {
-        forced.unwrap_or(if crates[i].lib || (!crates[i].bin && !crates[i].side) {
-            Kind::Library
-        } else {
-            Kind::Application
-        })
-    };
+    let rust_kind_of = |i: usize| -> Kind { rust_kind(forced, &crates[i]) };
 
     // Python's package roots: the directory, the names of its `__all__` (with the originals of
     // what it imports under a name that is listed), and the originals of what it imports under
@@ -586,7 +683,7 @@ pub fn find(files: &mut [FileMetrics], config: &Config, pack: &Packaging) {
         let mut seen: HashSet<usize> = HashSet::new();
         let mut todo: Vec<usize> = (0..files.len())
             .filter(|&i| {
-                lang_of(&files[i]) == Language::Rust
+                lang_of(files[i]) == Language::Rust
                     && files[i].dead_facts.is_some()
                     && (crates[i].lib_public || (!crates[i].lib && !crates[i].bin))
                     && !crates[i].side
@@ -645,7 +742,7 @@ pub fn find(files: &mut [FileMetrics], config: &Config, pack: &Packaging) {
             let (f, d) = w.at[g];
             let facts = files[f].dead_facts.as_ref().expect("facts");
             let def = &facts.defs[d];
-            let l = lang_of(&files[f]);
+            let l = lang_of(files[f]);
             w.by_name.entry((l, def.name.as_str())).or_default().push(g);
             if let Some(t) = &def.with_type
                 && !t.is_empty()
@@ -836,7 +933,7 @@ pub fn find(files: &mut [FileMetrics], config: &Config, pack: &Packaging) {
                 }
             }
             Language::Rust => {
-                if rust_kind(fi) != Kind::Library || !d.public {
+                if rust_kind_of(fi) != Kind::Library || !d.public {
                     return false;
                 }
                 let c = crates[fi];
@@ -864,7 +961,7 @@ pub fn find(files: &mut [FileMetrics], config: &Config, pack: &Packaging) {
     };
     let side_file = |g: Gid| {
         let (fi, _) = world.at[g];
-        lang_of(&files[fi]) == Language::Rust && crates[fi].side
+        lang_of(files[fi]) == Language::Rust && crates[fi].side
     };
     // A trait implemented for a type the project doesn't define (`String`, `io::Error`, a type
     // parameter) is reached from outside: its items are roots.
@@ -1024,6 +1121,14 @@ pub fn find(files: &mut [FileMetrics], config: &Config, pack: &Packaging) {
     };
     let live = sweep(true);
     let live_without_tests = sweep(false);
+    let reach: Vec<Vec<(bool, bool)>> = (0..files.len())
+        .map(|fi| {
+            let end = world.first.get(fi + 1).copied().unwrap_or(n);
+            (world.first[fi]..end)
+                .map(|g| (live[g], live_without_tests[g]))
+                .collect()
+        })
+        .collect();
 
     // The names live code uses, whatever they were linked to.
     let mut used_names: HashSet<(Language, &str)> = HashSet::new();
@@ -1060,9 +1165,9 @@ pub fn find(files: &mut [FileMetrics], config: &Config, pack: &Packaging) {
     for g in 0..n {
         let (fi, _) = world.at[g];
         let d = world.def(g);
-        let lib = match lang_of(&files[fi]) {
+        let lib = match lang_of(files[fi]) {
             Language::Python => py_kind == Kind::Library,
-            _ => rust_kind(fi) == Kind::Library,
+            _ => rust_kind_of(fi) == Kind::Library,
         };
         if is_test_def(g) {
             continue;
@@ -1126,8 +1231,10 @@ pub fn find(files: &mut [FileMetrics], config: &Config, pack: &Packaging) {
         .filter(|d| d.confidence != Confidence::Low)
         .map(|d| d.name.clone())
         .collect();
-    for (fi, f) in files.iter_mut().enumerate() {
+    let mut swept: Vec<Option<Swept>> = Vec::with_capacity(files.len());
+    for (fi, f) in files.iter().enumerate() {
         let Some(facts) = f.dead_facts.as_ref() else {
+            swept.push(None);
             continue;
         };
         let (mut dead, mut tests) = std::mem::take(&mut results[fi]);
@@ -1151,22 +1258,12 @@ pub fn find(files: &mut [FileMetrics], config: &Config, pack: &Packaging) {
                 .filter(|(i, _, t)| *i == fi && counted.contains(t))
                 .map(|p| p.1)
                 .sum::<u32>();
-        f.dead_run = true;
-        let count = |c: Confidence| dead.iter().filter(|d| d.confidence == c).count() as u64;
-        f.dead_definitions = Some(count(Confidence::High) + count(Confidence::Medium));
-        f.dead_high = Some(count(Confidence::High));
-        f.dead_medium = Some(count(Confidence::Medium));
-        f.dead_low = Some(count(Confidence::Low));
-        f.test_only_definitions = Some(tests.len() as u64);
-        f.dead_density = Some(if facts.code_lines == 0 {
-            0.0
-        } else {
-            f64::from(lines) / f64::from(facts.code_lines)
-        });
-        f.dead_code_lines = (lines, facts.code_lines);
-        f.dead = dead;
-        f.test_only = tests;
-        // Nothing after the sweep reads the facts: give their memory back.
-        f.dead_facts = None;
+        swept.push(Some(Swept {
+            dead,
+            test_only: tests,
+            dead_lines: lines,
+            code_lines: facts.code_lines,
+        }));
     }
+    (reach, swept)
 }

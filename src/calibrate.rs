@@ -1051,7 +1051,7 @@ pub fn calibrate(
     };
     let as_of = measured.as_of(None, options);
     if let Some(path) = &options.dump {
-        write_dump(path, &measured, &as_of, options)?;
+        write_dump(repo, path, &measured, &as_of, options, &mut progress)?;
         if as_of.rows.is_empty() {
             let why = match as_of.window_days {
                 Some(w) => format!(
@@ -1196,7 +1196,18 @@ fn mantel_haenszel(strata: &[usize], exposed: &[bool], fixed: &[bool]) -> Option
 /// while the change is still inside it, so not yet observed) and `fixed_ever`, whether any fix
 /// so far touched it. Studies of other outcomes, such as reviews, keep the recent changes
 /// calibration leaves out; the dump is written even when they are too few to calibrate from.
-fn write_dump(path: &Path, measured: &Measured, as_of: &AsOf, options: &Options) -> Result<()> {
+///
+/// Each row also has `change_measures` (`change` is the commit): what the change did to duplication and dead code
+/// (`crate::change`), read from the repository's history for this dump only; `null` when it
+/// could not be measured (said on stderr).
+fn write_dump(
+    repo: &Path,
+    path: &Path,
+    measured: &Measured,
+    as_of: &AsOf,
+    options: &Options,
+    progress: &mut impl FnMut(&str, usize, usize),
+) -> Result<()> {
     use std::io::Write;
     let ever = measured.as_of(
         None,
@@ -1213,8 +1224,28 @@ fn write_dump(path: &Path, measured: &Measured, as_of: &AsOf, options: &Options)
         .iter()
         .map(|(c, fixed)| (c.commit.as_str(), *fixed))
         .collect();
+    let pairs: Vec<(String, String)> = ever
+        .rows
+        .iter()
+        .map(|(c, _)| (c.commit.clone(), c.parent.clone()))
+        .collect();
+    let mut changes = crate::change_rows::measure_changes(repo, &pairs, |i, n| {
+        progress("measuring changes", i, n);
+    })
+    .into_iter();
     let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
     for (c, fixed_ever) in &ever.rows {
+        let change = match changes.next() {
+            Some(Ok(change)) => Some(change),
+            Some(Err(e)) => {
+                crate::sanitize::eprintln(format_args!(
+                    "fp: change measures of {}: {e:#}",
+                    c.commit
+                ));
+                None
+            }
+            None => None,
+        };
         let fixed_later = observed.get(c.commit.as_str()).copied();
         let row = serde_json::json!({
             "change": c.commit,
@@ -1223,6 +1254,7 @@ fn write_dump(path: &Path, measured: &Measured, as_of: &AsOf, options: &Options)
             "observed": fixed_later.is_some(),
             "time": c.time,
             "values": c.values.values,
+            "change_measures": change,
         });
         writeln!(f, "{row}")?;
     }

@@ -131,16 +131,24 @@ pub struct Copy {
     pub tokens: u32,
 }
 
-struct Entry<'a> {
-    at: FnRef,
-    tokens: &'a FnTokens,
-    start: usize,
-    end: usize,
+pub(crate) struct Entry<'a> {
+    pub(crate) at: FnRef,
+    pub(crate) tokens: &'a FnTokens,
+    pub(crate) start: usize,
+    pub(crate) end: usize,
 }
 
-fn entries<'a>(files: &'a [FileMetrics], p: &Params) -> Vec<Entry<'a>> {
+pub(crate) fn entries<'a>(files: &'a [FileMetrics], p: &Params) -> Vec<Entry<'a>> {
+    entries_of(files.iter().enumerate(), p)
+}
+
+/// The entries of files given with the index each is known by (`FnRef::file`).
+pub(crate) fn entries_of<'a>(
+    files: impl Iterator<Item = (usize, &'a FileMetrics)>,
+    p: &Params,
+) -> Vec<Entry<'a>> {
     let mut out = Vec::new();
-    for (fi, file) in files.iter().enumerate() {
+    for (fi, file) in files {
         for t in &file.clone_tokens {
             let Some(f) = file.functions.get(t.function) else {
                 continue;
@@ -170,7 +178,7 @@ fn entries<'a>(files: &'a [FileMetrics], p: &Params) -> Vec<Entry<'a>> {
 }
 
 /// Whether one function is in the other (a nested function is part of its outer one).
-fn nested(a: &Entry<'_>, b: &Entry<'_>) -> bool {
+pub(crate) fn nested(a: &Entry<'_>, b: &Entry<'_>) -> bool {
     a.at.file == b.at.file && a.start <= b.end && b.start <= a.end
 }
 
@@ -192,37 +200,16 @@ pub fn detect(files: &[FileMetrics], p: &Params) -> Clones {
             let mut masks: Option<lcs::Masks> = None;
             let mut out = Vec::new();
             for (j, shared_grams, rare_grams) in candidates {
-                let (a, b) = (&entries[i], &entries[j as usize]);
-                if nested(a, b) {
-                    continue;
-                }
-                let (la, lb) = (a.tokens.ids.len(), b.tokens.ids.len());
-                if (la.min(lb) as f64) < p.min_ratio * la.max(lb) as f64 {
-                    continue;
-                }
                 let smaller_grams = grams[i].len().min(grams[j as usize].len()).max(1);
-                if f64::from(rare_grams) < p.min_rare_share * smaller_grams as f64
-                    && f64::from(shared_grams) < p.strong_share * smaller_grams as f64
-                {
-                    continue;
+                if let Some(pair) = confirm(
+                    &entries[i],
+                    &entries[j as usize],
+                    p,
+                    Some((smaller_grams, shared_grams, rare_grams)),
+                    &mut masks,
+                ) {
+                    out.push(pair);
                 }
-                let masks = masks.get_or_insert_with(|| lcs::Masks::new(&a.tokens.ids));
-                let len = masks.lcs(&b.tokens.ids);
-                let shorter = a.tokens.ids.len().min(b.tokens.ids.len());
-                let similarity = len as f64 / shorter as f64;
-                if similarity < p.similarity {
-                    continue;
-                }
-                let shared = masks.align(&a.tokens.ids, &b.tokens.ids);
-                out.push(Pair {
-                    a: a.at,
-                    b: b.at,
-                    lcs: len as u32,
-                    similarity,
-                    tokens: shorter as u32,
-                    longer: a.tokens.ids.len().max(b.tokens.ids.len()) as u32,
-                    shared: shared.unwrap_or_default(),
-                });
             }
             out
         })
@@ -230,6 +217,49 @@ pub fn detect(files: &[FileMetrics], p: &Params) -> Clones {
     pairs.sort_by_key(|p| (p.a, p.b));
     let groups = groups::groups(&pairs);
     Clones { pairs, groups }
+}
+
+/// Whether `a` and `b` are copies, and how they share their tokens. With `index` (the smaller
+/// of their n-gram counts, the n-grams they share and those of them that are rare) the search's
+/// own filters apply; without, the two are compared directly (the length ratio and the longest
+/// common subsequence alone). `masks` holds `a`'s, built when first needed.
+pub(crate) fn confirm(
+    a: &Entry<'_>,
+    b: &Entry<'_>,
+    p: &Params,
+    index: Option<(usize, u32, u32)>,
+    masks: &mut Option<lcs::Masks>,
+) -> Option<Pair> {
+    if nested(a, b) {
+        return None;
+    }
+    let (la, lb) = (a.tokens.ids.len(), b.tokens.ids.len());
+    if (la.min(lb) as f64) < p.min_ratio * la.max(lb) as f64 {
+        return None;
+    }
+    if let Some((smaller_grams, shared_grams, rare_grams)) = index
+        && f64::from(rare_grams) < p.min_rare_share * smaller_grams as f64
+        && f64::from(shared_grams) < p.strong_share * smaller_grams as f64
+    {
+        return None;
+    }
+    let masks = masks.get_or_insert_with(|| lcs::Masks::new(&a.tokens.ids));
+    let len = masks.lcs(&b.tokens.ids);
+    let shorter = la.min(lb);
+    let similarity = len as f64 / shorter as f64;
+    if similarity < p.similarity {
+        return None;
+    }
+    let shared = masks.align(&a.tokens.ids, &b.tokens.ids);
+    Some(Pair {
+        a: a.at,
+        b: b.at,
+        lcs: len as u32,
+        similarity,
+        tokens: shorter as u32,
+        longer: la.max(lb) as u32,
+        shared: shared.unwrap_or_default(),
+    })
 }
 
 /// The lines of a function (1-based) that `runs` covers, given which side of the pair it is.

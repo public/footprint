@@ -77,6 +77,43 @@ pub fn walk_files(
     Ok((files, bare))
 }
 
+/// Which files of a tree the walk measures: the answer for a path and its bytes without
+/// walking, for a file that is no longer in the tree (a deleted one) or only in an earlier
+/// version of it. Not under a hidden directory, not excluded by `exclude` (the globs the walk
+/// takes), and not machine-written. (The walk also reads `.gitignore`; an ignored file that was
+/// tracked is not told apart here.)
+pub struct Visible {
+    overrides: ignore::overrides::Override,
+}
+
+impl Visible {
+    pub fn new(root: &Path, exclude: &[String]) -> anyhow::Result<Visible> {
+        let mut overrides = ignore::overrides::OverrideBuilder::new(root);
+        for glob in exclude {
+            overrides.add(&format!("!{glob}"))?;
+        }
+        Ok(Visible {
+            overrides: overrides.build()?,
+        })
+    }
+
+    /// `bytes` (the file at `rel`, a path within the tree) if the walk would measure them, else
+    /// `None`: as if the file were not there.
+    pub fn keep(&self, rel: &Path, bytes: Option<Vec<u8>>) -> Option<Vec<u8>> {
+        let bytes = bytes?;
+        let hidden = rel
+            .components()
+            .any(|c| c.as_os_str().to_string_lossy().starts_with('.'));
+        let excluded = self.overrides.matched(rel, false).is_ignore()
+            || rel
+                .ancestors()
+                .skip(1)
+                .filter(|a| !a.as_os_str().is_empty())
+                .any(|a| self.overrides.matched(a, true).is_ignore());
+        (!hidden && !excluded && machine_written(&bytes).is_none()).then_some(bytes)
+    }
+}
+
 /// What a project leaves out unless asked not to: directories of vendored code (`vendor/`,
 /// `third_party/`, `third-party/`, Python's `_vendor/`), and paths its root's `.gitattributes`
 /// marks `linguist-vendored` or `linguist-generated`. Code the project didn't write isn't

@@ -225,6 +225,22 @@ pub fn measure_source(
     )
 }
 
+/// `file`'s clone tokens again, each literal kept in its token's id (the tokens line up with
+/// `file.clone_tokens`, one for one, and differ only where a literal's text does): `code` is the
+/// source `file` was measured from.
+pub fn clone_tokens_keeping_literals(
+    file: &FileMetrics,
+    language: Language,
+    grammar: LANG,
+    code: &[u8],
+) -> Result<Vec<crate::clones::tokens::FnTokens>> {
+    let ast = Ast::parse(Source::new(grammar, code).with_name(Some(file.path.clone())))
+        .with_context(|| format!("parsing {}", file.path))?;
+    let mut pass = crate::clones::tokens::Tokenise::new(language, code).keeping_literals();
+    crate::passes::walk_one(ast.as_tree_sitter().root_node(), &mut pass);
+    Ok(clone_tokens_of(&file.functions, pass.finish()))
+}
+
 /// What the passes that read a file's syntax tree found.
 struct Walked {
     facts: imports::FileFacts,

@@ -1,0 +1,21 @@
+# E verdicts (blind file, written BEFORE any search for a later commit). Format: id | list | verdict | one line reason
+# copies_missed: RIGHT = the edit belongs in the listed place too; WRONG = copies differ on purpose / already updated; UNCLEAR counted apart.
+wicket 0db4cbbe messages.rs receipts_json | copies_missed | WRONG | edit adds "manifest_digest" key to agents_json (hibernate.rs); receipts_json builds receipt rows, no manifest: only same json! shape.
+wicket 0db4cbbe names_view.rs row_with | copies_missed | WRONG | same edit; row_with builds a name row, no agent manifest; shape match only.
+wicket 6879a8c6 manifests.rs own_widening | copies_missed | RIGHT | edit adds memory_reserve/cpus_reserve checks to ZoneSpec own-within-zone check (memory,cpus,pids); own_widening repeats exactly that memory/cpus/pids comparison and has no reserve check.
+wicket 7f5fb887 connect.rs Egress.refuse_uncovered | copies_missed | WRONG | edit in hosts.rs refuse_unproxied_port moves its own 403 message text into helpers (unproxied_port_why/open_port_how); refuse_uncovered has another reason and message (CA not covering host), only emit+problem skeleton alike.
+wicket 7f5fb887 hosts.rs Egress.refuse | copies_missed | WRONG | same edit; refuse is the "malformed request" refusal with the caller's why, nothing port- or operator-specific to move.
+wicket c5f6ca44 warmdir.rs sweep | copies_missed | WRONG | edit is clean_stage in control warm.rs: also removes stage dirs whose owning pid (named <id>-<pid>-<nonce>) is gone; sweep's .incoming/<stream> entries carry a stream number, no pid, so the new rule can't apply there (age-only rule stays).
+wicket df81a96e lib.rs Docker.exited_boxes | copies_missed | RIGHT | edit routes boxes() (docker ps) and kill/update/pause through output_of with the node-call limit; exited_boxes is the same ps listing over ssh and still calls .output() with no limit (the new doc says list calls are limited).
+thefuck 1683f45e go_unknown_command.py get_golang_commands | copies_missed | WRONG | edit in docker_not_command.get_docker_commands (read stdout or else stderr, parse with strip()); the go function already reads stderr only (go prints there) and strips each line; nothing of the edit applies.
+thefuck 84c16fb6 gem_unknown_command.py _get_all_commands | copies_missed | WRONG | edit in git_checkout.get_branches (skip "->" remote HEAD lines, keep remote branch name after remotes/<remote>/); gem has no branch names: only the Popen/readlines skeleton alike.
+# dead added (RIGHT = really unused at the result commit)
+wicket 15315dee 0062_identities_principal_index.rs STEP | dead_added | WRONG | used: crates/wicket-store/build.rs:39 generates `Migration { version, kind: m{stem}::KIND, step: m{stem}::STEP }` for every file of migrations/ (include!d code), a reference fp's by-name sweep does not see.
+wicket 378dbe55 0063_child_carves.rs STEP | dead_added | WRONG | same build.rs-generated table uses m0063_..::STEP.
+wicket 807959fd 0065_idle_watches.rs STEP | dead_added | WRONG | same build.rs-generated table uses m0065_..::STEP.
+wicket c8df6915 0064_run_history_indexes.rs STEP | dead_added | WRONG | same build.rs-generated table uses m0064_..::STEP.
+# thefuck: no dead added/orphaned; wicket orphaned 0: orphaned list unverified (nothing to read).
+# became_test_only (added after the plan; RIGHT = after the change only tests reach it, and before something else did)
+wicket 2a3545c1 messages.rs take_message_in_flight | became_test_only | RIGHT | at the parent crates/wicket-gateway/src/lib.rs:743-744 called it; at the result the gateway goes through take_for_run (own query) and only tests call it.
+wicket 2a3545c1 messages.rs take_session_message_in_flight | became_test_only | RIGHT | same: its one non-test caller (gateway lib.rs:743) is gone at the result; tests call it.
+# dead = null in one wicket row: 21edccb changes only changes/*.md, ci/console-browsers/settings.mjs, console/static/settings.js and two docs pages: no Python or Rust file, so the measure is null (not 0).

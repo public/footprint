@@ -4,6 +4,8 @@ pub mod activity;
 pub mod activity_fetch;
 pub mod branches;
 pub mod calibrate;
+pub mod change;
+pub mod change_rows;
 pub mod check;
 pub mod clones;
 pub mod cohesion;

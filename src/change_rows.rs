@@ -1,0 +1,220 @@
+//! The change measures of a repository's first-parent changes (`crate::change`), read from git:
+//! each change's result tree is exported (reusing one scratch tree from change to change, as
+//! `fp mine tokens` does), measured the way a project is, and set against its parent's bytes.
+//!
+//! Only `fp calibrate --dump` asks for these; nothing else pays for them.
+
+use std::path::Path;
+use std::process::Command;
+use std::sync::Arc;
+
+use anyhow::{Context, Result};
+
+use crate::change::{self, Change, Edit, Setup};
+use crate::dead::sweep::Packaging;
+use crate::mine::snapshot_tree::{ReuseTree, remove_tree};
+
+/// How many snapshots a measurement may go unused in the cache before it is dropped (the same
+/// as `fp mine tokens`).
+const KEEP_SNAPSHOTS: u64 = 3;
+
+/// One path that differs between two commits: the object it has on each side (`None`: not
+/// there).
+struct Differing {
+    path: String,
+    old: Option<String>,
+    new: Option<String>,
+}
+
+/// The paths that differ between `parent` and `commit`, with the blob each side holds (git
+/// says which side has the file, so a blob that can't be read is an error, not "not there").
+fn differing(repo: &Path, parent: &str, commit: &str) -> Result<Vec<Differing>> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args([
+            "diff-tree",
+            "-r",
+            "--no-renames",
+            "--raw",
+            "-z",
+            parent,
+            commit,
+        ])
+        .output()
+        .context("running git diff-tree")?;
+    anyhow::ensure!(
+        out.status.success(),
+        "git diff-tree {parent} {commit} failed"
+    );
+    let mut fields = out.stdout.split(|&b| b == 0).filter(|f| !f.is_empty());
+    let mut found = Vec::new();
+    while let Some(meta) = fields.next() {
+        let meta = String::from_utf8_lossy(meta);
+        let path = fields.next().context("git diff-tree: a path is missing")?;
+        let parts: Vec<&str> = meta.trim_start_matches(':').split(' ').collect();
+        let [old_mode, new_mode, old, new, ..] = parts.as_slice() else {
+            anyhow::bail!("git diff-tree: unexpected line {meta:?}");
+        };
+        // A submodule is no file of ours.
+        if *old_mode == "160000" || *new_mode == "160000" {
+            continue;
+        }
+        let side = |mode: &str, sha: &str| (mode != "000000").then(|| sha.to_owned());
+        found.push(Differing {
+            path: String::from_utf8_lossy(path).into_owned(),
+            old: side(old_mode, old),
+            new: side(new_mode, new),
+        });
+    }
+    Ok(found)
+}
+
+/// The bytes of the blob `sha`.
+fn blob(repo: &Path, sha: Option<&String>) -> Result<Option<Vec<u8>>> {
+    let Some(sha) = sha else { return Ok(None) };
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["cat-file", "blob", sha])
+        .output()
+        .context("running git cat-file")?;
+    anyhow::ensure!(out.status.success(), "git cat-file blob {sha} failed");
+    Ok(Some(out.stdout))
+}
+
+/// What a change did, for each `(commit, parent)` of `changes`, in order (oldest first is
+/// cheapest: the scratch tree is brought from one result to the next). An error is for that
+/// change alone.
+pub fn measure_changes(
+    repo: &Path,
+    changes: &[(String, String)],
+    mut progress: impl FnMut(usize, usize),
+) -> Vec<Result<Change>> {
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let scratch = std::env::temp_dir().join(format!(
+        "fp-change-{}-{}",
+        std::process::id(),
+        CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let cache = Arc::new(crate::walk::Cache::default());
+    let mut tree = ReuseTree::default();
+    let label = repo.to_string_lossy().into_owned();
+    let mut out = Vec::with_capacity(changes.len());
+    for (i, (commit, parent)) in changes.iter().enumerate() {
+        out.push(one(
+            repo, &label, &scratch, &mut tree, &cache, commit, parent,
+        ));
+        progress(i + 1, changes.len());
+    }
+    tree.discard();
+    remove_tree(&scratch);
+    out
+}
+
+fn one(
+    repo: &Path,
+    label: &str,
+    scratch: &Path,
+    tree: &mut ReuseTree,
+    cache: &Arc<crate::walk::Cache>,
+    commit: &str,
+    parent: &str,
+) -> Result<Change> {
+    let root = tree
+        .prepare(scratch, label, repo, commit)
+        .with_context(|| format!("exporting {commit}"))?;
+    cache.begin_snapshot();
+    let loaded = crate::project::measure_tree(&root, Some(cache), &Default::default(), &root);
+    cache.evict_unused(KEEP_SNAPSHOTS);
+    let tf = loaded.with_context(|| format!("measuring {commit}"))?;
+    let visible = crate::walk::Visible::new(&root, &tf.exclude)?;
+    let mut edits = Vec::new();
+    // Metadata and scripts that changed, with their bytes at the parent.
+    let mut packaging = Vec::new();
+    for d in differing(repo, parent, commit)? {
+        let rel = Path::new(&d.path);
+        let is_code = crate::lang::Language::of(rel).is_some();
+        let metadata = matches!(d.path.as_str(), "pyproject.toml" | "setup.py" | "setup.cfg");
+        let bare = rel.extension().is_none();
+        // Only what is read: code, the packaging files, files that may be scripts.
+        if !is_code && !metadata && !bare {
+            continue;
+        }
+        let before = blob(repo, d.old.as_ref())?;
+        if is_code {
+            // The walk's own answer: a file it would not have measured is not there.
+            let before = visible.keep(rel, before.clone());
+            let after = visible.keep(rel, blob(repo, d.new.as_ref())?);
+            if before.is_some() || after.is_some() {
+                edits.push(Edit {
+                    path: crate::walk::tidy(&root.join(&d.path))
+                        .to_string_lossy()
+                        .into_owned(),
+                    role: d.path.clone(),
+                    before,
+                    after,
+                });
+            }
+        }
+        if metadata {
+            packaging.push((d.path.clone(), before));
+        } else if bare {
+            packaging.push((d.path.clone(), visible.keep(rel, before)));
+        }
+    }
+    let mut result_pack = Packaging::read(&root);
+    result_pack.scripts = crate::dead::scripts::read(&tf.bare);
+    let parent_pack = change::parent_packaging(&root, &tf.bare, &result_pack, &packaging, scratch)?;
+    let read = |path: &str| std::fs::read(path).ok();
+    let mut change = change::measure(
+        &tf.files,
+        &edits,
+        &Setup {
+            tests: &tf.rules,
+            dead: &tf.config.dead,
+            result_pack: &result_pack,
+            parent_pack: &parent_pack,
+            params: crate::clones::Params::default(),
+            read: Some(&read),
+        },
+    )?;
+    // Places by their path in the project, not in the scratch tree.
+    let prefix = crate::walk::tidy(&root);
+    let relative = |path: &mut String| {
+        if let Ok(rel) = Path::new(path.as_str()).strip_prefix(&prefix) {
+            *path = rel.to_string_lossy().into_owned();
+        }
+    };
+    for place in &mut change.copies_left_out {
+        relative(&mut place.path);
+    }
+    for pair in &mut change.pairs_added {
+        relative(&mut pair.new.path);
+        relative(&mut pair.like.path);
+    }
+    if let Some(dead) = &mut change.dead {
+        for d in dead
+            .added_defs
+            .iter_mut()
+            .chain(&mut dead.orphaned_defs)
+            .chain(&mut dead.became_test_only_defs)
+        {
+            relative(&mut d.path);
+        }
+    }
+    Ok(change)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_blob_git_cannot_give_is_an_error_and_a_side_without_the_file_is_none() {
+        let repo = std::env::current_dir().unwrap();
+        assert!(blob(&repo, None).unwrap().is_none());
+        let missing = "0123456789abcdef0123456789abcdef01234567".to_owned();
+        assert!(blob(&repo, Some(&missing)).is_err());
+    }
+}

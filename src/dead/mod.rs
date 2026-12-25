@@ -19,7 +19,7 @@ use serde::Serialize;
 pub use sweep::{Config, Kind as ProjectKind, find};
 
 /// What a definition is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Function,

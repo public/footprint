@@ -56,6 +56,8 @@ fn review(args: &ReviewArgs, out: &mut impl Write) -> anyhow::Result<()> {
     let mut options = args.load.options(true);
     options.splits = false;
     options.clones = false;
+    // The one measurement of the tree serves the change measures too.
+    options.clone_tokens = args.json;
     let project = Project::load(std::slice::from_ref(&repo), &options)?;
     let against = if args.staged {
         Against::Staged
@@ -69,8 +71,17 @@ fn review(args: &ReviewArgs, out: &mut impl Write) -> anyhow::Result<()> {
             .map(|r| r.to_string_lossy().into_owned())
             .unwrap_or_else(|_| p.to_owned())
     };
-    let r = review::review(&project, &repo, &against, &shown)?;
+    let mut r = review::review(&project, &repo, &against, &shown)?;
     if args.json {
+        // Only here: the text output doesn't pay for it.
+        match review::change_measures(&repo, &against, &project) {
+            Ok(m) => r.change_measures = Some(m),
+            // `--hint` promises no errors.
+            Err(e) if !args.hint => {
+                footprint::sanitize::eprintln(format_args!("fp review: change measures: {e:#}"))
+            }
+            Err(_) => {}
+        }
         serde_json::to_writer(&mut *out, &r)?;
         writeln!(out)?;
     } else {

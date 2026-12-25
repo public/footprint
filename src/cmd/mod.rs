@@ -82,6 +82,7 @@ impl Load {
             cache: None,
             splits: true,
             clones: true,
+            clone_tokens: false,
         }
     }
 }

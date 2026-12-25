@@ -135,6 +135,18 @@ fn keep_name(node: Node<'_>, text: &str) -> bool {
 /// signature is left out (its names and parameters are what a copy changes first), and so are
 /// comments and a Python docstring.
 pub fn tokens(language: Language, node: Node<'_>, code: &[u8], function: usize) -> FnTokens {
+    tokens_with(language, node, code, function, false)
+}
+
+/// `tokens`, with each literal's text kept in its id when `keep_literals` (one token for each
+/// token of the blanked form, so the two line up): for telling an edited number from none.
+pub fn tokens_with(
+    language: Language,
+    node: Node<'_>,
+    code: &[u8],
+    function: usize,
+    keep_literals: bool,
+) -> FnTokens {
     let body = node.child_by_field_name("body").unwrap_or(node);
     let first_row = node.start_position().row;
     let docstring = (language == Language::Python)
@@ -156,7 +168,12 @@ pub fn tokens(language: Language, node: Node<'_>, code: &[u8], function: usize) 
             continue;
         }
         if literal_kind(language, kind) {
-            push(&mut out, LITERAL, n, first_row);
+            let id = if keep_literals {
+                hash(&code[n.byte_range()], 3) | DATA
+            } else {
+                LITERAL
+            };
+            push(&mut out, id, n, first_row);
         } else if n.child_count() == 0 {
             if n.is_missing() {
                 continue;
@@ -226,17 +243,25 @@ pub struct Tokenise<'a> {
     /// Where the functions being walked are in `out`, innermost last.
     open: Vec<usize>,
     paths: crate::repeats::subtrees::Paths,
+    keep_literals: bool,
 }
 
 impl<'a> Tokenise<'a> {
     pub fn new(language: Language, code: &'a [u8]) -> Self {
         Tokenise {
+            keep_literals: false,
             language,
             code,
             out: Vec::new(),
             open: Vec::new(),
             paths: crate::repeats::paths(),
         }
+    }
+
+    /// Keep each literal's text in its token (see [`tokens_with`]).
+    pub fn keeping_literals(mut self) -> Self {
+        self.keep_literals = true;
+        self
     }
 
     pub fn finish(self) -> Vec<((usize, usize), FnTokens)> {
@@ -292,7 +317,7 @@ impl<'t> crate::passes::Visitor<'t> for Tokenise<'_> {
         if n.is_named() && is_function(self.language, n.kind()) && n.kind() != "lambda" {
             let mut t = FnTokens::default();
             if n.byte_range().len() >= MIN_BYTES {
-                t = tokens(self.language, n, self.code, 0);
+                t = tokens_with(self.language, n, self.code, 0, self.keep_literals);
                 if t.ids.len() < super::MIN_TOKENS {
                     t = FnTokens::default();
                 }

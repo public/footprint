@@ -1,0 +1,16 @@
+# The places the reading was given, written first from the dumps (no verdicts here; verdicts.txt was written after reading each place).
+# The run and tokens columns were looked up after the verdicts (a throwaway build that prints, for each place, the pair's longest shared run and the shorter function's tokens); they change no verdict.
+# list | project | commit | path | name | line | confidence | run | tokens | passes run*10>=tokens*8 (looked up afterwards)
+missed | wicket | 0db4cbbeae32e56c32e8d40bbda6c7eb49eed65c | crates/wicket-console/src/messages.rs | receipts_json | 190 | - | 48 | 102 | no
+missed | wicket | 0db4cbbeae32e56c32e8d40bbda6c7eb49eed65c | crates/wicket-console/src/names_view.rs | row_with | 176 | - | 64 | 140 | no
+missed | wicket | 6879a8c6cd8e11c03afc17fb41ff7e262408297b | crates/wicket-console/src/manifests.rs | own_widening | 409 | - | 46 | 181 | no
+missed | wicket | 7f5fb88792f1430a59122f23f52755e7642e478f | crates/wicket-egress/src/egress/connect.rs | Egress.refuse_uncovered | 117 | - | 52 | 85 | no
+missed | wicket | 7f5fb88792f1430a59122f23f52755e7642e478f | crates/wicket-egress/src/egress/hosts.rs | Egress.refuse | 173 | - | 26 | 84 | no
+missed | wicket | c5f6ca44c4aa0e58adcb747a569e60a31b36fe96 | crates/wicket-node/src/nodesrv/warmdir.rs | sweep | 466 | - | 65 | 113 | no
+missed | wicket | df81a96ecc4dee471bbb00cedb4459e457cfe5f6 | crates/wicket-sandbox/src/lib.rs | Docker.exited_boxes | 1245 | - | 68 | 138 | no
+added | wicket | 15315dee142be35cd1d7479b7e4f2b58c13beced | crates/wicket-store/src/migrations/0062_identities_principal_index.rs | STEP | 10 | high | - | - | -
+added | wicket | 378dbe557e4949c582f8160e7cec1bd36c8254df | crates/wicket-store/src/migrations/0063_child_carves.rs | STEP | 9 | high | - | - | -
+added | wicket | 807959fd47a6515da50e9811a95f02bf2888bfb2 | crates/wicket-store/src/migrations/0065_idle_watches.rs | STEP | 9 | high | - | - | -
+added | wicket | c8df691503b900cb326775b30929027132d35ba9 | crates/wicket-store/src/migrations/0064_run_history_indexes.rs | STEP | 9 | high | - | - | -
+missed | thefuck | 1683f45e940a25a87b989c0e121a03018661e097 | thefuck/rules/go_unknown_command.py | get_golang_commands | 7 | - | 22 | 88 | no
+missed | thefuck | 84c16fb69a4c0abcb9fe1c90787076800320a950 | thefuck/rules/gem_unknown_command.py | _get_all_commands | 18 | - | 30 | 60 | no

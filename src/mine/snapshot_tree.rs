@@ -19,7 +19,7 @@ const MAX_UPDATE_PATH_BYTES: usize = 32 * 1024;
 
 /// A reused scratch tree for one repository's successive snapshots, or none after an error.
 #[derive(Default)]
-pub(super) struct ReuseTree {
+pub(crate) struct ReuseTree {
     active: Option<ActiveTree>,
 }
 
@@ -34,7 +34,7 @@ struct ActiveTree {
 
 impl ReuseTree {
     /// Discard the reusable tree, if one is active.
-    pub(super) fn discard(&mut self) {
+    pub(crate) fn discard(&mut self) {
         if let Some(a) = self.active.take() {
             remove_tree(&a.tree);
         }
@@ -43,7 +43,7 @@ impl ReuseTree {
     /// Make the tree hold `commit` of `repo` and return its path: update the last snapshot in
     /// place when it is safe, else export a fresh tree. A failed update discards the tree and
     /// exports this same snapshot in full; only an export that also fails is an error.
-    pub(super) fn prepare(
+    pub(crate) fn prepare(
         &mut self,
         scratch: &Path,
         repo: &str,
@@ -416,7 +416,7 @@ fn tree_has_export_subst(repo: &Path, revision: &str) -> Result<bool> {
 }
 
 /// Remove a scratch tree; one that is already gone is no failure.
-pub(super) fn remove_tree(tree: &Path) {
+pub(crate) fn remove_tree(tree: &Path) {
     match std::fs::remove_dir_all(tree) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

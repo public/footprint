@@ -183,7 +183,13 @@ reference prints the tiers below in full. `--json` has the same as
 `unvouched`. Changed paths fp doesn't read (docs, scripts, data) are named once on a
 `not measured` line instead of being dropped. `--hint` is for a git hook: nothing when there is
 nothing to say (a file fp couldn't parse is something to say), and no errors. It is advice and
-always exits 0.
+always exits 0. `--json` also has `change_measures` (not in the text, so the text costs no more):
+what the change did to duplication and dead code, the numbers `fp calibrate --dump` records for
+each change (`clones_added`, `copies_missed` with the places, `dead`, the pairs and definitions
+named, and so on, described there). With `--json` the tree is measured once, for the review and
+for these. The result is the working tree (the index for `--staged`), the parent the same files
+with each changed file as the base had it; it is left out, with a line on stderr, when it could
+not be measured.
 
 **Partners left out.** `--all` names the usual partners (at least half of a changed file's changes,
 the rest as for `fp plan`) the change left out; by default they are not printed and don't keep a
@@ -237,7 +243,46 @@ commit order within the week. SZZ's fix pairs still come from every commit, so e
 change's later-fix outcome is unchanged. `--dump FILE` writes every measured change's measures,
 date and outcome as JSON lines for research on metrics the priors don't cover (changes still
 inside the window are kept with `fixed_later` null and `observed` false); a dump with zero
-judged changes fails with a non-zero exit and says so.
+judged changes fails with a non-zero exit and says so. Each dump row also has
+`change_measures`, read from the history for the dump only (plain `calibrate` and `validate`
+don't pay for it): what the change did to duplication and dead code. `clone_pairs_added`
+counts the pairs that became copies with an end the change added or edited (a moved, renamed or
+split function adds none, nor do two copies split the same way); `clones_added` counts the
+functions in them (a new function through any such pair, an edited one only through a pair with
+a function that was there before: one pasted function is one);
+`edited_any_clone_group` says whether it edited any function that had a copy; `copies_missed`
+(and `copies_left_out`, the places) counts copies of an edited function that were not edited in
+the part they share with it (`clone_groups_edited` and `clone_groups_with_member_left_out` count
+the groups); `literal_cases_unread` counts the edits of a number or string whose copy's
+literals could not be read. `dead` has `added` and `orphaned` (definitions now dead that were
+new, or reached before), `became_test_only`, and `added_low` and `orphaned_low` for those whose
+name also appears in a string; it is `null` when the change touches no Python or Rust file or
+turns a package or crate from application into library or back (the roots move). Names come
+with the counts, at most 20 of each list (the counts are the whole): `pairs_added`, the pairs
+`clone_pairs_added` counts as `new` (the function the change wrote or edited) and `like` (the
+one it resembles), each `{path, name, line}`, with `similarity`, `run` (the most tokens of an
+unbroken run the two share) and `tokens` (of the shorter), the same numbers `fp --json` gives a
+copy, the most alike (`run` over `tokens`) first, then by path and line; and in `dead`,
+`added_defs`, `orphaned_defs` and `became_test_only_defs`, each `{path, name, line, kind,
+confidence}` (`name` has its owners', `Class::method`; `confidence` is `null` for a definition
+only tests reach; low ones are listed and marked), by confidence, then path and line. The
+order doesn't depend on threads. The whole `change_measures` is `null`, with a line on stderr,
+when the change could not be measured. These are numbers for research, not advice: in the only
+reading so far (one reader, wicket and thefuck, [note 36](research/36-change-measures.md)) 7 of the 9
+`copies_missed` places and all 4 `dead.added` places were wrong.
+
+Limits of `change_measures`, as the review of the first version found them: (1) A file with a syntax
+error is still measured (the parser recovers around it), and the numbers can then be wrong with no
+sign in `change_measures`. In `fp review --json` the changed file with a syntax error on the result
+side is named in `unvouched` (`parse_error`, the first line); a dump row shows nothing at all. (2) A file renamed and edited at once is
+a deleted file and a new one, whose definitions are matched only when their text is identical: a
+dead function in it counts as `dead.added` although it was dead before. (3) Lines and paths: `copies_left_out` has the line the copy has at the
+parent; `pairs_added` and the `dead` lists have the line of the result. Paths in `fp review
+--json` are as the other paths of that output (absolute when `--root` is given or fp runs from a
+subdirectory, relative to the repository otherwise); those of a dump row are relative to the
+repository. (4) `calibrate --dump` writes its scratch tree of snapshots under the temporary
+directory and removes it at the end and on an error; killed by a signal (Ctrl-C) it leaves it
+there, as `fp mine tokens` does.
 
 A change needs time to be fixed, so each gets the same window of it: `--window` (default
 `auto`) is the 75th percentile of the history's own fix delays in days (the median would drop

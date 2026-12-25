@@ -226,6 +226,7 @@ fn rows_for(commit: &CommitRecord, tree: &Path, options: &Options) -> Result<Vec
             cache: None,
             splits: false,
             clones: true,
+            clone_tokens: false,
         },
     )?;
     let (files, graph) = (&project.files, &project.graph);

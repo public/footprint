@@ -45,6 +45,9 @@ pub struct Options {
     /// Find duplicated functions (`crate::clones`). Off for commands that don't read the
     /// result: the comparison covers the whole project.
     pub clones: bool,
+    /// Measure the clone tokens even when `clones` is off (what `fp review --json` reads the
+    /// change measures from, so the tree is measured once). The files then carry them.
+    pub clone_tokens: bool,
 }
 
 impl Default for Options {
@@ -61,6 +64,7 @@ impl Default for Options {
             cache: None,
             splits: true,
             clones: true,
+            clone_tokens: false,
         }
     }
 }
@@ -105,8 +109,63 @@ pub struct Project {
     /// Whether the project runs strict type checking, from its configuration at the root
     /// (`crate::typing::Strictness`).
     pub strictness: crate::typing::Strictness,
+    /// The files without an extension the walk met (maybe scripts).
+    pub bare: Vec<PathBuf>,
+    /// The globs the walk left out (vendored code, the configuration's, the command's).
+    pub exclude: Vec<String>,
+    /// Whether the files carry their clone tokens (`clones` or `clone_tokens` was on).
+    pub clone_tokens: bool,
     /// The project's triggered guidance blocks, compiled from its configuration.
     pub guidance: crate::guidance::Rules,
+}
+
+/// A tree measured as `Project::load` measures it up to the dead-code and clone searches: the
+/// files with their clone tokens and dead facts, and what the searches need besides.
+pub struct TreeFiles {
+    pub files: Vec<FileMetrics>,
+    /// The files without an extension the walk met (maybe scripts).
+    pub bare: Vec<PathBuf>,
+    pub config: crate::config::Config,
+    pub rules: crate::testcode::TestRules,
+    /// The globs the walk left out (vendored code, the configuration's, the command's).
+    pub exclude: Vec<String>,
+}
+
+/// Measure the tree at `root` with clone tokens on, the way `Project::load` does with the same
+/// `options` (what to exclude, the configuration file, looked for at `config_root`: the
+/// snapshot's own root, never a repository above a scratch directory), without the searches. An exported
+/// snapshot has no repository: its configuration is the one in the tree.
+pub fn measure_tree(
+    root: &Path,
+    cache: Option<&crate::walk::Cache>,
+    options: &Options,
+    config_root: &Path,
+) -> Result<TreeFiles> {
+    let roots = [root.to_path_buf()];
+    let mut exclude = options.exclude.clone();
+    if !options.vendored {
+        exclude.extend(crate::walk::vendored(root));
+    }
+    let config = crate::config::Config::load(config_root, options.config.as_deref())?;
+    config.dead.check()?;
+    let rules = crate::testcode::TestRules::new(&config.tests)?
+        .with_typing(&config.typing)?
+        .with_clone_tokens(true);
+    exclude.extend(config.paths.exclude.iter().cloned());
+    if let Some(cache) = cache {
+        cache.scope(&format!(
+            "{:?} {:?} clones={}",
+            config.tests, config.typing, true
+        ));
+    }
+    let (files, _, bare) = crate::walk::measure_all_and_bare(&roots, &exclude, &rules, cache)?;
+    Ok(TreeFiles {
+        files,
+        bare,
+        config,
+        rules,
+        exclude,
+    })
 }
 
 /// Load the repository's config and compile its guidance blocks from the same root.
@@ -149,12 +208,14 @@ impl Project {
         let rules = crate::testcode::TestRules::new(&config.tests)?
             .with_base(anchor.clone())
             .with_typing(&config.typing)?
-            .with_clone_tokens(options.clones);
+            .with_clone_tokens(options.clones || options.clone_tokens);
         exclude.extend(config.paths.exclude.iter().cloned());
         if let Some(cache) = &options.cache {
             cache.scope(&format!(
                 "{:?} {:?} clones={}",
-                config.tests, config.typing, options.clones
+                config.tests,
+                config.typing,
+                options.clones || options.clone_tokens
             ));
         }
         let (mut files, skipped, bare) =
@@ -257,6 +318,9 @@ impl Project {
         }
         let strictness = crate::typing::Strictness::detect(&strict_roots, &present);
         Ok(Project {
+            bare,
+            exclude,
+            clone_tokens: options.clones || options.clone_tokens,
             strictness,
             config,
             guidance,

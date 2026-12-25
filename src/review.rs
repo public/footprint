@@ -69,6 +69,10 @@ pub struct Review {
     /// Changed code files whose clean result fp can't vouch for, and why.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub unvouched: Vec<Unvouched>,
+    /// What the change did to duplication and dead code (`crate::change`): in the JSON only, and
+    /// only when it could be measured (the reason is said on stderr otherwise).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub change_measures: Option<crate::change::Change>,
 }
 
 /// A changed code file whose clean result fp can't vouch for: fp couldn't read all of it, or a
@@ -705,7 +709,225 @@ pub fn review(
         stale_calibration: cal.as_ref().and_then(|c| crate::calibrate::stale(repo, c)),
         guidance,
         unvouched,
+        change_measures: None,
     })
+}
+
+/// What the change did to duplication and dead code, for `fp review --json`. The result is the
+/// working tree read again with clone tokens and dead facts (a changed file as `against` has it:
+/// the index's for `--staged`); the parent is the same files with each changed file's bytes at
+/// the base. Metadata and scripts are read from the working tree, as the base had them where
+/// they changed.
+///
+/// `project` is that tree measured once, with its clone tokens (`Options::clone_tokens`): the
+/// review and the change measures read the same files, nothing is measured twice.
+pub fn change_measures(
+    repo: &Path,
+    against: &Against,
+    project: &crate::project::Project,
+) -> Result<crate::change::Change> {
+    use crate::change::{self, Edit, Setup};
+    let against = match against {
+        Against::WorkingTree(base) => Against::WorkingTree(merge_base(repo, base)?),
+        Against::Staged => Against::Staged,
+    };
+    anyhow::ensure!(
+        project.clone_tokens,
+        "the project was measured without clone tokens (the change measures need them)"
+    );
+    let rules = crate::testcode::TestRules::new(&project.config.tests)?
+        .with_typing(&project.config.typing)?
+        .with_clone_tokens(true);
+    let visible = crate::walk::Visible::new(repo, &project.exclude)?;
+    // The files the change touched that the project did not measure as they are in the result,
+    // measured from their bytes at the result.
+    let project_paths: std::collections::HashSet<&str> =
+        project.files.iter().map(|f| f.path.as_str()).collect();
+    let mut fresh: Vec<crate::measure::FileMetrics> = Vec::new();
+    let mut touched: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let base = match &against {
+        Against::Staged => "HEAD".to_owned(),
+        Against::WorkingTree(base) => base.clone(),
+    };
+    // A side that has the file but whose bytes can't be had is an error, not "not there".
+    let at_base = |name: &str| -> Result<Option<Vec<u8>>> {
+        match git(repo, &["show", &format!("{base}:{name}")]) {
+            Ok(b) => Ok(Some(b)),
+            Err(_) if !exists(repo, &format!("{base}:{name}"))? => Ok(None),
+            Err(e) => Err(e.context(format!("{name} at {base}"))),
+        }
+    };
+    let mut edits = Vec::new();
+    for (name, before, after) in changes(repo, &against)? {
+        // The walk skips symlinks: a link is no file here, on either side (its "bytes" would be
+        // its target's, or its target path).
+        let link_now = match &against {
+            Against::Staged => is_link(repo, &["ls-files", "-s", "--", &name])?,
+            Against::WorkingTree(_) => std::fs::symlink_metadata(repo.join(&name))
+                .is_ok_and(|m| m.file_type().is_symlink()),
+        };
+        let link_was = is_link(repo, &["ls-tree", &base, "--", &name])?;
+        let (before, after) = (before.filter(|_| !link_was), after.filter(|_| !link_now));
+        let gone = link_now
+            || match &against {
+                Against::Staged => !exists(repo, &format!(":{name}"))?,
+                Against::WorkingTree(_) => !repo.join(&name).exists(),
+            };
+        anyhow::ensure!(
+            after.is_some() || gone,
+            "{name}: its changed version can't be read"
+        );
+        anyhow::ensure!(
+            before.is_some() || link_was || at_base(&name)?.is_none(),
+            "{name}: its version at {base} can't be read"
+        );
+        let rel = Path::new(&name);
+        let before = visible.keep(rel, before);
+        let after = visible.keep(rel, after);
+        let path = crate::walk::tidy(&repo.join(&name))
+            .to_string_lossy()
+            .into_owned();
+        // The project measured these very bytes when the file is in the working tree as `after`
+        // has it (always, but for a staged change the working tree has changed again).
+        let measured = after.is_some()
+            && project_paths.contains(path.as_str())
+            && match &against {
+                Against::WorkingTree(_) => true,
+                Against::Staged => std::fs::read(repo.join(&name)).ok() == after,
+            };
+        if !measured {
+            touched.insert(path.clone());
+            if let (Some(bytes), Some((language, grammar))) =
+                (&after, crate::lang::Language::of(rel))
+            {
+                fresh.push(crate::measure::measure_file(
+                    Path::new(&path),
+                    rel,
+                    language,
+                    grammar,
+                    bytes,
+                    &rules,
+                )?);
+            }
+        }
+        if before.is_some() || after.is_some() {
+            edits.push(Edit {
+                path,
+                role: name,
+                before,
+                after,
+            });
+        }
+    }
+    // Packaging files and scripts that changed, with their bytes at the base.
+    let mut packaging: Vec<(String, Option<Vec<u8>>)> = Vec::new();
+    for name in packaging_changes(repo, &against, &base)? {
+        let metadata = matches!(name.as_str(), "pyproject.toml" | "setup.py" | "setup.cfg");
+        let bare = Path::new(&name).extension().is_none();
+        if !metadata && !bare {
+            continue;
+        }
+        let before = at_base(&name)?;
+        packaging.push((
+            name.clone(),
+            if metadata {
+                before
+            } else {
+                visible.keep(Path::new(&name), before)
+            },
+        ));
+    }
+    let mut result_pack = crate::dead::sweep::Packaging::read(repo);
+    result_pack.scripts = crate::dead::scripts::read(&project.bare);
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let scratch = std::env::temp_dir().join(format!(
+        "fp-review-{}-{}",
+        std::process::id(),
+        CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&scratch)?;
+    let parent_pack =
+        change::parent_packaging(repo, &project.bare, &result_pack, &packaging, &scratch);
+    let _ = std::fs::remove_dir_all(&scratch);
+    let parent_pack = parent_pack?;
+    let read = |path: &str| std::fs::read(path).ok();
+    let files: Vec<&crate::measure::FileMetrics> = project
+        .files
+        .iter()
+        .filter(|f| !touched.contains(&f.path))
+        .chain(&fresh)
+        .collect();
+    change::measure_refs(
+        &files,
+        &edits,
+        &Setup {
+            tests: &rules,
+            dead: &project.config.dead,
+            result_pack: &result_pack,
+            parent_pack: &parent_pack,
+            params: crate::clones::Params::default(),
+            read: Some(&read),
+        },
+    )
+}
+
+/// Whether the listing a git command gives (`ls-files -s`, `ls-tree`) says its path is a
+/// symbolic link (mode 120000).
+fn is_link(repo: &Path, args: &[&str]) -> Result<bool> {
+    let out = git(repo, args)?;
+    Ok(String::from_utf8_lossy(&out).starts_with("120000"))
+}
+
+/// Whether git has a path by this name (`rev:path`, `:path` for the index), whether or not its
+/// blob can be read: `rev-parse --verify` is 0 for a path that is there, 1 for none, and
+/// anything else is an error.
+fn exists(repo: &Path, spec: &str) -> Result<bool> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["rev-parse", "-q", "--verify", spec])
+        .output()
+        .context("running git rev-parse")?;
+    match out.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => anyhow::bail!(
+            "git rev-parse {spec}: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ),
+    }
+}
+
+/// The changed paths: from them the packaging files at the root (`setup.py` among the code
+/// files) and the files without an extension are read.
+fn packaging_changes(repo: &Path, against: &Against, base: &str) -> Result<Vec<String>> {
+    let mut names = match against {
+        Against::Staged => crate::gitpath::nul_paths(&git(
+            repo,
+            &[
+                "diff",
+                "--cached",
+                "--name-only",
+                "-z",
+                "--no-renames",
+                "HEAD",
+            ],
+        )?),
+        Against::WorkingTree(_) => {
+            let mut n = crate::gitpath::nul_paths(&git(
+                repo,
+                &["diff", "--name-only", "-z", "--no-renames", base],
+            )?);
+            n.extend(crate::gitpath::nul_paths(&git(
+                repo,
+                &["ls-files", "-z", "--others", "--exclude-standard"],
+            )?));
+            n
+        }
+    };
+    names.sort();
+    names.dedup();
+    Ok(names)
 }
 
 /// How the review reads as text.
@@ -999,6 +1221,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn exists_tells_a_lost_blob_from_a_missing_path() {
+        let root = std::env::temp_dir().join(format!("review-exists-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let git = |args: &[&str]| {
+            let o = Command::new("git")
+                .current_dir(&root)
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{args:?}");
+            String::from_utf8(o.stdout).unwrap()
+        };
+        git(&["init", "-q"]);
+        std::fs::write(root.join("a.py"), "x = 1\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "m"]);
+        let sha = git(&["rev-parse", "HEAD:a.py"]);
+        let sha = sha.trim();
+        std::fs::remove_file(root.join(".git/objects").join(&sha[..2]).join(&sha[2..])).unwrap();
+        assert!(exists(&root, "HEAD:a.py").unwrap());
+        assert!(!exists(&root, "HEAD:b.py").unwrap());
+        assert!(exists(&root.join("nowhere"), "HEAD:a.py").is_err());
+    }
+
+    #[test]
     fn an_unmeasured_file_is_labelled_unless_it_is_a_test_and_still_counts_as_changed() {
         let tests = TestRules::default();
         let mut code_files = 0;
@@ -1038,6 +1294,7 @@ mod tests {
             stale_calibration: None,
             guidance: Vec::new(),
             unvouched,
+            change_measures: None,
         };
         let said = text(&r, Shown::default());
         assert!(
@@ -1077,6 +1334,7 @@ mod tests {
             stale_calibration: None,
             guidance: Vec::new(),
             unvouched: Vec::new(),
+            change_measures: None,
         };
         let said = text(&r, Shown::default());
         assert_eq!(said, "fp review: COMMIT AS IS  (1 code file changed)\n");

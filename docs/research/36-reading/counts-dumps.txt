@@ -1,0 +1,14 @@
+# Counts recounted from the dumps themselves. 'x (y)' = changes with the number > 0 (total).
+# Each line: file | sha256 (first 12) | counts. The files are in the working directories /workspace/dres and /workspace/results of the developer; the sha256 names them.
+wicket e196a82, 100 changes (94 rows), pair 1, branch dump | dres/pair1/branch/dump.1.jsonl | ab151272f875 | {'rows': 94, 'null': 0, 'dead_null': 1, 'clones_added': [16, 31], 'pairs_added': [16, 44], 'edited_any': 17, 'left_out_groups': 5, 'copies_missed': [5, 7], 'literal_unread': 0, 'dead_added': [4, 4], 'orphaned': [0, 0], 'became_test_only': [1, 2]}
+wicket, 100 changes, round 3 branch dump (dres/r5) | dres/r5/dump.new.jsonl | d01c71ea9232 | {'rows': 94, 'null': 0, 'dead_null': 1, 'clones_added': [16, 31], 'pairs_added': [16, 44], 'edited_any': 17, 'left_out_groups': 5, 'copies_missed': [5, 7], 'literal_unread': 0, 'dead_added': [4, 4], 'orphaned': [0, 0], 'became_test_only': [1, 2]}
+thefuck c7e7e1d, 89 rows | results/tf/tf.jsonl | 07e28874dd60 | {'rows': 89, 'null': 0, 'dead_null': 0, 'clones_added': [3, 3], 'pairs_added': [3, 3], 'edited_any': 2, 'left_out_groups': 2, 'copies_missed': [2, 2], 'literal_unread': 0, 'dead_added': [0, 0], 'orphaned': [0, 0], 'became_test_only': [0, 0]}
+
+100 changes, round 3: main dump vs branch dump (0ca3818f8477 vs d01c71ea9232): 94 and 94 rows, rows equal apart from change_measures: True
+25 changes, pair 1: main 103b718c041a branch 83dae2941c4d: 23 and 23 rows, equal apart from change_measures: True
+25 changes, pair 2: main 103b718c041a branch 83dae2941c4d: 23 and 23 rows, equal apart from change_measures: True
+25 changes, pair 3: main 103b718c041a branch 83dae2941c4d: 23 and 23 rows, equal apart from change_measures: True
+25 changes, pair 4: main 103b718c041a branch 83dae2941c4d: 23 and 23 rows, equal apart from change_measures: True
+25 changes, pair 5: main 103b718c041a branch 83dae2941c4d: 23 and 23 rows, equal apart from change_measures: True
+25 changes, pair 6: main 103b718c041a branch 83dae2941c4d: 23 and 23 rows, equal apart from change_measures: True
+KEEP_SNAPSHOTS 3 vs 2 dumps (dres/r6): dump.1.k3.jsonl d01c71ea9232, dump.2.k2.jsonl d01c71ea9232, dump.3.k3.jsonl d01c71ea9232, dump.4.k2.jsonl d01c71ea9232; all four byte-identical: True

@@ -89,6 +89,11 @@ test roots.
 | microforge (58babe45) | 0 | the first run had 1 false item (`type Data = Bytes;` in a trait impl, an associated type), fixed |
 | wicket (426398de) | 1 medium | `experiments/hibernate/mock_llm.py: has_tool_result`: one `git grep` hit, its definition: really dead. A first false item (`sql_message`, used in `#[error("{}", sql_message(.0))]`) is fixed |
 
+A later wicket (807959fd) gives 60 high-confidence dead items on main's build, all of them the
+`const STEP` of the migration files, which `crates/wicket-store/build.rs` generates a table from
+and uses (`m{file}::STEP`): a use fp's by-name sweep does not see (found reading the change
+measures, note 36; a bead is filed). The 1 medium above is from before it.
+
 Against vulture 2.16 (`--min-confidence 60`, run by the operator on main of each repository, scripts
 without `.py` included), among functions, methods, classes and constants of the files fp measures
 the two tools agree: the one item `has_tool_result`. What vulture adds is out of scope here: local
