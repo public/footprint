@@ -17,6 +17,7 @@ pub mod reads;
 pub mod report;
 pub mod shell;
 pub mod shell_eval;
+mod snapshot_tree;
 pub mod steps;
 pub mod szz;
 pub mod tokens;

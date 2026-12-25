@@ -21,10 +21,12 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
+use std::process::{Command, Stdio};
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
+use super::snapshot_tree::{ReuseTree, remove_tree};
 use crate::project::{self, Project};
 use crate::stats::{partial_spearman, spearman};
 
@@ -663,7 +665,7 @@ pub fn measure_snapshots(
     let mut measured = Vec::new();
     let mut skipped = 0;
     let mut done = 0;
-    let mut cache: Option<(String, std::sync::Arc<crate::walk::Cache>)> = None;
+    let mut state = SnapshotState::default();
     let mut at_base: BTreeMap<(String, String), Vec<&Task>> = BTreeMap::new();
     // Snapshots are visited oldest first within a repository, so that neighbours share the most
     // and the cache can drop what recent snapshots didn't use; results are put back in key
@@ -680,7 +682,7 @@ pub fn measure_snapshots(
             Side::Head,
             &dir_of,
             &scratch,
-            &mut cache,
+            &mut state,
             &mut out,
         );
         head_out.insert(key, out);
@@ -719,7 +721,7 @@ pub fn measure_snapshots(
             Side::Base,
             &dir_of,
             &scratch,
-            &mut cache,
+            &mut state,
             &mut out,
         );
         base_out.insert(key, out);
@@ -727,6 +729,7 @@ pub fn measure_snapshots(
     for out in base_out.into_values() {
         measured.extend(out.into_iter().map(|(_, m)| m));
     }
+    state.tree.discard();
     remove_tree(&scratch);
     (measured, skipped)
 }
@@ -761,7 +764,6 @@ fn commit_times<'c>(
     commits: impl Iterator<Item = &'c str>,
 ) -> std::collections::HashMap<String, i64> {
     use std::io::Write;
-    use std::process::{Command, Stdio};
     let mut times = std::collections::HashMap::new();
     let Ok(mut child) = Command::new("git")
         .arg("-C")
@@ -805,6 +807,14 @@ fn commit_times<'c>(
     times
 }
 
+/// What one `measure_snapshots` call carries between snapshots: the file-measurement cache
+/// and the repository's reusable tree.
+#[derive(Default)]
+struct SnapshotState {
+    cache: Option<(String, std::sync::Arc<crate::walk::Cache>)>,
+    tree: ReuseTree,
+}
+
 /// Measure `ts` at one snapshot; returns how many were skipped.
 fn measure_at<'a>(
     (repo, commit): (&str, &str),
@@ -812,12 +822,12 @@ fn measure_at<'a>(
     side: Side,
     dir_of: &impl Fn(&str) -> Result<std::path::PathBuf>,
     scratch: &Path,
-    cache: &mut Option<(String, std::sync::Arc<crate::walk::Cache>)>,
+    state: &mut SnapshotState,
     out: &mut Vec<(&'a Task, TaskCode)>,
 ) -> usize {
     // One repository's snapshots share most of their files: measure each version of a file once.
-    if cache.as_ref().is_none_or(|(r, _)| r != repo) {
-        *cache = Some((repo.to_owned(), std::sync::Arc::default()));
+    if state.cache.as_ref().is_none_or(|(r, _)| r != repo) {
+        state.cache = Some((repo.to_owned(), std::sync::Arc::default()));
     }
     let dir = match dir_of(repo) {
         Ok(d) => d,
@@ -826,13 +836,14 @@ fn measure_at<'a>(
             return ts.len();
         }
     };
-    let tree = super::join::scratch_tree(scratch);
-    if let Err(e) = super::join::export(&dir, commit, &tree) {
-        crate::sanitize::eprintln(format_args!("fp: {repo} {commit}: {e:#}"));
-        remove_tree(&tree);
-        return ts.len();
-    }
-    let shared = cache.as_ref().map(|(_, c)| c.clone());
+    let tree = match state.tree.prepare(scratch, repo, &dir, commit) {
+        Ok(tree) => tree,
+        Err(e) => {
+            crate::sanitize::eprintln(format_args!("fp: {repo} {commit}: {e:#}"));
+            return ts.len();
+        }
+    };
+    let shared = state.cache.as_ref().map(|(_, c)| c.clone());
     if let Some(c) = &shared {
         c.begin_snapshot();
     }
@@ -853,7 +864,7 @@ fn measure_at<'a>(
         Ok(p) => p,
         Err(e) => {
             crate::sanitize::eprintln(format_args!("fp: {repo} {commit}: {e:#}"));
-            remove_tree(&tree);
+            state.tree.discard();
             return ts.len();
         }
     };
@@ -868,17 +879,7 @@ fn measure_at<'a>(
         };
         out.push((t, m));
     }
-    remove_tree(&tree);
     0
-}
-
-/// Remove a scratch tree; one that is already gone is no failure.
-fn remove_tree(tree: &Path) {
-    match std::fs::remove_dir_all(tree) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => crate::sanitize::eprintln(format_args!("fp: removing {}: {e}", tree.display())),
-    }
 }
 
 pub fn analyse(
