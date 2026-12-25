@@ -92,7 +92,7 @@ pub fn load(root: &Path) -> Option<(RepoActivity, SummaryInfo)> {
     if std::env::var("FP_ACTIVITY").is_ok_and(|v| v == "off") {
         return None;
     }
-    let forge = std::env::var("MF_URL").ok().filter(|u| !u.is_empty())?;
+    let forge = forge_url()?;
     let origin = origin_url(root)?;
     let Some(name) = name_on_forge(&origin, &forge) else {
         crate::sanitize::eprintln(format_args!(
@@ -197,6 +197,12 @@ fn origin_url(root: &Path) -> Option<String> {
     Some(url.trim().to_owned()).filter(|u| !u.is_empty())
 }
 
+/// `MF_URL` without the white space around it; `None` when that leaves nothing.
+fn forge_url() -> Option<String> {
+    let url = std::env::var("MF_URL").ok()?;
+    Some(url.trim().to_owned()).filter(|u| !u.is_empty())
+}
+
 /// NAME, when `origin` is `FORGE/git/NAME` (`.git` and a trailing `/` optional): the same scheme
 /// and host in any case, the same port as written, the same path, and no user name or password.
 fn name_on_forge(origin: &str, forge: &str) -> Option<String> {
@@ -226,41 +232,71 @@ fn name_on_forge(origin: &str, forge: &str) -> Option<String> {
     .then(|| name.to_owned())
 }
 
-/// Why `origin`, which `name_on_forge` refused, has no summary. When the user name is all
-/// that is in the way, say so: the two URLs printed without it would look the same.
+/// Why `origin`, which `name_on_forge` refused, has no summary. When a user name in either URL
+/// is all that is in the way, say so: the two URLs printed without it would look the same.
 fn why_left_out(origin: &str, forge: &str) -> String {
-    let only_a_user_name = origin.split_once("://").is_some_and(|(scheme, rest)| {
-        let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
-        authority.rsplit_once('@').is_some_and(|(_, host)| {
-            name_on_forge(&format!("{scheme}://{host}/{path}"), forge).is_some()
-        })
-    });
-    if only_a_user_name {
-        "origin's URL holds a user name (expected MF_URL/git/NAME without one)".to_owned()
-    } else {
-        format!(
+    let (bare_origin, bare_forge) = (without_user_name(origin), without_user_name(forge));
+    let only_a_user_name = name_on_forge(
+        bare_origin.as_deref().unwrap_or(origin),
+        bare_forge.as_deref().unwrap_or(forge),
+    )
+    .is_some();
+    match (only_a_user_name, bare_origin, bare_forge) {
+        (true, Some(_), None) => {
+            "origin's URL holds a user name (expected MF_URL/git/NAME without one)".to_owned()
+        }
+        (true, None, Some(_)) => "MF_URL holds a user name (set it without one)".to_owned(),
+        (true, Some(_), Some(_)) => {
+            "origin's URL and MF_URL hold a user name (expected both without one)".to_owned()
+        }
+        _ => format!(
             "origin {} isn't on MF_URL {} (/git/NAME)",
             without_secrets(origin),
             without_secrets(forge)
-        )
+        ),
     }
 }
 
+/// `url` without the user name (and password) before its host, if it has one.
+fn without_user_name(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let (_, host) = authority.rsplit_once('@')?;
+    Some(format!("{scheme}://{host}{path}"))
+}
+
 /// A URL fit to print: without what may hold a token (user name, password, query, fragment).
-/// Everything up to the last `@` goes, so a `/` or `@` inside a password doesn't leak it.
+/// Everything up to the last `@` goes, so a `/` or `@` inside a password doesn't leak it. A `?`
+/// or `#` before that `@` may open a query or fragment that holds it, or be part of a password:
+/// which can't be told, so then only the scheme is printed.
 fn without_secrets(url: &str) -> String {
-    let (scheme, rest) = url
-        .find("://")
-        .map_or(("", url), |i| url.split_at(i + "://".len()));
-    let rest = rest.rsplit_once('@').map_or(rest, |(_, after)| after);
-    let rest = rest.split(['?', '#']).next().unwrap_or_default();
+    let is_scheme = |s: &str| {
+        s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+    };
+    let (scheme, rest) = match url.find("://") {
+        Some(i) if is_scheme(&url[..i]) => url.split_at(i + "://".len()),
+        _ => ("", url),
+    };
+    let rest = match rest.rsplit_once('@') {
+        Some((before, _)) if before.contains(['?', '#']) => "...",
+        found => {
+            let after = found.map_or(rest, |(_, after)| after);
+            after.split(['?', '#']).next().unwrap_or_default()
+        }
+    };
     format!("{scheme}{rest}")
 }
 
 /// Run `mf` in `root` with the time left; its standard output, if it succeeded.
 fn mf(root: &Path, args: &[&str], deadline: Instant) -> Option<Vec<u8>> {
     let program = std::env::var("FP_MF").unwrap_or_else(|_| "mf".into());
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    // mf gets the URL that was checked: it can't read one with white space after it.
+    if let Some(forge) = forge_url() {
+        command.env("MF_URL", forge);
+    }
+    let mut child = command
         .args(args)
         .current_dir(root)
         .stdin(Stdio::null())
@@ -414,6 +450,33 @@ mod tests {
         ] {
             assert_eq!(without_secrets(url), shown);
         }
+    }
+
+    #[test]
+    fn an_at_sign_after_a_query_or_fragment_leaks_nothing() {
+        for (url, shown) in [
+            ("https://h/a?u=a@b.com&token=S3CRET", "https://..."),
+            ("https://h/a#me@b.com&token=S3CRET", "https://..."),
+            // A password may hold these too, so the host after it is not printed either.
+            ("https://bob:p@ss?S3@CRET@h/a", "https://..."),
+            ("https://bob:p@ss#S3CRET@h/a", "https://..."),
+            ("https://bob:p@ss@S3CRET@h/a?q=1", "https://h/a"),
+            ("git@h:a.git?u=a@b.com&token=S3CRET", "..."),
+            // No scheme: the "://" is in the query.
+            ("bob:S3CRET@h:a.git?u=https://x", "h:a.git"),
+            ("h:a.git?token=S3CRET&u=https://x", "h:a.git"),
+        ] {
+            assert_eq!(without_secrets(url), shown, "{url}");
+        }
+    }
+
+    #[test]
+    fn a_user_name_in_mf_url_matches_no_origin() {
+        // The same user name on both sides: only the check for `@` refuses this.
+        assert_eq!(
+            name_on_forge("https://bob@h:1/git/demo", "https://bob@h:1"),
+            None
+        );
     }
 
     #[test]

@@ -89,6 +89,7 @@ impl Box {
         let script = format!(
             r#"#!/bin/sh
 echo "$@" >> "{log}"
+printf '[%s]\n' "$MF_URL" >> "{log}.url"
 [ "$1" = --json ] && {{ echo '[{{"version":"2026-12-22","pinned":false}}]'; exit 0; }}
 # package download PKG VERSION FILE -o OUT
 [ "$2" = download ] && {{ cp "{fix}/$5" "$7"; exit 0; }}
@@ -500,4 +501,51 @@ fn a_cached_summary_is_not_read_without_the_setting_and_is_kept() {
     assert_eq!(without, b.off(&[]));
     assert!(!without.1.contains("activity summary"), "{}", without.1);
     assert!(file.is_file(), "the cache is left alone");
+}
+
+#[test]
+fn a_user_name_in_mf_url_is_named_as_the_reason_and_not_printed() {
+    let b = Box::new("forge-user");
+    b.mf(&Box::summary(1), false);
+    let off = b.off(&[]);
+    let with_user = "https://bob:s3cret@forge.example:20000";
+    let mut wrong = Vec::new();
+    for (origin, why) in [
+        (
+            "https://forge.example:20000/git/demo.git",
+            "MF_URL holds a user name (set it without one)",
+        ),
+        (
+            "https://bob:s3cret@forge.example:20000/git/demo.git",
+            "origin's URL and MF_URL hold a user name (expected both without one)",
+        ),
+    ] {
+        git(&b.repo, &["remote", "set-url", "origin", origin]);
+        let got = b.on_path(Some(with_user), &[]);
+        let line = format!("fp: activity summary left out: {why}\n");
+        assert!(
+            !got.2.contains("bob") && !got.2.contains("s3cret"),
+            "{}",
+            got.2
+        );
+        if (got.0, &got.1, &got.2) != (off.0, &off.1, &(off.2.clone() + &line)) {
+            wrong.push(format!("{origin}: {:?}", got.2));
+        }
+    }
+    assert_eq!(b.calls(), 0);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn white_space_around_mf_url_is_dropped_for_fp_and_for_mf() {
+    let b = Box::new("space");
+    b.mf(&Box::summary(1), false);
+    let got = b.on_path(Some(&format!(" {FORGE}\n")), &[]);
+    assert!(got.1.contains("from the activity summary of"), "{got:?}");
+    let seen = std::fs::read_to_string(b.dir.join("mf.log.url")).unwrap();
+    assert_eq!(seen, format!("[{FORGE}]\n").repeat(3));
+    // Nothing but white space is no setting.
+    b.clear_cache();
+    assert_eq!(b.on_path(Some(" \n"), &[]), b.off(&[]));
+    assert_eq!(b.calls(), 3);
 }
