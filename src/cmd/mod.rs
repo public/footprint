@@ -51,7 +51,8 @@ pub struct Load {
     /// Read only the last N days of git history (default: all of it).
     #[arg(long, value_name = "N")]
     history_days: Option<u32>,
-    /// The configuration file (default: `footprint.toml` at the repository's root, if any).
+    /// The configuration file (default: `footprint.toml` at the repository's root, if any). Its `[copies]` table
+    /// switches on the advice on copies (off by default; README, research note 37).
     #[arg(long, value_name = "FILE")]
     config: Option<std::path::PathBuf>,
     /// A JUnit report with test durations (nextest's junit.xml): over_selection then says

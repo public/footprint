@@ -12,6 +12,7 @@
 //! The pairs, and which tokens each shares, are what's kept; a group joins functions only
 //! where most of its members resemble each other (`groups`).
 
+pub mod advice;
 pub mod groups;
 pub mod index;
 pub mod lcs;

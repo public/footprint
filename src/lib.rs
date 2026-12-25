@@ -13,6 +13,7 @@ pub mod db;
 pub mod dead;
 pub mod events;
 mod gitpath;
+pub mod globs;
 pub mod graph;
 pub mod guidance;
 pub mod hazards;

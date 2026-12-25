@@ -70,6 +70,7 @@ pub struct Config {
     pub beads: Beads,
     pub decide: Decide,
     pub guidance: Guidance,
+    pub copies: Copies,
     pub couple: Couple,
     pub typing: Typing,
     pub dead: crate::dead::Config,
@@ -242,6 +243,45 @@ pub struct Guidance {
     /// Inline blocks: `[[guidance.block]]` in `footprint.toml`.
     #[serde(rename = "block")]
     pub blocks: Vec<GuidanceBlock>,
+}
+
+/// The advice on copies (research note 37).
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Copies {
+    /// Advise on copies ("whoever changes this one should look at the other"). Off by default:
+    /// the advice was right 33 of 40 times on our own repositories but 7 of 20 on others.
+    pub advice: bool,
+    /// Paths (gitignore syntax, from the root, at any depth) whose copies are never advised: a
+    /// pair with either side there is left out. A list given replaces the default whole; a `!`
+    /// line brings a path back.
+    pub skip: Vec<String>,
+}
+
+impl Default for Copies {
+    fn default() -> Self {
+        Copies {
+            advice: false,
+            skip: [
+                "example/",
+                "examples/",
+                "bench/",
+                "benches/",
+                "fixture/",
+                "fixtures/",
+                "testdata/",
+            ]
+            .map(String::from)
+            .to_vec(),
+        }
+    }
+}
+
+impl Copies {
+    /// Whether the advice is on; ask before any measuring.
+    pub fn is_on(&self) -> bool {
+        self.advice
+    }
 }
 
 /// Whether a configured relative path stays inside the repository: not absolute, and no
@@ -426,6 +466,18 @@ mod tests {
             c.selection.rules.as_deref(),
             Some("ci/determinator/rules.toml")
         );
+    }
+
+    #[test]
+    fn copies_table_is_off_by_default_and_refuses_unknown_keys() {
+        let c = Config::default();
+        assert!(!c.copies.is_on());
+        assert!(c.copies.skip.iter().any(|g| g == "testdata/"));
+        assert!(!c.copies.skip.iter().any(|g| g.starts_with("experiments")));
+        let c: Config = toml::from_str("[copies]\nadvice = true\nskip = [\"x/\"]\n").unwrap();
+        assert!(c.copies.is_on());
+        assert_eq!(c.copies.skip, ["x/"]);
+        assert!(toml::from_str::<Config>("[copies]\nadvise = true\n").is_err());
     }
 
     #[test]

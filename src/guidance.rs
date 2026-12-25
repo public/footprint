@@ -9,8 +9,7 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use ignore::Match;
-use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use ignore::gitignore::Gitignore;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
@@ -128,30 +127,9 @@ impl Block {
                 .is_some_and(|re| added.iter().any(|line| re.is_match(line)))
     }
 
-    /// Whether `path` matches this block's gitignore patterns. Check the path before its
-    /// parents, so a `!` negation can bring a file back even when its directory matched an
-    /// earlier pattern (git's own check-ignore cannot re-include it). Skip the empty parent
-    /// of a root-level path: a wildcard directory pattern must not match the root itself.
+    /// Whether `path` matches this block's gitignore patterns (see `globs::matches`).
     fn matches_path(&self, path: &str) -> bool {
-        let path = Path::new(path);
-        if path.has_root() {
-            return self.paths.matched(path, false).is_ignore();
-        }
-        let mut current = path;
-        loop {
-            let is_dir = current != path;
-            match self.paths.matched(current, is_dir) {
-                Match::Ignore(_) => return true,
-                Match::Whitelist(_) => return false,
-                Match::None => {}
-            }
-            match current.parent() {
-                Some(parent) if !parent.as_os_str().is_empty() && parent != Path::new(".") => {
-                    current = parent;
-                }
-                _ => return false,
-            }
-        }
+        crate::globs::matches(&self.paths, path)
     }
 }
 
@@ -255,16 +233,7 @@ fn compile(block: GuidanceBlock, label: &str) -> Result<Block> {
     if !block.always && block.paths.is_empty() && block.diff.is_none() {
         bail!("{label}: no trigger (set paths, diff or always)");
     }
-    let mut builder = GitignoreBuilder::new(".");
-    builder.allow_unclosed_class(false);
-    for g in &block.paths {
-        builder
-            .add_line(None, g)
-            .with_context(|| format!("{label}: bad paths glob {g:?}"))?;
-    }
-    let paths = builder
-        .build()
-        .with_context(|| format!("{label}: bad paths glob"))?;
+    let paths = crate::globs::compile(&block.paths, label)?;
     if !block.always && block.diff.is_none() && paths.num_ignores() == 0 {
         bail!("{label}: no trigger (set paths, diff or always)");
     }

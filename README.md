@@ -365,6 +365,10 @@ escape_calls = []                      # a dotted path ("typing.cast"), or ".nam
 assertion_types = []                   # Rust: the types an `as` cast counts toward (the numeric ones)
 suppressions = ['@ts-(ignore|expect-error|nocheck)\b']   # regexes over a comment (Rust: an attribute)
 
+[copies]
+advice = false                       # advice on copies: off unless true (note 37)
+skip = ["example/", "examples/", "bench/", "benches/", "fixture/", "fixtures/", "testdata/"]   # the default
+
 [guidance]
 files = ["docs/defect-shapes.md"]   # markdown blocks guarded by <!-- trigger: {json} -->
 
@@ -375,6 +379,16 @@ paths = ["clients/path-*.ts"]        # gitignore-style globs from the repository
 diff = 'PathKeyedMap|path\.resolve\('   # regex over added lines
 # always = true                      # fires for every file list or change
 ```
+
+`[copies]` sets the advice on copies ("whoever changes this function should look at that one
+too"). It is **off by default**: on our own three repositories the advice was right 33 of 40
+times, on two other projects 7 of 20 (docs/research/37-advice-on-copies.md). With `advice =
+true` a pair is advised when the shared run is at least 80% of the shorter function's tokens
+(one cut, in `src/clones/advice.rs`). `skip` lists gitignore-style paths whose copies are never
+advised; a pair with either side there is left out. The default names count at any depth
+(`examples/` also skips `crates/a/examples/b.rs`). A list you give replaces the default whole,
+so repeat the names you want kept; `!examples/shared/` brings a path back. `fp --json` and
+`fp show` always give every pair.
 
 `[guidance]` holds triggered guidance blocks: project-specific text shown when a file list
 or a change matches it. Inline blocks are `[[guidance.block]]` tables with `title`, `text`, and
