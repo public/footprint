@@ -92,7 +92,21 @@ test roots.
 A later wicket (807959fd) gives 60 high-confidence dead items on main's build, all of them the
 `const STEP` of the migration files, which `crates/wicket-store/build.rs` generates a table from
 and uses (`m{file}::STEP`): a use fp's by-name sweep does not see (found reading the change
-measures, note 36; a bead is filed). The 1 medium above is from before it.
+measures, note 36). The 1 medium above is from before it.
+
+The rule that closes it (fp-92vy): the string literals of a crate's build script count as uses
+(high, not test-only) of the names they write as code. The crate is the package of the nearest
+`Cargo.toml`; its script is the file `build = "path"` names, none with `build = false`, else
+`build.rs` beside the `Cargo.toml`. Normal, byte, raw (`r".."`, `r#".."#`) and raw byte strings are read; a `\` at the end of a line joins the next line as Rust does. A literal gives: every segment of a `::` path (a segment next
+to a `{..}` placeholder is no name), a name followed by ` {` or `{{`, and `NAME(` or `NAME!(`.
+Other words in the literals stay as they are. Comments and files read with `include_str!` give
+nothing. Nothing crosses crates. On wicket 807959fd: 61 dead items become 1 (the 60 `STEP`
+consts go; with `[dead] kind = "application"` 72 become 12, only the `STEP` items differ);
+footprint and microforge give the same lists as before.
+Known limits: a script split over files (`mod` of its own) reads only the file named as the
+script; `build = [...]` lists are not read; names built from pieces (`format!("m{}", n)` is
+no name); a `build.rs` fp does not measure (excluded or outside the tree) gives no uses, so
+what it generates is dead as before (so `fp crates/x/src` finds the script of `crates/x` only if `build.rs` is in what is measured; the manifests are looked for from the file up to the root of the repository the file is in (of the first path measured, or else the file's own, so two repositories in one run give what each gives alone), wherever fp is started; a `build.rs` with no `Cargo.toml` above it is no script, as Cargo would not run it); a change that only turns a build key in `Cargo.toml` (`build = false`) does not show in `dead.orphaned` of fp review, because a manifest is not a measured file; `NAME(` in a prose literal keeps that name alive (accepted).
 
 Against vulture 2.16 (`--min-confidence 60`, run by the operator on main of each repository, scripts
 without `.py` included), among functions, methods, classes and constants of the files fp measures

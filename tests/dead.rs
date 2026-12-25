@@ -34,7 +34,6 @@ fn run_from(
     )
     .unwrap();
     let pack = Packaging::read(&dir);
-    let _ = std::fs::remove_dir_all(&dir);
     assert!(skipped.is_empty(), "{skipped:?}");
     let sources = files
         .iter()
@@ -48,6 +47,8 @@ fn run_from(
         }
     }
     dead::find(&mut m, &cfg, &pack);
+    // The sweep reads the Cargo.toml files of the tree (for the build scripts).
+    let _ = std::fs::remove_dir_all(&dir);
     out(&m)
 }
 
@@ -1201,4 +1202,318 @@ fn low_items_are_listed_but_not_counted() {
     assert_eq!(f.dead_definitions, Some(3), "{names:?}");
     assert_eq!(f.dead_high.unwrap() + f.dead_medium.unwrap(), 3);
     assert_eq!(f.dead_code_lines.0, 2 + 1 + 2);
+}
+
+// ---- build scripts (note 34) ----
+
+const PACKAGE: &str = "[package]\nname = \"x\"\nversion = \"0.1.0\"\n";
+
+/// A crate whose build script writes `m{stem}::STEP` (the shape of wicket's migrations).
+fn migrations(manifest: &str, script: &str) -> Vec<(&'static str, String)> {
+    vec![
+        ("Cargo.toml", format!("{PACKAGE}{manifest}")),
+        ("src/main.rs", "fn main() {}\n".to_owned()),
+        (
+            "src/migrations/0001_a.rs",
+            "const STEP: u32 = 1;\nconst OTHER: u32 = 2;\n".to_owned(),
+        ),
+        ("build.rs", script.to_owned()),
+    ]
+}
+
+fn go_owned(tag: &str, files: &[(&str, String)]) -> (Vec<String>, Vec<String>) {
+    let f: Vec<(&str, &str)> = files.iter().map(|(a, b)| (*a, b.as_str())).collect();
+    run(tag, &f, dead::Config::default())
+}
+
+const STEP_SCRIPT: &str = "fn main() {\n    let stem = \"a\";\n    \
+    let _ = format!(\"    Migration {{ step: m{stem}::STEP }},\\n\");\n}\n";
+
+#[test]
+fn rust_a_build_script_string_names_what_the_generated_code_uses() {
+    let (dead, test_only) = go_owned("bs-path", &migrations("", STEP_SCRIPT));
+    assert_eq!(dead, ["OTHER:high"]);
+    assert!(test_only.is_empty(), "{test_only:?}");
+}
+
+#[test]
+fn rust_words_in_a_build_script_message_are_not_uses() {
+    let script = "fn main() {\n    println!(\"cargo:warning=migrated {n} files: the STEP and the OTHER of each\");\n}\n";
+    let (dead, _) = go_owned("bs-prose", &migrations("", script));
+    assert_eq!(dead, ["OTHER:high", "STEP:high"]);
+}
+
+#[test]
+fn rust_build_false_means_no_build_script() {
+    let (dead, _) = go_owned("bs-off", &migrations("build = false\n", STEP_SCRIPT));
+    assert_eq!(dead, ["OTHER:high", "STEP:high"]);
+}
+
+#[test]
+fn rust_build_key_names_the_script() {
+    let mut files = migrations("build = \"other.rs\"\n", STEP_SCRIPT);
+    files.push((
+        "other.rs",
+        "fn main() { let _ = \"m{s}::OTHER\"; }\n".to_owned(),
+    ));
+    let (dead, _) = go_owned("bs-path-key", &files);
+    // `build.rs` is no script of this crate now; `other.rs` is.
+    assert_eq!(dead, ["STEP:high"]);
+}
+
+#[test]
+fn rust_one_crates_build_script_does_not_help_another() {
+    let files: Vec<(&str, String)> = vec![
+        (
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"a\", \"b\"]\n".to_owned(),
+        ),
+        ("a/Cargo.toml", PACKAGE.to_owned()),
+        ("a/src/main.rs", "fn main() {}\n".to_owned()),
+        ("a/build.rs", STEP_SCRIPT.to_owned()),
+        ("b/Cargo.toml", PACKAGE.replace("\"x\"", "\"y\"")),
+        (
+            "b/src/main.rs",
+            "fn main() {}\nconst STEP: u32 = 1;\n".to_owned(),
+        ),
+    ];
+    let (dead, _) = go_owned("bs-two", &files);
+    assert_eq!(dead, ["STEP:high"]);
+}
+
+#[test]
+fn rust_a_type_named_in_the_middle_of_a_path_or_before_braces_is_used() {
+    let script = "fn main() {\n    let _ = \"crate::Table::new()\";\n    \
+        let _ = \"Record {{ a: 1 }}\";\n}\n";
+    let mut files = migrations("", script);
+    files.push((
+        "src/types.rs",
+        "struct Table;\nstruct Record;\nstruct Spare;\n".to_owned(),
+    ));
+    let (dead, _) = go_owned("bs-types", &files);
+    assert_eq!(dead, ["OTHER:high", "STEP:high", "Spare:high"]);
+}
+
+#[test]
+fn rust_a_package_inside_another_is_not_helped_by_the_outer_build_script() {
+    let mut files = migrations("", STEP_SCRIPT);
+    files.push(("inner/Cargo.toml", PACKAGE.replace("\"x\"", "\"inner\"")));
+    files.push((
+        "inner/src/main.rs",
+        "fn main() {}\nconst STEP: u32 = 1;\n".to_owned(),
+    ));
+    let (dead, _) = go_owned("bs-nested", &files);
+    assert_eq!(dead, ["OTHER:high", "STEP:high"]);
+}
+
+/// A git repository with the crate `crates/a`; runs `fp --json ARG` in `cwd`
+/// (relative to the repository) and gives the dead names of the files it lists.
+fn fp_dead_from(tag: &str, cwd: &str, arg: &str, manifest: &str) -> Vec<String> {
+    let repo: PathBuf = std::env::temp_dir().join(format!("fp-dead-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&repo);
+    std::fs::create_dir_all(&repo).unwrap();
+    for (name, text) in migrations(manifest, STEP_SCRIPT) {
+        let p = repo.join("crates/a").join(name);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    for args in [
+        &["init", "-q"][..],
+        &["add", "-A"],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "x",
+        ],
+    ] {
+        let ok = std::process::Command::new("git")
+            .current_dir(&repo)
+            .args(args)
+            .status();
+        assert!(ok.unwrap().success());
+    }
+    let arg = arg.replace("REPO", &repo.display().to_string());
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_fp"))
+        .current_dir(repo.join(cwd))
+        .args(["--json", arg.as_str()])
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&repo);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let mut names: Vec<String> = v["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|f| f["dead"].as_array().cloned().unwrap_or_default())
+        .map(|d| {
+            format!(
+                "{}:{}",
+                d["name"].as_str().unwrap(),
+                d["confidence"].as_str().unwrap()
+            )
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn rust_the_build_script_is_found_wherever_fp_starts() {
+    // `STEP` is used by the script; `OTHER` is dead whichever way fp is started.
+    for (cwd, arg) in [
+        (".", "."),
+        (".", "crates/a"),
+        ("crates", "a"),
+        ("crates/a", "."),
+        ("crates", "REPO/crates/a"),
+        ("crates/a/src", "REPO/crates/a"),
+    ] {
+        let dead = fp_dead_from("bs-start", cwd, arg, "");
+        assert_eq!(dead, ["OTHER:high"], "cwd {cwd}, path {arg}");
+    }
+}
+
+#[test]
+fn rust_raw_and_raw_byte_strings_of_a_build_script_are_read_too() {
+    let script = "fn main() {\n    let _ = r\"x::RAW_A\";\n    let _ = r#\"x::RAW_B \"quoted\"\"#;\n    \
+        let _ = br\"x::RAW_C\";\n    let _ = r\"the RAW_D is prose \\n\";\n}\n";
+    let mut files = migrations("", script);
+    files.push((
+        "src/types.rs",
+        "const RAW_A: u8 = 1;\nconst RAW_B: u8 = 1;\nconst RAW_C: u8 = 1;\nconst RAW_D: u8 = 1;\n"
+            .to_owned(),
+    ));
+    let (dead, _) = go_owned("bs-raw", &files);
+    assert_eq!(dead, ["OTHER:high", "RAW_D:high", "STEP:high"]);
+}
+
+#[test]
+fn rust_a_build_rs_with_no_manifest_above_it_is_no_script() {
+    // Cargo wouldn't run it: nothing it writes is a use.
+    let files: Vec<(&str, String)> = vec![
+        ("src/main.rs", "fn main() {}\n".to_owned()),
+        (
+            "src/migrations/0001_a.rs",
+            "const STEP: u32 = 1;\nconst OTHER: u32 = 2;\n".to_owned(),
+        ),
+        ("build.rs", STEP_SCRIPT.to_owned()),
+    ];
+    let (dead, _) = go_owned("bs-no-manifest", &files);
+    assert_eq!(dead, ["OTHER:high", "STEP:high"]);
+}
+
+/// Two git repositories with the same tree: `crates/a` (script writing `m{stem}::STEP`, a
+/// package `inner` inside it with its own `STEP`), `crates/off` (`build = false`).
+/// Runs `fp --json ARGS` (`R1` and `R2` are the repositories) and gives `repo/path:name` of
+/// the dead names.
+fn fp_dead_two_repos(tag: &str, args: &[&str]) -> Vec<String> {
+    let base: PathBuf = std::env::temp_dir().join(format!("fp-dead-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    for r in ["r1", "r2"] {
+        let repo = base.join(r);
+        let mut files = migrations("", STEP_SCRIPT)
+            .into_iter()
+            .map(|(n, t)| (format!("crates/a/{n}"), t))
+            .collect::<Vec<_>>();
+        files.push((
+            "crates/a/inner/Cargo.toml".into(),
+            PACKAGE.replace("\"x\"", "\"inner\""),
+        ));
+        files.push((
+            "crates/a/inner/src/main.rs".into(),
+            "fn main() {}\nconst STEP: u32 = 1;\n".into(),
+        ));
+        files.push((
+            "crates/off/Cargo.toml".into(),
+            format!("{PACKAGE}build = false\n").replace("\"x\"", "\"off\""),
+        ));
+        files.push((
+            "crates/off/src/main.rs".into(),
+            "fn main() {}\nconst STEP: u32 = 1;\n".into(),
+        ));
+        files.push(("crates/off/build.rs".into(), STEP_SCRIPT.into()));
+        for (name, text) in files {
+            let p = repo.join(name);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        for a in [
+            &["init", "-q"][..],
+            &["add", "-A"],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-qm",
+                "x",
+            ],
+        ] {
+            let ok = std::process::Command::new("git")
+                .current_dir(&repo)
+                .args(a)
+                .status();
+            assert!(ok.unwrap().success());
+        }
+    }
+    let args: Vec<String> = args
+        .iter()
+        .map(|a| {
+            a.replace("R1", &base.join("r1").display().to_string())
+                .replace("R2", &base.join("r2").display().to_string())
+        })
+        .collect();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_fp"))
+        .current_dir(&base)
+        .arg("--json")
+        .args(&args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let prefix = format!("{}/", base.display());
+    let mut names: Vec<String> = v["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|f| {
+            let path = f["path"].as_str().unwrap().replace(&prefix, "");
+            f["dead"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .map(move |d| format!("{path}:{}", d["name"].as_str().unwrap()))
+        })
+        .collect();
+    names.sort();
+    let _ = std::fs::remove_dir_all(&base);
+    names
+}
+
+#[test]
+fn rust_two_repositories_in_one_run_give_what_each_gives_alone() {
+    let a = fp_dead_two_repos("two-a", &["R1/crates/a"]);
+    let b = fp_dead_two_repos("two-b", &["R2/crates"]);
+    assert!(!a.is_empty() && !b.is_empty(), "{a:?} {b:?}");
+    // The paths differ by the repository's name: the two runs name r1 and r2.
+    let mut alone: Vec<String> = a.iter().chain(&b).cloned().collect();
+    alone.sort();
+    for order in [["R1/crates/a", "R2/crates"], ["R2/crates", "R1/crates/a"]] {
+        assert_eq!(fp_dead_two_repos("two-both", &order), alone, "{order:?}");
+    }
 }

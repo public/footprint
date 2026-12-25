@@ -1082,6 +1082,9 @@ fn the_packaging_at_the_parent_is_read_from_the_files_as_they_were() {
         parent.python_entries
     );
     assert_eq!(parent.scripts.count, 0);
+    // The root the Cargo.toml files are read from is the result's, not the scratch tree.
+    assert!(result.root.is_some());
+    assert_eq!(parent.root, result.root);
     // A script changed: its parent's bytes are read.
     let changed = [(
         "tool".to_owned(),
@@ -1090,6 +1093,7 @@ fn the_packaging_at_the_parent_is_read_from_the_files_as_they_were() {
     let parent = change::parent_packaging(&root, &bare, &result, &changed, &scratch).unwrap();
     assert_eq!(parent.scripts.count, 1);
     assert!(!parent.python_scripts);
+    assert_eq!(parent.root, result.root);
     std::fs::remove_dir_all(&root).ok();
 }
 

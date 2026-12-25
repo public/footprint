@@ -1367,6 +1367,9 @@ pub fn parent_packaging(
     if (!touches_meta && !touches_bare) || root.join("__init__.py").exists() {
         return Ok(result_pack.clone());
     }
+    // The parent's Cargo.toml files (for the build scripts, note 34) are read from the result's
+    // tree, as they are there: the part of the packaging made here is only what a change to a
+    // Python metadata file or a script without an extension changes.
     let dir = crate::mine::join::scratch_tree(scratch);
     std::fs::create_dir_all(&dir)
         .with_context(|| format!("making {} for the parent's packaging", dir.display()))?;
@@ -1415,6 +1418,8 @@ pub fn parent_packaging(
         pack.scripts = result_pack.scripts.clone();
     }
     let _ = std::fs::remove_dir_all(&dir);
+    // `Packaging::read` took the scratch tree as its root, which is gone now.
+    pack.root = result_pack.root.clone();
     Ok(pack)
 }
 

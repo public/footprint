@@ -339,3 +339,37 @@ fn the_project_s_own_measure_of_a_changed_file_gives_what_measuring_it_apart_giv
     let staged = measures(&["--staged", "--json", "--exclude", "skip/"]);
     assert_eq!(staged, working);
 }
+
+#[test]
+fn the_build_key_of_a_manifest_holds_on_the_parent_side_of_a_change_without_an_extension() {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("review-build-key");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("src/migrations")).unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    let write = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+    write(
+        "Cargo.toml",
+        "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2021\"\nbuild = \"other.rs\"\n",
+    );
+    write("src/main.rs", "fn main() {}\n");
+    write(
+        "src/migrations/0001_a.rs",
+        "const STEP: u32 = 1;\nconst OTHER: u32 = 2;\n",
+    );
+    // `build.rs` is no script of this crate; `other.rs` is: `OTHER` is used, `STEP` is dead,
+    // before the change and after it.
+    write("build.rs", "fn main() { let _ = \"m{s}::STEP\"; }\n");
+    write("other.rs", "fn main() { let _ = \"m{s}::OTHER\"; }\n");
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-q", "-m", "base"]);
+    // The change adds a script without an extension (the parent's packaging is made apart) and
+    // a used function.
+    write("src/main.rs", "fn main() { helper(); }\nfn helper() {}\n");
+    write("tool", "#!/usr/bin/env python3\nprint(1)\n");
+    git(&root, &["add", "."]);
+    let (json, _) = fp(&root, &["--staged", "--json"]);
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let d = &v["change_measures"]["dead"];
+    assert_eq!(d["added"], 0, "{d}");
+    assert_eq!(d["orphaned"], 0, "{d}");
+}

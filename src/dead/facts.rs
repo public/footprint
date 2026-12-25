@@ -77,6 +77,7 @@ pub struct DeadPass<'a> {
     frames: Vec<(usize, u32)>,
     module_uses: Vec<Use>,
     strings: Vec<String>,
+    build_names: Vec<String>,
     all_names: Option<Vec<String>>,
     main_guard: bool,
     imports: Vec<String>,
@@ -182,6 +183,7 @@ fn interesting(n: Node<'_>, language: Language) -> &'static [bool] {
                 "static_item",
                 "macro_definition",
                 "string_literal",
+                "raw_string_literal",
                 "identifier",
                 "type_identifier",
                 "field_identifier",
@@ -232,6 +234,7 @@ impl<'a> DeadPass<'a> {
             frames: Vec::new(),
             module_uses: Vec::new(),
             strings: Vec::new(),
+            build_names: Vec::new(),
             all_names: None,
             main_guard: false,
             imports: Vec::new(),
@@ -293,11 +296,19 @@ impl<'a> DeadPass<'a> {
         self.defs.shrink_to_fit();
         self.module_uses.shrink_to_fit();
         self.strings.shrink_to_fit();
+        // Only a file with a `main` can be a build script.
+        if !self.defs.iter().any(|d| d.entry) {
+            self.build_names.clear();
+        }
+        self.build_names.sort();
+        self.build_names.dedup();
+        self.build_names.shrink_to_fit();
         self.pub_use_names.shrink_to_fit();
         Facts {
             defs: self.defs,
             module_uses: self.module_uses,
             strings: self.strings,
+            build_names: self.build_names,
             all_names: self.all_names,
             main_guard: self.main_guard,
             imports: self.imports,
@@ -873,6 +884,11 @@ impl<'a> DeadPass<'a> {
                 self.rs_string(n);
                 false
             }
+            "raw_string_literal" => {
+                // `r"..."`, `r#"..."#`, `br"..."`: only a build script's reader looks at these.
+                self.rs_build_text(self.text(n));
+                false
+            }
             "identifier" | "type_identifier" | "field_identifier" => {
                 self.rs_identifier(at);
                 false
@@ -1081,6 +1097,22 @@ impl<'a> DeadPass<'a> {
             }
         }
         self.whole_name(&inner);
+        self.rs_build_text(t);
+    }
+
+    /// The names a string literal gives a build script (`t` is its source text, quotes included).
+    fn rs_build_text(&mut self, t: &str) {
+        let raw = t.starts_with('r') || t.starts_with("br");
+        let body = match (t.find('"'), t.rfind('"')) {
+            (Some(a), Some(b)) if b > a => &t[a + 1..b],
+            _ => "",
+        };
+        if raw {
+            super::build_script::names(body, &mut self.build_names);
+        } else {
+            let joined = super::build_script::join_lines(body);
+            super::build_script::names(&unescaped(&joined), &mut self.build_names);
+        }
     }
 
     fn rs_identifier(&mut self, at: &At<'_>) {

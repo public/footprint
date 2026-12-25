@@ -104,18 +104,27 @@ pub struct Packaging {
     pub scripts: super::scripts::Scripts,
     /// What `[dead] roots` counts from: the repository `dir` is in, or `dir`.
     pub base: crate::globs::Base,
+    /// The top of the tree Cargo.toml files are read in for the build scripts (note 34): the
+    /// repository's root, or the measured directory outside one; manifests are looked for from a
+    /// file's directory up to it. Without it a file named `build.rs` is the script of its
+    /// directory.
+    pub root: Option<PathBuf>,
 }
 
 impl Packaging {
     /// Reads the metadata files in `dir` (and its parent when `dir` is itself a package).
     pub fn read(dir: &Path) -> Packaging {
-        let mut p = Packaging {
-            base: crate::globs::Base::new(
-                crate::history::repo_of(dir).as_deref(),
-                &[dir.to_path_buf()],
-            ),
-            ..Packaging::default()
-        };
+        let mut p =
+            Packaging {
+                base: crate::globs::Base::new(
+                    crate::history::repo_of(dir).as_deref(),
+                    &[dir.to_path_buf()],
+                ),
+                root: Some(crate::history::repo_of(dir).unwrap_or_else(|| {
+                    std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf())
+                })),
+                ..Packaging::default()
+            };
         let mut dirs: Vec<PathBuf> = vec![dir.to_path_buf()];
         if dir.join("__init__.py").exists()
             && let Some(up) = dir.parent()
@@ -1011,6 +1020,38 @@ pub fn sweep(
             || side_file(g)
     };
 
+    // Build scripts: the names a crate's script writes as code are used in that crate.
+    let script_uses: Vec<Gid> = {
+        let mut packages = super::build_script::Packages::new(pack.root.as_deref());
+        let mut found = Vec::new();
+        for f in files.iter() {
+            let Some(d) = f.dead_facts.as_ref() else {
+                continue;
+            };
+            if lang_of(f) != Language::Rust || d.build_names.is_empty() || f.is_test {
+                continue;
+            }
+            if let Some(pdir) = packages.script_of(&f.path) {
+                found.push((pdir, d.build_names.as_slice()));
+            }
+        }
+        let mut credited = Vec::new();
+        for (pdir, names) in found {
+            for name in names {
+                for &t in world
+                    .by_name
+                    .get(&(Language::Rust, name.as_str()))
+                    .into_iter()
+                    .flatten()
+                {
+                    if packages.in_package(&files[world.at[t].0].path, &pdir) {
+                        credited.push(t);
+                    }
+                }
+            }
+        }
+        credited
+    };
     let sweep = |with_tests: bool| -> Vec<bool> {
         let mut m = Marks {
             marked: vec![false; n],
@@ -1073,6 +1114,11 @@ pub fn sweep(
         }
         for u in &pack.scripts.uses {
             link(&mut m, u, Language::Python);
+        }
+        for &g in &script_uses {
+            if !is_test_def(g) {
+                m.mark(g);
+            }
         }
         for g in 0..n {
             let test = is_test_def(g);

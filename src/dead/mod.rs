@@ -10,6 +10,7 @@
 //! case errs toward "not dead": a name used anywhere in live code keeps every definition of that
 //! name alive that its form (bare name, member of some receiver, path) may refer to.
 
+pub mod build_script;
 pub mod facts;
 pub mod scripts;
 pub mod sweep;
@@ -139,6 +140,9 @@ pub struct Facts {
     pub module_uses: Vec<Use>,
     /// Strings that are one identifier (the whole string): a possible dynamic use.
     pub strings: Vec<String>,
+    /// Rust, a file with a `main`: the names its string literals use as code (a build script
+    /// writes code; see [`build_script`]).
+    pub build_names: Vec<String>,
     /// Python's `__all__`, when the file has one.
     pub all_names: Option<Vec<String>>,
     /// Python: the last names of the modules and names its imports bring in (`import a.b`,
