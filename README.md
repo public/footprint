@@ -411,7 +411,16 @@ the pair with more tokens in its shorter function, so the 33 of 40 was not measu
 advised; a pair with either side there is left out. The default names count at any depth
 (`examples/` also skips `crates/a/examples/b.rs`). A list you give replaces the default whole,
 so repeat the names you want kept; `!examples/shared/` brings a path back. `fp --json` and
-`fp show` list each function's copies, advised or not, the 20 most alike, with `copy_count` for how many it has.
+`fp show --json` list each function's copies, advised or not, the 20 most alike, with
+`copy_count` for how many it has; `fp show` as text only counts the functions that have copies.
+
+With the advice on and a git history, the overview adds a `Copies` block after the files that need
+attention: at most 3 groups of advised copies (functions joined by advised pairs only), the ones
+whose files changed most often first. The number is the sum over the group's files of the commits
+that changed each file, so a commit that touched two of them counts twice. It is labelled
+`[fact]`: what a copy costs is not measured. It is a block of its own, so it never
+takes a place from a finding, with any `--top`; without a history it is not printed; `--json` is
+unchanged.
 
 `[guidance]` holds triggered guidance blocks: project-specific text shown when a file list
 or a change matches it. Inline blocks are `[[guidance.block]]` tables with `title`, `text`, and

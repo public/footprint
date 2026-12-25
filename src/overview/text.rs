@@ -63,6 +63,8 @@ pub fn text(o: &Overview, files: usize) -> String {
         }
     }
 
+    out.push_str(&super::copies::text(&o.copy_groups));
+
     let a = &o.overall;
     let total = a.code_tokens + a.test_tokens;
     let share = |x: u64| {

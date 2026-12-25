@@ -380,6 +380,9 @@ pub struct Overview {
     /// The same, for each code file in those areas, for `fp show`.
     #[serde(skip)]
     pub model_by_file: Vec<Finding>,
+    /// Groups of advised copies, most changed first (`[copies] advice`); not in the JSON.
+    #[serde(skip)]
+    pub copy_groups: Vec<super::copies::CopyGroup>,
     /// What the history says as a whole; `None` without history.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub history_summary: Option<super::history::History>,

@@ -93,17 +93,21 @@ impl Advice {
                 .then((x.tokens + x.longer).cmp(&(y.tokens + y.longer)))
                 .then_with(|| (at(x.a), at(x.b)).cmp(&(at(y.a), at(y.b))))
         });
-        let within = |p: FnRef, q: FnRef| {
-            if p.file != q.file {
-                return false;
-            }
-            let fs = &files[p.file as usize].functions;
-            let (g, h) = (&fs[p.function as usize], &fs[q.function as usize]);
-            let (gs, ge, hs, he) = (g.start_line, g.end_line, h.start_line, h.end_line);
-            (gs <= hs && he <= ge) || (hs <= gs && ge <= he)
-        };
+        let within = |p: FnRef, q: FnRef| nested(files, p, q);
         one_finding_each(all, within)
     }
+}
+
+/// Whether one of two functions is, or encloses, the other: the same file, and one's lines lie
+/// within the other's.
+pub fn nested(files: &[FileMetrics], p: FnRef, q: FnRef) -> bool {
+    if p.file != q.file {
+        return false;
+    }
+    let fs = &files[p.file as usize].functions;
+    let (g, h) = (&fs[p.function as usize], &fs[q.function as usize]);
+    let (gs, ge, hs, he) = (g.start_line, g.end_line, h.start_line, h.end_line);
+    (gs <= hs && he <= ge) || (hs <= gs && ge <= he)
 }
 
 /// Drops each pair that is the same finding as one kept before it, going through `sorted` in

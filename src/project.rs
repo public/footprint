@@ -289,6 +289,21 @@ impl Project {
             calibration.as_ref(),
         );
         o.overall.clone_groups = self.clones.groups.len();
+        // Only with the advice on and a history to order by; no other output changes.
+        if let (Ok(advice), Some(history)) = (
+            crate::clones::advice::Advice::new(&self.config.copies),
+            &self.history,
+        ) {
+            let shown = overview::relative_to(&self.base);
+            o.copy_groups = overview::copies::groups(
+                &self.files,
+                &self.clones,
+                history,
+                &advice,
+                &self.base,
+                &|p| shown(p).unwrap_or_else(|| p.to_owned()),
+            );
+        }
         if self.repeats_ran {
             o.overall.repeat_groups = Some(self.repeats.groups.len());
             o.overall.rule_lines = Some(

@@ -25,7 +25,15 @@ pub struct OverviewArgs {
 }
 
 pub fn run(args: OverviewArgs, out: &mut impl Write) -> Result<()> {
-    let project = Project::load(&args.paths, &args.load.options(true))?;
+    let options = args.load.options(true);
+    // With the advice on, a bad `[copies] skip` glob fails here, before anything is measured,
+    // as it does in `fp plan`. With it off the overview never reads the globs.
+    let root = args.paths.first().cloned().unwrap_or_else(|| ".".into());
+    let copies = footprint::project::config_of(&root, options.config.as_deref())?.copies;
+    if copies.is_on() {
+        footprint::clones::advice::Advice::new(&copies)?;
+    }
+    let project = Project::load(&args.paths, &options)?;
     let overview = project.overview();
     if args.json {
         let report = Report {

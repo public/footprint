@@ -11,6 +11,7 @@
 //! shown so far (docs/research/01-agent-cost-of-code.md): static structure is the weakest
 //! predictor of what changes cost.
 
+pub mod copies;
 mod findings;
 mod history;
 mod model;
@@ -111,6 +112,7 @@ pub fn build_calibrated(
         findings: found,
         area_findings: Vec::new(),
         model_by_file: Vec::new(),
+        copy_groups: Vec::new(),
         history_summary: history
             .map(|h| history::summary(files, h, &code, commits.unwrap_or(0), relative)),
     }
