@@ -22,6 +22,10 @@ ids = sorted(random.Random(int(seed)).sample(sorted(drawn), int(n)))
 print(f"# Thirty hand-labelled steps to check\n\nDrawn at random from the 300-step hand set (seed {seed}), shown in step order. The hand")
 print("labels were made by a Sonnet agent (not a human) from each step and the three before it, without")
 print("the run's outcome and without the machine label. Disagree? Say which.\n")
+print("The excerpts are from Nebius's SWE-rebench leaderboard trajectories")
+print("(`nebius/SWE-rebench-leaderboard-trajectories` on Hugging Face), licensed CC-BY-4.0")
+print("(https://creativecommons.org/licenses/by/4.0/), and are shortened. Authors to cite: Badertdinov")
+print("& Golubev 2026 (arXiv 2611.17440), and SWE-rebench (arXiv 2505.20411).\n")
 for i in ids:
     r = lab[(drawn[i]["run"], drawn[i]["n"])]
     if r.get("llm"):

@@ -4,6 +4,11 @@ Drawn at random from the 300-step hand set (seed 20261223), shown in step order.
 labels were made by a Sonnet agent (not a human) from each step and the three before it, without
 the run's outcome and without the machine label. Disagree? Say which.
 
+The excerpts are from Nebius's SWE-rebench leaderboard trajectories
+(`nebius/SWE-rebench-leaderboard-trajectories` on Hugging Face), licensed CC-BY-4.0
+(https://creativecommons.org/licenses/by/4.0/), and are shortened. Authors to cite: Badertdinov
+& Golubev 2026 (arXiv 2611.17440), and SWE-rebench (arXiv 2505.20411).
+
 ## Step 12
 
 ```

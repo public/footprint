@@ -26,7 +26,7 @@ fn temp(name: &str) -> PathBuf {
     dir
 }
 
-/// The fixture's session in `repo`, with the `ci/changelog.py` read made large enough that
+/// The fixture's session in `repo`, with the `src/convert.py` read made large enough that
 /// the overview names the file read-heavy.
 fn transcript(dir: &Path, repo: &Path) -> PathBuf {
     let mut lines: Vec<Value> = SESSION
@@ -35,7 +35,7 @@ fn transcript(dir: &Path, repo: &Path) -> PathBuf {
         .collect();
     for line in &mut lines {
         if line.pointer("/message/toolCallId").and_then(Value::as_str)
-            == Some("call_e0604c590d43418b867864e7")
+            == Some("call_37874c55cde1accfb7ecc675")
         {
             line["message"]["content"][0]["text"] = Value::String("x".repeat(40_000));
         }
@@ -52,11 +52,11 @@ fn transcript(dir: &Path, repo: &Path) -> PathBuf {
 fn mine_harness_pi_stores_sessions_the_plain_overview_reads() {
     let dir = temp("overview");
     let repo = dir.join("repo");
-    std::fs::create_dir_all(repo.join("ci")).unwrap();
+    std::fs::create_dir_all(repo.join("src")).unwrap();
     git(&repo);
     std::fs::write(
-        repo.join("ci/changelog.py"),
-        "def check(root):\n    return root\n",
+        repo.join("src/convert.py"),
+        "def to_kelvin(celsius):\n    return celsius + 273.15\n",
     )
     .unwrap();
     let transcript = transcript(&dir, &repo);
@@ -73,7 +73,7 @@ fn mine_harness_pi_stores_sessions_the_plain_overview_reads() {
     }
     let xdg = dir.join("xdg");
     let fp = env!("CARGO_BIN_EXE_fp");
-    let map = format!("/work/wicket={}", repo.display());
+    let map = format!("/work/demo={}", repo.display());
 
     let mined = Command::new(fp)
         .env("XDG_DATA_HOME", &xdg)
@@ -119,7 +119,7 @@ fn mine_harness_pi_stores_sessions_the_plain_overview_reads() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|f| f["kind"] == "read_heavy" && f["path"] == "ci/changelog.py")
+        .find(|f| f["kind"] == "read_heavy" && f["path"] == "src/convert.py")
         .unwrap_or_else(|| panic!("no read_heavy finding: {}", v["findings"]));
     assert_eq!(read["source"], "agents");
     assert_eq!(read["evidence"]["reads"], 1);

@@ -496,14 +496,14 @@ mod tests {
     }
 
     #[test]
-    fn a_real_session_keeps_its_usage_per_model_and_its_activity() {
-        let dir = temp("real");
+    fn a_made_up_session_keeps_its_usage_per_model_and_its_activity() {
+        let dir = temp("made-up");
         let repo = dir.join("repo");
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         let fixture = dir.join("session.jsonl");
         std::fs::write(
             &fixture,
-            SESSION.replace("/work/wicket", &repo.to_string_lossy()),
+            SESSION.replace("/work/demo", &repo.to_string_lossy()),
         )
         .unwrap();
         let lines: Vec<Value> = SESSION
@@ -583,13 +583,16 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert!(paths.contains(&("read", "changes/README.md")), "{paths:?}");
-        assert!(paths.contains(&("read", "ci/changelog.py")), "{paths:?}");
-        assert!(paths.contains(&("edit", "changes/wk-1gw.md")), "{paths:?}");
+        assert!(paths.contains(&("read", "docs/units.md")), "{paths:?}");
+        assert!(paths.contains(&("read", "src/convert.py")), "{paths:?}");
+        assert!(
+            paths.contains(&("edit", "examples/temperature.txt")),
+            "{paths:?}"
+        );
         assert!(
             paths
                 .iter()
-                .any(|(kind, path)| *kind == "search" && path.contains("changes")),
+                .any(|(kind, path)| *kind == "search" && path.contains("tests")),
             "{paths:?}"
         );
     }

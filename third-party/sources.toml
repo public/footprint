@@ -3,6 +3,7 @@
 # path, a listed path is missing, a licence text doesn't match its sha256, or a path is copied or
 # rewritten from a project whose text isn't kept. It can NOT notice that something was copied and
 # nobody listed it here: copied something? add it to this file.
+# The excerpts in docs/research/29-hand-check.md are credited there and not listed here.
 #
 # [[project]]
 #   name, repo, commit (40 hex, the commit read side by side), licence (SPDX), copyright (the

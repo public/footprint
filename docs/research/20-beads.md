@@ -17,7 +17,7 @@ project, where a package is a directory, with people reviewing?
   (people comment inline on almost none):
   - **changes requested:** a person submitted a "changes requested" review (128 of 1,500;
     formal reviews fetched for the sample with `prs.py reviews`). Most approvals come from one
-    account, `bee-ghosttrack`, which may itself be automated;
+    account, which may itself be automated;
   - **comments by people** other than the author;
   - **later fixed:** a later fix commit blames one of the pull request's commits or its merge
     commit (`fp mine szz`); 333 of 1,142 merged (29%);
