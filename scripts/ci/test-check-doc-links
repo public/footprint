@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+"""Tests scripts/ci/check-doc-links: a good link passes and each rule, broken once, fails:
+a missing file, a missing heading (also in the same file), a repeated heading's -1, links in
+fenced and inline code ignored, external links not fetched. Python 3 standard library only."""
+import os
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SCRIPT = os.path.join(HERE, "check-doc-links")
+
+
+def run(files, *args):
+    with tempfile.TemporaryDirectory() as d:
+        for rel, text in files.items():
+            os.makedirs(os.path.dirname(os.path.join(d, rel)), exist_ok=True)
+            with open(os.path.join(d, rel), "w", encoding="utf-8") as f:
+                f.write(text)
+        r = subprocess.run([sys.executable, "-I", SCRIPT, "--root", d, *args], capture_output=True, text=True)
+        return r.returncode, r.stdout
+
+
+def ok(files, *args):
+    code, out = run(files, *args)
+    assert code == 0, out
+    return out
+
+
+def bad(files, needle):
+    code, out = run(files)
+    assert code == 1 and needle in out, (code, out)
+
+
+GOOD = {"README.md": "# T\n[a](docs/a.md) [b](docs/a.md#the-title--more) [s](#t) [d](docs)\n",
+        "docs/a.md": "# The title & more\n## Again\n## Again\n"}
+ok(GOOD)
+bad({**GOOD, "README.md": "[a](docs/gone.md)\n"}, "README.md:1: docs/gone.md: no such file")
+bad({**GOOD, "README.md": "[a](docs/a.md#nope)\n"}, "no heading #nope in docs/a.md")
+bad({**GOOD, "README.md": "# T\n[a](#nope)\n"}, "README.md:2: #nope")
+ok({**GOOD, "README.md": "[a](docs/a.md#again-1)\n"})
+bad({**GOOD, "README.md": "[a](docs/a.md#again-2)\n"}, "#again-2")
+ok({**GOOD, "README.md": "```\n[a](gone.md)\n```\nuse `[a](gone.md)` here\n~~~\n[x](gone.md)\n~~~\n"})
+bad({**GOOD, "README.md": "```\n[a](gone.md)\n```\n[b](gone.md)\n"}, "README.md:4")
+out = ok({**GOOD, "README.md": "[w](https://example.invalid/x) [m](mailto:a@b.c)\n"})
+assert "2 external links not fetched" in out, out
+bad({**GOOD, "docs/a.md": "# x\n[r](../README.md#zzz)\n"}, "docs/a.md:2")
+print("all passed")

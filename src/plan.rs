@@ -218,7 +218,7 @@ pub struct Planned {
 #[derive(Clone, Debug, Serialize)]
 pub struct Plan {
     pub files: Vec<Planned>,
-    /// Targets that exist but that fp doesn't measure (README, docs, scripts, ignored paths),
+    /// Targets that exist but that fp doesn't measure (a README, docs, scripts, ignored paths),
     /// named once instead of failing the whole plan.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub not_measured: Vec<String>,
@@ -670,7 +670,7 @@ pub const PARTNER_MIN_CHANGES: u32 = 8;
 pub const PARTNER_MIN_TOGETHER: u32 = 4;
 /// The share of a file's changes a partner must have been in before `fp plan` names it: the
 /// first band where, out of sample, the partner was changed with the file more often than not
-/// (README, "Partners").
+/// (docs/commands.md, "Partners").
 pub const PARTNER_MIN_SHARE: f64 = 0.70;
 
 /// Parse `path` again and find its hazards' lines (outside its inline tests).

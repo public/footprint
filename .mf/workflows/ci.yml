@@ -11,6 +11,10 @@ jobs:
         run: python3 scripts/ci/test-verify-release
       - name: third-party notices checker
         run: python3 scripts/ci/test-third-party-notices
+      - name: doc links checker
+        run: python3 scripts/ci/test-check-doc-links
+      - name: doc links
+        run: python3 scripts/ci/check-doc-links
       - name: build
         run: cargo build --offline --locked
       # The crates linked into fp, their licences and the ported code listed in

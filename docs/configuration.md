@@ -1,0 +1,120 @@
+# Configuration
+
+fp's code holds only language and tool conventions, and those as defaults. A repository's
+own rules go in `footprint.toml` at its root (or a file `--config` names); every key is
+optional, and these are the defaults or examples:
+
+```toml
+[paths]
+exclude = ["tests/fixtures/", "docs/assets/vendor/"]   # on top of --exclude
+
+[tests]
+dirs = ["tests", "test", "__tests__", "testdata"]   # files under these are tests
+files = ["**/*.stories.ts"]                         # and files matching these (globs)
+mirror_dirs = ["unit", "integration", "functional", "e2e"]
+generic_names = ["mod", "lib", "main", "common", "tests", "test", "__init__", "conftest"]
+max_steps = 3              # how far a test named for a file may sit from it
+wrapper_max_tokens = 150   # a thin wrapper's size, in tokens of code
+wrapper_max_functions = 1
+
+[couple]
+global = ["Cargo.lock", "package.json", ".github/"]   # files every build reads (fp couple); this replaces the default list
+
+# dead_definitions and dead_density count high and medium items; dead_low is its own number (note 34)
+# precision: about 6 in 10 reported Python items (high+medium) were dead, 4 of 5 high in Rust clap; a name reached through a registry or a string is the usual wrong one (note 34)
+[dead]
+kind = "library"                 # library | application: instead of what fp infers (note 34)
+roots = ["src/plugins/*.py", "src/hooks.py::on_start"]   # more roots: a glob (every definition of the files) or glob::name
+
+[selection]
+tool = "determinator"                  # determinator | nextest-rdeps | cargo-test
+rules = "ci/determinator/rules.toml"   # the determinator's rules file
+ci = [".mf/workflows", "ci"]           # more files or directories CI's commands are in
+
+[beads]
+branch = "agent/{id}-"   # where a branch names its issue; {id} is a Beads id (wk-6ynry.12)
+
+[decide]
+purposes = ["rework"]    # what decides fp plan's and fp review's verdicts: reading, spread,
+                         # rework, testing or health; a purpose not listed only advises
+
+[typing.typescript]      # also python, rust, go (JavaScript reads as typescript); each key replaces the language's default
+escape_types = ["any", "Function", "Object", "{}"]   # types that give checking up
+param_escape_types = []                # types that do only as a parameter's (Python: ["object"])
+escape_calls = []                      # a dotted path ("typing.cast"), or ".name" for a method (".downcast_ref")
+assertion_types = []                   # Rust: the types an `as` cast counts toward (the numeric ones)
+suppressions = ['@ts-(ignore|expect-error|nocheck)\b']   # regexes over a comment (Rust: an attribute)
+
+[copies]
+advice = false                       # advice on copies: off unless true (note 37)
+skip = ["example/", "examples/", "bench/", "benches/", "fixture/", "fixtures/", "testdata/"]   # the default
+
+[guidance]
+files = ["docs/defect-shapes.md"]   # markdown blocks guarded by <!-- trigger: {json} -->
+
+[[guidance.block]]
+title = "Path keys"                  # inline block: title, text, and what fires it
+text = "Key maps by relative path, not by resolved path."
+paths = ["clients/path-*.ts"]        # gitignore-style globs from the repository root
+diff = 'PathKeyedMap|path\.resolve\('   # regex over added lines
+# always = true                      # fires for every file list or change
+```
+
+`[copies]` sets the advice on copies ("whoever changes this function should look at that one
+too"). It is **off by default**: on our own three repositories the first reader found 33 of 40
+pairs right (31 with a second reader's verdicts on 16 of them), on two other projects 7 of 20
+(5); see docs/research/37-advice-on-copies.md. With `advice =
+true` a pair is advised when the shared run is at least 80% of the shorter function's tokens
+(one cut, in `src/clones/advice.rs`). The reading counted pairs before the next rule existed: a
+closure and the function around it that say the same thing are one finding, and the plan names
+the pair with more tokens in its shorter function, so the 33 of 40 was not measured after it.
+`skip` lists gitignore-style paths whose copies are never
+advised; a pair with either side there is left out. The default names count at any depth
+(`examples/` also skips `crates/a/examples/b.rs`). A list you give replaces the default whole,
+so repeat the names you want kept; `!examples/shared/` brings a path back. `fp --json` and
+`fp show --json` list each function's copies, advised or not, the 20 most alike, with
+`copy_count` for how many it has; `fp show` as text only counts the functions that have copies.
+
+With the advice on and a git history, the overview adds a `Copies` block after the files that need
+attention: at most 3 groups of advised copies (functions joined by advised pairs only), the ones
+whose files changed most often first. The number is the sum over the group's files of the commits
+that changed each file, so a commit that touched two of them counts twice. It is labelled
+`[fact]`: what a copy costs is not measured. It is a block of its own, so it never
+takes a place from a finding, with any `--top`; without a history it is not printed; `--json` is
+unchanged.
+
+`[guidance]` holds triggered guidance blocks: project-specific text shown when a file list
+or a change matches it. Inline blocks are `[[guidance.block]]` tables with `title`, `text`, and
+at least one trigger: `paths` (gitignore-style globs from the repository root: a bare name
+matches at any depth, a leading `/` anchors it at the root, a directory pattern matches the
+files under it, and `!` negates; brace alternatives such as `src/*.{ts,tsx}` also work (our one
+addition to gitignore), and unlike git a `!` pattern can bring back a file under an ignored
+directory), `diff`
+(a regex over added lines, from `git diff -U0`, untracked files included), or `always`. `files`
+names markdown files (from the repository root) whose blocks are guarded by pi-lens's
+`<!-- trigger: {json} -->` lines, each with the nearest heading above as its title and text up
+to the next trigger or heading; pi-lens's `docs/defect-shapes.md` loads without edits, its
+`paths` read as gitignore (so a bare `index.ts` fires at any depth). A block with no trigger, or
+a bad regex or glob, is an error naming it; a `paths` list with no positive pattern (only
+comments, blanks or `!` negations) counts as no trigger. Configured paths stay inside the
+repository: a guidance file or `[selection]` path that is absolute, leaves the root by `..` or
+resolves through a symlink to outside it is skipped with a warning and never read, and a `paths`
+glob with such a `..` (after any leading `!`) is dropped the same way, as is a glob starting
+with a backslash (`\!foo`, `\#foo`); a leading `/` anchors a glob at the root.
+`fp plan FILE...` shows the blocks the file list fires; `fp review` shows those fired by
+changed paths or added lines; both in full (and under `guidance` in `--json`). The pre-commit hint prints only the titles of
+change-triggered blocks (never always blocks), pointing at `fp review --staged`; the pickup hint
+prints the blocks fired by the issue family's files in full.
+
+`fp calibrate` reports each configured block's outcome ratio: the changes in the repository's
+history that fire it (as `fp review` would, from the paths they touch and the lines they add)
+against the others, how many of each were fixed later, and the Mantel-Haenszel risk ratio over
+quartiles of lines changed with its 95% interval, so a block that fires on changes no more
+fixed than others of their size shows it. Always-on blocks are listed without a ratio, and blocks
+are told apart by title. The calibration file keeps the table under `guidance`.
+
+Without `[selection]`, fp finds a determinator rules file by what it holds (`[[path-rule]]`
+tables) and CI's commands in every forge's workflow directory (`.<forge>/workflows`), `ci/`,
+`scripts/` and the usual root files. Paths a benchmark's images give the agent's checkout
+(SWE-bench's `/testbed`) are passed to the commands that read those runs:
+`--checkout-alias`.

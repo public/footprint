@@ -1,7 +1,7 @@
 # Working on footprint
 
 footprint is `fp`: it measures how much context code asks of an agent that has to change it, and
-says what to do about it. README.md says what each command and finding does.
+says what to do about it. README.md is the short guide; docs/commands.md says what each command does and docs/findings.md what each finding is for.
 
 ## Once per clone
 

@@ -132,7 +132,7 @@ wide intervals, and say so (docs/research/27). Verdicts are unchanged.
    null results, each with its source and sample size.
 2. (fp-7ow.6) Support labels derived from the table; `src/overview/model.rs` keeps only purposes and
    evidence text. Done: `overview::support` pools a finding's outcomes for its purpose and
-   labels it, and README's findings table is tested against it.
+   labels it, and the findings table in findings.md is tested against it.
 3. (fp-7ow.7) Verdicts by purpose: rework decides, cost advises; configurable. Done:
    `[decide] purposes` in `footprint.toml`, and `fp plan` and `fp review` add a confident
    non-deciding purpose's cost as one line.

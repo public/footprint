@@ -90,4 +90,4 @@ file-size effect in ranged reads only; report how much of its reading was ranged
 
 Record what you find in a research note (`docs/research/NN-*.md`) with the model, its
 version, the date and the task sample, and update the support of the findings in
-`src/overview/model.rs` and the README table if a result changes.
+`src/overview/model.rs` and the table in findings.md if a result changes.

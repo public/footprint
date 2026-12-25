@@ -26,7 +26,7 @@
 # deciding finding measured, in a repository not calibrated for it, is one fp can't vouch for.
 #
 # Null results are records too: a number reported as "within noise" or "not shown" narrows a
-# prior as much as an effect does. An entry with n = 0 marks a README finding whose note reports
+# prior as much as an effect does. An entry with n = 0 marks a finding of docs/findings.md whose note reports
 # no number: its source says so in words ("no number reported in note NN"), it records that
 # absence, and it is not pooled as a study.
 
@@ -576,7 +576,7 @@ kind = "untested"
 metric = "test code (tokens) in the file"
 outcome = "later_fixed"
 evidence = [
-  { source = "no number reported in any note (README cites wicket)", estimate = 0.0, n = 0 },
+  { source = "no number reported in any note (docs/findings.md cites wicket)", estimate = 0.0, n = 0 },
 ]
 
 [[finding]]
