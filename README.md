@@ -378,17 +378,24 @@ diff = 'PathKeyedMap|path\.resolve\('   # regex over added lines
 
 `[guidance]` holds triggered guidance blocks: project-specific text shown when a file list
 or a change matches it. Inline blocks are `[[guidance.block]]` tables with `title`, `text`, and
-at least one trigger: `paths` (gitignore-style globs from the repository root), `diff` (a regex
-over added lines, from `git diff -U0`, untracked files included), or `always`. `files` names
-markdown files (from the repository root) whose blocks are guarded by pi-lens's
+at least one trigger: `paths` (gitignore-style globs from the repository root: a bare name
+matches at any depth, a leading `/` anchors it at the root, a directory pattern matches the
+files under it, and `!` negates; brace alternatives such as `src/*.{ts,tsx}` also work (our one
+addition to gitignore), and unlike git a `!` pattern can bring back a file under an ignored
+directory), `diff`
+(a regex over added lines, from `git diff -U0`, untracked files included), or `always`. `files`
+names markdown files (from the repository root) whose blocks are guarded by pi-lens's
 `<!-- trigger: {json} -->` lines, each with the nearest heading above as its title and text up
-to the next trigger or heading; pi-lens's `docs/defect-shapes.md` loads unchanged. A block with
-no trigger, or a bad regex or glob, is an error naming it. Configured paths stay inside the
+to the next trigger or heading; pi-lens's `docs/defect-shapes.md` loads without edits, its
+`paths` read as gitignore (so a bare `index.ts` fires at any depth). A block with no trigger, or
+a bad regex or glob, is an error naming it; a `paths` list with no positive pattern (only
+comments, blanks or `!` negations) counts as no trigger. Configured paths stay inside the
 repository: a guidance file or `[selection]` path that is absolute, leaves the root by `..` or
 resolves through a symlink to outside it is skipped with a warning and never read, and a `paths`
-glob with such a `..` is dropped the same way (a leading `/` anchors a glob at the root). `fp plan FILE...` shows the blocks
-the file list fires; `fp review` shows those fired by changed paths or added lines; both in
-full (and under `guidance` in `--json`). The pre-commit hint prints only the titles of
+glob with such a `..` (after any leading `!`) is dropped the same way, as is a glob starting
+with a backslash (`\!foo`, `\#foo`); a leading `/` anchors a glob at the root.
+`fp plan FILE...` shows the blocks the file list fires; `fp review` shows those fired by
+changed paths or added lines; both in full (and under `guidance` in `--json`). The pre-commit hint prints only the titles of
 change-triggered blocks (never always blocks), pointing at `fp review --staged`; the pickup hint
 prints the blocks fired by the issue family's files in full.
 

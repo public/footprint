@@ -292,6 +292,29 @@ always = true
 }
 
 #[test]
+fn negated_guidance_globs_leaving_the_repository_warn_and_are_skipped() {
+    let root = temp("guidance-negated-escape");
+    write(
+        &root,
+        "footprint.toml",
+        r#"[[guidance.block]]
+title = "Path rule"
+text = "Stay in the repository."
+paths = ["src/**", "!../x", "!/../x", "!./../x"]
+"#,
+    );
+    write(&root, "src/app.py", "def f():\n    return 1\n");
+
+    let (ok, out, err) = fp(&root, &["plan", "src/app.py", "--root", "."]);
+    assert!(ok, "{err}");
+    assert!(out.contains("Path rule"), "{out}");
+    for glob in ["!../x", "!/../x", "!./../x"] {
+        let warning = format!("paths glob \"{glob}\" is outside the repository; skipped");
+        assert!(err.contains(&warning), "{err}");
+    }
+}
+
+#[test]
 fn bad_guidance_is_an_error_naming_the_block() {
     let root = temp("guidance-errors");
     let err_of = |toml: &str| -> String {

@@ -9,7 +9,8 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use globset::{Glob, GlobSet, GlobSetBuilder};
+use ignore::Match;
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
@@ -26,7 +27,7 @@ pub struct Block {
     pub title: String,
     pub text: String,
     pub always: bool,
-    paths: GlobSet,
+    paths: Gitignore,
     diff: Option<Regex>,
 }
 
@@ -120,11 +121,37 @@ impl Rules {
 impl Block {
     fn fires(&self, paths: &[String], added: &[String]) -> bool {
         self.always
-            || (!self.paths.is_empty() && paths.iter().any(|p| self.paths.is_match(p)))
+            || (!self.paths.is_empty() && paths.iter().any(|p| self.matches_path(p)))
             || self
                 .diff
                 .as_ref()
                 .is_some_and(|re| added.iter().any(|line| re.is_match(line)))
+    }
+
+    /// Whether `path` matches this block's gitignore patterns. Check the path before its
+    /// parents, so a `!` negation can bring a file back even when its directory matched an
+    /// earlier pattern (git's own check-ignore cannot re-include it). Skip the empty parent
+    /// of a root-level path: a wildcard directory pattern must not match the root itself.
+    fn matches_path(&self, path: &str) -> bool {
+        let path = Path::new(path);
+        if path.has_root() {
+            return self.paths.matched(path, false).is_ignore();
+        }
+        let mut current = path;
+        loop {
+            let is_dir = current != path;
+            match self.paths.matched(current, is_dir) {
+                Match::Ignore(_) => return true,
+                Match::Whitelist(_) => return false,
+                Match::None => {}
+            }
+            match current.parent() {
+                Some(parent) if !parent.as_os_str().is_empty() && parent != Path::new(".") => {
+                    current = parent;
+                }
+                _ => return false,
+            }
+        }
     }
 }
 
@@ -208,7 +235,8 @@ fn name_or_position(block: &GuidanceBlock, line: usize) -> String {
 fn confine_globs(mut block: GuidanceBlock, label: &str) -> Option<GuidanceBlock> {
     let had = !block.paths.is_empty();
     block.paths.retain(|g| {
-        let ok = crate::config::is_confined(g.trim_start_matches('/'));
+        let rel = g.strip_prefix('!').unwrap_or(g);
+        let ok = crate::config::is_confined(rel.trim_start_matches('/'));
         if !ok {
             crate::sanitize::eprintln(format_args!(
                 "warning: {label}: paths glob {g:?} is outside the repository; skipped"
@@ -227,18 +255,19 @@ fn compile(block: GuidanceBlock, label: &str) -> Result<Block> {
     if !block.always && block.paths.is_empty() && block.diff.is_none() {
         bail!("{label}: no trigger (set paths, diff or always)");
     }
-    let mut builder = GlobSetBuilder::new();
+    let mut builder = GitignoreBuilder::new(".");
+    builder.allow_unclosed_class(false);
     for g in &block.paths {
-        let mut pattern = g.trim_start_matches('/').to_owned();
-        if pattern.ends_with('/') {
-            pattern.push_str("**");
-        }
-        let glob = Glob::new(&pattern).with_context(|| format!("{label}: bad paths glob {g:?}"))?;
-        builder.add(glob);
+        builder
+            .add_line(None, g)
+            .with_context(|| format!("{label}: bad paths glob {g:?}"))?;
     }
     let paths = builder
         .build()
         .with_context(|| format!("{label}: bad paths glob"))?;
+    if !block.always && block.diff.is_none() && paths.num_ignores() == 0 {
+        bail!("{label}: no trigger (set paths, diff or always)");
+    }
     let diff = match &block.diff {
         Some(pattern) => Some(
             Regex::new(pattern).with_context(|| format!("{label}: bad diff regex {pattern:?}"))?,
@@ -639,6 +668,226 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["Dir"]
         );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn anchored_names_and_stars_match_like_gitignore() {
+        let tmp = std::env::temp_dir().join(format!("fp-guidance-anchor-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let compiled = rules(
+            vec![
+                blk("bare-name", &["Cargo.toml"], false),
+                blk("rooted-name", &["/Cargo.toml"], false),
+                blk("bare-star", &["*.rs"], false),
+                blk("rooted-star", &["/*.rs"], false),
+                blk("rooted-src", &["/src/*.rs"], false),
+                blk("src", &["src/*.rs"], false),
+            ],
+            Vec::new(),
+            &tmp,
+        );
+        let fire = |path: &str| -> Vec<String> {
+            compiled
+                .fired_paths(&[path.to_owned()])
+                .into_iter()
+                .map(|b| b.title)
+                .collect()
+        };
+        assert_eq!(fire("Cargo.toml"), ["bare-name", "rooted-name"]);
+        assert_eq!(fire("crates/a/Cargo.toml"), ["bare-name"]);
+        assert_eq!(fire("root.rs"), ["bare-star", "rooted-star"]);
+        assert_eq!(fire("src/a.rs"), ["bare-star", "rooted-src", "src"]);
+        assert_eq!(fire("src/deep/a.rs"), ["bare-star"]);
+        assert_eq!(fire("other/src/a.rs"), ["bare-star"]);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn star_does_not_cross_slashes_and_double_star_matches_any_depth() {
+        let tmp = std::env::temp_dir().join(format!("fp-guidance-stars-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let compiled = rules(
+            vec![
+                blk("one-level", &["src/*.rs"], false),
+                blk("any-depth", &["src/**/*.rs"], false),
+                blk("rooted", &["/*.rs"], false),
+                blk("anywhere", &["**/*.rs"], false),
+            ],
+            Vec::new(),
+            &tmp,
+        );
+        let fire = |path: &str| -> Vec<String> {
+            compiled
+                .fired_paths(&[path.to_owned()])
+                .into_iter()
+                .map(|b| b.title)
+                .collect()
+        };
+        assert_eq!(fire("src/a.rs"), ["one-level", "any-depth", "anywhere"]);
+        assert_eq!(fire("src/a/b.rs"), ["any-depth", "anywhere"]);
+        assert_eq!(fire("a.rs"), ["rooted", "anywhere"]);
+        assert_eq!(fire("other/a.rs"), ["anywhere"]);
+        assert!(fire("src/a.txt").is_empty());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn directory_patterns_fire_for_files_under_them_at_any_depth() {
+        let tmp = std::env::temp_dir().join(format!("fp-guidance-dirs-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let compiled = rules(
+            vec![
+                blk("root-docs", &["/docs/"], false),
+                blk("any-docs", &["docs/"], false),
+                blk("docs-name", &["docs"], false),
+                blk("src-dir", &["src/"], false),
+            ],
+            Vec::new(),
+            &tmp,
+        );
+        let fire = |path: &str| -> Vec<String> {
+            compiled
+                .fired_paths(&[path.to_owned()])
+                .into_iter()
+                .map(|b| b.title)
+                .collect()
+        };
+        assert_eq!(fire("docs/a.md"), ["root-docs", "any-docs", "docs-name"]);
+        assert_eq!(
+            fire("docs/sub/b.md"),
+            ["root-docs", "any-docs", "docs-name"]
+        );
+        assert_eq!(fire("src/docs/c.md"), ["any-docs", "docs-name", "src-dir"]);
+        assert_eq!(fire("pkg/src/a.rs"), ["src-dir"]);
+        assert_eq!(fire("docs"), ["docs-name"]);
+        assert!(fire("docs.txt").is_empty());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn negated_patterns_follow_order_and_can_reinclude_under_an_ignored_directory() {
+        let tmp = std::env::temp_dir().join(format!("fp-guidance-negate-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let fires = |patterns: &[&str], path: &str| {
+            let compiled = rules(vec![blk("B", patterns, false)], Vec::new(), &tmp);
+            !compiled.fired_paths(&[path.to_owned()]).is_empty()
+        };
+        assert!(fires(&["src/**", "!src/keep.rs"], "src/a.rs"));
+        assert!(!fires(&["src/**", "!src/keep.rs"], "src/keep.rs"));
+        assert!(fires(&["src/**", "!src/keep.rs"], "src/deep/keep.rs"));
+        assert!(fires(&["*.rs", "!keep.rs"], "root.rs"));
+        assert!(!fires(&["*.rs", "!keep.rs"], "nested/keep.rs"));
+        assert!(fires(&["*.rs", "!/keep.rs"], "nested/keep.rs"));
+        assert!(!fires(&["*.rs", "!/keep.rs"], "keep.rs"));
+        assert!(fires(&["src/", "!src/a.rs"], "src/other.rs"));
+        assert!(!fires(&["src/", "!src/keep.rs"], "src/keep.rs"));
+        assert!(fires(&["!src/keep.rs", "src/**"], "src/keep.rs"));
+        assert!(!fires(&["docs/**", "!docs/a.md"], "docs/a.md"));
+        assert!(!fires(&["docs/", "!docs/a.md"], "docs/a.md"));
+        assert!(fires(&["docs/", "!docs/a.md"], "docs/other.md"));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn brace_alternatives_work_without_crossing_slashes() {
+        let tmp = std::env::temp_dir().join(format!("fp-guidance-braces-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let compiled = rules(
+            vec![blk("braces", &["src/*.{ts,tsx}"], false)],
+            Vec::new(),
+            &tmp,
+        );
+        let fires = |path: &str| !compiled.fired_paths(&[path.to_owned()]).is_empty();
+        assert!(fires("src/a.ts"));
+        assert!(fires("src/a.tsx"));
+        assert!(!fires("src/a.js"));
+        assert!(!fires("src/deep/a.ts"));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn directory_wildcards_do_not_match_root_level_files() {
+        let tmp =
+            std::env::temp_dir().join(format!("fp-guidance-wildcard-dir-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let compiled = rules(
+            vec![
+                blk("star-dir", &["*/"], false),
+                blk("rooted-star-dir", &["/*/"], false),
+                blk("deep-dir", &["**/"], false),
+                blk("rooted-deep-dir", &["/**/"], false),
+            ],
+            Vec::new(),
+            &tmp,
+        );
+        assert!(compiled.fired_paths(&["a.rs".to_owned()]).is_empty());
+        let nested = compiled.fired_paths(&["src/a.rs".to_owned()]);
+        let titles: Vec<&str> = nested.iter().map(|b| b.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            ["star-dir", "rooted-star-dir", "deep-dir", "rooted-deep-dir"]
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn blocks_without_a_positive_path_glob_are_no_trigger_errors() {
+        let tmp =
+            std::env::temp_dir().join(format!("fp-guidance-empty-paths-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let cases: [&[&str]; 8] = [
+            &["# comment"],
+            &[""],
+            &["   "],
+            &["!src/keep.rs"],
+            &["!*/"],
+            &["!/*/"],
+            &["!**/"],
+            &["!/**/"],
+        ];
+        for paths in cases {
+            let err = Rules::load(
+                &crate::config::Guidance {
+                    files: Vec::new(),
+                    blocks: vec![blk("Empty path trigger", paths, false)],
+                },
+                &tmp,
+            )
+            .err()
+            .unwrap()
+            .to_string();
+            assert!(err.contains("Empty path trigger"), "{err}");
+            assert!(err.contains("no trigger"), "{err}");
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn negated_globs_outside_the_repository_are_skipped() {
+        let tmp = std::env::temp_dir().join(format!(
+            "fp-guidance-confine-negated-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let compiled = rules(
+            vec![
+                blk("escape", &["!../x"], false),
+                blk("rooted escape", &["!/../x"], false),
+                blk("dot escape", &["!./../x"], false),
+                blk("mixed", &["src/**", "!../x", "!src/keep.rs"], false),
+            ],
+            Vec::new(),
+            &tmp,
+        );
+        let titles: Vec<String> = compiled
+            .titles()
+            .into_iter()
+            .map(|(title, _)| title)
+            .collect();
+        assert_eq!(titles, ["mixed"]);
+        assert!(compiled.fired_paths(&["src/a.rs".to_owned()]).len() == 1);
+        assert!(compiled.fired_paths(&["src/keep.rs".to_owned()]).is_empty());
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
