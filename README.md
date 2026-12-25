@@ -45,8 +45,8 @@ often dependents and other modules change with them), and what wasn't measured. 
 prints them). Every command takes `--exclude GLOB` (gitignore syntax,
 repeatable) on top of the `.gitignore` files it already honours, and leaves
 out vendored and generated code (`vendor/`, `third_party/`, `third-party/`,
-and what `.gitattributes` marks `linguist-vendored` or `linguist-generated`)
-unless given `--include-vendored`.
+Python's `_vendor/`, and what `.gitattributes` marks `linguist-vendored` or
+`linguist-generated`) unless given `--include-vendored`.
 
 **The history cache.** Reading history is most of a warm run, so fp keeps what `git log` said about
 each commit in `fp/commits-v1.jsonl` inside the repository's git directory (shared by worktrees,

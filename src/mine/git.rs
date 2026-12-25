@@ -38,6 +38,7 @@ const LOCKFILES: &[&str] = &[
 const GENERATED: &[&str] = &[
     "**/vendor/**",
     "**/third_party/**",
+    "**/_vendor/**",
     "**/node_modules/**",
     "**/dist/**",
     "**/*.min.js",
@@ -914,6 +915,17 @@ mod tests {
         assert!(is_ignored("third_party/x/lib.rs", &set));
         assert!(is_ignored("experiments/a/b.rs", &set));
         assert!(!is_ignored("src/lib.rs", &set));
+    }
+
+    #[test]
+    fn vendor_directories_are_ignored_at_any_depth_but_files_named_like_them_are_not() {
+        let set = ignored_paths(&[]).unwrap();
+        assert!(is_ignored("_vendor/copied.py", &set));
+        assert!(is_ignored("src/pip/_vendor/copied.py", &set));
+        assert!(is_ignored("a/b/_vendor/sub/lib.rs", &set));
+        assert!(!is_ignored("src/_vendor.py", &set));
+        assert!(!is_ignored("src/_vendor.rs", &set));
+        assert!(!is_ignored("src/myvendor/copied.py", &set));
     }
 
     #[test]

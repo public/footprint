@@ -44,7 +44,8 @@ pub struct Load {
     #[arg(long)]
     no_agents: bool,
     /// Measure vendored and generated code too: `vendor/`, `third_party/`, `third-party/`,
-    /// and what `.gitattributes` marks linguist-vendored or linguist-generated.
+    /// Python's `_vendor/`, and what `.gitattributes` marks linguist-vendored or
+    /// linguist-generated.
     #[arg(long)]
     include_vendored: bool,
     /// Read only the last N days of git history (default: all of it).

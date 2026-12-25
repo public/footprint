@@ -78,11 +78,11 @@ pub fn walk_files(
 }
 
 /// What a project leaves out unless asked not to: directories of vendored code (`vendor/`,
-/// `third_party/`, `third-party/`), and paths its root's `.gitattributes` marks
-/// `linguist-vendored` or `linguist-generated`. Code the project didn't write isn't what
-/// its agents should be guided to change. Globs in gitignore syntax, as `--exclude` takes.
+/// `third_party/`, `third-party/`, Python's `_vendor/`), and paths its root's `.gitattributes`
+/// marks `linguist-vendored` or `linguist-generated`. Code the project didn't write isn't
+/// what its agents should be guided to change. Globs in gitignore syntax, as `--exclude` takes.
 pub fn vendored(root: &Path) -> Vec<String> {
-    let mut globs: Vec<String> = ["vendor/", "third_party/", "third-party/"]
+    let mut globs: Vec<String> = ["vendor/", "third_party/", "third-party/", "_vendor/"]
         .map(str::to_owned)
         .to_vec();
     let Ok(text) = std::fs::read_to_string(root.join(".gitattributes")) else {

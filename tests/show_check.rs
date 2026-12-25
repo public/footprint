@@ -176,6 +176,91 @@ fn vendored_and_generated_code_is_left_out_unless_asked() {
 }
 
 #[test]
+fn vendor_directories_are_left_out_by_default_and_measured_when_asked_or_named() {
+    let root = temp("vendor-dirs");
+    let root_arg = root.to_string_lossy().into_owned();
+    for (path, text) in [
+        ("src/app.py", "x = 1\n"),
+        ("src/_vendor.py", "y = 1\n"),
+        ("src/_vendor.rs", "pub fn helper() -> i32 {\n    1\n}\n"),
+        ("vendor/top.py", "v = 1\n"),
+        ("_vendor/root.py", "r = 1\n"),
+        ("src/pip/_vendor/copied.py", "c = 1\n"),
+        ("src/pip/_vendor/sub/inner.py", "i = 1\n"),
+        ("third_party/dep/lib.py", "t = 1\n"),
+        ("gen/schema.py", "g = 1\n"),
+    ] {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    std::fs::write(root.join(".gitattributes"), "gen/** linguist-generated\n").unwrap();
+    let fp = env!("CARGO_BIN_EXE_fp");
+    let listed = |arg: &str, extra: &[&str]| -> Vec<String> {
+        let out = Command::new(fp)
+            .env("XDG_DATA_HOME", env!("CARGO_TARGET_TMPDIR"))
+            .args(["--json", "--no-history", "--no-agents"])
+            .args(extra)
+            .arg(arg)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let mut paths: Vec<String> = v["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| {
+                f["path"]
+                    .as_str()
+                    .unwrap()
+                    .strip_prefix(&root_arg)
+                    .unwrap_or_else(|| panic!("path outside root: {}", f["path"]))
+                    .trim_start_matches('/')
+                    .to_owned()
+            })
+            .collect();
+        paths.sort();
+        paths
+    };
+    assert_eq!(
+        listed(&root_arg, &[]),
+        ["src/_vendor.py", "src/_vendor.rs", "src/app.py"]
+    );
+    assert_eq!(
+        listed(&root_arg, &["--include-vendored"]),
+        [
+            "_vendor/root.py",
+            "gen/schema.py",
+            "src/_vendor.py",
+            "src/_vendor.rs",
+            "src/app.py",
+            "src/pip/_vendor/copied.py",
+            "src/pip/_vendor/sub/inner.py",
+            "third_party/dep/lib.py",
+            "vendor/top.py",
+        ]
+    );
+    // Naming a vendored directory explicitly measures it, for vendor/ and _vendor/ alike.
+    assert_eq!(
+        listed(&format!("{root_arg}/vendor"), &[]),
+        ["vendor/top.py"]
+    );
+    assert_eq!(
+        listed(&format!("{root_arg}/_vendor"), &[]),
+        ["_vendor/root.py"]
+    );
+    assert_eq!(
+        listed(&format!("{root_arg}/src/pip/_vendor"), &[]),
+        ["src/pip/_vendor/copied.py", "src/pip/_vendor/sub/inner.py"]
+    );
+}
+
+#[test]
 fn a_file_that_drops_errors_gets_a_swallowed_errors_finding() {
     let root = temp("swallowed_errors");
     let drops = (0..4)
