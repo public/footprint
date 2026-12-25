@@ -255,7 +255,7 @@ pub fn inline_test_tokens(language: Language, tree: &Tree, code: &[u8]) -> u64 {
 
 /// `#[cfg(test)]`, `#[test]`, or a test attribute from a crate (`#[tokio::test]`,
 /// `#[rstest]`).
-fn is_test_attribute(attr: &str) -> bool {
+pub(crate) fn is_test_attribute(attr: &str) -> bool {
     let inner = attr
         .trim()
         .trim_start_matches("#[")

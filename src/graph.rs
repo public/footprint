@@ -9,6 +9,10 @@
 //!   can make spurious correlations (see docs/research/01-agent-cost-of-code.md).
 //! - Rust `mod x;` edges don't count as dependencies: a parent module doesn't need its
 //!   children to be understood. They are used only to find files no `mod` declares.
+//! - Rust imports inside test code (`#[cfg(test)]`, `#[test]`) are test edges
+//!   (`FileGraph::test_dependencies`), kept out of the production edges and the measures read from them
+//!   (coupling, cycles, reach, two-way, rebuild radius); they still select the importing file's
+//!   tests. `used_items`, `unresolved` and `passes_on` count them as they count test files'.
 //! - Cycles are strongly connected components of files (ast-metrics finds them only between
 //!   communities of files), and reach is the forward N-hop closure from each file.
 
@@ -28,9 +32,15 @@ use crate::resolve::{self, FileId, Target};
 pub struct FileGraph {
     /// Files this one depends on, as indexes into the files.
     pub dependencies: Vec<FileId>,
+    /// Files this one imports only in its test code (Rust's `#[cfg(test)]` modules and
+    /// `#[test]` functions), none of them in `dependencies`: what its tests need, not what its
+    /// code does. A change to them still affects its tests.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub test_dependencies: Vec<FileId>,
     /// Code files that depend on this one (Ca).
     pub afferent: usize,
-    /// Test files that depend on this one: what a change to it can break.
+    /// Test files, and files importing it only in their test code, that depend on this one:
+    /// what a change to it can break.
     pub test_dependents: usize,
     /// Test files that test it: those that import it, a Go package's `_test.go` files, and a
     /// Python or TypeScript test named after it (`test_x.py`, `x.test.ts`).
@@ -135,6 +145,8 @@ pub struct Graph {
 struct Resolved {
     /// Files it reads from.
     targets: BTreeSet<FileId>,
+    /// Files it imports only in test code (`Import::test_only`).
+    test_targets: BTreeSet<FileId>,
     /// Files whose names it imports and passes on (see `FileFacts::reexports`).
     passes_on: BTreeSet<FileId>,
     /// Files it declares (Rust `mod`), each with the `cfg` that keeps it out of test builds.
@@ -149,6 +161,8 @@ pub fn build(files: &[FileMetrics], hops: usize, tests: &crate::config::Tests) -
     let resolvers = resolve::scoped(files);
 
     let mut uses: Vec<BTreeSet<FileId>> = vec![BTreeSet::new(); files.len()];
+    // Files each file imports only in its test code.
+    let mut test_uses: Vec<BTreeSet<FileId>> = vec![BTreeSet::new(); files.len()];
     let mut declared: Vec<bool> = vec![false; files.len()];
     // The files each file declares as its modules (Rust's `mod x;`).
     let mut module_files: Vec<Vec<FileId>> = vec![Vec::new(); files.len()];
@@ -165,6 +179,7 @@ pub fn build(files: &[FileMetrics], hops: usize, tests: &crate::config::Tests) -
         .enumerate()
         .map(|(id, file)| {
             let mut targets = BTreeSet::new();
+            let mut test_targets = BTreeSet::new();
             let mut passes_on = BTreeSet::new();
             let mut declares = Vec::new();
             let mut libraries = BTreeSet::new();
@@ -174,6 +189,7 @@ pub fn build(files: &[FileMetrics], hops: usize, tests: &crate::config::Tests) -
                 for import in &file.facts.imports {
                     match (resolver.resolve(id, import), import.kind) {
                         (Target::Files(f), ImportKind::Use) => {
+                            let in_tests = import.test_only && !file.is_test;
                             let passed = import
                                 .binds
                                 .as_ref()
@@ -189,7 +205,12 @@ pub fn build(files: &[FileMetrics], hops: usize, tests: &crate::config::Tests) -
                                         .map(|&t| (t, import.name.clone())),
                                 );
                             }
-                            targets.extend(f.into_iter().filter(|&t| t != id))
+                            let into = if in_tests {
+                                &mut test_targets
+                            } else {
+                                &mut targets
+                            };
+                            into.extend(f.into_iter().filter(|&t| t != id))
                         }
                         (Target::Files(f), ImportKind::Declare) => declares.extend(
                             f.into_iter()
@@ -206,6 +227,7 @@ pub fn build(files: &[FileMetrics], hops: usize, tests: &crate::config::Tests) -
             }
             Resolved {
                 targets,
+                test_targets,
                 passes_on,
                 declares,
                 libraries,
@@ -219,6 +241,7 @@ pub fn build(files: &[FileMetrics], hops: usize, tests: &crate::config::Tests) -
         id,
         Resolved {
             targets,
+            test_targets,
             passes_on: passed,
             declares,
             libraries,
@@ -230,6 +253,7 @@ pub fn build(files: &[FileMetrics], hops: usize, tests: &crate::config::Tests) -
         for (t, name) in names {
             imported_names[t].insert(name);
         }
+        test_uses[id] = test_targets.difference(&targets).copied().collect();
         uses[id] = targets;
         passes_on[id] = passed;
         for (d, gate, for_tests) in declares {
@@ -280,6 +304,14 @@ pub fn build(files: &[FileMetrics], hops: usize, tests: &crate::config::Tests) -
                 out[child].test_only = true;
                 stack.push(child);
             }
+        }
+    }
+    // A file compiled only into its crate's tests (`#[cfg(test)] mod support;`) is test code: what
+    // it imports is a test edge, as in a test file.
+    for id in 0..files.len() {
+        if out[id].test_only && !files[id].is_test {
+            let moved = std::mem::take(&mut uses[id]);
+            test_uses[id].extend(moved);
         }
     }
     for (embedder, embedded) in includes(files) {
@@ -351,6 +383,10 @@ pub fn build(files: &[FileMetrics], hops: usize, tests: &crate::config::Tests) -
                 out[to].afferent += 1;
             }
             graph.add_edge(nodes[from], nodes[to], ());
+        }
+        out[from].test_dependencies = test_uses[from].iter().copied().collect();
+        for &to in &test_uses[from] {
+            out[to].test_dependents += 1;
         }
     }
     for (test, subject) in conventional_tests(files, tests) {
@@ -700,9 +736,27 @@ fn shared_literals(files: &[FileMetrics], out: &mut [FileGraph]) {
     }
 }
 
-/// For each file, the files that depend on it: by import, by embedding it, or as its tests
-/// by convention.
-fn dependents(uses: &[BTreeSet<FileId>], graph: &[FileGraph]) -> Vec<BTreeSet<FileId>> {
+/// For each file, the files that depend on it.
+struct Dependents {
+    /// By import, by embedding it, or as its tests by convention: a change to it reaches them,
+    /// and goes on through them.
+    rev: Vec<BTreeSet<FileId>>,
+    /// Files importing it only in their test code: a change to it, or to what it reaches,
+    /// affects their tests. It goes on only through test edges and test files (tests use helpers in
+    /// other files' test code), never through production edges (their code doesn't use it).
+    test_rev: Vec<BTreeSet<FileId>>,
+    /// Files compiled only into their crate's tests (`#[cfg(test)] mod x;`): test code, though
+    /// not test files.
+    test_only: Vec<bool>,
+}
+
+fn dependents(uses: &[BTreeSet<FileId>], graph: &[FileGraph]) -> Dependents {
+    let mut test_rev: Vec<BTreeSet<FileId>> = vec![BTreeSet::new(); uses.len()];
+    for (from, g) in graph.iter().enumerate() {
+        for &to in &g.test_dependencies {
+            test_rev[to].insert(from);
+        }
+    }
     let mut rev: Vec<BTreeSet<FileId>> = vec![BTreeSet::new(); uses.len()];
     for (from, targets) in uses.iter().enumerate() {
         for &to in targets {
@@ -713,7 +767,11 @@ fn dependents(uses: &[BTreeSet<FileId>], graph: &[FileGraph]) -> Vec<BTreeSet<Fi
         rev[subject].extend(g.tested_by.iter().copied());
         rev[subject].extend(g.reached_by.iter().copied());
     }
-    rev
+    Dependents {
+        rev,
+        test_rev,
+        test_only: graph.iter().map(|g| g.test_only).collect(),
+    }
 }
 
 /// Pairs (embedding file, embedded file) for every literal `include_str!`-like path that names
@@ -742,7 +800,7 @@ fn includes(files: &[FileMetrics]) -> Vec<(FileId, FileId)> {
 /// under a `cfg` no test build sets (`off`).
 fn affected_tests(
     files: &[FileMetrics],
-    dependents: &[BTreeSet<FileId>],
+    dependents: &Dependents,
     file: FileId,
     off: bool,
 ) -> Vec<FileId> {
@@ -750,14 +808,44 @@ fn affected_tests(
         return Vec::new();
     }
     let has_tests = |i: FileId| files[i].is_test || !files[i].test_regions.is_empty();
-    let mut tests: Vec<FileId> = reachable(dependents, file, usize::MAX)
-        .into_iter()
+    let reached = reachable(&dependents.rev, file, usize::MAX);
+    // A file importing one of them (or `file`) only in its tests has those tests affected; see
+    // below for how far it goes on.
+    let mut tests: BTreeSet<FileId> = reached
+        .iter()
+        .chain([&file])
+        .flat_map(|&r| dependents.test_rev[r].iter().copied())
+        .chain(reached.iter().copied())
         .filter(|&i| has_tests(i))
         .collect();
-    if has_tests(file) && !files[file].is_test {
-        tests.push(file);
-        tests.sort_unstable();
+    // Tests can use a helper in another file's test code, which imports what is under test: from
+    // a file reached through a test edge, go on through test edges and test files only, never
+    // through production edges (a safe over-approximation: a test can't be missed).
+    let mut stack: Vec<FileId> = reached
+        .iter()
+        .chain([&file])
+        .flat_map(|&r| dependents.test_rev[r].iter().copied())
+        .collect();
+    let mut seen: BTreeSet<FileId> = stack.iter().copied().collect();
+    while let Some(t) = stack.pop() {
+        let next = dependents.test_rev[t].iter().copied().chain(
+            dependents.rev[t]
+                .iter()
+                .copied()
+                .filter(|&d| files[d].is_test || dependents.test_only[d]),
+        );
+        for d in next {
+            if seen.insert(d) {
+                stack.push(d);
+            }
+        }
     }
+    tests.extend(seen.into_iter().filter(|&i| has_tests(i)));
+    tests.remove(&file);
+    if has_tests(file) && !files[file].is_test {
+        tests.insert(file);
+    }
+    let tests: Vec<FileId> = tests.into_iter().collect();
     tests
 }
 

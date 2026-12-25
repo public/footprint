@@ -197,8 +197,6 @@ fn uses_fp_agrees_on_with_other_tools() {
             edge("demo/src/event.rs", "demo/src/node/parse.rs"),
             edge("demo/src/lib.rs", "demo/src/node/parse.rs"),
             edge("demo/src/node.rs", "demo/src/node/parse.rs"),
-            // `super::super` from an inline `mod tests` (R20).
-            edge("demo/src/event.rs", "demo/src/parser.rs"),
             // An item declared beside an aliased import of the same name (R12).
             edge("demo/src/app.rs", "demo/src/error.rs"),
             edge("demo/src/error.rs", "demo/src/parser.rs"),
@@ -268,4 +266,95 @@ fn reexport_hubs_pass_edges_through_to_the_defining_file() {
     assert_eq!(fx.file("src/lib.rs").cycle_size, 1);
     // alpha.rs reaches gamma.rs and kinds.rs, not the other modules lib.rs declares.
     assert_eq!(fx.graph.reach(fx.id("src/alpha.rs"), 2).len(), 2);
+}
+
+#[test]
+fn super_super_from_an_inline_test_module_resolves_as_a_test_edge() {
+    // `use super::super::parser::Error` in event.rs's `mod tests` (R20): resolved, kept apart.
+    let fx = Fixture::load("rust_uses");
+    let event = fx.file("demo/src/event.rs");
+    assert_eq!(event.test_dependencies, [fx.id("demo/src/parser.rs")]);
+}
+
+#[test]
+fn imports_inside_test_code_are_test_edges_not_production_ones() {
+    // a.rs imports b.rs only in its `#[cfg(test)]` module, and b.rs imports a.rs. d.rs imports
+    // b.rs in its code and again in its tests: that stays a production edge.
+    let fx = Fixture::load("rust_test_imports");
+    assert_eq!(
+        fx.edges(),
+        BTreeSet::from([
+            edge("src/b.rs", "src/a.rs"),
+            edge("src/c.rs", "src/a.rs"),
+            edge("src/d.rs", "src/b.rs"),
+            // `#[cfg(any(test, feature = "extra"))]` is built in production when the feature
+            // is on: a production edge.
+            edge("src/i.rs", "src/b.rs"),
+        ])
+    );
+    let (a, b) = (fx.file("src/a.rs"), fx.file("src/b.rs"));
+    assert_eq!(a.test_dependencies, [fx.id("src/b.rs")]);
+    assert_eq!((a.efferent, a.cycle_size), (0, 1));
+    assert!(fx.cycles().is_empty());
+    // b.rs: code files depending on it: d.rs only; tests importing it only in tests: a.rs, e.rs.
+    // support.rs (`#[cfg(test)] mod support;`) and h.rs (`#![cfg(test)]` in a module) are tests
+    // too.
+    assert_eq!((b.afferent, b.test_dependents), (2, 7));
+    assert!(fx.file("src/d.rs").test_dependencies.is_empty());
+}
+
+#[test]
+fn a_file_compiled_only_into_tests_and_an_inner_cfg_test_import_as_test_edges() {
+    let fx = Fixture::load("rust_test_imports");
+    let (support, h) = (fx.file("src/support.rs"), fx.file("src/h.rs"));
+    assert!(support.test_only);
+    assert!(support.dependencies.is_empty());
+    assert_eq!(
+        support.test_dependencies,
+        [fx.id("src/a.rs"), fx.id("src/b.rs")]
+    );
+    // A child module of a test-only file is test code too.
+    let inner = fx.file("src/support/inner.rs");
+    assert!(inner.test_only && inner.dependencies.is_empty());
+    assert_eq!(inner.test_dependencies, [fx.id("src/b.rs")]);
+    // `#![cfg(test)]` at the top of a file, and `cfg(any(kani, test))`, are test code.
+    for rel in ["src/k.rs", "src/j.rs"] {
+        let f = fx.file(rel);
+        assert!(f.dependencies.is_empty(), "{rel}");
+        assert_eq!(f.test_dependencies, [fx.id("src/b.rs")], "{rel}");
+    }
+    assert_eq!(h.test_dependencies, [fx.id("src/b.rs")]);
+    assert!(h.dependencies.is_empty());
+    assert_eq!(fx.file("src/a.rs").efferent, 0);
+    assert_eq!(fx.file("src/a.rs").afferent, 2);
+}
+
+#[test]
+fn a_change_to_a_test_import_selects_the_importing_tests_and_goes_no_further() {
+    let fx = Fixture::load("rust_test_imports");
+    let names = |rel: &str| -> Vec<String> {
+        fx.graph
+            .affected_tests(&fx.files, fx.id(rel))
+            .into_iter()
+            .map(|i| fx.rel(i))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    };
+    // a.rs's tests import b.rs: they are affected. c.rs's tests aren't: c.rs uses a.rs's code,
+    // which doesn't use b.rs.
+    assert_eq!(
+        names("src/b.rs"),
+        [
+            "src/a.rs", "src/d.rs", "src/e.rs", "src/f.rs", "src/h.rs", "src/i.rs"
+        ]
+    );
+    assert_eq!(fx.file("src/b.rs").affected_tests, 6);
+    // A change to a.rs reaches b.rs and d.rs through code; c.rs's own tests too.
+    assert_eq!(
+        names("src/a.rs"),
+        [
+            "src/a.rs", "src/c.rs", "src/d.rs", "src/e.rs", "src/f.rs", "src/h.rs", "src/i.rs"
+        ]
+    );
 }

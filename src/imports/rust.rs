@@ -110,6 +110,23 @@ impl<'t> Visitor<'t> for Pass<'_> {
         if !node.is_named() {
             return false;
         }
+        let before = self.facts.imports.len();
+        let descend = self.read(node);
+        // A path read inside test code (an item under `#[cfg(test)]` or `#[test]`) is a test
+        // import: the file needs it to be tested, not to be compiled and run.
+        if self.facts.imports.len() > before && in_test_code(node, code) {
+            for import in &mut self.facts.imports[before..] {
+                import.test_only = true;
+            }
+        }
+        descend
+    }
+}
+
+impl Pass<'_> {
+    /// Reads what `node` imports or declares; whether to read its children.
+    fn read(&mut self, node: Node<'_>) -> bool {
+        let code = self.code;
         match node.kind() {
             "use_declaration" => {
                 uses(node, code, &mut self.scopes, &mut self.facts.imports);
@@ -308,6 +325,71 @@ fn cfgs(item: Node<'_>, code: &[u8]) -> Vec<String> {
         sibling = node.prev_named_sibling();
     }
     out
+}
+
+/// Whether `node` is inside an item marked as test code (`#[cfg(test)]`, `#[test]`, ...), by an
+/// attribute before the item or an inner attribute (`#![cfg(test)]`) of a module around it.
+fn in_test_code(node: Node<'_>, code: &[u8]) -> bool {
+    let mut at = Some(node);
+    while let Some(n) = at {
+        let mut sibling = n.prev_named_sibling();
+        while let Some(s) = sibling {
+            match s.kind() {
+                "attribute_item" => {
+                    if attr_is_test(s.utf8_text(code).unwrap_or("")) {
+                        return true;
+                    }
+                }
+                k if k.contains("comment") => {}
+                _ => break,
+            }
+            sibling = s.prev_named_sibling();
+        }
+        if matches!(n.kind(), "declaration_list" | "source_file") && has_inner_test_attr(n, code) {
+            return true;
+        }
+        at = n.parent();
+    }
+    false
+}
+
+/// Whether a module body (or file) opens with an inner attribute that marks it test code.
+fn has_inner_test_attr(body: Node<'_>, code: &[u8]) -> bool {
+    let mut cursor = body.walk();
+    for child in body.named_children(&mut cursor) {
+        match child.kind() {
+            "inner_attribute_item" => {
+                if attr_is_test(child.utf8_text(code).unwrap_or("")) {
+                    return true;
+                }
+            }
+            k if k.contains("comment") => {}
+            _ => break,
+        }
+    }
+    false
+}
+
+/// Whether an attribute makes the item under it test code: a `cfg` that holds only in a test
+/// build (`cfg(test)`, `cfg(all(test, ..))`, not `cfg(any(test, feature = ".."))`, which a
+/// feature turns on in production), or a test function's attribute (`#[test]`,
+/// `#[tokio::test]`).
+fn attr_is_test(attr: &str) -> bool {
+    let inner: String = attr
+        .trim()
+        .trim_start_matches('#')
+        .trim_start_matches('!')
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    match inner.strip_prefix("cfg(").and_then(|r| r.strip_suffix(')')) {
+        Some(pred) => {
+            cfg_holds_in(pred, false) == Holds::No && cfg_holds_in(pred, true) != Holds::No
+        }
+        None => crate::testcode::is_test_attribute(attr),
+    }
 }
 
 /// Whether a `mod` item is compiled only into its crate's own tests (`#[cfg(test)]`).
@@ -692,9 +774,25 @@ fn split_leaf(full: &str) -> (String, String) {
     }
 }
 
+/// An import written in production code and in test code stays a production import: the copy
+/// kept is test-only only when every copy was.
 fn dedup(imports: &mut Vec<Import>) {
-    let mut seen = std::collections::HashSet::new();
-    imports.retain(|i| seen.insert((i.module.clone(), i.name.clone(), i.kind, i.file.clone())));
+    let mut seen = std::collections::HashMap::new();
+    let mut kept: Vec<Import> = Vec::new();
+    for i in imports.drain(..) {
+        let key = (i.module.clone(), i.name.clone(), i.kind, i.file.clone());
+        match seen.get(&key) {
+            Some(&at) => {
+                let first: &mut Import = &mut kept[at];
+                first.test_only &= i.test_only;
+            }
+            None => {
+                seen.insert(key, kept.len());
+                kept.push(i);
+            }
+        }
+    }
+    *imports = kept;
 }
 
 #[cfg(test)]

@@ -166,3 +166,12 @@ fn a_module_and_its_declared_children_are_not_two_way() {
     let o = build("fixture", &fx.files, &fx.graph, None, None, None, &relative);
     assert!(o.findings.iter().all(|f| f.kind != "two_way"));
 }
+
+#[test]
+fn a_test_only_import_makes_no_two_way_neighbour() {
+    // b.rs imports a.rs; a.rs imports b.rs only in its `#[cfg(test)]` module.
+    let fx = Fixture::load("rust_test_imports");
+    let relative = |_: &str| None;
+    let o = build("fixture", &fx.files, &fx.graph, None, None, None, &relative);
+    assert!(o.findings.iter().all(|f| f.kind != "two_way"));
+}

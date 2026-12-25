@@ -117,7 +117,12 @@ pub fn select(
     let mut imports_from: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); ws.packages.len()];
     for (i, g) in graph.files.iter().enumerate() {
         if let Some(p) = package_of[i] {
-            imports_from[p].extend(g.dependencies.iter().filter_map(|&d| package_of[d]));
+            imports_from[p].extend(
+                g.dependencies
+                    .iter()
+                    .chain(&g.test_dependencies)
+                    .filter_map(|&d| package_of[d]),
+            );
         }
     }
     // `declared`: packages the selection's own rules mark for this path (a rule naming the
