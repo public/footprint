@@ -523,7 +523,7 @@ mod tests {
         .unwrap()
         .to_string();
         assert!(err.contains("Bad glob"), "{err}");
-        assert!(err.contains("bad paths glob"), "{err}");
+        assert!(err.contains("bad pattern"), "{err}");
 
         let err = Rules::load(
             &crate::config::Guidance {

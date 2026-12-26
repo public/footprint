@@ -378,8 +378,80 @@ fn a_bad_pattern_names_its_setting() {
         assert!(!out.status.success(), "{setting}");
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(
-            err.contains(setting) && err.contains("bad paths glob \"[\""),
+            err.contains(setting) && err.contains("bad pattern \"[\""),
             "{setting}: {err}"
         );
     }
+}
+
+/// A second name for `dir`.
+#[cfg(unix)]
+fn link(tag: &str, dir: &Path) -> PathBuf {
+    let link = scratch(tag).join("link");
+    std::os::unix::fs::symlink(dir, &link).unwrap();
+    link
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_repository_answers_as_the_repository_does() {
+    let repo = repository("linked");
+    configure(&repo, ANCHORED);
+    let link = link("linked-to", &repo);
+    // By name: a directory fp is started in is already the one the link leads to.
+    let above = link.parent().unwrap();
+    for path in [link.clone(), link.join("src")] {
+        let m = measure(&repo, above, &[path.to_str().unwrap()]);
+        assert!(!m.seen.is_empty());
+        let named = |all: &BTreeSet<String>| {
+            all.iter()
+                .filter(|f| NAMED.contains(&f.as_str()))
+                .cloned()
+                .collect::<BTreeSet<_>>()
+        };
+        assert_eq!(m.tests, named(&m.seen), "{path:?}");
+        assert_eq!(m.rooted, named(&m.seen), "{path:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_second_route_to_a_file_in_one_call_is_named_too() {
+    let repo = repository("routes");
+    configure(&repo, &["src/a.py"]);
+    let link = link("routes-to", &repo);
+    // The repository is found by the first path, the second goes to it another way.
+    let m = measure(&repo, &repo, &["docs", link.join("src").to_str().unwrap()]);
+    assert!(m.seen.contains("src/a.py"), "{:?}", m.seen);
+    assert_eq!(m.tests, set(&["src/a.py"]));
+    assert_eq!(m.rooted, set(&["src/a.py"]));
+}
+
+#[test]
+fn of_two_repositories_in_one_call_the_first_ones_settings_name_no_file_of_the_other() {
+    let repo = repository("first-of-two");
+    let other = repository("second-of-two");
+    configure(&repo, &["gen.py"]);
+    configure(&other, &["src/a.py"]);
+    let m = measure(&repo, &repo, &[".", other.to_str().unwrap()]);
+    assert!(m.seen.contains(other.join("src/a.py").to_str().unwrap()));
+    assert_eq!(m.tests, set(&["gen.py", "sub/gen.py"]));
+    assert_eq!(m.rooted, set(&["gen.py", "sub/gen.py"]));
+}
+
+#[test]
+fn outside_a_repository_each_directory_measured_is_one_paths_count_from() {
+    let first = scratch("two-first");
+    let second = scratch("two-second");
+    fixture(&first);
+    fixture(&second);
+    // Roots alone: a file `[tests] files` named would have no dead definition either way.
+    write(
+        &first,
+        "footprint.toml",
+        "[dead]\nkind = \"application\"\nroots = [\"/gen.py\"]\n",
+    );
+    let m = measure(&first, &first, &[".", second.to_str().unwrap()]);
+    let other = second.join("gen.py").to_str().unwrap().to_owned();
+    assert_eq!(m.rooted, set(&["gen.py", &other]));
 }

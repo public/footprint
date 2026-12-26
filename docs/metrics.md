@@ -10,7 +10,8 @@ until mined agent data decides which tracks reading cost better.
 
 Tests are code with their own job, measured alongside it rather than mixed in.
 Every file and function is code or test: test files by their language's
-conventions (judged within the project measured), and Rust's inline tests
+conventions (with [`[tests] dirs`](configuration.md#test-directories), which says what a test
+directory counts from), and Rust's inline tests
 (`#[cfg(test)]` and `#[test]` items) by the lines they span. Each file's size is
 code plus tests; rankings and `fp check` look at code unless given
 `--include-tests`. Tests are linked to the code they test: inline tests to

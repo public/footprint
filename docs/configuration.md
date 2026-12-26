@@ -60,12 +60,36 @@ diff = 'PathKeyedMap|path\.resolve\('   # regex over added lines
 # always = true                      # fires for every file list or change
 ```
 
+## Test directories
+
+A file under a directory that `[tests] dirs` names is test code. The directories are counted from
+the project the measured path is in: the nearest directory, at or above the one measured (for a
+file named by itself, from its directory), that has a `Cargo.toml`, `package.json`, `go.mod`,
+`pyproject.toml`, `setup.py` or `setup.cfg`, looking no higher than the repository's root, or
+else that root. So:
+
+- `fp tests/` is test code, as those files are in `fp .`.
+- A project kept under a test directory (a fixture with a manifest of its own) is measured as a
+  project when measured by itself (`fp tests/fixtures/app`), and is test code when measured with
+  the repository.
+- A known limit: a test directory with a manifest of its own (`tests/package.json`) is a project
+  too, so what is measured at or under it (`fp tests`, `fp tests/unit`, a file there) counts as
+  production code.
+
+A link to a directory of the repository counts where it leads; a link to a file counts by its own
+name. Outside a repository, and for a path outside the repository measured (one that a link leads
+out to, too), they are counted from the directory measured. With several repositories in one
+call, the first path's repository gives the settings and is the one test directories are looked up
+in, so `fp a/tests b/tests` reads `b/tests` as production code: measure each of the others by
+itself.
+
 ## Path patterns
 
 `[tests] files`, `[couple] global`, `[dead] roots`, `[copies] skip` and guidance `paths` are
 lists of paths in gitignore syntax, read one way:
 
-- They count from the repository's root, whatever directory fp is started in.
+- They count from the repository's root, whatever directory fp is started in. A link to a
+  directory of the repository counts where it leads; a link to a file counts by its own name.
 - A name with no slash matches at any depth (`gen.py`). A slash at the start or in the middle
   anchors the pattern at the root (`/gen.py`, `plugins/*.py`).
 - A directory pattern matches the files under it (`docs/`, or `docs`).

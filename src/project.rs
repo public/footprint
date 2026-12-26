@@ -148,10 +148,12 @@ pub fn measure_tree(
     let roots = [root.to_path_buf()];
     let config = crate::config::Config::load(config_root, options.config.as_deref())?;
     config.dead.check()?;
+    let anchor = crate::globs::Base::new(Some(config_root), &roots);
     let rules = crate::testcode::TestRules::new(&config.tests)?
+        .with_base(anchor.clone())
+        .with_roots(Some(config_root), &roots)
         .with_typing(&config.typing)?
         .with_clone_tokens(true);
-    let anchor = crate::globs::Base::new(Some(config_root), &roots);
     let (exclude, left_out) = exclusions(options, &config, anchor)?;
     if let Some(cache) = cache {
         cache.scope(&format!(
@@ -226,6 +228,7 @@ impl Project {
         let anchor = crate::globs::Base::new(repo.as_deref(), &roots);
         let rules = crate::testcode::TestRules::new(&config.tests)?
             .with_base(anchor.clone())
+            .with_roots(repo.as_deref(), &roots)
             .with_typing(&config.typing)?
             .with_clone_tokens(options.clones || options.clone_tokens);
         let (exclude, left_out) = exclusions(options, &config, anchor.clone())?;

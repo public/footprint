@@ -16,11 +16,11 @@ pub fn compile<S: AsRef<str>>(lines: &[S], what: &str) -> Result<Gitignore> {
         let g = g.as_ref();
         builder
             .add_line(None, g)
-            .with_context(|| format!("{what}: bad paths glob {g:?}"))?;
+            .with_context(|| format!("{what}: bad pattern {g:?}"))?;
     }
     builder
         .build()
-        .with_context(|| format!("{what}: bad paths globs"))
+        .with_context(|| format!("{what}: bad patterns"))
 }
 
 /// Whether the repository-relative `path` matches: the path itself or any parent directory.
@@ -54,31 +54,40 @@ pub fn matches(set: &Gitignore, path: &str) -> bool {
 /// directory measured (a named file's directory). So a file's answer doesn't depend on the
 /// directory fp is started in, or on how much of the repository it measures.
 #[derive(Clone, Debug, Default)]
-pub struct Base(Vec<PathBuf>);
+pub struct Base {
+    dirs: Vec<PathBuf>,
+    /// Paths measured that go through a symlink, each with where it leads within `dirs`.
+    links: Vec<(PathBuf, PathBuf)>,
+}
 
 impl Base {
     /// `repo` is the root of the repository whose configuration is read, if it is in one;
     /// `roots` are the paths measured.
     pub fn new(repo: Option<&Path>, roots: &[PathBuf]) -> Base {
-        match repo {
-            Some(repo) => Base(vec![absolute(repo)]),
-            None => Base(
-                roots
+        let measured = roots.iter().map(|r| {
+            let mut r = absolute(r);
+            if r.is_file() {
+                r.pop();
+            }
+            r
+        });
+        let dirs = match repo {
+            Some(repo) => vec![absolute(repo)],
+            None => measured.clone().collect(),
+        };
+        let links = measured
+            .filter_map(|root| {
+                let route = dirs
                     .iter()
-                    .map(|r| {
-                        let mut r = absolute(r);
-                        if r.is_file() {
-                            r.pop();
-                        }
-                        r
-                    })
-                    .collect(),
-            ),
-        }
+                    .find_map(|d| Some(d.join(real_route(d, &root)?)))?;
+                (route != root).then_some((root, route))
+            })
+            .collect();
+        Base { dirs, links }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.dirs.is_empty()
     }
 
     /// `path` (as given, so from the current directory or absolute) from this base, with `/`
@@ -90,23 +99,36 @@ impl Base {
 
     /// `relative`, and the base directory it is from (empty for the empty base).
     pub(crate) fn split(&self, path: &Path) -> Option<(&Path, String)> {
-        let (base, relative) = if self.0.is_empty() {
+        let (base, relative) = if self.dirs.is_empty() {
             (
                 Path::new(""),
                 path.strip_prefix(".").unwrap_or(path).to_path_buf(),
             )
         } else {
-            let path = absolute(path);
-            self.0.iter().find_map(|d| {
-                let relative = path.strip_prefix(d).ok()?;
-                Some((d.as_path(), relative.to_path_buf()))
-            })?
+            let mut path = absolute(path);
+            // What was found through a link counts where it is.
+            if let Some(real) = self.links.iter().find_map(|(link, real)| {
+                let rest = path.strip_prefix(link).ok()?;
+                Some(real.components().chain(rest.components()).collect())
+            }) {
+                path = real;
+            }
+            self.dirs
+                .iter()
+                .find_map(|d| Some((d.as_path(), path.strip_prefix(d).ok()?.to_path_buf())))?
         };
         Some((base, relative.to_string_lossy().replace('\\', "/")))
     }
 }
 
-fn absolute(path: &Path) -> PathBuf {
+/// `path` from `base`, with the symlinks of both followed, so that a second route to a directory
+/// gives the same answers as the first; `None` where it isn't in it, or either doesn't exist.
+pub(crate) fn real_route(base: &Path, path: &Path) -> Option<PathBuf> {
+    let (base, path) = (base.canonicalize().ok()?, path.canonicalize().ok()?);
+    path.strip_prefix(base).ok().map(Path::to_path_buf)
+}
+
+pub(crate) fn absolute(path: &Path) -> PathBuf {
     std::path::absolute(path)
         .map(|p| crate::resolve::normalise(&p))
         .unwrap_or_else(|_| path.to_path_buf())

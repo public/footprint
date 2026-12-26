@@ -334,12 +334,12 @@ impl Cache {
         self.len() == 0
     }
 
-    fn key(role: &Path, code: &[u8], listed_test: bool) -> CacheKey {
+    fn key(role: &Path, code: &[u8], is_test: bool) -> CacheKey {
         use std::hash::{Hash, Hasher};
         // SipHash with fixed keys: the same contents hash the same in every run.
         let mut h = std::hash::DefaultHasher::new();
         code.hash(&mut h);
-        (role.to_path_buf(), code.len(), h.finish(), listed_test)
+        (role.to_path_buf(), code.len(), h.finish(), is_test)
     }
 
     fn get(&self, key: &CacheKey, path: &Path) -> Option<Result<FileMetrics, Skipped>> {
@@ -479,7 +479,7 @@ fn measure_path(
     let Some(cache) = cache else {
         return measure_code(path, role, language, grammar, tests, &code);
     };
-    let key = Cache::key(role, &code, tests.lists(role, path));
+    let key = Cache::key(role, &code, tests.is_measured_test(language, role, path));
     if let Some(found) = cache.get(&key, path) {
         return found;
     }

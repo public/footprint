@@ -48,8 +48,9 @@ const GENERATED: &[&str] = &[
     "**/*_generated.*",
 ];
 
-/// Manifests whose directory is a module boundary.
-const MANIFESTS: &[&str] = &[
+/// Manifests whose directory is a module boundary, and a project of its own to the test
+/// conventions (`crate::testcode`).
+pub(crate) const MANIFESTS: &[&str] = &[
     "Cargo.toml",
     "package.json",
     "go.mod",

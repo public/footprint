@@ -4,11 +4,14 @@
 //! A test file, by its language's conventions, is all test code. In other files, Rust's
 //! items marked `#[cfg(test)]` or `#[test]` (and `#[tokio::test]`-style test attributes) are.
 
-use std::path::Path;
+use std::borrow::Cow;
+use std::path::{Path, PathBuf};
 
 use big_code_analysis::tree_sitter::{Node, Tree};
 
+use crate::globs::{absolute, real_route};
 use crate::lang::Language;
+use crate::mine::git::MANIFESTS;
 use crate::passes::{At, Visitor};
 
 /// Whether a path is a test file by its language's conventions: `*_test.go`; `test_*.py`,
@@ -29,6 +32,10 @@ pub struct TestRules {
     /// What `files` counts from, for a file measured by its path (empty: by its path within
     /// the project).
     base: crate::globs::Base,
+    /// For each path measured (absolute), its path from where its test directories count
+    /// (see [`TestRules::with_roots`]). Empty: a file is judged by its path within the path
+    /// measured.
+    counted: Vec<(PathBuf, PathBuf)>,
     /// What counts as a type escape, assertion and suppression (`crate::typing`): measuring a
     /// file takes these rules along with the test rules.
     pub typing: crate::typing::Rules,
@@ -49,6 +56,7 @@ impl TestRules {
             dirs: config.dirs.clone(),
             files: crate::globs::compile(&config.files, "[tests] files")?,
             base: crate::globs::Base::default(),
+            counted: Vec::new(),
             typing: crate::typing::Rules::default(),
             clone_tokens: true,
         })
@@ -72,16 +80,54 @@ impl TestRules {
         self
     }
 
+    /// These rules, judging the files under each of `roots` by their path from the nearest
+    /// directory, at or above the one measured (a named file's directory), that holds a
+    /// manifest ([`MANIFESTS`]), looking no higher than the root of `repo`, which it falls back
+    /// to. So `tests/` measured alone is still test code, and a project of its own kept under
+    /// `tests/` is still a project. A root outside `repo`, by its path or by where a link leads,
+    /// counts from the directory measured.
+    pub fn with_roots(mut self, repo: Option<&Path>, roots: &[PathBuf]) -> Self {
+        let repo = repo.map(absolute);
+        self.counted = roots
+            .iter()
+            .map(|root| {
+                let root = absolute(root);
+                (root.clone(), from_manifest(repo.as_deref(), &root))
+            })
+            .collect();
+        self
+    }
+
     /// Whether `path`, from the repository's root, is a test file.
     pub fn is_test_file(&self, language: Language, path: &Path) -> bool {
         self.matches_files(&crate::globs::Base::default(), path)
             || by_convention(language, path, &self.dirs)
     }
 
-    /// Whether a measured file is a test: by its language's conventions on `role`, its path
-    /// within the measured project, or by `files` on `path`, where it is.
+    /// Whether a measured file is a test: by its language's conventions on its path from the
+    /// project it belongs to, or by `files` on `path`, where it is. `role` is its path within
+    /// the path measured.
     pub(crate) fn is_measured_test(&self, language: Language, role: &Path, path: &Path) -> bool {
-        self.lists(role, path) || by_convention(language, role, &self.dirs)
+        self.lists(role, path)
+            || by_convention(language, &self.project_path(role, path), &self.dirs)
+    }
+
+    /// The path the conventions judge a measured file by.
+    fn project_path<'a>(&self, role: &'a Path, path: &Path) -> Cow<'a, Path> {
+        if self.counted.is_empty() {
+            return Cow::Borrowed(role);
+        }
+        // The path measured that the file was found under: `path` without `role`.
+        let mut root = absolute(path);
+        for _ in role.components() {
+            root.pop();
+        }
+        match self.counted.iter().find(|(r, _)| *r == root) {
+            // A root that is the file itself has an empty `role`.
+            Some((_, from)) if role.as_os_str().is_empty() => Cow::Owned(from.clone()),
+            Some((_, from)) => Cow::Owned(from.join(role)),
+            None => Cow::Borrowed(role),
+        }
     }
 
     /// Whether `files` names a measured file. Without a base, `role` counts as its path from
@@ -97,6 +143,34 @@ impl TestRules {
                 .relative(path)
                 .is_some_and(|p| crate::globs::matches(&self.files, &p))
     }
+}
+
+/// The path of `root`, an absolute path measured, from where its test directories count.
+fn from_manifest(repo: Option<&Path>, root: &Path) -> PathBuf {
+    let (dir, name) = match root.parent() {
+        Some(parent) if root.is_file() => (parent, root.file_name()),
+        _ => (root, None),
+    };
+    let mut from = repo
+        .and_then(|repo| {
+            // Where the directory is, not the link it was reached by. No answer for a path a link
+            // leads out to, nor for one that doesn't exist, which holds no file to judge: never
+            // the link's name.
+            let inside = real_route(repo, dir)?;
+            // The directory by its route through the repository, then up to the root.
+            let dir = repo.join(&inside);
+            let project = dir
+                .ancestors()
+                .take(inside.components().count() + 1)
+                .find(|d| MANIFESTS.iter().any(|m| d.join(m).is_file()))
+                .unwrap_or(repo);
+            dir.strip_prefix(project).ok().map(Path::to_path_buf)
+        })
+        .unwrap_or_default();
+    if let Some(name) = name {
+        from.push(name);
+    }
+    from
 }
 
 fn by_convention(language: Language, path: &Path, dirs: &[String]) -> bool {

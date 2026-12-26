@@ -70,6 +70,40 @@ fn measured(root: &Path, path: &Path, exclude: &[&str]) -> BTreeSet<String> {
         .collect()
 }
 
+/// A link to a directory is measured as the directory is: what the project leaves out there
+/// stays out.
+#[cfg(unix)]
+#[test]
+fn a_link_to_an_excluded_directory_is_left_out_too() {
+    let dir = repository("link-root");
+    write(&dir, "footprint.toml", "[paths]\nexclude = [\"gen/\"]\n");
+    write(&dir, ".gitattributes", "made/** linguist-generated\n");
+    commit(
+        &dir,
+        &["top.py", "gen/g.py", "gen/sub/h.py", "made/m.py"],
+        1,
+    );
+    std::fs::create_dir(dir.join("links")).unwrap();
+    for (target, link) in [("../gen", "g"), ("../gen/sub", "s"), ("../made", "m")] {
+        std::os::unix::fs::symlink(target, dir.join("links").join(link)).unwrap();
+    }
+    // A second route to the whole repository, from outside it.
+    for path in ["links/g", "links/s", "links/m", "links/g/sub"] {
+        let path = dir.join(path);
+        assert!(measured(&dir, &path, &[]).is_empty(), "{path:?}");
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_fp"))
+        .env("XDG_DATA_HOME", env!("CARGO_TARGET_TMPDIR"))
+        .current_dir(&dir)
+        .args(["--no-history", "--no-agents", "links/g"])
+        .output()
+        .unwrap();
+    let said = "fp: links/g: nothing to measure: code here is left out by [paths] exclude\n";
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(err.matches(said).count(), 1, "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The files of the history of `repo`.
 fn in_history(repo: &Path, exclude: &[&str]) -> BTreeSet<String> {
     let options = Options {
