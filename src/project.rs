@@ -228,7 +228,9 @@ impl Project {
         let roots: Vec<PathBuf> = if paths.is_empty() {
             vec![PathBuf::from(".")]
         } else {
-            paths.to_vec()
+            // A root with a `..` the kernel reads differently from the text is held at the
+            // place it names, so that its settings and its files are of one place.
+            paths.iter().map(|p| history::resolved(p)).collect()
         };
         let repo = repository
             .map(Path::to_path_buf)
@@ -264,9 +266,11 @@ impl Project {
             crate::dead::find(&mut files, &config.dead, &{
                 let mut p = crate::dead::sweep::Packaging::read(&roots[0]);
                 p.scripts = crate::dead::scripts::read(&bare);
+                // Each root has a top of its own, as the first has: its repository's, else the
+                // directory itself. The nearest top of a file decides, whichever root is first.
                 p.other_roots = roots[1..]
                     .iter()
-                    .filter_map(|r| std::path::absolute(r).ok())
+                    .map(|r| history::repo_of(r).unwrap_or_else(|| history::spelled(r)))
                     .collect();
                 p.base = anchor;
                 p

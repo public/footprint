@@ -182,7 +182,8 @@ enum Build {
 /// upwards, no higher than `top` (the repository's root, or the measured directory outside one).
 pub struct Packages {
     top: Option<PathBuf>,
-    /// The run's other roots, for a file in one that lies in no repository.
+    /// The tops of the run's other roots (each its repository's root, else the root itself): the
+    /// nearest top that holds a file is where its manifest search stops.
     others: Vec<PathBuf>,
     cwd: PathBuf,
     /// Directory to the nearest package: its directory and `build`.
@@ -192,18 +193,15 @@ pub struct Packages {
 impl Packages {
     pub fn new(top: Option<&Path>, others: &[PathBuf]) -> Self {
         Packages {
-            top: top.map(crate::resolve::normalise),
-            others: others
-                .iter()
-                .map(|o| crate::resolve::normalise(o))
-                .collect(),
+            top: top.map(crate::history::spelled),
+            others: others.iter().map(|o| crate::history::spelled(o)).collect(),
             cwd: std::env::current_dir().unwrap_or_default(),
             memo: HashMap::new(),
         }
     }
 
     fn abs(&self, path: &str) -> PathBuf {
-        crate::resolve::normalise(&self.cwd.join(path))
+        crate::history::spelled(&self.cwd.join(path))
     }
 
     /// The package a directory belongs to (nearest Cargo.toml with a `[package]`), and how it
@@ -212,15 +210,19 @@ impl Packages {
         if let Some(r) = self.memo.get(dir) {
             return r.clone();
         }
-        // The top of the tree the directory is in: the first root's, or else its own
-        // repository's (a second root in another repository has its own manifests).
-        let top = match self.top.clone()? {
-            t if dir.starts_with(&t) => t,
-            _ => match crate::history::repo_of(dir) {
-                Some(r) => crate::resolve::normalise(&r),
-                // In no repository: the other root it lies under is its top.
-                None => self.others.iter().find(|o| dir.starts_with(o))?.clone(),
-            },
+        // No tree to ask (no first root): no manifest.
+        self.top.as_ref()?;
+        // The top of the tree the directory is in: of the run's roots' tops that hold it (the
+        // first root's, and each other root's) the nearest, else its own repository's.
+        let top = match self
+            .top
+            .iter()
+            .chain(&self.others)
+            .filter(|t| dir.starts_with(t))
+            .max_by_key(|t| t.components().count())
+        {
+            Some(t) => t.clone(),
+            None => crate::history::repo_of(dir)?,
         };
         if !dir.starts_with(&top) {
             return None;

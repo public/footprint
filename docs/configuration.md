@@ -84,6 +84,13 @@ call, the first path's repository gives the settings and is the one test directo
 in, so `fp a/tests b/tests` reads `b/tests` as production code: measure each of the others by
 itself.
 
+A path with `..` is read the way the system reads it: `link/..` is the directory above where the
+link leads, and a link into another repository makes that repository the one measured, with its
+settings. The build script of a Rust crate is looked for from a file up to the top of its tree:
+the repository's root, or a plain directory named as a path. A repository inside a directory
+measured has its own top only when it is named as a path too: `fp crate crate/sub` reads
+`crate/sub` as a tree of its own, `fp crate` alone as part of `crate`.
+
 ## Path patterns
 
 `[tests] files`, `[couple] global`, `[dead] roots`, `[copies] skip` and guidance `paths` are

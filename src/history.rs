@@ -223,8 +223,11 @@ fn entropy(counts: &[u32]) -> Option<f64> {
 }
 
 /// The repository a path is in: the nearest directory at or above it with a `.git`.
+///
+/// The path is taken as the kernel takes it (see [`spelled`]): `a/../b` is `b` of the directory
+/// above `a`, not a way up from `a/..`.
 pub fn repo_of(path: &Path) -> Option<std::path::PathBuf> {
-    let abs = std::path::absolute(path).ok()?;
+    let abs = spelled(path);
     abs.ancestors()
         .find(|d| d.join(".git").exists())
         .map(Path::to_path_buf)
@@ -271,6 +274,47 @@ fn bare_answer(how: &str, path: &Path) -> Option<Option<std::path::PathBuf>> {
         let dir = dir.strip_suffix(b"\n").unwrap_or(dir);
         std::path::PathBuf::from(std::ffi::OsStr::from_bytes(dir))
     }))
+}
+
+/// `path` made absolute, with each `..` resolved the way the kernel does: after the link it
+/// follows, not by cutting a name off the text. Without a `..` the path stays as it is spelled.
+/// With one, the text without it (`/a/b/../c` as `/a/c`) if that names the same directory, else
+/// the real path. A path that doesn't exist is cut as text.
+pub fn spelled(path: &Path) -> std::path::PathBuf {
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    if !abs
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return abs;
+    }
+    let text = crate::resolve::normalise(&abs);
+    match abs.canonicalize() {
+        Ok(real) if text.canonicalize().ok().as_ref() != Some(&real) => real,
+        _ => text,
+    }
+}
+
+/// A root as the run should hold it: the path as given, unless it has a `..` that the kernel
+/// reads differently from the text (a link in the way; see [`spelled`]), then the real path. The
+/// walk, the settings and the searches cut `..` out of the text, so a root like `link/..` would
+/// be measured at one place and its settings read from another.
+pub fn resolved(path: &Path) -> std::path::PathBuf {
+    let has_dotdot = path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir));
+    if !has_dotdot {
+        return path.to_path_buf();
+    }
+    let text = std::path::absolute(path)
+        .map(|p| crate::resolve::normalise(&p))
+        .unwrap_or_else(|_| path.to_path_buf());
+    let kernel = spelled(path);
+    if kernel == text {
+        path.to_path_buf()
+    } else {
+        kernel
+    }
 }
 
 /// The root of the work tree git itself uses for `path`, for reading what has paths from the
@@ -363,7 +407,25 @@ pub fn module_pairs(commits: &[CommitRecord], min_together: u32, limit: usize) -
 
 #[cfg(test)]
 mod tests {
-    use super::entropy;
+    #[test]
+    fn a_dotdot_after_a_link_goes_up_from_where_the_link_leads() {
+        let base = std::env::temp_dir().join(format!("fp-spelled-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        for d in ["a/.git", "b/.git", "b/sub", "c/plain"] {
+            std::fs::create_dir_all(base.join(d)).unwrap();
+        }
+        // `a/link` leads into `b/sub`: `a/link/..` is `b`, not `a`.
+        std::os::unix::fs::symlink(base.join("b/sub"), base.join("a/link")).unwrap();
+        let base = base.canonicalize().unwrap();
+        assert_eq!(repo_of(&base.join("a/link/..")), Some(base.join("b")));
+        // Without a link in the way the text is cut, and stays as spelled.
+        assert_eq!(spelled(&base.join("a/x/../y")), base.join("a/y"));
+        assert_eq!(repo_of(&base.join("c/plain/../plain")), None);
+        assert_eq!(repo_of(&base.join("b/sub/../sub")), Some(base.join("b")));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    use super::{entropy, repo_of, spelled};
 
     #[test]
     fn entropy_does_not_depend_on_order() {

@@ -1522,6 +1522,12 @@ fn rust_two_repositories_in_one_run_give_what_each_gives_alone() {
 /// crate of `migrations` (a script writing `m{stem}::STEP`). Runs `fp --json ARGS` (`@R` and `@P`
 /// are the two) and gives `dir/path:name` of the dead names.
 fn fp_dead_repo_and_plain(tag: &str, args: &[&str]) -> Vec<String> {
+    fp_dead_repo_and_plain_in(tag, ".", args)
+}
+
+/// As `fp_dead_repo_and_plain`, run in `cwd` (below the directory that holds `repo` and `plain`);
+/// the paths it names are as the run printed them, with the directory's prefix cut off.
+fn fp_dead_repo_and_plain_in(tag: &str, cwd: &str, args: &[&str]) -> Vec<String> {
     let base: PathBuf = std::env::temp_dir().join(format!("fp-dead-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     for d in ["repo", "plain"] {
@@ -1558,7 +1564,7 @@ fn fp_dead_repo_and_plain(tag: &str, args: &[&str]) -> Vec<String> {
         })
         .collect();
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_fp"))
-        .current_dir(&base)
+        .current_dir(base.join(cwd))
         .arg("--json")
         .args(&args)
         .output()
@@ -1615,4 +1621,180 @@ fn rust_a_line_continued_string_of_a_build_script_is_read_as_one_name() {
     files.push(("src/types.rs", "const JOINED: u8 = 1;\n".to_owned()));
     let (dead, _) = go_owned("bs-join", &files);
     assert_eq!(dead, ["OTHER:high", "STEP:high"]);
+}
+
+#[test]
+fn rust_a_root_given_with_dotdot_is_the_root_given_by_its_plain_path() {
+    // From inside the repository, `../../plain/crate` is the plain directory, not a way up from
+    // `repo/crate/..` (which is the repository).
+    let alone = fp_dead_repo_and_plain_in("dotdot-plain", ".", &["@P/crate"]);
+    assert_eq!(alone, ["plain/crate/src/migrations/0001_a.rs:OTHER"]);
+    let dead = fp_dead_repo_and_plain_in("dotdot", "repo/crate", &["../../plain/crate"]);
+    assert_eq!(dead, alone);
+}
+
+/// A plain directory `o2` with a crate (manifest and build script) and, inside it, `o2/in` with
+/// one of its own, beside the git repository `repo` (and a repository `o2/gr` inside `o2`);
+/// runs `fp --json ARGS` with `@R` and `@O` for the repository's crate and `o2`, `@I` for
+/// `o2/in` and `@G` for `o2/gr`; `@S` is the repository `o2/gs` and `@U` the repository
+/// `repo/crate/sub` inside the repository's crate, both with sources only.
+fn fp_dead_nested_plain(tag: &str, args: &[&str]) -> Vec<String> {
+    let base: PathBuf = std::env::temp_dir().join(format!("fp-dead-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    for d in [
+        "repo/crate",
+        "o2",
+        "o2/in",
+        "o2/gr",
+        "o2/gs",
+        "repo/crate/sub",
+    ] {
+        for (name, text) in migrations("", STEP_SCRIPT) {
+            // `o2/in`, `o2/gs` and `repo/crate/sub` have the sources only: no manifest, no script.
+            if ["o2/in", "o2/gs", "repo/crate/sub"].contains(&d)
+                && (name == "Cargo.toml" || name == "build.rs")
+            {
+                continue;
+            }
+            let p = base.join(d).join(name);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+    }
+    for repo in ["o2/gr", "o2/gs", "repo/crate/sub", "repo"] {
+        for a in [
+            &["init", "-q"][..],
+            &["add", "-A"],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-qm",
+                "x",
+            ],
+        ] {
+            let ok = std::process::Command::new("git")
+                .current_dir(base.join(repo))
+                .args(a)
+                .status();
+            assert!(ok.unwrap().success());
+        }
+    }
+    let b = base.display().to_string();
+    let args: Vec<String> = args
+        .iter()
+        .map(|a| {
+            a.replace("@R", &format!("{b}/repo/crate"))
+                .replace("@O", &format!("{b}/o2"))
+                .replace("@I", &format!("{b}/o2/in"))
+                .replace("@G", &format!("{b}/o2/gr"))
+                .replace("@S", &format!("{b}/o2/gs"))
+                .replace("@U", &format!("{b}/repo/crate/sub"))
+        })
+        .collect();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_fp"))
+        .current_dir(&base)
+        .arg("--json")
+        .args(&args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let prefix = format!("{b}/");
+    let mut names: Vec<String> = v["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|f| {
+            let path = f["path"].as_str().unwrap().replace(&prefix, "");
+            f["dead"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .map(move |d| format!("{path}:{}", d["name"].as_str().unwrap()))
+        })
+        .collect();
+    names.sort();
+    let _ = std::fs::remove_dir_all(&base);
+    names
+}
+
+#[test]
+fn rust_nested_plain_roots_give_the_same_whichever_comes_first() {
+    // `o2/in` has no manifest: as a root of its own, the search for one stops at it, so `o2`'s
+    // build script doesn't reach its `STEP`. The nearest root decides, in either order.
+    let a = fp_dead_nested_plain("nested-a", &["@R", "@O", "@I"]);
+    let b = fp_dead_nested_plain("nested-b", &["@R", "@I", "@O"]);
+    assert_eq!(a, b);
+    assert!(
+        a.contains(&"o2/in/src/migrations/0001_a.rs:STEP".to_owned()),
+        "{a:?}"
+    );
+}
+
+#[test]
+fn rust_a_repository_inside_a_plain_root_gives_the_same_whichever_comes_first() {
+    // `o2/gr` is a repository of its own with a manifest and a script: its `STEP` is used.
+    let alone = fp_dead_nested_plain("gr-alone", &["@G"]);
+    assert_eq!(alone, ["o2/gr/src/migrations/0001_a.rs:OTHER"]);
+    let a = fp_dead_nested_plain("gr-a", &["@O", "@G"]);
+    let b = fp_dead_nested_plain("gr-b", &["@G", "@O"]);
+    assert_eq!(a, b);
+    assert!(
+        a.contains(&alone[0])
+            && !a
+                .iter()
+                .any(|n| n.ends_with("gr/src/migrations/0001_a.rs:STEP"))
+    );
+}
+
+/// The items of `names` under `dir/`.
+fn under(names: &[String], dir: &str) -> Vec<String> {
+    let prefix = format!("{dir}/");
+    names
+        .iter()
+        .filter(|n| n.starts_with(&prefix))
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn rust_a_repository_without_a_manifest_inside_a_plain_root_gives_the_same_in_either_order() {
+    // `o2/gs` is a repository with sources only: whichever root is named first, its files are
+    // read with it as the top, so `o2`'s build script doesn't reach its `STEP`.
+    let alone = under(&fp_dead_nested_plain("gs-alone", &["@S"]), "o2/gs");
+    assert_eq!(alone.len(), 2, "{alone:?}");
+    for (tag, args) in [("gs-a", ["@O", "@S"]), ("gs-b", ["@S", "@O"])] {
+        let got = under(&fp_dead_nested_plain(tag, &args), "o2/gs");
+        assert_eq!(got, alone, "{args:?}");
+    }
+}
+
+#[test]
+fn rust_a_repository_without_a_manifest_inside_another_gives_the_same_in_either_order() {
+    // A submodule-like repository inside the outer repository's crate, given beside it.
+    let alone = under(
+        &fp_dead_nested_plain("sub-alone", &["@U"]),
+        "repo/crate/sub",
+    );
+    assert_eq!(alone.len(), 2, "{alone:?}");
+    for (tag, args) in [("sub-a", ["@R", "@U"]), ("sub-b", ["@U", "@R"])] {
+        let got = under(&fp_dead_nested_plain(tag, &args), "repo/crate/sub");
+        assert_eq!(got, alone, "{args:?}");
+    }
+}
+
+#[test]
+fn rust_a_second_root_inside_the_repository_keeps_the_repositorys_manifest() {
+    // `crates/a crates/b/src`: b's manifest is above its root, and the repository's top finds it.
+    let both = fp_dead_nested_plain("keep-a", &["@R", "@R/src"]);
+    let alone = fp_dead_nested_plain("keep-b", &["@R"]);
+    assert_eq!(both, alone);
 }

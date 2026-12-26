@@ -18,19 +18,16 @@ pub struct RepeatPatternsArgs {
 pub fn run(args: RepeatPatternsArgs, out: &mut impl Write) -> Result<()> {
     let rules = footprint::testcode::TestRules::default();
     let exclude = footprint::walk::VENDORED.map(str::to_owned);
-    let repo = footprint::history::repo_of(&args.dir);
+    // A `..` the kernel reads differently from the text names the real place everywhere below.
+    let dir = footprint::history::resolved(&args.dir);
+    let repo = footprint::history::repo_of(&dir);
     let left_out = footprint::walk::LeftOut {
-        base: footprint::globs::Base::new(repo.as_deref(), std::slice::from_ref(&args.dir)),
+        base: footprint::globs::Base::new(repo.as_deref(), std::slice::from_ref(&dir)),
         attributes: Some(Default::default()),
         ..Default::default()
     };
-    let (files, _, _) = footprint::walk::measure_all_and_bare_without(
-        &[args.dir],
-        &exclude,
-        &left_out,
-        &rules,
-        None,
-    )?;
+    let (files, _, _) =
+        footprint::walk::measure_all_and_bare_without(&[dir], &exclude, &left_out, &rules, None)?;
     let mut seen = BTreeSet::new();
     for f in files.iter().filter(|f| !f.is_test) {
         for t in &f.clone_tokens {

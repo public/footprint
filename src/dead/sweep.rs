@@ -109,25 +109,24 @@ pub struct Packaging {
     /// file's directory up to it. Without it a file named `build.rs` is the script of its
     /// directory.
     pub root: Option<PathBuf>,
-    /// The other roots of the run (`fp REPO PLAIN`): a directory of one outside any repository
-    /// is its own top, as `root` is when fp starts there.
+    /// The tops of the run's other roots (`fp REPO PLAIN`): each root's repository, else the
+    /// directory itself, as `root` is for the first.
     pub other_roots: Vec<PathBuf>,
 }
 
 impl Packaging {
     /// Reads the metadata files in `dir` (and its parent when `dir` is itself a package).
     pub fn read(dir: &Path) -> Packaging {
-        let mut p =
-            Packaging {
-                base: crate::globs::Base::new(
-                    crate::history::repo_of(dir).as_deref(),
-                    &[dir.to_path_buf()],
-                ),
-                root: Some(crate::history::repo_of(dir).unwrap_or_else(|| {
-                    std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf())
-                })),
-                ..Packaging::default()
-            };
+        let mut p = Packaging {
+            base: crate::globs::Base::new(
+                crate::history::repo_of(dir).as_deref(),
+                &[dir.to_path_buf()],
+            ),
+            root: Some(
+                crate::history::repo_of(dir).unwrap_or_else(|| crate::history::spelled(dir)),
+            ),
+            ..Packaging::default()
+        };
         let mut dirs: Vec<PathBuf> = vec![dir.to_path_buf()];
         if dir.join("__init__.py").exists()
             && let Some(up) = dir.parent()
