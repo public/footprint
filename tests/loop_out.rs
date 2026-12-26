@@ -2,6 +2,9 @@
 //! store, a rerun keeps the first, a failure of one repository doesn't stop the other, and only
 //! the newest unpinned versions stay.
 
+#[path = "common/runnable.rs"]
+mod runnable;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -105,9 +108,7 @@ if [ "$verb" = delete ]; then grep -v "^$6 " "$f" > "$f.new"; mv "$f.new" "$f"; 
 exit 0
 "#;
     let path = bin.join("mf");
-    std::fs::write(&path, script).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    runnable::executable(&path, script);
 }
 
 fn run(dir: &Path, fail_repo: &str, list_fail_repo: &str) -> (i32, String) {

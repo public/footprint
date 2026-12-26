@@ -1,5 +1,8 @@
 //! Split points: groups of a file's functions that never change in the same commit.
 
+#[path = "common/runnable.rs"]
+mod runnable;
+
 use std::path::Path;
 use std::process::Command;
 
@@ -74,7 +77,6 @@ fn groups_that_never_change_together() {
 #[cfg(unix)]
 #[test]
 fn plan_and_review_skip_the_split_analysis_but_the_overview_runs_it() {
-    use std::os::unix::fs::PermissionsExt;
     let base = std::env::temp_dir().join(format!("fp-splits-cli-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let dir = base.join("repo");
@@ -103,16 +105,12 @@ fn plan_and_review_skip_the_split_analysis_but_the_overview_runs_it() {
     let bin = base.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let wrapper = bin.join("git");
-    std::fs::write(
+    runnable::executable(
         &wrapper,
         format!(
             "#!/bin/sh\nseen=0\nfor a in \"$@\"; do\n  if [ \"$a\" = \"log\" ]; then seen=1; fi\n  if [ \"$a\" = \"-U0\" ] && [ \"$seen\" = \"1\" ]; then : > \"$FP_SPLIT_MARKER\"; fi\ndone\nexec {real_git} \"$@\"\n"
         ),
-    )
-    .unwrap();
-    let mut perms = std::fs::metadata(&wrapper).unwrap().permissions();
-    perms.set_mode(0o755);
-    std::fs::set_permissions(&wrapper, perms).unwrap();
+    );
     let path = format!(
         "{}:{}",
         bin.display(),

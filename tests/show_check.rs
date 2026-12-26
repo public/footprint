@@ -1,5 +1,8 @@
 //! `fp show` and `fp check` on the Rust fixture.
 
+#[path = "common/runnable.rs"]
+mod runnable;
+
 mod common;
 
 use std::process::Command;
@@ -1181,14 +1184,18 @@ fn the_pre_commit_hint_advises_and_never_changes_whether_a_commit_goes_through()
     );
     assert!(said.contains("CONSIDER REFACTORING FIRST"), "{said}");
     // A failing check before the section still stops the commit.
-    std::fs::write(
-        root.join(".git/hooks/pre-commit"),
-        hook.replacen("#!/bin/sh\n", "#!/bin/sh\nfalse\n", 1),
-    )
-    .unwrap();
+    let check = "{ echo 'the check before fp refuses' >&2; false; }";
+    runnable::executable(
+        &root.join(".git/hooks/pre-commit"),
+        hook.replacen("#!/bin/sh\n", &format!("#!/bin/sh\n{check}\n"), 1),
+    );
     std::fs::write(root.join("a.py"), "def g():\n    return 3\n").unwrap();
     git(&["add", "a.py"]);
-    assert!(!git(&["commit", "-q", "-m", "blocked"]).status.success());
+    let blocked = git(&["commit", "-q", "-m", "blocked"]);
+    assert!(!blocked.status.success());
+    // Refused by the hook's check, not because git couldn't run the hook.
+    let said = String::from_utf8_lossy(&blocked.stderr);
+    assert!(said.contains("the check before fp refuses"), "{said}");
 }
 
 #[test]

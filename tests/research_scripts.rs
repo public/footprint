@@ -1,6 +1,9 @@
 //! The research scripts keep a result only when its run ended cleanly (fp-sql): a killed or
 //! failed run leaves no file a reader would take as complete.
 
+#[path = "common/runnable.rs"]
+mod runnable;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -12,15 +15,13 @@ fn root() -> PathBuf {
 /// killed, or finishes.
 fn fake_fp(dir: &Path, ending: &str) -> PathBuf {
     let fp = dir.join("fp");
-    std::fs::write(
+    runnable::executable(
         &fp,
         format!(
             "#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = --json ] && out=$2; shift; done\n\
              echo '{{\"changes\":[' > \"$out\"\necho table\n{ending}\n"
         ),
-    )
-    .unwrap();
-    Command::new("chmod").arg("+x").arg(&fp).status().unwrap();
+    );
     fp
 }
 

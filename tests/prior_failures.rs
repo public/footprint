@@ -1,6 +1,9 @@
 //! The CI test step's prior-failures runner (scripts/ci/prior-failures-test.sh), driven with a
 //! fake cargo that logs its arguments and fails any run that names `cmd::fails_now`.
 
+#[path = "common/runnable.rs"]
+mod runnable;
+
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -15,15 +18,13 @@ fn run(prior: Option<&str>, bisect: bool) -> (bool, Vec<String>) {
     let dir = scratch();
     let log = dir.join("log");
     let fake = dir.join("cargo");
-    fs::write(
+    runnable::executable(
         &fake,
         format!(
             "#!/bin/sh\necho \"$*\" >> {}\ncase \"$*\" in *--exact*cmd::fails_now*) exit 101;; esac\n",
             log.display()
         ),
-    )
-    .unwrap();
-    Command::new("chmod").arg("+x").arg(&fake).status().unwrap();
+    );
     let mut cmd = Command::new("sh");
     cmd.arg(root().join("scripts/ci/prior-failures-test.sh"))
         .env("CARGO", &fake)

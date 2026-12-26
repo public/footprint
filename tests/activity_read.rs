@@ -1,6 +1,9 @@
 //! fp in a box with no database: the repository's published activity summary gives the agent
 //! findings, with its age; without one fp's output is what it was (docs/data-loop.md, section 5).
 
+#[path = "common/runnable.rs"]
+mod runnable;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -99,9 +102,7 @@ exit 1
             fix = fix.display()
         );
         let path = self.dir.join("mf");
-        std::fs::write(&path, script).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        runnable::executable(&path, script);
         path
     }
 
@@ -216,7 +217,7 @@ fn without_a_summary_the_output_is_what_it_was() {
     // No mf at all, mf failing, a hash that doesn't match, a stale summary, a newer version, and
     // all as without.
     let failing = b.dir.join("failing");
-    std::fs::write(&failing, "#!/bin/sh\nexit 1\n").unwrap();
+    runnable::executable(&failing, "#!/bin/sh\nexit 1\n");
     let cases: Vec<(&str, String)> = vec![
         ("/nonexistent/mf", String::new()),
         ("failing", String::new()),
@@ -232,11 +233,7 @@ fn without_a_summary_the_output_is_what_it_was() {
         let _ = std::fs::remove_dir_all(&cache);
         let mf = match what {
             "/nonexistent/mf" => what.to_owned(),
-            "failing" => {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&failing, std::fs::Permissions::from_mode(0o755)).unwrap();
-                failing.to_str().unwrap().to_owned()
-            }
+            "failing" => failing.to_str().unwrap().to_owned(),
             _ => b.mf(&body, what == "bad hash").to_str().unwrap().to_owned(),
         };
         let started = std::time::Instant::now();

@@ -436,9 +436,13 @@ fn is_binary(path: &Path) -> bool {
 }
 
 #[cfg(all(test, unix))]
+#[path = "../../tests/common/runnable.rs"]
+mod runnable;
+
+#[cfg(all(test, unix))]
 mod tests {
+    use super::runnable::{executable, fresh_copy};
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn a_timed_out_hook_command_says_so_and_keeps_the_hooks_status() {
@@ -447,10 +451,7 @@ mod tests {
         let bin = dir.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let fake = bin.join("fp");
-        std::fs::write(&fake, "#!/bin/sh\nsleep 5\n").unwrap();
-        let mut perms = std::fs::metadata(&fake).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&fake, perms).unwrap();
+        executable(&fake, "#!/bin/sh\nsleep 5\n");
         let path = format!(
             "{}:{}",
             bin.display(),
@@ -509,12 +510,12 @@ mod tests {
             &mut out,
         )
         .unwrap();
+        // fp wrote the hook in this process, and the test may run it.
+        let hook = root.join(".git/hooks/pre-commit");
+        if hook.exists() {
+            fresh_copy(&hook);
+        }
         String::from_utf8(out).unwrap()
-    }
-
-    fn executable(path: &Path, content: &[u8]) {
-        std::fs::write(path, content).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     #[test]
@@ -690,6 +691,7 @@ mod tests {
         let mut wrapper = std::fs::read_to_string(&hook).unwrap();
         wrapper.push_str(&format!("echo x >> '{}'\n", user_ran.display()));
         std::fs::write(&hook, &wrapper).unwrap();
+        fresh_copy(&hook);
         // A fake fp so the reinstalled advice step stays quick.
         let bin = root.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
@@ -754,6 +756,7 @@ mod tests {
         let mut wrapper = std::fs::read_to_string(&hook).unwrap();
         wrapper.push_str("false\n");
         std::fs::write(&hook, &wrapper).unwrap();
+        fresh_copy(&hook);
         let bin = root.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         executable(&bin.join("fp"), b"#!/bin/sh\nexit 0\n");
