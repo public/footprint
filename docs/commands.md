@@ -59,10 +59,11 @@ statement that this file is generated ("is/was generated", "a generated file",
 and so does naming one on the command line: `fp api/client.py` measures it, and
 `fp check api/client.py` checks it, so a gate that passes changed files to `fp
 check` by name checks the generated ones among them. `fp plan api/client.py`
-measures the repository, not the file named, so it says "not measured" of a
-generated one unless given `--include-vendored`. A file whose lines are too long
-for a person to have written (a minified bundle, a data table) is left out either
-way.
+and `fp show api/client.py` measure the repository, not the file named: unless
+given `--include-vendored`, `plan` says "not measured" of a generated one, and
+`show` prints nothing but that it "isn't a file fp reads" and exits 2, also when
+other files are named with it. A file whose lines are too long for a person to
+have written (a minified bundle, a data table) is left out either way.
 
 **What the paths count from.** `[paths] exclude` in `footprint.toml` counts from the
 repository's root (outside a repository, from the directory measured). So a file's answer doesn't
@@ -87,6 +88,15 @@ filters history (`fp mine git`, `join` and `szz`) or a snapshot of the whole rep
 `szz`, `reads`, `outcomes`, `context` and `report --repo` cover the whole repository, and `szz`
 and `outcomes` read its `footprint.toml` from the root. `fp mine waste` counts the whole
 repository's changes too; it, `agents` and `loops` score the files under the directory given.
+A bare repository has no work tree, so `szz` and `outcomes` find no `footprint.toml` there.
+
+**What a fix is blamed for.** `fp mine szz` blames, at a fix commit's parent, the lines the fix
+removed or changed in each code file; blank lines, comment-only lines, changes of whitespace alone
+and test files are left out. Lines of a file that a fix deletes aren't blamed: a file may go
+because its code moved or was replaced. In our three repositories this concerned 1 of 742 fixes
+(December 2026). A file that git fails to diff or blame blames nothing, and `szz`, `waste` and
+`calibrate` say so in one line on stderr, "git failed on N changed file(s) of fix commits", with
+the first line of git's first error.
 
 A file left out of measuring still counts in the pairs of modules that change together and
 towards the limit on the files in one commit.
@@ -415,4 +425,7 @@ exits 1 (0 when all are within, 2 on an error). Limits: `--max-file-tokens`,
 `--findings KIND,...` also fails on the overview's findings of those kinds
 (`cycle,undeclared`, or `all`); it reads git history and agent activity like
 `fp` does. At least one limit or `--findings` is required. `--json` prints
-`{"violations": [...], "findings": [...]}`.
+`{"violations": [...], "findings": [...]}`. A file whose header says it is
+generated counts when it is named (`fp check api/client.py`), though `fp check .`
+leaves it out: a gate that passes changed files by name can fail on one, also
+where it passed with an earlier fp, which left such a file out even when named.

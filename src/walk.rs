@@ -273,8 +273,9 @@ pub fn tidy(path: &Path) -> PathBuf {
 /// snapshot per task, and consecutive snapshots differ in a few files): a file whose path
 /// within its root and whose contents are unchanged is not measured again. A file's
 /// measurements depend only on those, on whether `[tests] files` names it (which counts from
-/// the repository's root) and on the project's test configuration, so the cache empties
-/// itself when that changes (`scope`).
+/// the repository's root), on whether its header may leave it out (not with `--include-vendored`
+/// or when the file itself is named) and on the project's test configuration. All but the last
+/// are in the key; the cache empties itself when that one changes (`scope`).
 #[derive(Default)]
 pub struct Cache {
     scope: std::sync::Mutex<String>,

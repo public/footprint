@@ -5,7 +5,9 @@
 //! `git::message`), the lines it removed or changed in each code file are blamed at its
 //! parent: the commits that last touched those lines are the ones that induced the fix.
 //! Blank lines, comment-only lines, whitespace changes (`-w`), test files and files fp
-//! doesn't read are left out, and blame follows moved and copied lines (`-M -C`). Each
+//! doesn't read are left out, and blame follows moved and copied lines (`-M -C`). Lines of a
+//! file that a fix deletes aren't blamed: a file may go because its code moved or was replaced.
+//! In our three repositories this concerned 1 of 742 fixes (December 2026). Each
 //! (fix, file) pair's most recent inducing commit is marked: keeping only those (R-SZZ) is
 //! the variant evaluations find most precise (docs/research/05-szz-rework.md). Fixes that
 //! only add lines blame nothing.
@@ -137,6 +139,8 @@ fn git(repo: &Path, args: &[&str]) -> Result<String> {
         .arg("-C")
         .arg(repo)
         .args(args)
+        // It overrides `-U0`, and context lines are not counted.
+        .env_remove("GIT_DIFF_OPTS")
         .output()
         .context("running git")?;
     if !out.status.success() {
@@ -164,6 +168,8 @@ fn removed_lines(
             "--no-color",
             "--no-ext-diff",
             "-U0",
+            // Nor by the user's `diff.interHunkContext`.
+            "--inter-hunk-context=0",
             "-w",
             &format!("{}:{old}", fix.parent),
             &format!("{}:{new}", fix.commit),
@@ -172,26 +178,28 @@ fn removed_lines(
     Ok(removed_from_diff(&diff, language))
 }
 
-/// The parent's line numbers of the `-` lines in a `-U0` diff, cosmetic ones left out.
+/// The parent's line numbers of the `-` lines in a `-U0` diff, cosmetic ones left out. A hunk
+/// holds as many as its `@@` line says, right after it: what begins with `-` elsewhere is a
+/// file's header, which a removed line `--x` looks the same as.
 fn removed_from_diff(diff: &str, language: Language) -> Vec<usize> {
     let mut out = Vec::new();
-    let mut line = 0usize;
+    // The number of the hunk's next removed line, and how many are still to come.
+    let (mut line, mut left) = (0usize, 0usize);
     for l in diff.lines() {
         if let Some(rest) = l.strip_prefix("@@ -") {
             // `@@ -a[,b] +c[,d] @@`
             let range = rest.split_whitespace().next().unwrap_or("");
-            line = range
-                .split(',')
-                .next()
-                .and_then(|a| a.parse().ok())
-                .unwrap_or(0);
-        } else if l.starts_with("---") || l.starts_with("+++") {
-            continue;
-        } else if let Some(text) = l.strip_prefix('-') {
+            let (start, count) = range.split_once(',').unwrap_or((range, "1"));
+            line = start.parse().unwrap_or(0);
+            left = count.parse().unwrap_or(0);
+        } else if left > 0
+            && let Some(text) = l.strip_prefix('-')
+        {
             if !cosmetic(text, language) {
                 out.push(line);
             }
             line += 1;
+            left -= 1;
         }
     }
     out

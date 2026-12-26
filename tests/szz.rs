@@ -237,3 +237,92 @@ fn a_file_the_fix_made_a_directory_is_no_failure() {
     assert_eq!(paths.len(), 3, "{paths:?}");
     assert!(!stderr.contains("git failed"), "{stderr}");
 }
+
+#[test]
+fn a_removed_line_beginning_with_dashes_is_a_line_like_the_others() {
+    let dir = std::env::temp_dir().join(format!("fp-szz-dashes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    git(&dir, &["init", "-q"]);
+    let steps = [
+        ("def f(a):\n    return (a\n--a\n", "feat: f"),
+        (
+            "def f(a):\n    return (a\n--a\n    + 1)\n",
+            "feat: one more",
+        ),
+        ("def f(a):\n    return a\n", "fix: f returns a"),
+    ];
+    let mut commits = Vec::new();
+    for (day, (text, message)) in steps.iter().enumerate() {
+        let date = format!("2026-01-0{}T00:00:00Z", day + 1);
+        commit(&dir, "a.py", text, message, &date);
+        commits.push(head(&dir));
+    }
+    let (_, stdout, stderr) = cli(&dir, ".");
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut rows: Vec<(String, usize)> = stdout
+        .lines()
+        .map(|l| serde_json::from_str::<szz::Inducing>(l).unwrap())
+        .map(|i| (i.inducing, i.lines))
+        .collect();
+    let mut expected = vec![(commits[0].clone(), 2), (commits[1].clone(), 1)];
+    rows.sort();
+    expected.sort();
+    assert_eq!(rows, expected, "{stderr}");
+}
+
+#[test]
+fn of_what_git_said_only_the_first_line_is_shown() {
+    let dir = fixed("first-line", &["a.py"], "");
+    // A textconv command that isn't there makes `git diff` fail with two lines.
+    std::fs::write(dir.join(".git/info/attributes"), "*.py diff=broken\n").unwrap();
+    git(&dir, &["config", "diff.broken.textconv", "no-such-command"]);
+    let (_, _, stderr) = cli(&dir, ".");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(stderr.contains("no-such-command"), "{stderr}");
+    assert!(!stderr.contains("unable to read files"), "{stderr}");
+}
+
+/// Either would put unchanged lines into a `-U0` diff, between two changes near each other.
+#[test]
+fn a_users_wish_for_context_in_diffs_moves_no_blame() {
+    let dir = std::env::temp_dir().join(format!("fp-szz-context-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    git(&dir, &["init", "-q"]);
+    let steps = [
+        ("a = 1\nb = 1\nc = 1\nd = 1\n", "feat: one"),
+        ("a = 1\nb = 1\nc = 1\nd = 2\n", "feat: two"),
+        ("a = 9\nb = 1\nc = 1\nd = 9\n", "fix: a and d"),
+    ];
+    let mut commits = Vec::new();
+    for (day, (text, message)) in steps.iter().enumerate() {
+        let date = format!("2026-01-0{}T00:00:00Z", day + 1);
+        commit(&dir, "a.py", text, message, &date);
+        commits.push(head(&dir));
+    }
+    let mut expected = vec![(commits[0].clone(), 1), (commits[1].clone(), 1)];
+    expected.sort();
+    let rows = |env: &[(&str, &str)]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_fp"))
+            .env("XDG_DATA_HOME", env!("CARGO_TARGET_TMPDIR"))
+            .envs(env.iter().copied())
+            .current_dir(&dir)
+            .args(["mine", "szz", "."])
+            .output()
+            .unwrap();
+        let mut rows: Vec<(String, usize)> = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(|l| serde_json::from_str::<szz::Inducing>(l).unwrap())
+            .map(|i| (i.inducing, i.lines))
+            .collect();
+        rows.sort();
+        rows
+    };
+    let by_environment = rows(&[("GIT_DIFF_OPTS", "--unified=3")]);
+    git(&dir, &["config", "diff.interHunkContext", "3"]);
+    let by_setting = rows(&[]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(by_environment, expected, "GIT_DIFF_OPTS");
+    assert_eq!(by_setting, expected, "diff.interHunkContext");
+}
