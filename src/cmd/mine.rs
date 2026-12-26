@@ -8,6 +8,7 @@ use clap::{Args, Subcommand};
 use footprint::mine::{agents, claude, git, join, ledger, openhands, pi, report};
 
 use super::db::DbPath;
+use super::require_existing;
 
 #[derive(Subcommand)]
 pub enum MineCommand {
@@ -379,7 +380,8 @@ pub struct ReportArgs {
     json: bool,
     /// The repository root (or a directory in it) whose failed edits to read, once per report
     /// file in order (one root applies to every file). Without it, each file's stem is matched
-    /// to the database repository directory's name.
+    /// to the database repository directory's name. A directory that is gone, or was never
+    /// on this machine, is accepted when the database has records under it.
     #[arg(long = "repo")]
     repos: Vec<PathBuf>,
     /// The activity database to read failed edits from (default: the usual database, if it
@@ -388,7 +390,32 @@ pub struct ReportArgs {
     db: DbPath,
 }
 
+/// The repositories a command is given.
+fn repositories(command: &MineCommand) -> &[PathBuf] {
+    use std::slice::from_ref;
+    match command {
+        MineCommand::Git(a) => from_ref(&a.repo),
+        MineCommand::Join(a) => from_ref(&a.repo),
+        MineCommand::Szz(a) => from_ref(&a.repo),
+        MineCommand::Waste(a) => from_ref(&a.repo),
+        MineCommand::Outcomes(a) => from_ref(&a.repo),
+        MineCommand::Loops(a) => &a.repos,
+        MineCommand::Agents(a) => &a.repos,
+        MineCommand::Reads(a) => &a.repos,
+        MineCommand::Context(a) => &a.repos,
+        // Files of records, which fail on their own when missing; `--repos`, where clones go,
+        // which need not be there yet; and `report --repo`, which `report` checks itself.
+        MineCommand::Report(_)
+        | MineCommand::Sessions(_)
+        | MineCommand::Trajectories(_)
+        | MineCommand::ShellEval(_)
+        | MineCommand::Tokens(_)
+        | MineCommand::Steps(_) => &[],
+    }
+}
+
 pub fn run(command: MineCommand, out: &mut impl Write) -> Result<()> {
+    require_existing(repositories(&command))?;
     match command {
         MineCommand::Sessions(args) => sessions(args, out),
         MineCommand::Trajectories(args) => trajectories(args, out),
@@ -519,6 +546,23 @@ fn report(args: ReportArgs, out: &mut impl Write) -> Result<()> {
         Some(conn) => footprint::db::repo_roots(conn)?,
         None => Vec::new(),
     };
+    // `--repo` is a key into the database and nothing is read there: a checkout that is gone, or
+    // was never on this machine, will do when the database has records under it.
+    for repo in &args.repos {
+        let Err(missing) = require_existing([repo]) else {
+            continue;
+        };
+        let root = repo_root(repo)?;
+        let recorded = match &conn {
+            Some(conn) => {
+                roots.contains(&root) || !footprint::db::failed_edits(conn, &root)?.is_empty()
+            }
+            None => false,
+        };
+        if !recorded {
+            return Err(missing);
+        }
+    }
     let mut reports = Vec::new();
     for (i, file) in args.files.iter().enumerate() {
         let text = std::fs::read_to_string(file)?;

@@ -9,7 +9,7 @@ use footprint::couple;
 use footprint::project::Project;
 use footprint::show;
 
-use super::Load;
+use super::{Load, require_existing};
 
 #[derive(Args)]
 pub struct CoupleArgs {
@@ -42,6 +42,7 @@ pub fn run(args: CoupleArgs, out: &mut impl Write) -> Result<()> {
     if args.queue && args.branches.len() < 2 {
         bail!("--queue needs at least two branches");
     }
+    require_existing(&args.root)?;
     let start = args.root.clone().unwrap_or_else(|| PathBuf::from("."));
     let root = show::root_for(&start.join("x"));
     let mut options = args.load.options(true);

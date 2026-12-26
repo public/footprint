@@ -50,6 +50,7 @@ pub struct ValidateArgs {
 }
 
 pub fn run(args: ValidateArgs, out: &mut impl Write) -> Result<()> {
+    super::require_existing(&args.root)?;
     let start = args.root.unwrap_or_else(|| PathBuf::from("."));
     let top = std::process::Command::new("git")
         .arg("-C")

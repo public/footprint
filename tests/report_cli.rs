@@ -186,12 +186,37 @@ fn report_reads_failed_edits_from_the_activity_db() {
             error: Some("not unique".into()),
         },
     ];
+    let quiet = Event::Session {
+        version: footprint::events::EVENTS_VERSION,
+        session: "q".into(),
+        harness: "claude-code".into(),
+        repo: Some("/quiet".into()),
+        commit: None,
+        dirty: None,
+        model: None,
+        at: None,
+    };
     footprint::db::append(&mut other_conn, "hook", &other).unwrap();
+    // Its one failed edit was in a repository no session started in.
+    let visit = Event::Edit {
+        at: None,
+        agent: None,
+        session: "q".into(),
+        task: 0,
+        repo: Some("/visited".into()),
+        path: "f0.rs".into(),
+        via: "Edit".into(),
+        start_line: None,
+        end_line: None,
+        failed: true,
+        error: Some("not unique".into()),
+    };
+    footprint::db::append(&mut other_conn, "hook", &[quiet, visit]).unwrap();
     drop(other_conn);
     let no_counts = Command::new(env!("CARGO_BIN_EXE_fp"))
         .args(["mine", "report", "--json", "--db"])
         .arg(&db)
-        .args(["--repo", "/none"])
+        .args(["--repo", "/quiet"])
         .arg(&rows_file)
         .output()
         .unwrap();
@@ -205,6 +230,40 @@ fn report_reads_failed_edits_from_the_activity_db() {
         .unwrap();
     assert_eq!(afferent["failed_n"], 0);
     assert!(afferent["with_failed"].is_null());
+
+    // A repository that is gone keeps its records: `/other` is nowhere on this machine.
+    let report = |repos: &[&str], files: usize| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_fp"));
+        command.args(["mine", "report", "--json", "--db"]).arg(&db);
+        for repo in repos {
+            command.args(["--repo", repo]);
+        }
+        command.args(vec![&rows_file; files]).output().unwrap()
+    };
+    for repo in ["/other/", "/visited"] {
+        let gone = report(&[repo], 1);
+        assert!(gone.status.success(), "{repo}");
+        let v: serde_json::Value = serde_json::from_slice(&gone.stdout).unwrap();
+        let failed = v[0]["metrics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["metric"] == "afferent")
+            .unwrap();
+        // Its records were found: the column is filled, where `/quiet`'s is empty.
+        assert_eq!(failed["failed_n"], 10, "{repo}");
+        assert!(failed["with_failed"].is_number(), "{repo}");
+    }
+    // One that is nowhere and in no record is refused, also beside a good one.
+    for (repos, files) in [(&["/none"][..], 1), (&["/other", "/none"][..], 2)] {
+        let out = report(repos, files);
+        assert_eq!(out.status.code(), Some(2), "{repos:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr),
+            "fp: no file or directory /none\n"
+        );
+        assert!(out.stdout.is_empty(), "{repos:?}");
+    }
 
     // Without --repo, the file stem `r` matches the database repository `/r`.
     let text = Command::new(env!("CARGO_BIN_EXE_fp"))

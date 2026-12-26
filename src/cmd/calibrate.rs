@@ -51,6 +51,7 @@ pub struct CalibrateArgs {
 }
 
 pub fn run(args: CalibrateArgs, out: &mut impl Write) -> Result<()> {
+    super::require_existing(&args.root)?;
     let start = args.root.unwrap_or_else(|| PathBuf::from("."));
     let top = std::process::Command::new("git")
         .arg("-C")

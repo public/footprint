@@ -18,6 +18,8 @@ fp --exclude third_party/ --exclude 'experiments/**'   # leave vendored code out
 fp license               # footprint's licence and the third-party notices
 ```
 
+A path to measure or a repository that doesn't exist is an error: fp names it and exits 2 (`fp review`, which always exits 0, only names it; `fp mine report --repo`, which reads nothing there, also takes one the activity database knows).
+
 **`fp`** gives one overview of a project, from everything it has:
 
 - the code: size and complexity, imports and dependencies, with tests as code

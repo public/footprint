@@ -12,6 +12,7 @@ use footprint::activity;
 use sha2::{Digest, Sha256};
 
 use super::db::DbPath;
+use super::require_existing;
 
 #[derive(Subcommand)]
 pub enum ActivityCommand {
@@ -66,6 +67,7 @@ fn git(repo: &Path, args: &[&str]) -> Result<String> {
 }
 
 fn export(args: ExportArgs, out: &mut impl Write) -> Result<()> {
+    require_existing([&args.repo])?;
     let repo = footprint::resolve::normalise(&std::path::absolute(&args.repo)?);
     let root = repo;
     let name = args.name.clone().unwrap_or_else(|| {

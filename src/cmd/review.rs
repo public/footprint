@@ -8,7 +8,7 @@ use clap::Args;
 use footprint::project::Project;
 use footprint::review::{self, Against};
 
-use super::Load;
+use super::{Load, require_existing};
 
 #[derive(Args)]
 pub struct ReviewArgs {
@@ -45,6 +45,7 @@ pub fn run(args: ReviewArgs, out: &mut impl Write) {
 }
 
 fn review(args: &ReviewArgs, out: &mut impl Write) -> anyhow::Result<()> {
+    require_existing(&args.root)?;
     let start = args.root.clone().unwrap_or_else(|| PathBuf::from("."));
     let top = std::process::Command::new("git")
         .arg("-C")

@@ -8,7 +8,7 @@ use clap::Args;
 use footprint::project::Project;
 use footprint::report::{Report, SCHEMA_VERSION};
 
-use super::Load;
+use super::{Load, require_existing};
 
 #[derive(Args)]
 pub struct OverviewArgs {
@@ -25,6 +25,7 @@ pub struct OverviewArgs {
 }
 
 pub fn run(args: OverviewArgs, out: &mut impl Write) -> Result<()> {
+    require_existing(&args.paths)?;
     let options = args.load.options(true);
     // With the advice on, a bad `[copies] skip` glob fails here, before anything is measured,
     // as it does in `fp plan`. With it off the overview never reads the globs.

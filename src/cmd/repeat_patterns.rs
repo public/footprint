@@ -16,6 +16,7 @@ pub struct RepeatPatternsArgs {
 }
 
 pub fn run(args: RepeatPatternsArgs, out: &mut impl Write) -> Result<()> {
+    super::require_existing([&args.dir])?;
     let rules = footprint::testcode::TestRules::default();
     let exclude = footprint::walk::VENDORED.map(str::to_owned);
     // A `..` the kernel reads differently from the text names the real place everywhere below.

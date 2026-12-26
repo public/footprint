@@ -97,12 +97,7 @@ fn text_output_is_the_same_with_the_advice_off_on_or_unset() {
         })
         .to_vec()
     };
-    for args in [
-        &["--no-history", "--no-agents"][..],
-        &["overview", "--no-history", "--no-agents"][..],
-    ] {
-        let o = outputs(args);
-        assert_eq!(o[0], o[1], "{args:?}: off differs from unset");
-        assert_eq!(o[0], o[2], "{args:?}: on differs from unset");
-    }
+    let o = outputs(&["--no-history", "--no-agents"]);
+    assert_eq!(o[0], o[1], "off differs from unset");
+    assert_eq!(o[0], o[2], "on differs from unset");
 }

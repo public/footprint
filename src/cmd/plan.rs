@@ -9,7 +9,7 @@ use footprint::plan::{self, Detail, Target};
 use footprint::project::Project;
 use footprint::show;
 
-use super::Load;
+use super::{Load, require_existing};
 
 #[derive(Args)]
 pub struct PlanArgs {
@@ -51,6 +51,7 @@ pub fn run(args: PlanArgs, out: &mut impl Write) -> Result<()> {
         }
         return Ok(());
     }
+    require_existing(&args.root)?;
     let targets = args
         .files
         .iter()

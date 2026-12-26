@@ -11,7 +11,7 @@ use footprint::overview::{self, Finding};
 use footprint::project::Project;
 use serde::Serialize;
 
-use super::Load;
+use super::{Load, require_existing};
 
 #[derive(Args)]
 pub struct CheckArgs {
@@ -73,6 +73,7 @@ pub fn run(args: CheckArgs, out: &mut impl Write) -> Result<ExitCode> {
     if !limits.any() && kinds.is_empty() {
         bail!("nothing to check: pass a --max-… limit or --findings (see fp check --help)");
     }
+    require_existing(&args.paths)?;
     // History and agent activity only matter for findings.
     let mut options = args.load.options(!kinds.is_empty());
     options.clones = false;

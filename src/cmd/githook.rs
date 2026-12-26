@@ -52,6 +52,7 @@ fn sections() -> [(&'static str, &'static str, &'static str, String); 2] {
 }
 
 pub fn run(args: InstallHooksArgs, out: &mut impl Write) -> anyhow::Result<()> {
+    super::require_existing(&args.root)?;
     let start = args.root.unwrap_or_else(|| PathBuf::from("."));
     let dir = hooks_dir(&start)?;
     if not_a_directory(&dir) {
