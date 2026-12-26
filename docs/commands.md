@@ -138,6 +138,7 @@ silent when there is nothing. `FILE#function` or `FILE:START-END` narrows it to 
 there, and leaves out copies inside a part you named; a file listed whole shows the pairs inside
 it once. `--all` lists every function and place; `--json` has them in full. With the advice off
 `fp plan` doesn't search for copies at all.
+`fp review` and the hook give no copies advice: read on our three repositories, "the new function repeats an older one" was right 38 times in 67 and "a copy was not edited" at most 15 times in 22, below 8 in 10 ([note 37](research/37-advice-on-copies.md)).
 
 **Partners.** `fp plan` names a partner when the file has changed at least 8 times, they changed
 together in at least 4, and they were in at least 70% of its changes (`PARTNER_MIN_SHARE`);

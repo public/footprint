@@ -1,0 +1,16 @@
+footprint added (14 rows), verdicts written before later history. idx:reason
+0 affected_tests~reach 46/56 W only the edge-set build repeats
+1 editing_tasks closure~repo_activity closure 71/87 W row mappers of different structs
+2 median 70/70 R identical
+3 all_affected_tests~reach 46/56 W as 0
+4 splits git~hook git 62/62 R identical
+5 descendants_of~descendants 68/68 R identical
+6 review closure~plan closure 62/62 R identical shown-path closure
+7 pickup closure~hook git 62/62 R same git helper inline
+8 civil~chrono_free_date 135/152 R same date algorithm; one could call the other
+9 validate git~review git 83/83 R identical
+10 python finish~typescript finish 54/54 R identical
+11 cache_dir~default_path 52/63 W similar env lookup, other dirs
+12 claude mine_mapped~pi mine_mapped 52/52 R identical wrapper
+13 whole_name~is_name 53/56 R whole_name is is_name plus a push
+TALLY 10 R, 4 W of 14.

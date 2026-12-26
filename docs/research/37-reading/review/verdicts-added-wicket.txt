@@ -1,0 +1,22 @@
+wicket added, read 22:xxZ before any later history. R=right W=wrong (undecided=W). row: new ~ like: reason
+4 RelayCertClaims.key ~ NodeCertClaims.key: R identical body, same job, one helper reasonable
+10 secretWhere ~ secretDetails: W only 2 lines (zones, setups) shared; the new fn's job (one summary line) is not the details view
+60 first_state_lock closure ~ relay.rs lock: W only the flock tail; lock also opens the file; other crate, private fn
+62 session closure ~ check closure (test.mjs/checks.mjs): R same page stubs (credentials, begin/finish routes, ACP socket), two CI scripts, one helper reasonable
+62 inner onMessage closure: R same ACP stub handler byte for byte
+90 decide_tool closure ~ decide_inner closure: R same job (first grant that allows); differs in a filter and decide vs decide_tool; a helper over the candidates is reasonable
+98 hmac_sha256 ~ intake hmac_sha256: R identical
+98 rcode_name ~ signal_name: W two lookup tables of the same shape, not the same job
+101 edge token_eq ~ forward token_eq: R identical constant-time compare; wicket-core already has `same`
+120 notify_agent_unhealthy ~ report_turn: W both send a message and print the outcome, but different body and target; nothing to call
+142 read_output closure ~ count_written closure: W shared only the "still running after 2 s" check; the rest differs
+162 renewed closure at_most ~ kani proof at_most: W the proof restates the spec on purpose; not to be shared
+163 latest_manifest_apply ~ child_run_holder: W two one-row queries on different tables
+180 note_takeover ~ mark_unhealthy: R same body (set agent note + audit), differs in note text and event name; a helper reasonable
+187 escape ~ html_escape: W different output (&apos;, drops control chars), other crate; sharing would change behaviour
+206 unpack_pipe (+closure) ~ get_tree_capped closure: R same tar hardening settings (mask, no ownership, no xattrs), one place for them reasonable (2 rows)
+238 take_message (+closure) ~ take_message_in_flight: R same claim loop, differs in a column and filter (2 rows)
+238 take_message_in_flight (+closure) ~ take_session_message_in_flight: R same claim loop (2 rows)
+260 take_for_run closure ~ take_message closure: W take_for_run has hibernate holds; only the row mapper repeats
+264 report_marks ~ report_health: W report_marks is a subset of report_health's tail; calling report_health would do more work
+TALLY rows (closures separate): 23 findings: 13 R, 10 W (corrected from 12/11 at 22:0xZ). By distinct new function (closure merged): 19: 9 R (4,62,90,98 hmac,101,180,206,238 x2), 10 W.

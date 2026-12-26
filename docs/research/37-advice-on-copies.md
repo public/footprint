@@ -176,4 +176,115 @@ Counted afterwards, from the verdicts already given (no new reading), over all 9
 
 ## Where the data is
 
-`docs/research/37-reading/`: `rule.txt`, `split.txt` and `split-ids.json` (the split before the draws), the draws as ids (`draw-reading.json`, `draw-fresh.json`, `draw-outside*.json`), `step4-plan.txt` (everything fixed before the fresh pairs were read), all verdicts with one-line reasons (`verdicts-*`, `round2-*`, `rechecks.txt`, `fresh/`), `rules-props.json`. Scripts: `scripts/advice-reading/`, the record of what was run: they have fixed paths of the box they ran in and `rules2.py` needs the output of the throwaway build, so they don't run as they are. The code of the sampled pairs of other projects and the pack given to the second reader are on the data branch `agent/data-fp-3mz-reading`. The reading of axum and pytest is in `37-reading/iwa/` (plan, projects passed over, draws as ids, verdicts, re-read); its scripts, `scripts/advice-reading/iwa.py`, `iwa_show.py` and `iwa_count.py` (the count of pairs in test code), run as they are.
+`docs/research/37-reading/` (the section on review and hook: `review/`, the verdicts, keys and lists of both kinds): `rule.txt`, `split.txt` and `split-ids.json` (the split before the draws), the draws as ids (`draw-reading.json`, `draw-fresh.json`, `draw-outside*.json`), `step4-plan.txt` (everything fixed before the fresh pairs were read), all verdicts with one-line reasons (`verdicts-*`, `round2-*`, `rechecks.txt`, `fresh/`), `rules-props.json`. Scripts: `scripts/advice-reading/`, the record of what was run: they have fixed paths of the box they ran in and `rules2.py` needs the output of the throwaway build, so they don't run as they are. The code of the sampled pairs of other projects and the pack given to the second reader are on the data branch `agent/data-fp-3mz-reading`. The reading of axum and pytest is in `37-reading/iwa/` (plan, projects passed over, draws as ids, verdicts, re-read); its scripts, `scripts/advice-reading/iwa.py`, `iwa_show.py` and `iwa_count.py` (the count of pairs in test code), run as they are.
+
+## Copies in `fp review` and the hook (fp-07z)
+
+**Result: neither kind is shown.** `fp review` and the hook give no advice on copies. Two kinds were tried
+against the bar of 8 right in 10 (the bar of this note), with the cut `run / tokens >= 0.8` of the first part.
+
+- **Copy added** ("the new function repeats an older one"): 38 of 67 rows right at 0.8 = 57%. Below the bar.
+- **Copy left out** ("a copy of the function you edited was not edited"): 4 of 22 places as read. The reading mostly used another meaning of "right" than the one set before it (see
+  Method), so 18% is not a clean measurement; by the rule that was set it is at most 15 of 22 (68%). Below
+  the bar of 18 either way.
+- **These figures are for this wording and this cut on our three repositories** (wicket, microforge, footprint),
+  read by one reader. It is not a figure for copies in general, and says nothing about the advice `fp plan`
+  gives (`[copies] advice`), which was decided on pairs and not on changes.
+
+### Method
+
+fp's measures of fp-78w.11 (`pairs_added`, `copies_left_out` and `orphaned_defs` of a change, build 848fcfb;
+one `fp calibrate --dump` per repository, a row per change) were run over the newest 300 changes of each repository (first-parent, pinned commits). The dump has a row
+per change; 24 (wicket, of 300), 21 (microforge) and 81 (footprint, which has only 265 first-parent
+changes at all, so 219 rows) rows are missing without a log line; the cause is not known. The kind `orphaned_defs`
+found 0 places in all three. Probe dumps from a build with the places printed (commit ec438513)
+were equal to the 848fcfb ones (footprint byte for byte; microforge newest 279 and wicket 276 rows equal as JSON).
+Seed 20261225 for every draw.
+
+- **Added.** Every finding at 0.8 or above was read (67 rows: wicket 23, microforge 30, footprint 14) with the
+  run and the token count in view; RIGHT = whoever wrote the new function would be glad to be told, calling or
+  sharing the older one is reasonable; undecided = WRONG. Verdicts: `37-reading/review/verdicts-added-*.txt`.
+  Wicket 13 of 23 (9 of 19 distinct functions), microforge 15 of 30 (11 of 24), footprint 10 of 14.
+- **Strict cut.** Because 57% is low I looked for a cut that keeps the right ones: `run >= 80` and
+  `run * 10 >= tokens * 9`. It was fixed on 22:01Z 25 Dec (mine; the coordinator tried `>= 0.9` alone at
+  22:03Z and went back). It was chosen after reading wicket and fits wicket (6 of 6). On the rest it
+  needed 20 places outside wicket's first 23 to be tested, and had 18 (microforge 6, footprint 1, microforge
+  older 3, wicket older 8): too few, so the added kind was not shown. Of the 18, microforge's 6 and footprint's
+  1 had been read with the numbers in view, among the 67 rows, and **all 7 were right** (wicket's 6 of 6 is the
+  part the cut was fitted on); only the 11 older ones were never opened. 7 is too few to show that the cut
+  holds. The 18 were counted before the check for a pair counted twice.
+- **Left out.** Places counted at 0.8: at line level 23 (footprint 5, microforge 9, wicket 9); by finding
+  18, one place per change and function (closures merged into their function; the same place in several rows
+  once). The merging was decided after both numbers were known and before any place was opened. Under 20 would
+  have added older changes (rule of 22:15Z: microforge, footprint, wicket in that order); 18 < 20, so
+  microforge's older 4 joined (2 of them ambiguous, decided by the commit): **22 places** (newest 18:
+  footprint 5, microforge 4, wicket 9; older 4, microforge).
+- **Reading, blind.** I read the 22 with a viewer that shows the subject of the change, the new function after
+  the change, the diff lines that touch it, and the copy as it stood, with no run, tokens, similarity or part.
+  undecided = WRONG. The rule set before the reading: RIGHT = someone who knows the code would want, or have to
+  decide, the edit in the copy too. While reading I mostly had the rule of the added kind in mind
+  instead (the new function does the same job as the copy, and sharing or calling it is reasonable). Places 1,
+  12 and 13 follow the rule that was set, 17 (RIGHT) and 9 (WRONG) the other, 3 and 14 probably the other.
+  No verdict was changed for it. The result does not hang on it: take the 11 doubtful WRONG places (2, 3, 5, 6,
+  8, 9, 11, 14, 15, 16, 18) as all RIGHT and it is 15 of 22 (68%), still under the 18 needed. The reasons of
+  the other 7 WRONG places (4, 7, 10, 19, 20, 21, 22) are about the edit itself, so they hold under the rule
+  that was set; place 5's reason is half about the job ("a different job from the session loop"), so it is
+  among the doubtful. This check was made after the count. The verdict file (sha256 f08743a8...) was sent to the coordinator before the count and
+  the key (which place is which part and change) after.
+  Verdicts and reasons: `left-out-verdicts.txt`; the key `left-out-key.txt` and `.json`, the list
+  `left-out-list.json` (`37-reading/review/`).
+- As read: 4 of 22 right (places 1, 12, 13, 17) = 18%: footprint 2 of 5, wicket 1 of 9, microforge 1 of 8;
+  newest 4 of 18, older 0 of 4; **by distinct new function 3 of 19** (1 and 13 are one change);
+  15 changes carry the 22 places and 3 of them have a right place (2 + 1 + 1), so no large change carries it.
+  The bar was 18 of 22.
+
+### Sequence of decisions (25 Dec UTC, minutes of the coordinator's comments in the bead; "not recorded" where it has none)
+
+1. Plan, seed and rules sent to the coordinator before any dump; go received (time not recorded).
+2. Dumps at 848fcfb (newest 300 per repository); added rows read, all 67 with run and tokens in view
+   (time not recorded).
+3. 22:01 my strict cut fixed. 22:03 the coordinator's mistaken change to `>= 0.9` alone, taken back about
+   22:04, before any test row. 22:15 the rule for older changes. 22:16 run plan and probe build settled.
+4. 22:38 probe accepted; first counts of both kinds. Probe dumps (places printed) equal to the 848fcfb ones;
+   wicket's newest-300 probe ran 1726 s and overlapped a deploy of 23:01-23:20, but ended complete (exit 0).
+   Wicket's older 300 (checkout of the parent of the oldest row): 284 rows (16 dropped), 1671 s, 345 MiB, dump
+   sha256 04a01ab88de4...
+5. 23:24 left out stated as 23 to 25 places. 23:45 added final = not shown (18 of the 20 needed), reading of
+   the left-out places ordered. 23:51 the count corrected to 18 findings, so the older rows join.
+   23:55 the final set of 22 places.
+6. 23:59 verdict sha256 recorded (f08743a8...), the key after it. 26 Dec 00:00 result 4 of 22. The
+   coordinator ruled: not shown, no second reader, no other cut, no code in `fp review` or the hook.
+
+**Checksums.** Recorded before the count: verdicts f08743a861603eec... (full:
+`f08743a861603eecb05458eea7e10e4238bb44446c9b9995b4ed9982c46b1ecb`), list `31b270ca...`, key
+`02a5a464...`. `left-out-list.json` and `left-out-key.json` are the recorded files byte for byte
+(`left-out-key.json` has the recorded sum). `left-out-verdicts.txt` is **not**: afterwards, for this
+publication, I replaced a private path in its first line (the viewer's script name) and one phrase on place 18's
+cause; lines 2 to 23, the verdicts and reasons, are unchanged. The committed file's sha256 is
+`eb09139189d944c27b60e7f9e906b775ca33cccee2af03491fdd5ee6c31dbf88`. `left-out-key.txt` is the same key as
+text, made afterwards from the list and the key (sha256 `c035d5f4...`), with no recorded sum.
+
+### Limits
+
+- One reader (me); no second reader for either kind. The added kind was read with run and tokens in view, so
+  knowing them may have influenced the verdicts.
+  No left-out place was opened before 23:55 (the footprint rows read before the older-changes rule was fixed
+  were its added rows).
+- The strict cut was fitted on wicket and the other repositories had too few places to test it.
+- **The viewer chooses the change for each place** (the first candidate change whose edit changes the new
+  function's body); a row names the copy (path, function) and not the edited function.
+  - Place 9 (microforge `Client.whoami` ~ `Client.approve`): the list's first change 1cc28765f0 does not change
+    whoami's body (`git diff 1cc28765f0^ 1cc28765f0 -- src/client.rs` has nothing on `api/whoami`; it adds
+    `heartbeat` calls); 256000ee28 does, so I read that one. No fault in the measure.
+  - Place 18 (microforge `load` ~ `approval`): the new function is the row-mapper closure in
+    `merge_queue.rs` `load` (hunks `@@ -85` and `@@ -89` of 401af2693b); my viewer took the path from the copy
+    and looked at `load` in other files first. The viewer's fault, not the measure's: the row names the copy
+    (`src/passkeys.rs`, `approval.<anonymous>`), correctly. Verdict WRONG (an `Entry` mapper and an `Approval`
+    mapper, different tables). Places 9 and 18 I treated so while reading, before counting; the coordinator
+    confirmed it without having seen the result.
+  - Places 6 and 11 (footprint `Graph.all_affected_tests`, `Graph.affected_tests` ~ `Graph.reach`) are a
+    judgement: WRONG because the edit says the new links are not reading dependencies; another reader may
+    say RIGHT. Places 2 and 16 (copies of regexes in `experiments/` prototypes) are undecided = WRONG.
+- Not checked: wicket's build.rs change (row 148, 663395cd7) was not looked at; the 24/21/81 dropped rows
+  could hold other findings.
+- Three repositories of one author; these figures say nothing about other projects.

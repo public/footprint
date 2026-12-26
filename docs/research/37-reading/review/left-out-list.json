@@ -1,0 +1,178 @@
+[
+{
+"id": 1,
+"repo": "footprint",
+"change": "e839727cd1c76441f4720f15a2634382c00a927d",
+"newfn": "git",
+"path": "src/plan.rs",
+"copy": "pickup"
+},
+{
+"id": 2,
+"repo": "wicket",
+"change": "d7686ca2ca616a5c74ce43ee9915ba7d8d4f1fd9",
+"newfn": "logLine",
+"path": "experiments/console-frameworks/solid-h/src/helpers.js",
+"copy": "catOf"
+},
+{
+"id": 3,
+"repo": "wicket",
+"change": "c6ecc43aef0f99259acaa81937dcb37798ac0622",
+"newfn": "Ledger.principals",
+"path": "crates/wicket-broker/src/sqlite.rs",
+"copy": "create_row"
+},
+{
+"id": 4,
+"repo": "wicket",
+"change": "461abb44bac11c31f747828f2eccdc1d266b1119",
+"newfn": "Ledger.open",
+"path": "crates/wicket-store/src/lib.rs",
+"copy": "Ledger.open_in_memory"
+},
+{
+"id": 5,
+"repo": "wicket",
+"change": "e054507f1fd48c5096643f916baab6e7342d0cca",
+"newfn": "session",
+"path": "crates/wicket-control/src/noderun.rs",
+"copy": "secrets_changed"
+},
+{
+"id": 6,
+"repo": "footprint",
+"change": "7ee4a7d2e3a77ae2bde1d427c93c343fe319b2f5",
+"newfn": "Graph.all_affected_tests",
+"path": "src/graph.rs",
+"copy": "Graph.reach"
+},
+{
+"id": 7,
+"repo": "microforge",
+"change": "51ab9783e15f4ee4b7d194999037a3c3fc807f6c",
+"newfn": "save_hold",
+"path": "src/merge_queue.rs",
+"copy": "save_streak"
+},
+{
+"id": 8,
+"repo": "wicket",
+"change": "461abb44bac11c31f747828f2eccdc1d266b1119",
+"newfn": "Ledger.immediate",
+"path": "crates/wicket-store/src/triggers.rs",
+"copy": "Ledger.savepoint"
+},
+{
+"id": 9,
+"repo": "microforge",
+"change": "1cc28765f07c58efbecf85cb24574278379b2293",
+"newfn": "Client.whoami",
+"path": "src/client.rs",
+"copy": "Client.approve"
+},
+{
+"id": 10,
+"repo": "microforge",
+"change": "0649d8102b6f1a877a0b794af2cacc415ed9b48b",
+"newfn": "Client.tag_create",
+"path": "src/client.rs",
+"copy": "Client.tag_list"
+},
+{
+"id": 11,
+"repo": "footprint",
+"change": "7ee4a7d2e3a77ae2bde1d427c93c343fe319b2f5",
+"newfn": "Graph.affected_tests",
+"path": "src/graph.rs",
+"copy": "Graph.reach"
+},
+{
+"id": 12,
+"repo": "microforge",
+"change": "5e8d3576719fc911c24bb6013ac1a4f73c1e4fb5",
+"newfn": "owner_of",
+"path": "src/wake.rs",
+"copy": "notice_owner"
+},
+{
+"id": 13,
+"repo": "footprint",
+"change": "e839727cd1c76441f4720f15a2634382c00a927d",
+"newfn": "git",
+"path": "src/splits.rs",
+"copy": "git"
+},
+{
+"id": 14,
+"repo": "wicket",
+"change": "b2b5b5dc3478339d0ef79d4cf12170cd51f79fef",
+"newfn": "last_tool_result_openai",
+"path": "crates/wicket-cli/src/mock.rs",
+"copy": "last_user"
+},
+{
+"id": 15,
+"repo": "wicket",
+"change": "8b7df86a2e93e8c54fd3871080b7c93435a79c2f",
+"newfn": "first_state_lock",
+"path": "crates/wicket-agent/src/relay.rs",
+"copy": "lock"
+},
+{
+"id": 16,
+"repo": "wicket",
+"change": "d7686ca2ca616a5c74ce43ee9915ba7d8d4f1fd9",
+"newfn": "logLine",
+"path": "experiments/console-frameworks/solid/src/helpers.js",
+"copy": "catOf"
+},
+{
+"id": 17,
+"repo": "wicket",
+"change": "b2b5b5dc3478339d0ef79d4cf12170cd51f79fef",
+"newfn": "last_tool_result_openai",
+"path": "crates/wicket-cli/src/mock.rs",
+"copy": "tool_result_last"
+},
+{
+"id": 18,
+"repo": "microforge",
+"change": "401af2693bc0ea5e874cbbb64d83ec50710c640d",
+"newfn": "load",
+"path": "src/passkeys.rs",
+"copy": "approval"
+},
+{
+"id": 19,
+"repo": "microforge",
+"change": "0649d8102b6f1a877a0b794af2cacc415ed9b48b",
+"newfn": "Client.ci_run",
+"path": "src/client.rs",
+"copy": "Client.request_review"
+},
+{
+"id": 20,
+"repo": "microforge",
+"change": "91e4128325512535fc1346abfe478ec117883456",
+"newfn": "event",
+"path": "src/wake.rs",
+"copy": "send_each"
+},
+{
+"id": 21,
+"repo": "footprint",
+"change": "e57c7600782a0bde37ef6c64cea0a79ac5ed90f9",
+"newfn": "editing_tasks",
+"path": "src/db.rs",
+"copy": "repo_activity"
+},
+{
+"id": 22,
+"repo": "microforge",
+"change": "91e4128325512535fc1346abfe478ec117883456",
+"newfn": "send_each",
+"path": "src/wake.rs",
+"copy": "event"
+}
+]

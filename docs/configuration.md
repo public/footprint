@@ -47,6 +47,7 @@ suppressions = ['@ts-(ignore|expect-error|nocheck)\b']   # regexes over a commen
 
 [copies]
 advice = false                       # advice on copies: off unless true (note 37)
+# fp review and the hook give no copies advice: neither kind was right 8 times in 10 on our repositories (note 37)
 skip = ["example/", "examples/", "bench/", "benches/", "fixture/", "fixtures/", "testdata/"]   # the default
 
 [guidance]

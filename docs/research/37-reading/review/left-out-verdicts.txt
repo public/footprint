@@ -1,0 +1,23 @@
+(viewer: the reading script; change shown = first candidate change whose edit changes the new function's body; ids 9 shown at 256000ee28 instead of list's 1cc28765f0; place 18: the viewer looked for the new function by the copy path, wrong files (see note 37))
+1 R pickup's local git closure runs the same git as the hook's git helper the edit changed, without GIT_OPTIONAL_LOCKS=0: the edit wants it there too
+2 W regex copy in an experiments/ framework prototype; nothing in the code says it is kept in step with the console: undecided
+3 W create_row reads one row of a different table (creates); the edit rewrote the principals query
+4 W open_in_memory shares the schema list but the edit touched only locking/pragma, which memory has no use for
+5 W secrets_changed already reads sh.zone() as it stood; a different job from the session loop
+6 W reach follows reading dependencies only; the edit's new links (included_by, reached_by) are said not to be reading dependencies
+7 W save_streak is the upsert of another table (streak); the edit added columns to the hold
+8 W savepoint nests inside a held write lock; the edit logs the hold of the IMMEDIATE lock: undecided, nothing says savepoints need it
+9 W whoami prints a role's rights, approve prints an approval: different jobs
+10 W tag_list lists tags; the edit adds released packages to the output of tag creation
+11 W same as 6: reach is a reading reach, the edit widens the test-effect reach
+12 R notice_owner is the old copy of the owner chain (review request, assignee, pusher) that the edit rewrote in owner_of: the same fix is wanted
+13 R splits.rs git is the same helper the hook's was before the edit; any git fp runs in the agent's repo wants GIT_OPTIONAL_LOCKS=0 or an explicit decision
+14 W last_user finds the last user message; the new function does something else with the same walk
+15 W relay lock is a blocking flock in another process; the edit bounds the wait of a wake's lock: no evidence the relay has the problem
+16 W same as 2 (second experiments/ copy)
+17 R tool_result_last is the Anthropic-format twin of the new openai function: same tail (id and text of a tool result), sharing is reasonable
+18 W new function not found in any candidate change; load of passkeys is not touched by them: undecided
+19 W request_review has no --first and prints a different thing: ci_run's edit adds an option it doesn't have
+20 W send_each already uses send_args (as it stood); event's edit is the recipient lookup, which send_each doesn't do
+21 W repo_activity counts per file activity; the edit adds re-read bytes to editing_tasks only
+22 W event already uses send_args and recorded_to as it stood; send_each's edit is not the recipient lookup

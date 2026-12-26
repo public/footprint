@@ -1,0 +1,30 @@
+microforge added (30 rows), verdicts written before later history. idx:run/tokens:verdict:reason
+0 run~with_stdin 71/84 R same "run git, error on failure, trimmed stdout" tail
+1 lfs_json~json_resp 58/65 R same response build, content type and pretty differ; one helper reasonable
+2 status_pass~gc_pass 60/67 W same preamble only, different operation
+3 spawn_box_row~remote_row 135/168 W row mappers of two different structs
+4 spool_waiting~tokens 50/54 W same query shape, other table
+5,6 send_each (+closure)~event closure 85/87 R same gateway send + log (2 rows)
+7 when_green_for~take_when_green closure 64/65 W fn's job is a query; only the row mapper repeats
+8 when_green_for closure 65/65 R identical WhenGreen row mapper
+9 when_green_requests 64/65 W as 7
+10 when_green_requests closure 65/65 R identical row mapper
+11 board_cache_put~queue_cache_put 70/87 R same bounded newest-wins cache put, other value type
+12 WatchStream.read~LogTail.read 121/121 R identical
+13 clip_lines~first_lines 154/170 R same function copied
+14 notice_owner~owner_of 206/206 R identical
+15 notice_owner closure~owner_of closure 65/65 R identical
+16 merge_queue_view closure~queue_with closure 55/55 R identical CiNote notes parse
+17 main_test_count~lfs_held 49/54 W single-value lookups, other tables
+18 save_log_index~save_chain_state 59/70 R same atomic json write
+19 branch_caller~main_failure 73/84 W lookups, other tables
+20 grant_rm~identity_remove 63/63 W three-line wrapper, a helper saves nothing
+21 Parked.drop~Adopted.drop 59/59 R same drop logic, messages differ
+22 infra_only~mf_setup_only 79/83 W infra_only adds a death check; different predicate
+23 save_hold~save_streak 56/57 W upserts into two tables
+24 run_ended~kick_all 60/66 W only the lines snapshot repeats
+25,26 start_attempts (+closure)~approval closure 49/57,52/57 W row mappers of different structs (2 rows)
+27,28 Http.runs (+closure)~enc 47/51 W q() safe set differs (no '/'), enc would be wrong for branches (2 rows)
+29 glob~repoconf glob 180/180 R identical
+TALLY rows: 15 R, 15 W of 30. Distinct functions (closure rows merged into parent, parent verdict): 24: 11 R, 13 W.
+STRICT cut (run>=80 and run*10>=tokens*9): 6 rows (5,6,12,13,14,29): 6 R, 0 W. Ratio .9 alone: 22 rows, 11 R.
