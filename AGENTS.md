@@ -27,7 +27,9 @@ clone's setup, so a new worktree needs neither.
 ## Gates
 
 CI's steps are in one script, `scripts/ci/checks`, which both workflows call step by step
-(`.mf/workflows/ci.yml` on our forge, `.github/workflows/ci.yml` on GitHub):
+(`.mf/workflows/ci.yml` on our forge, `.github/workflows/ci.yml` on GitHub). On our forge each
+step runs through `scripts/ci/in-checkout-layout`, which copies the checkout into the job's
+`/workspace` so that `target/` lies inside the repository, as in a contributor's checkout:
 
 ```sh
 sh scripts/ci/checks STEP   # format scripts build notices links clippy tests research

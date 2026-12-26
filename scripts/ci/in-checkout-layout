@@ -1,0 +1,70 @@
+#!/bin/sh
+# usage: sh scripts/ci/in-checkout-layout COMMAND [ARGS...]   (microforge's job only, fp-td9q)
+#
+# A contributor builds with cargo's default target/ below the checkout, so the tests' projects
+# lie inside footprint's own repository; that is where fp-krto's faults showed (GitHub's first
+# run). In microforge's job the checkout ($MF_WORK) sits beside the warm target
+# ($CARGO_TARGET_DIR), so this copies it into the box's /workspace, which holds target/, and
+# runs the command there. cp -a keeps the sources' times (cargo goes by them: a source file older
+# than the warm target's build would be tested stale, the same as before this helper), and the warm
+# target can't stand in for newer code only because microforge touches the checkout's files before
+# the job (mf-hkqy);
+# --remove-destination because git's pack files are read-only. mf's own files in
+# /workspace (job.sh, run.sh, out/, work/, .mf-*, .tmp) are never touched: the repository has
+# none of those names (checked below) and git is told to ignore them. The box's .cargo and .home
+# (CARGO_HOME, HOME) are not checked or ignored: git status there lists them, no test reads them. The repository's own
+# .cargo/config.toml lands in the box's .cargo (CARGO_HOME there) and would replace a config.toml
+# of microforge's, if it ever put one there.
+set -eu
+# No command (an empty variable in a workflow) must not be a green step that ran nothing.
+[ $# -gt 0 ] || { echo "usage: sh scripts/ci/in-checkout-layout COMMAND [ARGS...]" >&2; exit 2; }
+work=${MF_WORK:?not in a microforge job}
+box=${MF_BOX:?not in a microforge job}
+case "${CARGO_TARGET_DIR:-}" in "$box"/target) ;; *) echo "in-checkout-layout: CARGO_TARGET_DIR is '${CARGO_TARGET_DIR:-}', not $box/target" >&2; exit 1 ;; esac
+for name in job.sh run.sh out work target .tmp; do
+    if [ "$name" != target ] && [ -e "$work/$name" ]; then
+        echo "in-checkout-layout: the repository has a top-level $name, which is microforge's name in $box" >&2
+        exit 1
+    fi
+done
+for f in "$work"/.mf-*; do
+    if [ -e "$f" ]; then
+        echo "in-checkout-layout: the repository has a top-level ${f##*/}, which is microforge's name in $box" >&2
+        exit 1
+    fi
+done
+cp -a --remove-destination "$work"/. "$box"/
+mkdir -p "$box/.git/info"
+for pat in /job.sh /run.sh /out/ /work/ /.tmp/ '/.mf-*'; do
+    grep -qxF "$pat" "$box/.git/info/exclude" 2>/dev/null || echo "$pat" >> "$box/.git/info/exclude"
+done
+# microforge's TMPDIR is $box/.tmp, which would now lie inside the repository too: tests that
+# make a scratch directory with std::env::temp_dir() and expect no repository above it (attributes,
+# change_dump, the lib's calibrate and mine tests ...) failed in the first trial (run 11671).
+# A contributor's TMPDIR is /tmp, not inside the checkout.
+# It must also allow running programs (test-checks and others run stand-in scripts from it),
+# which /tmp in the box does not; the first of these that does is used.
+TMPDIR=
+{ grep " /tmp " /proc/mounts || true; } | sed "s/^/in-checkout-layout: mount: /"
+for d in /wicket/state/tmp /var/tmp /dev/shm "${HOME:-/nonexistent}" /tmp; do
+    t="$d/fp-in-checkout-layout"
+    if mkdir -p "$t" 2>/dev/null && printf '#!/bin/sh\nexit 0\n' > "$t/probe" && chmod +x "$t/probe" && "$t/probe" 2>/dev/null; then
+        echo "in-checkout-layout: $d: usable, $(df -h "$d" | tail -1)"
+        [ -n "$TMPDIR" ] || TMPDIR=$t
+    else
+        echo "in-checkout-layout: $d: no (not writable or no exec)"
+    fi
+done
+[ -n "$TMPDIR" ] || { echo "in-checkout-layout: no temporary directory outside the repository allows running programs" >&2; exit 1; }
+export TMPDIR
+case "$(cd "$TMPDIR" && pwd -P)/" in "$(cd "$box" && pwd -P)"/*) echo "in-checkout-layout: TMPDIR $TMPDIR lies inside the checkout" >&2; exit 1 ;; esac
+# HOME is the job's /workspace/.home, also inside the repository; no test reads it from there (run
+# 11682 is green with it), so it is only said, not refused: it holds the job's git and cargo setup.
+case "$(cd "${HOME:-/}" && pwd -P)/" in "$(cd "$box" && pwd -P)"/*) echo "in-checkout-layout: note: HOME $HOME lies inside the checkout" ;; esac
+cd "$box"
+echo "in-checkout-layout: toplevel $(git rev-parse --show-toplevel), target $CARGO_TARGET_DIR, TMPDIR $TMPDIR"
+echo "in-checkout-layout: scratch before: $(du -sk "$TMPDIR" | cut -f1) KiB, $(ls "$TMPDIR" | wc -l) entries"
+rc=0
+"$@" || rc=$?
+echo "in-checkout-layout: scratch left over after (not the peak): $(du -sk "$TMPDIR" | cut -f1) KiB"
+exit "$rc"

@@ -125,5 +125,46 @@ with tempfile.TemporaryDirectory() as tmp:
     rc, ran, out = run_step("tests", bindir, log, fail_on="cargo test",
                             extra={"GITHUB_ACTIONS": "true"}, full=True)
     assert rc == 101 and "::error::the tests step failed (exit 101) and no failed test" in out, out
+    # One failure reads "1 failed test", not "1 failed tests", and a % in a name is escaped (a
+    # name with %0A would otherwise be read as a newline: more lines, a wrong number).
+    one = "running 1 test\ntest odd::t_100%_done_%0A_x ... FAILED\n"
+    rc, ran, out = run_step("tests", bindir, log, fail_on="cargo test",
+                            extra={"GITHUB_ACTIONS": "true", "STAND_IN_OUT": one}, full=True)
+    errors = [l for l in out.splitlines() if l.startswith("::error")]
+    assert rc == 101 and len(errors) == 1, (rc, errors)
+    assert errors[0].startswith("::error::1 failed test%0Aodd::t_100%25_done_%250A_x"), errors
+
+# The in-checkout helper (microforge's job) never turns "no command" into a green step.
+p = subprocess.run(["sh", os.path.join(root, "scripts/ci/in-checkout-layout")],
+                   capture_output=True, text=True)
+assert p.returncode == 2 and "usage:" in p.stderr, (p.returncode, p.stderr)
+
+# Every step of our forge's workflow runs through the helper (a plain `sh scripts/ci/checks X`
+# would test the layout the fault hid in), and the helper keeps the command's exit code, refuses
+# a repository with a microforge name at its top, and never turns "no command" into a pass.
+mf_ci = open(os.path.join(root, ".mf/workflows/ci.yml"), encoding="utf-8").read()
+runs = re.findall(r"^\s+run: \|?\s*(?:\n\s+)?(.*)$", mf_ci, re.M)
+assert runs and all(r.startswith("sh scripts/ci/in-checkout-layout sh scripts/ci/checks ") for r in runs), runs
+helper = os.path.join(root, "scripts/ci/in-checkout-layout")
+with tempfile.TemporaryDirectory() as t:
+    box, work = os.path.join(t, "box"), os.path.join(t, "work")
+    os.makedirs(os.path.join(box, "target")); os.makedirs(work)
+    env = dict(os.environ, MF_BOX=box, MF_WORK=work, CARGO_TARGET_DIR=os.path.join(box, "target"),
+               HOME=os.path.join(t, "home"))
+    def helper_run(*cmd):
+        return subprocess.run(["sh", helper, *cmd], env=env, capture_output=True, text=True)
+    subprocess.run(["git", "init", "-q", work], check=True)
+    open(os.path.join(work, "a.txt"), "w").write("a")
+    assert helper_run("sh", "-c", "exit 101").returncode == 101, "the command's exit code is kept"
+    p = helper_run("sh", "-c", "pwd; test -f a.txt")
+    assert p.returncode == 0 and box in p.stdout, p
+    # the repository's own .mf/ directory is not a microforge name
+    os.makedirs(os.path.join(work, ".mf"))
+    assert helper_run("true").returncode == 0, "the repository's .mf/ is fine"
+    for name in ("out", ".mf-x"):
+        open(os.path.join(work, name), "w").write("x")
+        p = helper_run("true")
+        assert p.returncode == 1 and "microforge's name" in p.stderr, (name, p)
+        os.remove(os.path.join(work, name))
 
 print("checks self-test: ok (%d steps, %d workflows)" % (len(steps), len(called)))

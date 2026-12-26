@@ -1167,10 +1167,11 @@ mod tests {
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         std::fs::create_dir_all(repo.join("src")).unwrap();
         std::fs::write(repo.join("src/a.rs"), "fn a() {}\n").unwrap();
-        // As a box's harness writes it: cwd above the checkout, no prompt record.
+        // As a box's harness writes it: cwd above the checkout, no prompt record. The box's root is a
+        // name no machine has: in a CI job a box's own workspace directory is a repository (fp-td9q).
         let lines = [
-            serde_json::json!({"type":"system","subtype":"init","cwd":"/workspace","session_id":"s"}),
-            serde_json::json!({"type":"assistant","timestamp":"2026-12-05T10:00:00Z","message":{"id":"m1","model":"x","usage":{"input_tokens":1,"output_tokens":1},"content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"/workspace/app/src/a.rs"}}]}}),
+            serde_json::json!({"type":"system","subtype":"init","cwd":"/fp-box-root","session_id":"s"}),
+            serde_json::json!({"type":"assistant","timestamp":"2026-12-05T10:00:00Z","message":{"id":"m1","model":"x","usage":{"input_tokens":1,"output_tokens":1},"content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"/fp-box-root/app/src/a.rs"}}]}}),
             serde_json::json!({"type":"user","timestamp":"2026-12-05T10:00:01Z","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"fn a() {}"}]}}),
         ];
         let transcript = dir.join("run1.jsonl");
@@ -1180,7 +1181,7 @@ mod tests {
         )
         .unwrap();
         let maps = [PathMap {
-            from: "/workspace/app".into(),
+            from: "/fp-box-root/app".into(),
             to: repo.to_string_lossy().into_owned(),
         }];
         assert!(mine(&transcript).unwrap().is_none());

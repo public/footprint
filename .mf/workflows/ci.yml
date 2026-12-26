@@ -1,28 +1,38 @@
 # footprint's CI on our own forge. The `rust` runner profile provides stable Rust (with clippy and
 # rustfmt) and a read-only crate cache, so everything runs offline. The steps themselves are in
-# scripts/ci/checks, which .github/workflows/ci.yml calls too.
+# scripts/ci/checks, which .github/workflows/ci.yml calls too. Every step runs through
+# scripts/ci/in-checkout-layout, which copies the checkout into the box's /workspace, so target/
+# lies inside the repository as in a contributor's checkout (fp-td9q).
 jobs:
   test:
     runs-on: rust
     timeout-minutes: 20
     steps:
       - name: format
-        run: sh scripts/ci/checks format
+        run: |
+          sh scripts/ci/in-checkout-layout sh scripts/ci/checks format
       - name: ci scripts' tests
-        run: sh scripts/ci/checks scripts
+        run: |
+          sh scripts/ci/in-checkout-layout sh scripts/ci/checks scripts
       - name: build
-        run: sh scripts/ci/checks build
+        run: |
+          sh scripts/ci/in-checkout-layout sh scripts/ci/checks build
       # The crates linked into fp, their licences and the ported code listed in
       # third-party/sources.toml are in THIRD-PARTY-NOTICES.md (fp-8h5).
       - name: third-party notices
-        run: sh scripts/ci/checks notices
+        run: |
+          sh scripts/ci/in-checkout-layout sh scripts/ci/checks notices
       - name: doc links
-        run: sh scripts/ci/checks links
+        run: |
+          sh scripts/ci/in-checkout-layout sh scripts/ci/checks links
       - name: clippy
-        run: sh scripts/ci/checks clippy
+        run: |
+          sh scripts/ci/in-checkout-layout sh scripts/ci/checks clippy
       - name: tests
-        run: sh scripts/ci/checks tests
+        run: |
+          sh scripts/ci/in-checkout-layout sh scripts/ci/checks tests
       # lint-rules --self-test skips itself with a clear NOT-tested message when ast-grep is
       # absent; any other failure fails this step.
       - name: research scripts
-        run: sh scripts/ci/checks research
+        run: |
+          sh scripts/ci/in-checkout-layout sh scripts/ci/checks research
