@@ -24,3 +24,9 @@ does not prove the file is fp's. With a current `mf`, `mf release verify` checks
 same claims when given them (`--claim-repo footprint`, `--ref refs/heads/main`, `--environment
 mf-ci`, `--commit`). CI runs `scripts/ci/test-verify-release`
 in the scripts step to check the verifier.
+
+## GitHub
+
+main lives on our forge. mf copies it to <https://github.com/public/footprint> within about a
+minute of a merge, as a fast-forward only: main only, no tags. So nobody pushes or merges on GitHub
+itself, since mf couldn't copy any more.

@@ -1,0 +1,4 @@
+# mf copies each new main to GitHub, fast-forward only, no tags. No jobs are named here, because
+# .github/workflows/ci.yml runs there by itself.
+repo = "public/footprint"
+push_main = true
