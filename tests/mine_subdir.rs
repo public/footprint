@@ -369,3 +369,159 @@ fn git_join_and_reads_take_nothing_from_the_repository_around_the_path_given() {
         assert_eq!(fp(from, &[&args[..], &[given]].concat()), own, "{given}");
     }
 }
+
+/// `repo`, a bare mirror of it beside it and one inside another repository, `around`.
+fn mirrored(name: &str) -> (PathBuf, PathBuf, PathBuf) {
+    let repo = fixture(name).canonicalize().unwrap();
+    let dir = repo.parent().unwrap().to_path_buf();
+    let around = dir.join("around");
+    std::fs::create_dir_all(&around).unwrap();
+    git(&around, &["init", "-q"]);
+    git(
+        &around,
+        &["commit", "-q", "--allow-empty", "-m", "feat: around"],
+    );
+    git(&dir, &["clone", "-q", "--mirror", "repo", "beside.git"]);
+    git(
+        &around,
+        &["clone", "-q", "--mirror", "../repo", "inside.git"],
+    );
+    (repo, dir, around)
+}
+
+#[test]
+fn reads_refuses_a_bare_repository() {
+    let (repo, dir, around) = mirrored("reads-bare");
+    let db = database(&repo);
+    let args = ["mine", "reads", "--json", "--db", db.to_str().unwrap()];
+    std::os::unix::fs::symlink("inside.git", around.join("link")).unwrap();
+    std::os::unix::fs::symlink("inside.git/refs", around.join("deep")).unwrap();
+    // With this git finds no bare repository by itself.
+    let explicit = dir.join("explicit.gitconfig");
+    std::fs::write(&explicit, "[safe]\n\tbareRepository = explicit\n").unwrap();
+    for config in [Path::new("/dev/null"), &explicit] {
+        for (from, given) in [
+            (&around, "../beside.git"),
+            (&around, "inside.git"),
+            (&around, "inside.git/refs"),
+            (&around, "link"),
+            (&around, "deep"),
+            (&dir, "beside.git"),
+        ] {
+            // Named after a repository that can be reported on, still nothing is printed.
+            let out = Command::new(env!("CARGO_BIN_EXE_fp"))
+                .env("XDG_DATA_HOME", env!("CARGO_TARGET_TMPDIR"))
+                .env("GIT_CONFIG_GLOBAL", config)
+                .current_dir(from)
+                .args(args)
+                .args([repo.to_str().unwrap(), given])
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(!out.status.success(), "{given}: {stderr}");
+            assert!(out.stdout.is_empty(), "{given}");
+            let said = format!("{given} is a bare repository: it has no work tree");
+            assert!(stderr.contains(&said), "{given}: {stderr}");
+        }
+    }
+    // The path given is asked about, not what `GIT_DIR` names.
+    let out = Command::new(env!("CARGO_BIN_EXE_fp"))
+        .env("XDG_DATA_HOME", env!("CARGO_TARGET_TMPDIR"))
+        .env("GIT_DIR", dir.join("beside.git"))
+        .args(args)
+        .arg(&repo)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    // Nor what these name: with either, git would not call the path's repository bare.
+    for (variable, names) in [
+        ("GIT_WORK_TREE", repo.clone()),
+        ("GIT_COMMON_DIR", repo.join(".git")),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_fp"))
+            .env("XDG_DATA_HOME", env!("CARGO_TARGET_TMPDIR"))
+            .env(variable, names)
+            .current_dir(&around)
+            .args(args)
+            .arg("inside.git")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{variable}: {stderr}");
+        assert!(out.stdout.is_empty(), "{variable}");
+        let said = "inside.git is a bare repository";
+        assert!(stderr.contains(said), "{variable}: {stderr}");
+    }
+    // A directory with a `.git` git can't read is not taken for the bare repository around it.
+    let broken = around.join("inside.git/refs/broken");
+    std::fs::create_dir(&broken).unwrap();
+    std::fs::write(broken.join(".git"), "not a gitfile\n").unwrap();
+    for config in [Path::new("/dev/null"), &explicit] {
+        let out = Command::new(env!("CARGO_BIN_EXE_fp"))
+            .env("XDG_DATA_HOME", env!("CARGO_TARGET_TMPDIR"))
+            .env("GIT_CONFIG_GLOBAL", config)
+            .current_dir(&around)
+            .args(args)
+            .arg("inside.git/refs/broken")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!stderr.contains("is a bare repository"), "{stderr}");
+    }
+    // A linked work tree has one, whichever kind of repository it is linked to.
+    git(&repo, &["worktree", "add", "-q", "--detach", "../linked"]);
+    git(
+        &dir.join("beside.git"),
+        &["worktree", "add", "-q", "--detach", "../of-bare", "HEAD"],
+    );
+    for given in ["linked", "of-bare"] {
+        let out = fp(&dir, &[&args[..], &[given]].concat());
+        assert!(out.contains(&format!("\"repo\":\"{given}\"")), "{out}");
+    }
+    // Set bare though it has a work tree: git calls it bare, and so does `reads`.
+    git(&repo, &["config", "core.bare", "true"]);
+    let out = Command::new(env!("CARGO_BIN_EXE_fp"))
+        .env("XDG_DATA_HOME", env!("CARGO_TARGET_TMPDIR"))
+        .current_dir(&dir)
+        .args(args)
+        .arg("repo")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("repo is a bare repository"), "{out:?}");
+}
+
+#[test]
+fn waste_takes_nothing_from_the_repository_around_the_path_given() {
+    let (repo, dir, around) = mirrored("waste-around");
+    let bugs = dir.join("bugs.txt");
+    std::fs::write(&bugs, "proj-abc2\n").unwrap();
+    std::os::unix::fs::symlink(repo.join("sub"), around.join("link")).unwrap();
+    std::os::unix::fs::symlink(repo.join("sub"), dir.join("outlink")).unwrap();
+    let args = [
+        "mine",
+        "waste",
+        "--json",
+        "--min-changes",
+        "1",
+        "--bugs",
+        bugs.to_str().unwrap(),
+    ];
+    let run = |from: &Path, given: &str| -> serde_json::Value {
+        serde_json::from_str(&fp(from, &[&args[..], &[given]].concat())).unwrap()
+    };
+    let sub = run(&repo, "sub");
+    assert_eq!(sub["repo"], "repo");
+    assert!(sub.to_string().contains("sub/a.py"), "{sub}");
+    assert_eq!(run(&around, "link"), sub, "link");
+    assert_eq!(run(&dir, "outlink"), sub, "outlink");
+    let alone = run(&dir, "beside.git");
+    assert_eq!(alone["repo"], "beside.git");
+    assert_eq!(run(&around, "../beside.git"), alone);
+    assert_eq!(run(&around, "inside.git")["repo"], "inside.git");
+    // `core.bare` on a repository that has a work tree takes nothing from `waste`.
+    let whole = run(&dir, "repo");
+    assert!(whole.to_string().contains("sub/a.py"), "{whole}");
+    git(&repo, &["config", "core.bare", "true"]);
+    assert_eq!(run(&dir, "repo"), whole, "core.bare");
+}

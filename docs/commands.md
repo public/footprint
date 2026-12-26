@@ -89,6 +89,7 @@ filters history (`fp mine git`, `join` and `szz`) or a snapshot of the whole rep
 and `outcomes` read its `footprint.toml` from the root. `fp mine waste` counts the whole
 repository's changes too; it, `agents` and `loops` score the files under the directory given.
 A bare repository has no work tree, so `szz` and `outcomes` find no `footprint.toml` there.
+`reads` refuses a bare repository: it has no work tree for sessions to have run in.
 
 **What a fix is blamed for.** `fp mine szz` blames, at a fix commit's parent, the lines the fix
 removed or changed in each code file; blank lines, comment-only lines, changes of whitespace alone

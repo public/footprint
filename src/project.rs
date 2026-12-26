@@ -216,12 +216,23 @@ pub fn config_of(root: &Path, explicit: Option<&Path>) -> Result<crate::config::
 impl Project {
     /// Measure `paths` (the current directory when empty) and load what `options` asks for.
     pub fn load(paths: &[PathBuf], options: &Options) -> Result<Project> {
+        Self::load_in(paths, None, options)
+    }
+
+    /// `load`, for a caller that knows the repository where the first path's text misleads.
+    pub fn load_in(
+        paths: &[PathBuf],
+        repository: Option<&Path>,
+        options: &Options,
+    ) -> Result<Project> {
         let roots: Vec<PathBuf> = if paths.is_empty() {
             vec![PathBuf::from(".")]
         } else {
             paths.to_vec()
         };
-        let repo = history::repo_of(&roots[0]);
+        let repo = repository
+            .map(Path::to_path_buf)
+            .or_else(|| history::repo_of(&roots[0]));
         let (config, guidance) =
             load_config(repo.as_deref(), &roots[0], options.config.as_deref())?;
         config.dead.check()?;

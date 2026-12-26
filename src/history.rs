@@ -230,6 +230,49 @@ pub fn repo_of(path: &Path) -> Option<std::path::PathBuf> {
         .map(Path::to_path_buf)
 }
 
+/// The bare repository git finds for `path`, if that is what it finds. Such a repository has no
+/// work tree, and no `.git` for `repo_of` to see: climbing from it reaches any repository around.
+///
+/// git may give no answer: under `safe.bareRepository=explicit` it finds no bare repository by
+/// itself. Then each directory from the real path of `path` upwards is named to it as the git
+/// directory, up to the first it accepts. One with a `.git` entry ends the climb too: what is
+/// there belongs to that repository, which git refused for another reason (another owner, say),
+/// and none further out may answer for it.
+pub fn bare_repo(path: &Path) -> Option<std::path::PathBuf> {
+    if let Some(answer) = bare_answer("-C", path) {
+        return answer;
+    }
+    for dir in path.canonicalize().ok()?.ancestors() {
+        if let Some(answer) = bare_answer("--git-dir", dir) {
+            return answer;
+        }
+        if dir.join(".git").symlink_metadata().is_ok() {
+            break;
+        }
+    }
+    None
+}
+
+/// What git says of `path`, named to it by `how`: `None` when it says nothing, else the git
+/// directory if the repository is bare.
+fn bare_answer(how: &str, path: &Path) -> Option<Option<std::path::PathBuf>> {
+    let out = std::process::Command::new("git")
+        .arg(how)
+        .arg(path)
+        .args(["rev-parse", "--is-bare-repository", "--absolute-git-dir"])
+        // With any of these it would answer for another repository than the path's.
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_COMMON_DIR")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    Some(out.stdout.strip_prefix(b"true\n").map(|dir| {
+        let dir = dir.strip_suffix(b"\n").unwrap_or(dir);
+        std::path::PathBuf::from(std::ffi::OsStr::from_bytes(dir))
+    }))
+}
+
 /// The root of the work tree git itself uses for `path`, for reading what has paths from the
 /// root. `path` as given at that root, in a bare repository (which has no work tree) and outside
 /// any repository. From below the root it is spelled as `path` spells it where that leads there

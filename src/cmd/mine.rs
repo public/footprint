@@ -894,6 +894,14 @@ fn reads(args: ReadsArgs, out: &mut impl Write) -> Result<()> {
     };
     let mut reports = Vec::new();
     for repo in &repos {
+        // Sessions run in work trees: there is nothing to report on, and the repository around a
+        // bare one is another.
+        if footprint::history::bare_repo(repo).is_some() {
+            anyhow::bail!(
+                "{} is a bare repository: it has no work tree for sessions to have run in",
+                repo.display()
+            );
+        }
         // A link into a repository's subdirectory is that repository's.
         let Some(root) = footprint::history::repo_of(&footprint::history::whole_repo(repo)) else {
             anyhow::bail!("{} isn't in a git repository", repo.display());
@@ -1099,9 +1107,22 @@ fn waste(args: WasteArgs, out: &mut impl Write) -> Result<()> {
         let conn = args.db.open_read()?;
         waste::attach_costs(&mut changes, &waste::branch_costs(&conn)?);
     }
-    // History too: the file metrics every change is scored on include history's.
-    let project = footprint::project::Project::load(
-        std::slice::from_ref(&args.repo),
+    // History too: the file metrics every change is scored on include history's. It is found by
+    // the path's text, which misses a bare repository (git knows it) and a link into a
+    // subdirectory (measure where it leads).
+    // A git directory called `.git` has a work tree around it, whatever `core.bare` says: the
+    // name and the files are that tree's, found by the path as for any other.
+    let bare = footprint::history::bare_repo(&args.repo).filter(|dir| !dir.ends_with(".git"));
+    let top = footprint::history::whole_repo(&args.repo);
+    let by_text = footprint::history::repo_of(&args.repo).and_then(|r| r.canonicalize().ok());
+    let dir = if top != args.repo && top.canonicalize().ok() != by_text {
+        args.repo.canonicalize()?
+    } else {
+        args.repo.clone()
+    };
+    let project = footprint::project::Project::load_in(
+        std::slice::from_ref(&dir),
+        bare.as_deref(),
         &footprint::project::Options {
             agents_db: None,
             ..footprint::project::Options::default()
