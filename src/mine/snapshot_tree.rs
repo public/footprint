@@ -670,13 +670,16 @@ mod tests {
         assert!(tree.join("newname.py").exists());
         assert!(tree.join("f2d").is_dir());
         assert!(tree.join("d2f").is_file());
-        assert_eq!(
+        // git archive gives an executable 0775 and tar applies the umask, so the exact bits
+        // follow it (assert_same_as_fresh above compares them with a fresh export): what the
+        // mode change did is that the owner may execute the file.
+        assert_ne!(
             fs::metadata(tree.join("mode.sh"))
                 .unwrap()
                 .permissions()
                 .mode()
-                & 0o777,
-            0o755
+                & 0o100,
+            0
         );
         assert!(
             fs::symlink_metadata(tree.join("to_link.py"))
@@ -717,8 +720,8 @@ mod tests {
                 .unwrap()
                 .permissions()
                 .mode()
-                & 0o777,
-            0o644
+                & 0o111,
+            0
         );
 
         state.discard();

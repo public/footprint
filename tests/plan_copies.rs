@@ -1,6 +1,9 @@
 //! `fp plan` names the near copies of what is about to change (fp-4it), only with
 //! `[copies] advice = true`.
 
+#[path = "common/fence.rs"]
+mod fence;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -37,6 +40,7 @@ fn project(name: &str, toml: Option<&str>, files: &[(&str, String)]) -> PathBuf 
         .join(name);
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
+    fence::fence(&root);
     for (path, text) in files {
         let p = root.join(path);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();

@@ -1,6 +1,9 @@
 //! The `[copies]` table sets who is advised (src/clones/advice.rs); in this change no command
 //! reads it: output is the same whatever it says, and `--json` lists every pair.
 
+#[path = "common/fence.rs"]
+mod fence;
+
 use std::path::Path;
 use std::process::Command;
 
@@ -24,6 +27,8 @@ fn project(name: &str, toml: Option<&str>) -> std::path::PathBuf {
         .join(name)
         .join("proj");
     let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    fence::fence(&root);
     for dir in ["examples", "src"] {
         std::fs::create_dir_all(root.join(dir)).unwrap();
     }

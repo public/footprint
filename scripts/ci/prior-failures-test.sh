@@ -28,7 +28,7 @@ if [ -n "${MF_PRIOR_FAILURES:-}" ] && [ -s "$MF_PRIOR_FAILURES" ]; then
 fi
 
 if [ -z "$names" ]; then
-  exec $CARGO test $FLAGS
+  exec $CARGO test $FLAGS --no-fail-fast
 fi
 
 status=0
@@ -51,5 +51,5 @@ if [ "${MF_BISECT:-}" = 1 ] && [ "$status" -ne 0 ]; then
 fi
 
 # shellcheck disable=SC2086
-$CARGO test $FLAGS -- $skip --exact || status=1
+$CARGO test $FLAGS --no-fail-fast -- $skip --exact || status=1
 exit "$status"

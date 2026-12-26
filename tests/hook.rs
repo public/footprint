@@ -127,6 +127,7 @@ fn a_hooks_records_hold_no_value_of_a_wrappers_option() {
     let repo = repo(&root);
     let dir = root.join("events");
     let cwd = repo.to_string_lossy();
+    let root_text = root.to_string_lossy().into_owned();
     let commands = [
         "sudo -u bobby cargo test",
         "timeout -s KILL 10 pytest",
@@ -176,7 +177,11 @@ fn a_hooks_records_hold_no_value_of_a_wrappers_option() {
             "unknown"
         ]
     );
-    let written = serde_json::to_string(&events).unwrap();
+    // The records name the repository, which lies in the temp directory: a TMPDIR below /home
+    // must not read as a leaked /home path (any other /home in a record still fails).
+    let written = serde_json::to_string(&events)
+        .unwrap()
+        .replace(root_text.as_str(), "ROOT");
     for value in ["bobby", "hunter2", "HUNTER2", "KILL", "/home"] {
         assert!(!written.contains(value), "{value}: {written}");
     }

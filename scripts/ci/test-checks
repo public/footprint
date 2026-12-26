@@ -37,7 +37,8 @@ assert called, "no workflow calls scripts/ci/checks"
 STAND_IN = """#!/bin/sh
 line="$(basename "$0") $*"
 echo "$line" >> "$STAND_IN_LOG"
-case "$line" in *"${FAIL_ON:-@@none@@}"*) exit 1 ;; esac
+[ -z "${STAND_IN_OUT:-}" ] || printf '%s\n' "$STAND_IN_OUT"
+case "$line" in *"${FAIL_ON:-@@none@@}"*) exit 101 ;; esac
 exit 0
 """
 PY = "python3 scripts/"
@@ -49,24 +50,27 @@ COMMANDS = {
     "links": [PY + "ci/check-doc-links"],
     "build": ["cargo build --offline --locked"],
     "clippy": ["cargo clippy --offline --locked --all-targets -- -D warnings"],
-    "tests": ["cargo test --offline --locked"],
+    "tests": ["cargo test --offline --locked --no-fail-fast"],
     "research": [PY + "github-prs/join --self-test", PY + "github-prs/lint-rules --self-test"],
 }
 assert list(COMMANDS) == steps, "COMMANDS must list every step, in order"
 
 
-def run_step(step, bindir, log, fail_on=None, flags=None):
+def run_step(step, bindir, log, fail_on=None, flags=None, extra=None, full=False):
     open(log, "w").close()
     env = dict(os.environ, PATH=bindir + os.pathsep + os.environ["PATH"], STAND_IN_LOG=log)
     # nothing a CI sets for its own job may reach the stand-ins
-    for name in ("CARGO_FLAGS", "FAIL_ON", "CARGO", "MF_PRIOR_FAILURES", "MF_BISECT"):
+    for name in ("CARGO_FLAGS", "FAIL_ON", "CARGO", "MF_PRIOR_FAILURES", "MF_BISECT",
+                 "GITHUB_ACTIONS", "STAND_IN_OUT"):
         env.pop(name, None)
     if fail_on:
         env["FAIL_ON"] = fail_on
     if flags is not None:
         env["CARGO_FLAGS"] = flags
+    env.update(extra or {})
     p = subprocess.run(["sh", script, step], capture_output=True, text=True, env=env, cwd=root)
-    return p.returncode, open(log, encoding="utf-8").read().splitlines()
+    ran = open(log, encoding="utf-8").read().splitlines()
+    return (p.returncode, ran, p.stdout + p.stderr) if full else (p.returncode, ran)
 
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -91,8 +95,35 @@ with tempfile.TemporaryDirectory() as tmp:
     # CARGO_FLAGS reaches build, clippy and tests; unset means --offline --locked (checked above)
     for step, want in (("build", "cargo build --x --y"),
                        ("clippy", "cargo clippy --x --y --all-targets -- -D warnings"),
-                       ("tests", "cargo test --x --y")):
+                       ("tests", "cargo test --x --y --no-fail-fast")):
         rc, ran = run_step(step, bindir, log, flags="--x --y")
         assert rc == 0 and ran == [want], (step, ran)
+
+    # On GitHub (GITHUB_ACTIONS) a failed run names its failed tests in one ::error annotation and
+    # keeps the exit code; elsewhere it prints none; a passing run prints none anywhere.
+    names = ["cmd::fails_now"] + ["x::y_%d" % i for i in range(16)]
+    failed = ("running 2 tests\ntest a::b ... ok\n"
+              + "".join("test %s ... FAILED\n" % n for n in names)
+              + "test cmd::fails_now ... FAILED\n"  # named twice in one binary: counted once
+              + "     Running tests/foo.rs (target/debug/deps/foo-1)\n"
+              + "test cmd::fails_now ... FAILED")  # the same name in another binary: counted
+    on = {"GITHUB_ACTIONS": "true", "STAND_IN_OUT": failed}
+    rc, ran, out = run_step("tests", bindir, log, fail_on="cargo test", extra=on, full=True)
+    assert rc == 101, ("the exit code is kept", rc, out)
+    errors = [l for l in out.splitlines() if l.startswith("::error")]
+    # GitHub shows at most 10 annotations per step: one line, the number first, every name in it
+    assert len(errors) == 1 and errors[0].startswith("::error::18 failed tests%0A"), errors
+    for n in names:
+        assert "%0A" + n + " (" in errors[0], (n, errors)
+    assert errors[0].count("%0Acmd::fails_now (") == 2, errors
+    assert "test cmd::fails_now ... FAILED" in out, ("the log is still shown", out)
+    rc, ran, out = run_step("tests", bindir, log, fail_on="cargo test",
+                            extra={"STAND_IN_OUT": failed}, full=True)
+    assert rc == 101 and "::error" not in out, ("no annotations off GitHub", rc, out)
+    rc, ran, out = run_step("tests", bindir, log, extra={"GITHUB_ACTIONS": "true"}, full=True)
+    assert rc == 0 and "::error" not in out and ran == COMMANDS["tests"], (rc, out, ran)
+    rc, ran, out = run_step("tests", bindir, log, fail_on="cargo test",
+                            extra={"GITHUB_ACTIONS": "true"}, full=True)
+    assert rc == 101 and "::error::the tests step failed (exit 101) and no failed test" in out, out
 
 print("checks self-test: ok (%d steps, %d workflows)" % (len(steps), len(called)))

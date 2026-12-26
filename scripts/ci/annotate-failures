@@ -1,0 +1,26 @@
+#!/bin/sh
+# Prints ONE GitHub error annotation naming the failed tests of a `cargo test` log (the file named
+# by $1), so a failed run says which tests failed without opening the log, which needs a login.
+# GitHub shows at most 10 annotations per step, so the number comes first and every name follows
+# in the same annotation, joined by %0A (a newline). A test listed twice in one test binary counts
+# once. It only prints; the caller keeps the exit code. With no failed test named in the log of a
+# failed run, it says so.
+#   sh scripts/ci/annotate-failures LOG [EXIT_CODE]
+set -eu
+log=${1:?usage: annotate-failures LOG [EXIT_CODE]}
+code=${2:-1}
+named=$(awk '
+  function esc(s) { gsub(/%/, "%25", s); gsub(/\r/, "%0D", s); gsub(/\n/, "%0A", s); return s }
+  /^ *Running / { bin = $0; sub(/^ *Running /, "", bin); sub(/ \(.*$/, "", bin) }
+  /^test .* \.\.\. FAILED/ {
+    name = $0; sub(/^test /, "", name); sub(/ \.\.\. FAILED.*$/, "", name)
+    key = bin "|" name
+    if (!(key in seen)) { seen[key] = 1; n++; list = list "%0A" esc(name) " (" esc(bin) ")" }
+  }
+  END { if (n > 0) print "::error::" n " failed test" (n == 1 ? "" : "s") list }
+' "$log")
+if [ -n "$named" ]; then
+  printf '%s\n' "$named"
+elif [ "$code" -ne 0 ]; then
+  echo "::error::the tests step failed (exit $code) and no failed test is named in its log: a build error?"
+fi

@@ -33,7 +33,17 @@ clippy)
   cargo clippy $flags --all-targets -- -D warnings
   ;;
 tests)
-  CARGO_FLAGS=$flags sh scripts/ci/prior-failures-test.sh
+  if [ -z "${GITHUB_ACTIONS:-}" ]; then
+    CARGO_FLAGS=$flags sh scripts/ci/prior-failures-test.sh
+  else
+    # On GitHub the log needs a login: name the failed tests in one annotation, keep the exit code.
+    log=$(mktemp)
+    { CARGO_FLAGS=$flags sh scripts/ci/prior-failures-test.sh 2>&1 && echo 0 >"$log.rc" || echo $? >"$log.rc"; } | tee "$log"
+    code=$(cat "$log.rc")
+    sh scripts/ci/annotate-failures "$log" "$code"
+    rm -f "$log" "$log.rc"
+    exit "$code"
+  fi
   ;;
 research)
   python3 scripts/github-prs/join --self-test

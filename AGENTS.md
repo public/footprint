@@ -45,7 +45,11 @@ command does not fail its step.
 The `tests` step runs `scripts/ci/prior-failures-test.sh`: with `MF_PRIOR_FAILURES` (a JSON Lines
 file of this job's earlier failed tests) it runs those first, then the rest; with `MF_BISECT=1` it
 stops after them if any still failed, else runs the rest. Unset or empty, it is plain
-`cargo test $CARGO_FLAGS` (`--offline --locked` unless `CARGO_FLAGS` says otherwise).
+`cargo test $CARGO_FLAGS --no-fail-fast` (`--offline --locked` unless `CARGO_FLAGS` says
+otherwise): every failing test is reported, not the first binary's. With `GITHUB_ACTIONS` set the step
+also prints one `::error::` annotation with the number of failed tests and all their names
+(`scripts/ci/annotate-failures`; GitHub shows at most 10 annotations per step), because GitHub's job
+logs need a login; the exit code stays the test run's own.
 
 ## Third-party notices
 

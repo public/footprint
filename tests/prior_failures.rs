@@ -27,6 +27,7 @@ fn run(prior: Option<&str>, bisect: bool) -> (bool, Vec<String>) {
     let mut cmd = Command::new("sh");
     cmd.arg(root().join("scripts/ci/prior-failures-test.sh"))
         .env("CARGO", &fake)
+        .env_remove("CARGO_FLAGS")
         .env_remove("MF_PRIOR_FAILURES")
         .env_remove("MF_BISECT");
     if let Some(p) = prior {
@@ -69,7 +70,7 @@ fn unset_or_empty_runs_the_plain_suite() {
     for prior in [None, Some(empty.to_str().unwrap())] {
         let (ok, calls) = run(prior, false);
         assert!(ok);
-        assert_eq!(calls, ["test --offline --locked"]);
+        assert_eq!(calls, ["test --offline --locked --no-fail-fast"]);
     }
 }
 
@@ -80,6 +81,7 @@ fn failed_tests_run_first_then_the_rest() {
     assert_eq!(calls.len(), 2);
     assert!(calls[0].contains("--exact cmd::fails_now cmd::passes_now"));
     assert!(calls[1].contains("--skip cmd::fails_now --skip cmd::passes_now"));
+    assert!(calls[0].contains("--no-fail-fast") && calls[1].contains("--no-fail-fast"));
 }
 
 #[test]

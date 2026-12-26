@@ -94,6 +94,7 @@ fn project(name: &str, toml: Option<&str>, files: &[(&str, String)], touches: &[
 
 fn overview(root: &Path, args: &[&str]) -> String {
     let out = Command::new(env!("CARGO_BIN_EXE_fp"))
+        .current_dir(root.parent().unwrap())
         .env("XDG_DATA_HOME", env!("CARGO_TARGET_TMPDIR"))
         .args(["--no-agents"])
         .args(args)
@@ -390,6 +391,7 @@ fn a_bad_skip_glob_fails_the_overview_only_with_the_advice_on() {
         &[],
     );
     let out = Command::new(env!("CARGO_BIN_EXE_fp"))
+        .current_dir(on.parent().unwrap())
         .env("XDG_DATA_HOME", env!("CARGO_TARGET_TMPDIR"))
         .args(["--no-agents"])
         .arg(&on)
