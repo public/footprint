@@ -149,19 +149,113 @@ fn changes(repo: &Path, against: &Against) -> Result<Vec<Change>> {
         }
     };
     let names: BTreeSet<String> = names.into_iter().filter(|l| !l.is_empty()).collect();
+    let names: Vec<String> = names
+        .into_iter()
+        .filter(|n| crate::lang::Language::of(Path::new(n)).is_some())
+        .collect();
+    // Every object in one `git cat-file --batch`, not two `git show` processes per file.
+    let mut specs = Vec::new();
+    for name in &names {
+        specs.push(format!("{base}:{name}"));
+        if matches!(against, Against::Staged) {
+            specs.push(format!(":{name}"));
+        }
+    }
+    let mut objects = blobs(repo, &specs).into_iter();
     let mut out = Vec::new();
     for name in names {
-        if crate::lang::Language::of(Path::new(&name)).is_none() {
-            continue;
-        }
-        let before = git(repo, &["show", &format!("{base}:{name}")]).ok();
+        let before = objects.next().flatten();
         let after = match against {
-            Against::Staged => git(repo, &["show", &format!(":{name}")]).ok(),
+            Against::Staged => objects.next().flatten(),
             Against::WorkingTree(_) => std::fs::read(repo.join(&name)).ok(),
         };
         out.push((name, before, after));
     }
     Ok(out)
+}
+
+/// What `git show` would print for each of `specs` (`<rev>:<path>`, or `:<path>` for the index),
+/// `None` where git has no such blob, in one `git cat-file --batch`. A spec git can't be asked
+/// in one line (a name with a line break), an object that isn't a blob and any trouble with the
+/// batch go to `git show` one by one, as before.
+fn blobs(repo: &Path, specs: &[String]) -> Vec<Option<Vec<u8>>> {
+    let one_by_one = |specs: &[String]| -> Vec<Option<Vec<u8>>> {
+        specs.iter().map(|s| git(repo, &["show", s]).ok()).collect()
+    };
+    if specs.is_empty() {
+        return Vec::new();
+    }
+    if specs.iter().any(|s| s.contains(['\n', '\r'])) {
+        return one_by_one(specs);
+    }
+    batch(repo, specs).unwrap_or_else(|| one_by_one(specs))
+}
+
+/// The batch itself; `None` when git or its answer isn't as expected. The requests are written
+/// from another thread while the answers are read, so neither side waits on a full pipe.
+fn batch(repo: &Path, specs: &[String]) -> Option<Vec<Option<Vec<u8>>>> {
+    use std::io::{BufRead, Read, Write};
+    use std::process::Stdio;
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["-c", "core.quotePath=false", "cat-file", "--batch"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdin = child.stdin.take()?;
+    let mut stdout = std::io::BufReader::new(child.stdout.take()?);
+    let got = std::thread::scope(|scope| {
+        scope.spawn(move || {
+            let mut w = std::io::BufWriter::new(&mut stdin);
+            for s in specs {
+                if writeln!(w, "{s}").is_err() {
+                    break;
+                }
+            }
+            let _ = w.flush();
+            // `stdin` drops here: git sees the end of the requests.
+        });
+        let mut read = || -> Option<Vec<Option<Vec<u8>>>> {
+            let mut got: Vec<Option<Vec<u8>>> = Vec::with_capacity(specs.len());
+            for spec in specs {
+                let mut head = String::new();
+                if stdout.read_line(&mut head).ok()? == 0 {
+                    return None;
+                }
+                let head = head.trim_end_matches('\n');
+                let mut parts = head.rsplitn(3, ' ');
+                let last = parts.next()?;
+                if last == "missing" || last == "ambiguous" {
+                    got.push(None);
+                    continue;
+                }
+                let size: usize = last.parse().ok()?;
+                let kind = parts.next()?;
+                let mut body = vec![0u8; size];
+                stdout.read_exact(&mut body).ok()?;
+                let mut newline = [0u8; 1];
+                stdout.read_exact(&mut newline).ok()?;
+                // A tree or a tag is shown differently by `git show`: ask it.
+                got.push(if kind == "blob" {
+                    Some(body)
+                } else {
+                    git(repo, &["show", spec]).ok()
+                });
+            }
+            Some(got)
+        };
+        let got = read();
+        if got.is_none() {
+            // So the thread writing the requests, if git is no longer reading, gets an error.
+            let _ = child.kill();
+        }
+        got
+    });
+    let _ = child.wait();
+    got
 }
 
 /// Every changed path for guidance matching: all files, not only the languages fp reads, and
@@ -261,6 +355,23 @@ pub fn complex_threshold_of(mut v: Vec<u64>) -> u64 {
         .copied()
         .unwrap_or(0)
         .max(10)
+}
+
+/// What a changed file read to (`review` reads them in parallel).
+#[allow(clippy::large_enum_variant)] // one value per changed file, used once and dropped
+enum Read {
+    Deleted,
+    Unmeasured(String),
+    Test(String),
+    Code {
+        name: String,
+        now: FileMetrics,
+        was: Option<FileMetrics>,
+        spots_was: Vec<Spot>,
+        spots_now: Vec<Spot>,
+        before: Option<Vec<u8>>,
+        after: Vec<u8>,
+    },
 }
 
 /// One changed file, before and after.
@@ -749,29 +860,78 @@ pub fn review(
         (Vec::new(), Vec::new(), BTreeSet::new(), 0);
     // Each code file read, with its language and first syntax error; and those fp couldn't.
     let (mut checked, mut unvouched) = (Vec::new(), Vec::new());
-    for (name, before, after) in changes(repo, against)? {
-        let Some(after) = after else { continue }; // deleted
-        let shown = show(&repo.join(&name).to_string_lossy());
-        files.push(shown.clone());
-        let Some(now) = measured(repo, &name, &after, &tests) else {
-            unmeasured_code_file(&name, shown, &tests, &mut code_files, &mut unvouched);
-            continue;
-        };
-        if now.is_test {
-            continue;
-        }
-        code_files += 1;
-        checked.push((shown.clone(), now.language, now.parse_error));
-        code_ids.extend(project.find(&repo.join(&name)));
-        let spots = |code: &[u8]| crate::plan::spots_in(Path::new(&name), code).unwrap_or_default();
-        let c = Changed {
-            shown,
-            was: before
-                .as_deref()
-                .and_then(|b| measured(repo, &name, b, &tests)),
-            spots_was: before.as_deref().map(spots).unwrap_or_default(),
-            spots_now: spots(&after),
-            now,
+    // Each changed file's sides are read in parallel (the work of one file doesn't touch
+    // another's); the results come back in the files' order and are used one after another.
+    let read: Vec<Read> = {
+        use rayon::prelude::*;
+        let tests = &tests;
+        changes(repo, against)?
+            .into_par_iter()
+            .map(|(name, before, after)| {
+                let Some(after) = after else {
+                    return Read::Deleted;
+                };
+                let Some(now) = measured(repo, &name, &after, tests) else {
+                    return Read::Unmeasured(name);
+                };
+                if now.is_test {
+                    return Read::Test(name);
+                }
+                let spots =
+                    |code: &[u8]| crate::plan::spots_in(Path::new(&name), code).unwrap_or_default();
+                let was = before
+                    .as_deref()
+                    .and_then(|b| measured(repo, &name, b, tests));
+                let spots_was = before.as_deref().map(spots).unwrap_or_default();
+                let spots_now = spots(&after);
+                Read::Code {
+                    was,
+                    spots_was,
+                    spots_now,
+                    now,
+                    before,
+                    after,
+                    name,
+                }
+            })
+            .collect()
+    };
+    for r in read {
+        let (c, before, after) = match r {
+            Read::Deleted => continue,
+            Read::Unmeasured(name) => {
+                let shown = show(&repo.join(&name).to_string_lossy());
+                files.push(shown.clone());
+                unmeasured_code_file(&name, shown, &tests, &mut code_files, &mut unvouched);
+                continue;
+            }
+            Read::Test(name) => {
+                files.push(show(&repo.join(&name).to_string_lossy()));
+                continue;
+            }
+            Read::Code {
+                name,
+                now,
+                was,
+                spots_was,
+                spots_now,
+                before,
+                after,
+            } => {
+                let shown = show(&repo.join(&name).to_string_lossy());
+                files.push(shown.clone());
+                code_files += 1;
+                checked.push((shown.clone(), now.language, now.parse_error));
+                code_ids.extend(project.find(&repo.join(&name)));
+                let c = Changed {
+                    shown,
+                    was,
+                    spots_was,
+                    spots_now,
+                    now,
+                };
+                (c, before, after)
+            }
         };
         added_for(&c, complex, &mut added);
         if let Some(before) = before.as_deref() {
