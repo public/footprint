@@ -1517,3 +1517,102 @@ fn rust_two_repositories_in_one_run_give_what_each_gives_alone() {
         assert_eq!(fp_dead_two_repos("two-both", &order), alone, "{order:?}");
     }
 }
+
+/// A git repository `repo` and a plain directory `plain` (in no repository), each holding the
+/// crate of `migrations` (a script writing `m{stem}::STEP`). Runs `fp --json ARGS` (`@R` and `@P`
+/// are the two) and gives `dir/path:name` of the dead names.
+fn fp_dead_repo_and_plain(tag: &str, args: &[&str]) -> Vec<String> {
+    let base: PathBuf = std::env::temp_dir().join(format!("fp-dead-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    for d in ["repo", "plain"] {
+        for (name, text) in migrations("", STEP_SCRIPT) {
+            let p = base.join(d).join("crate").join(name);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+    }
+    for a in [
+        &["init", "-q"][..],
+        &["add", "-A"],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "x",
+        ],
+    ] {
+        let ok = std::process::Command::new("git")
+            .current_dir(base.join("repo"))
+            .args(a)
+            .status();
+        assert!(ok.unwrap().success());
+    }
+    let args: Vec<String> = args
+        .iter()
+        .map(|a| {
+            a.replace("@R", &base.join("repo").display().to_string())
+                .replace("@P", &base.join("plain").display().to_string())
+        })
+        .collect();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_fp"))
+        .current_dir(&base)
+        .arg("--json")
+        .args(&args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let prefix = format!("{}/", base.display());
+    let mut names: Vec<String> = v["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|f| {
+            let path = f["path"].as_str().unwrap().replace(&prefix, "");
+            f["dead"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .map(move |d| format!("{path}:{}", d["name"].as_str().unwrap()))
+        })
+        .collect();
+    names.sort();
+    let _ = std::fs::remove_dir_all(&base);
+    names
+}
+
+#[test]
+fn rust_a_plain_directory_beside_a_repository_has_its_build_script_read_in_either_order() {
+    let a = fp_dead_repo_and_plain("plain-a", &["@R/crate"]);
+    let b = fp_dead_repo_and_plain("plain-b", &["@P/crate"]);
+    // Each alone: `STEP` is used by the script, `OTHER` is dead.
+    assert_eq!(a, ["repo/crate/src/migrations/0001_a.rs:OTHER"]);
+    assert_eq!(b, ["plain/crate/src/migrations/0001_a.rs:OTHER"]);
+    let mut alone: Vec<String> = a.iter().chain(&b).cloned().collect();
+    alone.sort();
+    for order in [["@R/crate", "@P/crate"], ["@P/crate", "@R/crate"]] {
+        assert_eq!(
+            fp_dead_repo_and_plain("plain-both", &order),
+            alone,
+            "{order:?}"
+        );
+    }
+}
+
+#[test]
+fn rust_a_line_continued_string_of_a_build_script_is_read_as_one_name() {
+    // `"x::\` + newline + indent + `JOINED"` is the string `x::JOINED` to rustc.
+    let script = "fn main() {\n    let _ = \"x::\\\n        JOINED\";\n}\n";
+    let mut files = migrations("", script);
+    files.push(("src/types.rs", "const JOINED: u8 = 1;\n".to_owned()));
+    let (dead, _) = go_owned("bs-join", &files);
+    assert_eq!(dead, ["OTHER:high", "STEP:high"]);
+}

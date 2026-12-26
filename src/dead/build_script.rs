@@ -182,15 +182,21 @@ enum Build {
 /// upwards, no higher than `top` (the repository's root, or the measured directory outside one).
 pub struct Packages {
     top: Option<PathBuf>,
+    /// The run's other roots, for a file in one that lies in no repository.
+    others: Vec<PathBuf>,
     cwd: PathBuf,
     /// Directory to the nearest package: its directory and `build`.
     memo: HashMap<PathBuf, Option<(PathBuf, Build)>>,
 }
 
 impl Packages {
-    pub fn new(top: Option<&Path>) -> Self {
+    pub fn new(top: Option<&Path>, others: &[PathBuf]) -> Self {
         Packages {
             top: top.map(crate::resolve::normalise),
+            others: others
+                .iter()
+                .map(|o| crate::resolve::normalise(o))
+                .collect(),
             cwd: std::env::current_dir().unwrap_or_default(),
             memo: HashMap::new(),
         }
@@ -210,7 +216,11 @@ impl Packages {
         // repository's (a second root in another repository has its own manifests).
         let top = match self.top.clone()? {
             t if dir.starts_with(&t) => t,
-            _ => crate::history::repo_of(dir).map(|r| crate::resolve::normalise(&r))?,
+            _ => match crate::history::repo_of(dir) {
+                Some(r) => crate::resolve::normalise(&r),
+                // In no repository: the other root it lies under is its top.
+                None => self.others.iter().find(|o| dir.starts_with(o))?.clone(),
+            },
         };
         if !dir.starts_with(&top) {
             return None;
@@ -305,19 +315,24 @@ mod tests {
     #[test]
     fn many_unclosed_braces_cost_time_in_step_with_the_text() {
         // Quadratic before: every `{` looked for a `}` to the end of the text (95 s at 340 KB).
-        let t = std::time::Instant::now();
-        for text in [
-            "{ ".repeat(500_000),
-            "{a ".repeat(350_000),
-            "{a:".repeat(350_000),
-        ] {
-            let _ = got(&text);
-        }
-        assert!(
-            t.elapsed() < std::time::Duration::from_secs(10),
-            "{:?}",
-            t.elapsed()
-        );
+        // The work runs on a thread, so a rule that is lost fails the test within the wait
+        // instead of hanging it.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let t = std::time::Instant::now();
+            for text in [
+                "{ ".repeat(500_000),
+                "{a ".repeat(350_000),
+                "{a:".repeat(350_000),
+            ] {
+                let _ = got(&text);
+            }
+            let _ = tx.send(t.elapsed());
+        });
+        let took = rx
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("the scan of unclosed braces is not linear: no answer in 30 s");
+        assert!(took < std::time::Duration::from_secs(10), "{took:?}");
     }
 
     #[test]

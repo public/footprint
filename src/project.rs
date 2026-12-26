@@ -252,6 +252,10 @@ impl Project {
             crate::dead::find(&mut files, &config.dead, &{
                 let mut p = crate::dead::sweep::Packaging::read(&roots[0]);
                 p.scripts = crate::dead::scripts::read(&bare);
+                p.other_roots = roots[1..]
+                    .iter()
+                    .filter_map(|r| std::path::absolute(r).ok())
+                    .collect();
                 p.base = anchor;
                 p
             });

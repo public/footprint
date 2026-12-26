@@ -109,6 +109,9 @@ pub struct Packaging {
     /// file's directory up to it. Without it a file named `build.rs` is the script of its
     /// directory.
     pub root: Option<PathBuf>,
+    /// The other roots of the run (`fp REPO PLAIN`): a directory of one outside any repository
+    /// is its own top, as `root` is when fp starts there.
+    pub other_roots: Vec<PathBuf>,
 }
 
 impl Packaging {
@@ -1022,7 +1025,8 @@ pub fn sweep(
 
     // Build scripts: the names a crate's script writes as code are used in that crate.
     let script_uses: Vec<Gid> = {
-        let mut packages = super::build_script::Packages::new(pack.root.as_deref());
+        let mut packages =
+            super::build_script::Packages::new(pack.root.as_deref(), &pack.other_roots);
         let mut found = Vec::new();
         for f in files.iter() {
             let Some(d) = f.dead_facts.as_ref() else {
