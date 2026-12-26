@@ -600,7 +600,10 @@ pub fn changes(repo: &Path, refs: &Refs, bugs: &BTreeSet<String>) -> Result<Vec<
             .any(|i| bugs.contains(i))
             .then_some("issue");
     }
-    let inducing = super::szz::mine(repo, &commits, |_, _| {})?;
+    let found = super::szz::mine(repo, &commits, |_, _| {})?;
+    if let Some(warning) = found.warning() {
+        crate::sanitize::eprintln(format_args!("{warning}"));
+    }
     // Which merged change each main commit belongs to: the commits in (previous_main, merged].
     let mut change_of: HashMap<String, usize> = HashMap::new();
     for (i, c) in merged.iter().enumerate() {
@@ -611,7 +614,7 @@ pub fn changes(repo: &Path, refs: &Refs, bugs: &BTreeSet<String>) -> Result<Vec<
             }
         }
     }
-    for ind in inducing.iter().filter(|i| i.most_recent) {
+    for ind in found.inducing.iter().filter(|i| i.most_recent) {
         if let Some(&i) = change_of.get(&ind.inducing) {
             merged[i].fixed_later.push(ind.path.clone());
         }

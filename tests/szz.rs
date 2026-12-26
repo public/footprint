@@ -92,7 +92,7 @@ fn a_fix_blames_the_change_that_wrote_its_lines() {
         },
     )
     .unwrap();
-    let found = szz::mine(&dir, &commits, |_, _| {}).unwrap();
+    let found = szz::mine(&dir, &commits, |_, _| {}).unwrap().inducing;
     assert_eq!(found.len(), 1, "{found:?}");
     let i = &found[0];
     assert_eq!(
@@ -101,4 +101,139 @@ fn a_fix_blames_the_change_that_wrote_its_lines() {
     );
     assert_eq!((i.path.as_str(), i.lines, i.most_recent), ("a.py", 1, true));
     assert_eq!(i.fix_time - i.inducing_time, 2 * 86_400);
+}
+
+/// `fp mine szz` on `repo`, run in `from`: its rows' files, its output, what it said on stderr.
+fn cli(from: &Path, repo: &str) -> (Vec<String>, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_fp"))
+        .env("XDG_DATA_HOME", env!("CARGO_TARGET_TMPDIR"))
+        .current_dir(from)
+        .args(["mine", "szz", repo])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(out.status.success(), "{stderr}");
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    let paths = stdout
+        .lines()
+        .map(|l| serde_json::from_str::<szz::Inducing>(l).unwrap().path)
+        .collect();
+    (paths, stdout, stderr)
+}
+
+/// A repository with one commit adding `files` and one, a fix, changing each.
+fn fixed(name: &str, files: &[&str], settings: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("fp-szz-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    git(&dir, &["init", "-q"]);
+    std::fs::write(dir.join("footprint.toml"), settings).unwrap();
+    for f in files {
+        std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(f), "def f():\n    return 1\n").unwrap();
+    }
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-q", "-m", "feat: f"]);
+    for f in files {
+        std::fs::write(dir.join(f), "def f():\n    return 2\n").unwrap();
+    }
+    git(&dir, &["commit", "-q", "-a", "-m", "fix: f returned 1"]);
+    dir
+}
+
+#[test]
+fn from_a_subdirectory_it_covers_the_repository_as_from_the_root() {
+    // `checks/` is test code by the root's footprint.toml alone, so blames nothing.
+    let dir = fixed(
+        "sub",
+        &["checks/b.py", "other/c.py", "sub/a.py"],
+        "[tests]\ndirs = [\"checks\"]\n",
+    );
+    let (paths, root, _) = cli(&dir, ".");
+    let (_, by_name, _) = cli(&dir, "sub");
+    let (_, within, _) = cli(&dir.join("sub"), ".");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(paths, ["other/c.py", "sub/a.py"]);
+    assert_eq!(by_name, root);
+    assert_eq!(within, root);
+}
+
+#[test]
+fn a_file_git_cannot_blame_is_counted_on_stderr() {
+    let dir = fixed("fails", &["a.py", "b.py"], "");
+    // `git blame` stops where this names a file that isn't there.
+    git(&dir, &["config", "blame.ignoreRevsFile", "no-such-file"]);
+    let (paths, _, stderr) = cli(&dir, ".");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(paths.is_empty(), "{paths:?}");
+    assert!(
+        stderr.contains("git failed on 2 changed file(s)"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("no-such-file"), "{stderr}");
+}
+
+#[test]
+fn a_file_the_fix_deleted_is_no_failure() {
+    let dir = fixed("deleted", &["a.py", "b.py"], "");
+    std::fs::remove_file(dir.join("a.py")).unwrap();
+    std::fs::write(dir.join("b.py"), "def f():\n    return 3\n").unwrap();
+    git(&dir, &["commit", "-q", "-a", "-m", "fix: a is gone"]);
+    let (paths, _, stderr) = cli(&dir, ".");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(paths.len(), 3, "{paths:?}");
+    assert!(!stderr.contains("git failed"), "{stderr}");
+}
+
+/// A bare repository has no `.git`, and a link into a repository says nothing of it by its
+/// spelling: neither is taken for a repository around the path given.
+#[test]
+fn a_bare_repository_or_a_link_into_another_is_not_the_repository_around_it() {
+    let other = fixed("other", &["sub/a.py"], "");
+    let dir = std::env::temp_dir().join(format!("fp-szz-around-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let around = dir.join("around");
+    std::fs::create_dir_all(&around).unwrap();
+    git(&around, &["init", "-q"]);
+    // Read by mistake, these settings make `sub/` test code, which blames nothing.
+    commit(
+        &around,
+        "footprint.toml",
+        "[tests]\ndirs = [\"sub\"]\n",
+        "feat: settings",
+        "2026-01-01T00:00:00Z",
+    );
+    let from = other.to_str().unwrap();
+    git(&dir, &["clone", "-q", "--bare", from, "beside.git"]);
+    git(&around, &["clone", "-q", "--bare", from, "inside.git"]);
+    let symlink = std::os::unix::fs::symlink::<std::path::PathBuf, std::path::PathBuf>;
+    symlink(other.join("sub"), around.join("link")).unwrap();
+    symlink(other.join("sub"), dir.join("outlink")).unwrap();
+    for (from, repo) in [
+        (&around, "../beside.git"),
+        (&around, "inside.git"),
+        (&around, "link"),
+        (&dir, "outlink"),
+    ] {
+        let (paths, _, stderr) = cli(from, repo);
+        assert_eq!(paths, ["sub/a.py"], "{repo}: {stderr}");
+        assert!(!stderr.contains("git failed"), "{repo}: {stderr}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&other);
+}
+
+#[test]
+fn a_file_the_fix_made_a_directory_is_no_failure() {
+    let dir = fixed("made-dir", &["a.py", "b.py"], "");
+    std::fs::remove_file(dir.join("a.py")).unwrap();
+    std::fs::create_dir(dir.join("a.py")).unwrap();
+    std::fs::write(dir.join("a.py/c.py"), "X = [2, 3]\n").unwrap();
+    std::fs::write(dir.join("b.py"), "def f():\n    return 3\n").unwrap();
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-q", "-m", "fix: a is a package"]);
+    let (paths, _, stderr) = cli(&dir, ".");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(paths.len(), 3, "{paths:?}");
+    assert!(!stderr.contains("git failed"), "{stderr}");
 }

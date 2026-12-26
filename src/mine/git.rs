@@ -512,8 +512,7 @@ pub fn mine_cached(
     let ignored = generated_paths()?;
     let excluded = crate::globs::compile(&options.exclude, "--exclude")?;
     // The paths git reports are from the repository's root, whatever directory `repo` is.
-    let root = crate::history::repo_of(repo);
-    let mut modules = Modules::new(root.as_deref().unwrap_or(repo));
+    let mut modules = Modules::new(&crate::history::whole_repo(repo));
 
     let mut out = Vec::new();
     for raw in raws {

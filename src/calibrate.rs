@@ -503,13 +503,15 @@ fn fix_pairs(repo: &Path, progress: &mut impl FnMut(&str, usize, usize)) -> Resu
         log_args: Vec::new(),
     };
     let commits = crate::mine::git::mine(repo, &options)?;
-    let inducing =
-        crate::mine::szz::mine(repo, &commits, |d, of| progress("blaming fixes", d, of))?;
+    let found = crate::mine::szz::mine(repo, &commits, |d, of| progress("blaming fixes", d, of))?;
+    if let Some(warning) = found.warning() {
+        crate::sanitize::eprintln(format_args!("\n{warning}"));
+    }
     // When each side landed, not when it was written.
     let landed = landing_times(repo)?;
     let mut seen: HashSet<(String, String)> = HashSet::new();
     let mut out = Vec::new();
-    for i in inducing.into_iter().filter(|i| i.most_recent) {
+    for i in found.inducing.into_iter().filter(|i| i.most_recent) {
         if seen.insert((i.inducing.clone(), i.fix.clone())) {
             out.push(FixPair {
                 inducing_time: landed.get(&i.inducing).copied().unwrap_or(i.inducing_time),

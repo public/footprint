@@ -76,8 +76,10 @@ line is measured all the same.
 
 `--exclude` counts from each path measured, and a later `!` line takes a file back. Where it
 filters history (`fp mine git`, `join` and `szz`) or a snapshot of the whole repository (`join`,
-`reads`), it counts from the repository's root. `fp mine join` covers the whole repository also
-when started in a subdirectory.
+`reads`), it counts from the repository's root. Given a subdirectory, `fp mine git`, `join`,
+`szz`, `reads`, `outcomes`, `context` and `report --repo` cover the whole repository, and `szz`
+and `outcomes` read its `footprint.toml` from the root. `fp mine waste` counts the whole
+repository's changes too; it, `agents` and `loops` score the files under the directory given.
 
 A file left out of measuring still counts in the pairs of modules that change together and
 towards the limit on the files in one commit.

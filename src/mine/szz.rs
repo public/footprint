@@ -36,19 +36,52 @@ pub struct Inducing {
     pub most_recent: bool,
 }
 
-/// Every inducing commit of every fix in `commits` (as `git::mine` gives them).
+/// What [`mine`] found.
+#[derive(Debug, Default)]
+pub struct Found {
+    pub inducing: Vec<Inducing>,
+    /// The files of fix commits git couldn't diff or blame, whose lines therefore blame
+    /// nothing, and what it said of the first.
+    pub failed: usize,
+    pub first_error: String,
+}
+
+impl Found {
+    fn fail(&mut self, error: anyhow::Error) {
+        if self.failed == 0 {
+            self.first_error = format!("{error:#}");
+        }
+        self.failed += 1;
+    }
+
+    /// What to tell the user when git failed on some files.
+    pub fn warning(&self) -> Option<String> {
+        (self.failed > 0).then(|| {
+            format!(
+                "fp: git failed on {} changed file(s) of fix commits, whose lines blame nothing; \
+                 the first: {}",
+                self.failed, self.first_error
+            )
+        })
+    }
+}
+
+/// Every inducing commit of every fix in `commits` (as `git::mine` gives them). `repo` may be any
+/// directory of the repository: history's paths are from its root, so git runs there and its
+/// `footprint.toml` is read.
 pub fn mine(
     repo: &Path,
     commits: &[CommitRecord],
     mut progress: impl FnMut(usize, usize),
-) -> Result<Vec<Inducing>> {
+) -> Result<Found> {
+    let repo = &crate::history::whole_repo(repo);
     // Test files by the repository's own rules (`[tests]` in its `footprint.toml`).
     let rules = crate::testcode::TestRules::new(&crate::config::Config::load(repo, None)?.tests)?;
     let fixes: Vec<&CommitRecord> = commits
         .iter()
         .filter(|c| c.message.fix.is_some() && c.skipped.is_none() && !c.parent.is_empty())
         .collect();
-    let mut out = Vec::new();
+    let mut found = Found::default();
     for (n, fix) in fixes.iter().enumerate() {
         for file in &fix.files {
             let Some(language) = file.language else {
@@ -58,14 +91,25 @@ pub fn mine(
             if rules.is_test_file(language, Path::new(old)) || file.deleted.unwrap_or(0) == 0 {
                 continue;
             }
-            let lines = removed_lines(repo, fix, old, &file.path, language)?;
-            if lines.is_empty() {
-                continue;
-            }
-            let blamed = blame(repo, &fix.parent, old, &lines)?;
+            let blamed = removed_lines(repo, fix, old, &file.path, language).and_then(|lines| {
+                if lines.is_empty() {
+                    return Ok(BTreeMap::new());
+                }
+                blame(repo, &fix.parent, old, &lines)
+            });
+            let blamed = match blamed {
+                Ok(blamed) => blamed,
+                Err(error) => {
+                    // A file the fix deleted has no second side to diff: not a failure.
+                    if in_tree(repo, &fix.commit, &file.path)? {
+                        found.fail(error);
+                    }
+                    continue;
+                }
+            };
             let latest = blamed.values().map(|b| b.1).max().unwrap_or(0);
             for (inducing, (count, time)) in blamed {
-                out.push(Inducing {
+                found.inducing.push(Inducing {
                     kind: "inducing".into(),
                     fix: fix.commit.clone(),
                     fix_time: fix.time,
@@ -79,7 +123,13 @@ pub fn mine(
         }
         progress(n + 1, fixes.len());
     }
-    Ok(out)
+    Ok(found)
+}
+
+fn in_tree(repo: &Path, commit: &str, path: &str) -> Result<bool> {
+    let args = ["--literal-pathspecs", "ls-tree", commit, "--", path];
+    // `<mode> <type> <id>\t<path>`: a directory now at the path is not the file.
+    Ok(git(repo, &args)?.split_whitespace().nth(1) == Some("blob"))
 }
 
 fn git(repo: &Path, args: &[&str]) -> Result<String> {
@@ -89,6 +139,12 @@ fn git(repo: &Path, args: &[&str]) -> Result<String> {
         .args(args)
         .output()
         .context("running git")?;
+    if !out.status.success() {
+        // The first line: git follows some errors with its whole usage text.
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let said = stderr.trim().lines().next().unwrap_or_default();
+        anyhow::bail!("git {}: {said}", args.join(" "));
+    }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 

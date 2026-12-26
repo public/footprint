@@ -156,8 +156,7 @@ pub fn join(
 ) -> Result<Vec<Row>> {
     // `git archive` run in a subdirectory exports that subtree alone, with paths from it, while
     // history's are from the repository's root.
-    let root = crate::history::repo_of(repo);
-    let repo = root.as_deref().unwrap_or(repo);
+    let repo = &crate::history::whole_repo(repo);
     let pool = eligible(commits, options.include_bots);
     let sample = spread(&pool, options.sample);
     let scratch = std::env::temp_dir().join(format!("fp-join-{}", std::process::id()));

@@ -7,6 +7,7 @@
 //! old path mapped to the file's current name through the renames that followed.
 
 use std::collections::HashMap;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use serde::Serialize;
@@ -227,6 +228,37 @@ pub fn repo_of(path: &Path) -> Option<std::path::PathBuf> {
     abs.ancestors()
         .find(|d| d.join(".git").exists())
         .map(Path::to_path_buf)
+}
+
+/// The root of the work tree git itself uses for `path`, for reading what has paths from the
+/// root. `path` as given at that root, in a bare repository (which has no work tree) and outside
+/// any repository. From below the root it is spelled as `path` spells it where that leads there
+/// (the activity database holds paths as they were used, links and all), else as git does: a
+/// link into another repository's subdirectory names no spelling of its root.
+pub fn whole_repo(path: &Path) -> std::path::PathBuf {
+    let given = path.to_path_buf();
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(path)
+        .args(["rev-parse", "--show-toplevel"])
+        .output();
+    let Some(out) = out.ok().filter(|o| o.status.success()) else {
+        return given;
+    };
+    let top = out.stdout.strip_suffix(b"\n").unwrap_or(&out.stdout);
+    let top = std::path::PathBuf::from(std::ffi::OsStr::from_bytes(top));
+    let Ok(real) = top.canonicalize() else {
+        return given;
+    };
+    let is_root = |p: &Path| p.canonicalize().is_ok_and(|c| c == real);
+    if is_root(path) {
+        return given;
+    }
+    std::path::absolute(path)
+        .ok()
+        .map(|p| crate::resolve::normalise(&p))
+        .and_then(|p| p.ancestors().find(|a| is_root(a)).map(Path::to_path_buf))
+        .unwrap_or(top)
 }
 
 /// Two modules (manifest directories) that change together.

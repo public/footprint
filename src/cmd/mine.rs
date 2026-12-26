@@ -70,7 +70,8 @@ pub struct StepsArgs {
 
 #[derive(Args)]
 pub struct OutcomesArgs {
-    /// The repository, a clone with the forge's records fetched (as for `fp mine waste`).
+    /// The repository, a clone with the forge's records fetched (as for `fp mine waste`); from
+    /// a subdirectory too it covers the whole repository.
     #[arg(default_value = ".")]
     repo: PathBuf,
     /// The tracker's issues as JSON (`bd list --all --json`): each row's type, priority and
@@ -303,7 +304,8 @@ pub struct LoopsArgs {
 
 #[derive(Args)]
 pub struct SzzArgs {
-    /// The repository. Defaults to the current directory.
+    /// The repository. Defaults to the current directory; from a subdirectory too it covers
+    /// the whole repository.
     #[arg(default_value = ".")]
     repo: PathBuf,
     /// Fix commits changing more files than this are left out (sweeping changes).
@@ -331,7 +333,7 @@ pub struct AgentsArgs {
 
 #[derive(Args)]
 pub struct ContextArgs {
-    /// Repositories to analyse, each on its own.
+    /// Repositories to analyse, each on its own; a subdirectory stands for its repository.
     #[arg(required = true)]
     repos: Vec<PathBuf>,
     /// Reference patches as JSON lines of {instance_id, patch}; a session named
@@ -375,9 +377,9 @@ pub struct ReportArgs {
     /// Print as JSON.
     #[arg(long)]
     json: bool,
-    /// The repository root whose failed edits to read, once per report file in order (one
-    /// root applies to every file). Without it, each file's stem is matched to the database
-    /// repository directory's name.
+    /// The repository root (or a directory in it) whose failed edits to read, once per report
+    /// file in order (one root applies to every file). Without it, each file's stem is matched
+    /// to the database repository directory's name.
     #[arg(long = "repo")]
     repos: Vec<PathBuf>,
     /// The activity database to read failed edits from (default: the usual database, if it
@@ -485,7 +487,10 @@ pub fn run(command: MineCommand, out: &mut impl Write) -> Result<()> {
                 eprint!("\rfp: blamed {done}/{of} fixes");
             })?;
             eprintln!();
-            lines(out, found)
+            if let Some(warning) = found.warning() {
+                footprint::sanitize::eprintln(format_args!("{warning}"));
+            }
+            lines(out, found.inducing)
         }
         MineCommand::Agents(args) => agents(args, out),
         MineCommand::Reads(args) => reads(args, out),
@@ -496,7 +501,7 @@ pub fn run(command: MineCommand, out: &mut impl Write) -> Result<()> {
 
 /// An explicit repository root in the form the activity database stores it.
 fn repo_root(path: &Path) -> Result<String> {
-    let abs = std::path::absolute(path)?;
+    let abs = std::path::absolute(footprint::history::whole_repo(path))?;
     Ok(footprint::resolve::normalise(&abs)
         .to_string_lossy()
         .into_owned())
@@ -889,7 +894,8 @@ fn reads(args: ReadsArgs, out: &mut impl Write) -> Result<()> {
     };
     let mut reports = Vec::new();
     for repo in &repos {
-        let Some(root) = footprint::history::repo_of(repo) else {
+        // A link into a repository's subdirectory is that repository's.
+        let Some(root) = footprint::history::repo_of(&footprint::history::whole_repo(repo)) else {
             anyhow::bail!("{} isn't in a git repository", repo.display());
         };
         let root = footprint::resolve::normalise(&std::path::absolute(&root)?);
@@ -936,7 +942,9 @@ fn context(args: ContextArgs, out: &mut impl Write) -> Result<()> {
     }
     let mut reports = Vec::new();
     for repo in &args.repos {
-        let root = footprint::resolve::normalise(&std::path::absolute(repo)?);
+        let root = footprint::resolve::normalise(&std::path::absolute(
+            footprint::history::whole_repo(repo),
+        )?);
         let name = root
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -1110,6 +1118,7 @@ fn waste(args: WasteArgs, out: &mut impl Write) -> Result<()> {
 
 fn outcomes(args: OutcomesArgs, out: &mut impl Write) -> Result<()> {
     use footprint::mine::{outcomes, waste};
+    let repo = footprint::history::whole_repo(&args.repo);
     let issues = match &args.issues {
         Some(path) => outcomes::issues(&serde_json::from_str(&std::fs::read_to_string(path)?)?),
         None => Default::default(),
@@ -1119,32 +1128,25 @@ fn outcomes(args: OutcomesArgs, out: &mut impl Write) -> Result<()> {
         .filter(|(_, i)| i.issue_type == "bug")
         .map(|(id, _)| id.clone())
         .collect();
-    let mut changes = waste::changes(&args.repo, &waste::Refs::default(), &bugs)?;
+    let mut changes = waste::changes(&repo, &waste::Refs::default(), &bugs)?;
     changes.retain(|c| {
         args.since.as_deref().is_none_or(|s| c.at.as_str() >= s)
             && args.until.as_deref().is_none_or(|u| c.at.as_str() < u)
     });
     let mut conn = args.db.open()?;
     let activity = footprint::branches::branch_activity(&conn)?;
-    let config = footprint::config::Config::load(&args.repo, args.config.as_deref())?;
+    let config = footprint::config::Config::load(&repo, args.config.as_deref())?;
     let base = if args.no_metrics {
         Default::default()
     } else {
-        outcomes::base_metrics(&args.repo, &changes)
+        outcomes::base_metrics(&repo, &changes)
     };
-    let rows = outcomes::outcomes(
-        &args.repo,
-        &changes,
-        &activity,
-        &issues,
-        &config.beads,
-        &base,
-    );
+    let rows = outcomes::outcomes(&repo, &changes, &activity, &issues, &config.beads, &base);
     for row in &rows {
         writeln!(out, "{}", serde_json::to_string(row)?)?;
     }
     if args.into_db {
-        let repo = std::fs::canonicalize(&args.repo)?;
+        let repo = std::fs::canonicalize(&repo)?;
         let (since, until) = (args.since.as_deref(), args.until.as_deref());
         outcomes::into_db(&mut conn, &repo.to_string_lossy(), &rows, since, until)?;
     }
