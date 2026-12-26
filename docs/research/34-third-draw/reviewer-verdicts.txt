@@ -1,0 +1,13 @@
+review-vz0 blind verdicts (source only; no foreign judgements seen):
+1 right – glances/globals.py:222 key_exist_value_not_none: only hit is its def (git grep -w).
+2 right – globals.py:273 get_first_true_val: only its def.
+3 right – globals.py:401 dictlist_json_dumps: only its def.
+4 right – globals.py:515 file_exists: only its def.
+5 right – globals.py:74 viewvalues: only its def (siblings viewkeys/viewitems aside); no use.
+6 right – globals.py:94 printandflush: only its def, no caller.
+7 WRONG – hatch_build.py:6 CustomBuildHook: used by pyproject.toml:98 [tool.hatch.build.hooks.custom] (hatch loads hatch_build.py by convention).
+8 right – mkdocs/__main__.py:121 reload_help: no use; the --livereload option doesn't reference it (only no_reload_help at :256 is used).
+9 WRONG – mkdocs/plugins.py:649 PrefixedLogger: returned/constructed by get_plugin_logger (plugins.py:697), a documented public API (docs/dev-guide/plugins.md:511-513).
+10 WRONG – plugins.py:677 get_plugin_logger: documented extension for plugin authors (docs/dev-guide/plugins.md:511-513, release-notes.md:492).
+11 WRONG – mkdocs/structure/files.py:170 _files: deprecated property kept for plugins accessing Files._files (release-notes.md:241); documented compat shim. (Borderline: no in-tree caller.)
+12 right – mkdocs/utils/__init__.py:242 create_media_urls: only its def ("Soft-deprecated, do not use") plus a release-notes mention; no code or doc tells users to call it. (Borderline vs. public-API compat.)

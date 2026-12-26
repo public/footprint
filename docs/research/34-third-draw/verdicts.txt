@@ -1,0 +1,40 @@
+# Verdicts of the third draw, judged by the developer who wrote the rules (dev-metrics3), alone, before the other build's list was looked at.
+# Format: item (as in the draw) | right (dead) or wrong (not dead) | cause if wrong | the place that decides it. Searches: `grep -rnw` over the full copy of the commit.
+glances/amps/amp.py:217:update_wrapper:method:medium | right | | glances/amps_list.py:249-251 says update() is called directly, update_wrapper() is v4 plumbing; no other hit in code
+glances/filter.py:147:filter_re:method:medium | right | | only user is glances/processes.py:309 inside process_filter_re (l.307), which nothing calls
+glances/globals.py:66:bool_type:constant:medium | right | | no hit outside its definition
+glances/globals.py:401:dictlist_json_dumps:function:medium | right | | no hit outside its definition
+glances/globals.py:515:file_exists:function:medium | right | | no hit outside its definition
+glances/globals.py:273:get_first_true_val:function:medium | right | | no hit outside its definition
+glances/globals.py:262:get_time_diffs:function:medium | right | | no hit outside its definition
+glances/globals.py:222:key_exist_value_not_none:function:medium | right | | no hit outside its definition
+glances/globals.py:376:list_to_dict:function:medium | right | | hits only in docs/superpowers/specs/2026-09-26-glances-v5-python-api-design.md:51,239 (a design text), no code
+glances/globals.py:128:listitems:function:medium | right | | no hit outside its definition
+glances/globals.py:277:maybe_add_plural:function:medium | right | | only user globals.py:286 in build_str_when_more_than_seven_days (l.281), which nothing calls
+glances/globals.py:94:printandflush:function:medium | right | | no hit outside its definition
+glances/globals.py:347:urlopen_auth:function:medium | right | | hits only in docs/superpowers/plans/2026-07-13-glances-v5-g4b-ip.md and NEWS.rst:860, no code
+glances/globals.py:73:viewkeys:constant:medium | right | | no hit outside its definition
+glances/globals.py:74:viewvalues:constant:medium | right | | no hit outside its definition
+glances/outputs/glances_bars.py:90:post_char:method:medium | right | | the property is never read: hits are the constructor argument (l.33,63) and api.py:311,315 passing the argument; no `.post_char`
+glances/outputs/glances_mcp.py:150:set_stats:method:medium | wrong | documented method, no caller | the class's docstring (l.110) and its error message (l.244) tell users to call set_stats() when the manager is created later; no caller in the repository
+glances/plugins/ip/model.py:126:_guarded_create_connection:function:high | wrong | method override reached by the framework | used at l.162 in _GuardedConnectionMixin.do_open, which urllib calls: the mixin is a base of _GuardedHTTPHandler/_GuardedHTTPSHandler (l.168,172), passed to _build_opener (l.273)
+glances/plugins/ip/model.py:156:do_open:method:medium | wrong | method override reached by the framework | overrides HTTPHandler.do_open (super().do_open l.158,165); the handlers are installed by _build_opener (l.201,273) and urllib calls do_open
+glances/web_list.py:146:set_server:method:medium | right | | no call of .set_server( anywhere (the other hit, ports_list.py:107, is its own definition)
+hatch_build.py:6:CustomBuildHook:class:medium | wrong | found by convention (build tool) | hatch loads a file named hatch_build.py in the project root as the custom build hook ([tool.hatch.build.hooks.custom] without a path)
+mkdocs/__main__.py:108:pass_state:constant:medium | right | | no hit outside its definition
+mkdocs/__main__.py:121:reload_help:constant:medium | right | | the only hit of the word is the definition; no_reload_help (l.122, a different name) is used at l.256
+mkdocs/plugins.py:649:PrefixedLogger:class:medium | wrong | documented API | returned and constructed by get_plugin_logger (l.677,697), which docs/dev-guide/plugins.md:511-513 documents for plugins
+mkdocs/plugins.py:677:get_plugin_logger:function:medium | wrong | documented API | docs/dev-guide/plugins.md:511-513 and docs/about/release-notes.md:492-495 tell plugin authors to call it
+mkdocs/structure/files.py:170:_files:method:medium | wrong | documented compatibility | docs/about/release-notes.md:241 says plugins that access Files._files keep working with a warning (l.172)
+mkdocs/structure/files.py:175:_files:method:medium | wrong | documented compatibility | the setter of the same property (same note, l.176-177)
+mkdocs/structure/files.py:613:_filter_paths:function:high | right | | its own warning (l.615) says it is not used since MkDocs 1.5; no caller
+mkdocs/structure/files.py:374:_get_dest_path:method:medium | wrong | name used in a class body | l.389 dest_uri = cached_property(_get_dest_path)
+mkdocs/structure/files.py:365:_get_stem:method:medium | wrong | name used in a class body | l.371 name = cached_property(_get_stem)
+mkdocs/structure/files.py:392:_get_url:method:medium | wrong | name used in a class body | l.402 url = cached_property(_get_url)
+mkdocs/structure/files.py:258:dest_path:method:medium | wrong | documented compatibility | docs/about/release-notes.md:686 names File.dest_path as the old attribute (deprecated, kept); a public attribute of File for plugins; no caller in the project (unclear, counted wrong)
+mkdocs/structure/files.py:263:dest_path:method:medium | wrong | documented compatibility | the setter of the same property (same place)
+mkdocs/structure/files.py:80:src_paths:method:medium | wrong | documented API | docs/about/release-notes.md:1185 names Files.src_paths as a property for plugin developers; no caller in the project
+mkdocs/structure/pages.py:222:_set_title:method:high | right | | its own warning (l.224) says it is no longer used; no caller
+mkdocs/utils/__init__.py:242:create_media_urls:function:medium | wrong | unclear, public utility | only hit docs/about/release-notes.md:839 (it warns on a backslash: a supported function); no caller in the project (unclear, counted wrong)
+mkdocs/utils/cache.py:16:download_and_cache_url:function:medium | right | | nothing imports mkdocs.utils.cache; cache.py:34 calls mkdocs_get_deps.cache.download_and_cache_url, another function of the same name
+mkdocs/utils/cache.py:10:download_url:function:medium | right | | only user is the default argument at cache.py:20 of the dead download_and_cache_url

@@ -1420,6 +1420,7 @@ pub fn parent_packaging(
     let _ = std::fs::remove_dir_all(&dir);
     // `Packaging::read` took the scratch tree as its root, which is gone now.
     pack.root = result_pack.root.clone();
+    pack.other_roots = result_pack.other_roots.clone();
     Ok(pack)
 }
 

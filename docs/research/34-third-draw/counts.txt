@@ -1,0 +1,10 @@
+glances: drawn 20 right 17 (85.0%, 95% 64-95%)
+mkdocs: drawn 18 right 6 (33.3%, 95% 16-56%)
+together: drawn 38 right 23 (60.5%, 95% 45-74%)
+1 glances documented method, no caller
+2 glances method override reached by the framework
+3 mkdocs documented API
+4 mkdocs documented compatibility
+1 mkdocs found by convention (build tool)
+3 mkdocs name used in a class body
+1 mkdocs unclear, public utility

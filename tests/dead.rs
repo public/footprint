@@ -1798,3 +1798,335 @@ fn rust_a_second_root_inside_the_repository_keeps_the_repositorys_manifest() {
     let alone = fp_dead_nested_plain("keep-b", &["@R"]);
     assert_eq!(both, alone);
 }
+
+const REGISTRY_BASE: &str = "class Base:\n    registry = []\n\n    def __init_subclass__(cls, **kw):\n        super().__init_subclass__(**kw)\n        Base.registry.append(cls)\n\n\nclass A(Base):\n    pass\n\n\nclass B(A):\n    pass\n\n\nclass Alone:\n    pass\n\n\ndef main():\n    return Base.registry\n";
+
+#[test]
+fn python_classes_derived_from_a_reached_hook_class_are_reached() {
+    let main = format!("{REGISTRY_BASE}\n\nif __name__ == \"__main__\":\n    main()\n");
+    let d = go("py-initsub", &[("app.py", &main)]);
+    // `A` and `B` (a subclass of a subclass) are registered by the hook; `Alone` isn't.
+    assert_eq!(d, ["Alone:medium"]);
+}
+
+#[test]
+fn python_classes_derived_from_an_unreached_hook_class_stay_dead() {
+    let main = "def used():\n    return 1\n\n\nif __name__ == \"__main__\":\n    used()\n";
+    let d = go(
+        "py-initsub-dead",
+        &[("app.py", main), ("reg.py", REGISTRY_BASE)],
+    );
+    assert_eq!(
+        d,
+        [
+            "A:medium",
+            "Alone:medium",
+            "B:medium",
+            "Base:medium",
+            "main:medium"
+        ]
+    );
+}
+
+#[test]
+fn python_classes_derived_from_a_hook_class_only_tests_reach_are_test_only() {
+    let main = "def used():\n    return 1\n\n\nif __name__ == \"__main__\":\n    used()\n";
+    let test = "from reg import Base\n\n\ndef test_it():\n    assert Base.registry == []\n";
+    let (dead, test_only) = run(
+        "py-initsub-test",
+        &[
+            ("app.py", main),
+            ("reg.py", REGISTRY_BASE),
+            ("test_reg.py", test),
+        ],
+        dead::Config::default(),
+    );
+    // Reached by tests alone, `Base` and what its hook registers are test-only, not live.
+    assert_eq!(dead, ["Alone:medium", "main:medium"]);
+    assert_eq!(test_only, ["A", "B", "Base"]);
+}
+
+#[test]
+fn python_a_dotted_path_string_names_its_last_part_when_the_project_has_what_precedes_it() {
+    let app = "import logging.config\n\n\nclass Registry:\n    pass\n\n\nCONFIG = {\"h\": {\"()\": \"pkg.log.Handler\"}}\nBY_CLASS = \"Registry.Inner\"\nOUTSIDE = \"os.path\"\n\n\ndef main():\n    logging.config.dictConfig(CONFIG)\n    return BY_CLASS, OUTSIDE\n\n\nif __name__ == \"__main__\":\n    main()\n";
+    let log = "class Handler:\n    pass\n\n\nclass Stray:\n    pass\n\n\nclass Inner:\n    pass\n\n\ndef path():\n    return 1\n";
+    let (dead, _) = run(
+        "py-dotted",
+        &[("app.py", app), ("pkg/log.py", log)],
+        dead::Config::default(),
+    );
+    // `Handler` is named through the module `log` and `Inner` through the class `Registry`: used
+    // by name (low, not counted). `path` follows `os`, which the project doesn't have.
+    assert_eq!(
+        dead,
+        [
+            "Handler:low",
+            "Inner:low",
+            "Registry:medium",
+            "Stray:medium",
+            "path:medium"
+        ]
+    );
+}
+
+#[test]
+fn python_a_dotted_path_string_counts_only_what_lies_inside_the_project_wherever_fp_starts() {
+    // The directories above the project (here the temp directory) and the project's own name
+    // aren't parts of it: the answer is the same by the absolute path and from inside.
+    let above = std::env::temp_dir();
+    let above = above.file_name().unwrap().to_str().unwrap();
+    let tag = "py-dotted-above";
+    let own = format!("fp-dead-{tag}-{}", std::process::id());
+    let app = format!(
+        "def main():\n    return \"{above}.load\", \"{own}.save\"\n\n\nif __name__ == \"__main__\":\n    main()\n"
+    );
+    let lib = "def load():\n    return 1\n\n\ndef save():\n    return 2\n";
+    let files = [("app.py", app.as_str()), ("lib.py", lib)];
+    let outside = run(tag, &files, dead::Config::default()).0;
+    let inside = run_from(tag, &files, dead::Config::default(), true).0;
+    assert_eq!(outside, inside);
+    assert_eq!(inside, ["load:medium", "save:medium"]);
+}
+
+#[test]
+fn rust_a_dotted_string_with_a_struct_before_the_last_part_names_nothing() {
+    // The rule is Python's: a Rust string must be the whole name, as before.
+    let main = "pub struct Foo;\n\nfn bar() -> u32 {\n    1\n}\n\nfn main() {\n    let _ = (\"Foo.bar\", Foo);\n}\n";
+    let d = go("rs-dotted", &[("src/main.rs", main)]);
+    assert_eq!(d, ["bar:high"]);
+}
+
+#[test]
+fn a_rust_string_or_struct_does_not_lower_a_python_item_in_a_mixed_project() {
+    let main = "pub struct config;\n\nfn main() {\n    let _ = (\"config.load\", config);\n}\n";
+    let lib = "def load():\n    return 1\n";
+    let d = go("mixed-dotted", &[("src/main.rs", main), ("lib.py", lib)]);
+    assert_eq!(d, ["load:medium"]);
+}
+
+/// `fp --json ARGS` in the directory `cwd`: the dead items of `lib.py`/`t_*` as "name:confidence".
+fn fp_dotted(cwd: &std::path::Path, args: &[&str]) -> Vec<String> {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_fp"))
+        .current_dir(cwd)
+        .args(["--json", "--no-history", "--no-agents"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let mut d: Vec<String> = v["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|f| f["dead"].as_array().cloned().unwrap_or_default())
+        .map(|d| {
+            format!(
+                "{}:{}",
+                d["name"].as_str().unwrap(),
+                d["confidence"].as_str().unwrap()
+            )
+        })
+        .collect();
+    d.sort();
+    d
+}
+
+/// `outer/app.py` names `"inner.t_inner"`; `outer/inner/lib.py` defines `t_inner`. With `repo`,
+/// `outer/inner` is a repository of its own.
+fn two_roots_tree(tag: &str, repo: bool) -> PathBuf {
+    let base: PathBuf = std::env::temp_dir().join(format!("fp-dead-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let app =
+        "def main():\n    return \"inner.t_inner\"\n\n\nif __name__ == \"__main__\":\n    main()\n";
+    for (name, text) in [
+        ("outer/app.py", app),
+        ("outer/inner/lib.py", "def t_inner():\n    return 1\n"),
+    ] {
+        let p = base.join(name);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    if repo {
+        for a in [
+            &["init", "-q"][..],
+            &["add", "-A"],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-qm",
+                "x",
+            ],
+        ] {
+            let ok = std::process::Command::new("git")
+                .current_dir(base.join("outer/inner"))
+                .args(a)
+                .status()
+                .unwrap();
+            assert!(ok.success());
+        }
+    }
+    base
+}
+
+#[test]
+fn python_a_root_inside_another_gives_the_same_whichever_comes_first() {
+    for repo in [false, true] {
+        let base = two_roots_tree(if repo { "two-repo" } else { "two-plain" }, repo);
+        let a = fp_dotted(&base, &["outer", "outer/inner"]);
+        let b = fp_dotted(&base, &["outer/inner", "outer"]);
+        assert_eq!(a, b, "repo: {repo}");
+        // `inner` is the top of its own tree when it is named: its name isn't a directory below
+        // a top, so the string doesn't name `t_inner`.
+        assert_eq!(a, ["t_inner:medium"], "repo: {repo}");
+        // Named alone, `outer` holds `inner` below its top: the string names it.
+        assert_eq!(
+            fp_dotted(&base, &["outer"]),
+            ["t_inner:low"],
+            "repo: {repo}"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+#[test]
+fn python_a_root_named_through_a_link_gives_the_answer_of_its_plain_spelling() {
+    let base = two_roots_tree("two-link", false);
+    std::os::unix::fs::symlink("outer/inner", base.join("lnk")).unwrap();
+    let plain = fp_dotted(&base, &["outer", "outer/inner"]);
+    assert_eq!(plain, ["t_inner:medium"]);
+    for args in [["outer", "lnk"], ["lnk", "outer"]] {
+        let mut d = fp_dotted(&base, &args);
+        d.dedup();
+        assert_eq!(d, plain, "{args:?}");
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn python_a_dotted_path_string_names_a_part_by_a_directory_of_the_project() {
+    let app = "def main():\n    return \"pkgd.target\", \"nothing.other\"\n\n\nif __name__ == \"__main__\":\n    main()\n";
+    let lib = "def target():\n    return 1\n\n\ndef other():\n    return 2\n";
+    let d = go("py-dotted-dir", &[("app.py", app), ("pkgd/mod.py", lib)]);
+    assert_eq!(d, ["other:medium", "target:low"]);
+}
+
+#[test]
+fn python_the_parents_packaging_reads_dotted_strings_the_way_the_results_does() {
+    // A change that touches pyproject.toml has its parent's packaging read again; the project's
+    // tops are those of the result's, so a directory named in a string counts in both.
+    let dir: PathBuf = std::env::temp_dir().join(format!("fp-dead-parent-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let app =
+        "def main():\n    return \"inner.t_inner\"\n\n\nif __name__ == \"__main__\":\n    main()\n";
+    for (name, text) in [
+        ("app.py", app),
+        ("inner/lib.py", "def t_inner():\n    return 1\n"),
+    ] {
+        let p = dir.join(name);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    let result_pack = Packaging::read(&dir);
+    let changed = vec![(
+        "pyproject.toml".to_owned(),
+        Some(b"[project]\nname = \"x\"\n".to_vec()),
+    )];
+    let scratch = dir.join("scratch");
+    let parent_pack =
+        footprint::change::parent_packaging(&dir, &[], &result_pack, &changed, &scratch).unwrap();
+    let rules = footprint::testcode::TestRules::default();
+    let mut answers = Vec::new();
+    for pack in [&result_pack, &parent_pack] {
+        let (mut m, _) = measure_all(std::slice::from_ref(&dir), &[], &rules).unwrap();
+        dead::find(&mut m, &dead::Config::default(), pack);
+        answers.push(out(&m).0);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(answers[0], ["t_inner:low"]);
+    assert_eq!(answers[0], answers[1]);
+}
+
+#[test]
+fn python_a_test_class_derived_from_a_reached_hook_class_is_test_only_not_production() {
+    let reg = "class Base:\n    registry = []\n\n    def __init_subclass__(cls, **kw):\n        super().__init_subclass__(**kw)\n        Base.registry.append(cls)\n\n\ndef helper():\n    return 1\n\n\ndef main():\n    return Base.registry\n\n\nif __name__ == \"__main__\":\n    main()\n";
+    let test = "from reg import Base, helper\n\n\nclass FakeCase(Base):\n    value = helper()\n";
+    let (dead, test_only) = run(
+        "py-hook-test-sub",
+        &[("reg.py", reg), ("tests/test_reg.py", test)],
+        dead::Config::default(),
+    );
+    // What the test's class uses is reached by tests alone, not by the program.
+    assert_eq!(dead, Vec::<String>::new());
+    assert_eq!(test_only, ["helper"]);
+}
+
+#[test]
+fn python_a_reached_base_without_a_hook_does_not_reach_its_subclasses() {
+    let app = "class Plain:\n    pass\n\n\nclass Unused(Plain):\n    pass\n\n\ndef main():\n    return Plain()\n\n\nif __name__ == \"__main__\":\n    main()\n";
+    let d = go("py-plain-base", &[("app.py", app)]);
+    assert_eq!(d, ["Unused:medium"]);
+}
+
+#[test]
+fn a_python_dotted_string_lowers_python_items_only() {
+    let reg =
+        "def main():\n    return \"reg.toml\"\n\n\nif __name__ == \"__main__\":\n    main()\n";
+    let lib = "def toml():\n    return 1\n";
+    let rs = "fn toml() -> u32 {\n    1\n}\n\nfn main() {}\n";
+    let d = go(
+        "py-dotted-only",
+        &[("app.py", reg), ("reg.py", lib), ("src/main.rs", rs)],
+    );
+    // The Python `toml` is named by the string (low); the Rust one is as on main (high).
+    assert_eq!(d, ["toml:high", "toml:low"]);
+}
+
+#[test]
+fn python_the_parents_packaging_keeps_the_other_roots_of_the_result() {
+    let dir: PathBuf = std::env::temp_dir().join(format!("fp-dead-parent2-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let app =
+        "def main():\n    return \"inner.t_inner\"\n\n\nif __name__ == \"__main__\":\n    main()\n";
+    for (name, text) in [
+        ("app.py", app),
+        ("inner/lib.py", "def t_inner():\n    return 1\n"),
+    ] {
+        let p = dir.join(name);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    // `inner` is named as a root too, so it is a top of its own in both packagings.
+    let mut result_pack = Packaging::read(&dir);
+    result_pack.other_roots = vec![dir.join("inner")];
+    let changed = vec![(
+        "pyproject.toml".to_owned(),
+        Some(b"[project]\nname = \"x\"\n".to_vec()),
+    )];
+    let scratch = dir.join("scratch");
+    let parent_pack =
+        footprint::change::parent_packaging(&dir, &[], &result_pack, &changed, &scratch).unwrap();
+    let rules = footprint::testcode::TestRules::default();
+    let mut answers = Vec::new();
+    for pack in [&result_pack, &parent_pack] {
+        let (mut m, _) = measure_all(&[dir.clone(), dir.join("inner")], &[], &rules).unwrap();
+        dead::find(&mut m, &dead::Config::default(), pack);
+        answers.push(out(&m).0);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(answers[0], ["t_inner:medium"]);
+    assert_eq!(answers[0], answers[1]);
+}
+
+#[test]
+fn python_file_and_host_names_are_no_dotted_paths() {
+    let app = "class py:\n    pass\n\n\nclass com:\n    pass\n\n\ndef main():\n    return \"setup.py\", \"example.com\", \"a sentence. Or two\"\n\n\nif __name__ == \"__main__\":\n    main()\n";
+    let d = go("py-dotted-files", &[("app.py", app)]);
+    assert_eq!(d, ["com:medium", "py:medium"]);
+}

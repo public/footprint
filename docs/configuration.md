@@ -21,7 +21,7 @@ wrapper_max_functions = 1
 global = ["Cargo.lock", "package.json", "/.github/"]  # files every build reads (fp couple; path patterns, below); this replaces the default list
 
 # dead_definitions and dead_density count high and medium items; dead_low is its own number (note 34)
-# precision: about 6 in 10 reported Python items (high+medium) were dead, 4 of 5 high in Rust clap; a name reached through a registry or a string is the usual wrong one (note 34)
+# precision: about 6 in 10 reported Python items (high+medium) were dead in both readings (24 of 40, then 23 of 38, on other projects); it varied from 6 of 18 to 17 of 20 between projects (note 34)
 [dead]
 kind = "library"                 # library | application: instead of what fp infers (note 34)
 roots = ["src/plugins/*.py", "src/hooks.py::on_start"]   # more roots: path patterns (below; every definition of the files), or pattern::name
@@ -119,6 +119,15 @@ itself, from its directory).
 conventions still make it a test. A `[dead] roots` entry may name one definition,
 `pattern::name`: the name is exact, not a pattern, and the entries that apply to a definition
 are read as above, so `!src/hooks.py::on_stop` takes one back.
+
+Use `roots` for what a host calls by the name of an event, which no code in the project names:
+a mitmproxy addon's `request(self, flow)` or `response(...)` is called because of its name, so
+`roots = ["examples/addons/*.py"]` (or `pattern::request`) keeps those definitions. fp has no
+rule for any one project's hooks; the project says which files they are in.
+
+A Python class derived from a class with an `__init_subclass__` hook that is reached counts as
+reached. A subclass written through an alias import (`from base import Base as B`) or under a base
+outside the project isn't seen: list it under `roots`.
 
 ## Vendored and generated files
 

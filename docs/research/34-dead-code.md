@@ -256,3 +256,68 @@ The reviewer chose three more projects and wrote them down before running (pypa/
 Python high + medium together: 16 of 26 drawn (61.5%), **24 of 40 in the full count (60%)**. So of the Python items fp reports at high or medium, about four in ten are not dead; read them as candidates. Low items were right in 2 of 19 in the full count (1 of 14 in the draw): that is why they are listed but not counted. Rust: 4 of 5 high in clap; 3 of 3 before (ripgrep, alacritty).
 
 What the wrong items have in common: **a name reached through a registry or a string** is the usual wrong item. pip: classes named in `logging.config.dictConfig` (`"()"` and `class` strings: 3 of the 3 wrong), and its `commands_dict` of lazily imported command classes (low). mitmproxy, 13 wrong of 28 high and medium: classes registered by `__init_subclass__` or the mode registry (7: four drawn, three more in the rest), example addon hooks called by the event's name (4, all drawn), a mock method a library calls (1, not drawn), `__post_init__` (1, drawn); and in low, a deprecated public method for user scripts (not drawn). Two were bugs, fixed in the next commit: a dunder method inside an `if` block of a class body was taken for a function (`__post_init__`, reported high), and `write!`/`writeln!` call `write_fmt` (clap). The first fix removes `__post_init__` and `write_fmt` from the lists and, in pip's `_vendor/`, adds one wrong item: `find_distributions`, a public method of a live class that the standard library calls by name (`importlib.metadata` through `getattr` on the `sys.meta_path` finders), which an `if` block had hidden from the sweep; the published figures stay those from before the fixes. Not fixed, left to a bead: `__init_subclass__` registries, class names in strings (dictConfig), hooks called by event name.
+
+## Precision, third draw (after the `__init_subclass__` and dotted-string rules)
+
+The rules of this section were written and committed before fp ran on the two projects
+(docs/research/34-plan-third-draw.md); they did not change after. A class with an
+`__init_subclass__` that is reached reaches the classes derived from it; a string that is a dotted
+path of identifiers counts for its last part when the part before it is a file, a directory or a
+class of the project (so the item is low, and low items are not counted).
+
+Known limits of the two rules (the reviewer's, none a fault of the figures): both are Python's, so
+only Python strings, files and classes take part; a class is matched by its name, so two classes of
+one name count as one; a base reached through an alias import (`from base import Base as B`), an
+outside base, a metaclass or a decorator does not reach its subclasses (they stay dead); which
+directories a string can name is decided from the project's top (its repository's root, else the
+root measured), the nearest top of a file when several roots are named, so a repository inside a
+root named too is a top of its own and one not named is a directory below the outer one's top.
+
+**The developer who wrote the rules judged the items**, alone, one line each with the place that
+decides it (`docs/research/34-third-draw/verdicts.txt`, sha256 in `verdicts.sha256`, committed
+before counting). A reviewer (a second agent, review-vz0) judged 12 of the drawn items (6 of the 20 glances items, 6 of
+the 18 mkdocs items, seed 79) from the projects' source alone, before it saw anything of fp-vz0; its
+verdicts are in `docs/research/34-third-draw/reviewer-verdicts.txt` (sha256 beside it, saved
+unchanged when they came). It judged **8 of the 12 right**, the developer **7 of the same 12**; they
+agree on **11**. The one disagreement is `create_media_urls` (mkdocs/utils/__init__.py:242): the
+developer counted it wrong ("unclear, public utility": the only hit is a release note at
+docs/about/release-notes.md:839 that warns on a backslash, a supported function; unclear counts as
+wrong), the reviewer counted it right (only its definition; it says "Soft-deprecated, do not use",
+and no code or documentation tells users to call it). The reviewer called `_files` and
+`create_media_urls` borderline. It judged mainly by searching for the name, within a minute or so
+for the whole set, and five of the six glances items are of the easy kind (nothing names them), so
+the agreement says little about the hard ones. The 23 of 38 stays as counted from the developer's
+verdicts.
+Projects: the plan's list by name, **borgmatic** (09fc384, only 1 item at high or medium: passed
+over, as the plan says; 18 low), **glances** (6760b25, 45 at high or medium: 20 drawn, seed 78) and
+**mkdocs** (2862536, 18: all judged). Default settings, no `roots`; `run.sh` also passes `--exclude` for `_vendor/`, `vendor/` and `third_party/` directories (the plan said default settings): neither glances nor mkdocs has such a directory, so they removed no file there (glances's `vendor` entries are files of its test data). Items: "right" is dead, a
+same-name hit of another thing is no use, a registry, string, entry point, configuration or
+documented extension is a use, unclear counts as wrong.
+
+| project | high + medium | judged | right | 95% interval (Wilson) |
+|---|---|---|---|---|
+| glances | 45 | 20 (drawn) | 17 (85%) | 64-95% |
+| mkdocs | 18 | 18 (all) | 6 (33%) | 16-56% |
+| together | 63 | 38 | **23 (60.5%)** | 45-74% |
+
+Beside the 24 of 40 (60%) of the second draw, which stays above as what the rules before gave on
+other projects (pip, mitmproxy): the two are not a before and after, the projects differ. The
+interval is wide and the two projects differ much (85% and 33%): the figure says that about four
+in ten reported Python items are still not dead, not more than that. The old causes did not
+come back: no wrong item is a subclass of a hooked class or a dotted string. The causes of the 15
+wrong ones: documented API or compatibility of a library-like application, kept for plugins
+(mkdocs 8: `get_plugin_logger` and its `PrefixedLogger`, `Files._files` twice, `File.dest_path`
+twice, `Files.src_paths`, `create_media_urls`; glances 1: `set_stats`), a name used in a class
+body (`cached_property(_get_stem)`, 3, mkdocs), a method that a framework calls because it
+overrides the framework's (glances 2: `do_open` of an urllib handler mixin and the function it
+uses), and a class found by a build tool by convention (`hatch_build.py`, 1). Of the right ones in
+mkdocs, two are functions that say themselves they are unused (`_filter_paths`, `_set_title`).
+
+The new rules removed the cases they were made for in pip and mitmproxy, but this reading does not show a higher precision overall: 23 of 38 is the same figure as 24 of 40, on other projects, within a wide interval. Two of the causes above are bugs with their own beads: a method used by its bare name in a class body (fp-3mnh) and the framework-called override (fp-y9lf).
+
+pip 4a58567 and mitmproxy 484d8a5 after the rules are a check that the rules work, not
+precision: pip's three `dictConfig` classes went from medium to low, mitmproxy's seven
+`__init_subclass__` classes are no longer reported, nothing else changed in either, nor in
+footprint, microforge, wicket or the clean/messy pairs (10 and 10 found, 0 and 0 extra).
+
+**Cost of the rules** (fp-vz0 9dfb7c5 and the three dead-code branches merged, 3a6cb9d, against main cece84f; release builds, wicket-n2, `fp --json --no-history --no-agents .` on wicket 78ffef1, pip 4a58567 and mitmproxy 484d8a5 as plain copies; one warm-up round and 14 counted rounds, the order of the three binaries rotating): median of the per-round ratios, fp-vz0 alone CPU 1.005 / 0.985 / 0.997 and peak 0.961 / 1.030 / 0.997 (wicket / pip / mitmproxy), merged CPU 1.014 / 1.043 / 1.025 and peak 0.960 / 0.978 / 0.937, within the limits of 1.05 and 1.08; the JSON is the same apart from the dead and test-only fields. After the first seven rounds two medians were over a limit (pip, fp-vz0 peak 1.0814 and merged CPU 1.0575). Seven more rounds were run because main's own CPU varied by more than 15% between rounds on every tree, a rule set before the measurement; all 14 rounds count and none was dropped, and with them both are under. Main's own CPU varied by a factor of 1.55 to 1.89 (highest against lowest), so this shows no cost above the limits but cannot settle a difference of a few percent. The cause of the noise is not known: it was not the other timings on that node, whose tests had ended by 06:31Z (the measurement ran from 06:37Z). The committed `sum.txt` is from the corrected `sum.py`: its first version left the `test_only` fields in the comparison and said the JSON differed for pip and mitmproxy (the rules change those fields on purpose). Raw files: docs/research/34-third-draw/timing/ (`times.txt` of all rounds, `sum.txt`).

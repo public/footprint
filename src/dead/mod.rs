@@ -140,6 +140,10 @@ pub struct Facts {
     pub module_uses: Vec<Use>,
     /// Strings that are one identifier (the whole string): a possible dynamic use.
     pub strings: Vec<String>,
+    /// Python: strings that are dotted paths of identifiers, as (the part before the last, the
+    /// last): the last names something when the project has a file, a directory or a class by
+    /// the part before it.
+    pub dotted: Vec<(String, String)>,
     /// Rust, a file with a `main`: the names its string literals use as code (a build script
     /// writes code; see [`build_script`]).
     pub build_names: Vec<String>,

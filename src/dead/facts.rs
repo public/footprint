@@ -77,6 +77,7 @@ pub struct DeadPass<'a> {
     frames: Vec<(usize, u32)>,
     module_uses: Vec<Use>,
     strings: Vec<String>,
+    dotted: Vec<(String, String)>,
     build_names: Vec<String>,
     all_names: Option<Vec<String>>,
     main_guard: bool,
@@ -98,6 +99,18 @@ pub struct DeadPass<'a> {
     /// The names the uses hold, one allocation each.
     names: std::collections::HashMap<String, super::Name>,
     impl_kind_id: Option<u16>,
+}
+
+fn is_identifier(t: &str) -> bool {
+    t.chars()
+        .next()
+        .is_some_and(|c| c.is_alphabetic() || c == '_')
+        && t.chars().all(|c| c.is_alphanumeric() || c == '_')
+}
+
+/// Identifiers joined by dots, at least one dot is outside: `a.b.c` (the part before the last).
+fn is_dotted_path(head: &str) -> bool {
+    head.split('.').all(is_identifier)
 }
 
 /// A string's text without its escapes (`\n`, `\t`, `\x41`, `\u00e9`): they are not words.
@@ -234,6 +247,7 @@ impl<'a> DeadPass<'a> {
             frames: Vec::new(),
             module_uses: Vec::new(),
             strings: Vec::new(),
+            dotted: Vec::new(),
             build_names: Vec::new(),
             all_names: None,
             main_guard: false,
@@ -285,6 +299,8 @@ impl<'a> DeadPass<'a> {
         self.imports.dedup();
         self.imports.shrink_to_fit();
         self.strings.sort();
+        self.dotted.sort();
+        self.dotted.dedup();
         self.strings.dedup();
         self.pub_use_names.sort();
         self.pub_use_names.dedup();
@@ -308,6 +324,7 @@ impl<'a> DeadPass<'a> {
             defs: self.defs,
             module_uses: self.module_uses,
             strings: self.strings,
+            dotted: self.dotted,
             build_names: self.build_names,
             all_names: self.all_names,
             main_guard: self.main_guard,
@@ -377,6 +394,18 @@ impl<'a> DeadPass<'a> {
             && content.chars().all(|c| c.is_alphanumeric() || c == '_');
         if ok {
             self.strings.push(content.to_owned());
+            return;
+        }
+        // A dotted path of identifiers (`logging.config.dictConfig`, a handler class in a
+        // logging configuration) names its last part when the part before it names something
+        // the project has (the sweep decides; see `Facts::dotted`). A host name, a file name or
+        // a sentence has no such part.
+        if let Some((head, last)) = content.rsplit_once('.')
+            && is_dotted_path(head)
+            && is_identifier(last)
+            && let Some(prev) = head.rsplit('.').next()
+        {
+            self.dotted.push((prev.to_owned(), last.to_owned()));
         }
     }
 

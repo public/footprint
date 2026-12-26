@@ -716,11 +716,86 @@ pub fn sweep(
         }
         seen
     };
+    // What a dotted string can name a part of: the stem of a file, a directory, a class.
+    let mut measured: HashSet<String> = HashSet::new();
+    let tops: Vec<PathBuf> = pack
+        .root
+        .iter()
+        .chain(&pack.other_roots)
+        .map(|r| {
+            r.canonicalize()
+                .unwrap_or_else(|_| crate::globs::absolute(r))
+        })
+        .collect();
+    let mut dirs: HashMap<PathBuf, PathBuf> = HashMap::new();
+    for f in files.iter().filter(|f| f.dead_facts.is_some()) {
+        let path = Path::new(&f.path);
+        if lang_of(f) == Language::Python {
+            measured.extend(path.file_stem().and_then(|s| s.to_str()).map(str::to_owned));
+            // Only the directories below the project's top count (its repository's root, else
+            // the root measured; the top's own name and what lies above it don't), so that
+            // the answer is the same whatever directory fp is started in and however the path
+            // is spelled.
+            // The nearest top that holds the file decides, whichever root is named first.
+            // Links are followed (directories once each), so that a root named through a link
+            // and the same place named plainly give the same answer.
+            let real = |p: &Path| {
+                p.canonicalize()
+                    .unwrap_or_else(|_| crate::globs::absolute(p))
+            };
+            let abs = match (path.parent(), path.file_name()) {
+                (Some(dir), Some(name)) => dirs
+                    .entry(dir.to_path_buf())
+                    .or_insert_with(|| real(dir))
+                    .join(name),
+                _ => real(path),
+            };
+            let within = tops
+                .iter()
+                .filter_map(|r| abs.strip_prefix(r).ok())
+                .min_by_key(|rest| rest.components().count())
+                .map(Path::to_path_buf)
+                .or_else(|| pack.base.relative(path).map(PathBuf::from))
+                .unwrap_or_default();
+            measured.extend(
+                within
+                    .parent()
+                    .into_iter()
+                    .flat_map(|p| p.components().filter_map(|c| c.as_os_str().to_str()))
+                    .map(str::to_owned),
+            );
+        }
+        if lang_of(f) == Language::Python
+            && let Some(d) = f.dead_facts.as_ref()
+        {
+            measured.extend(
+                d.defs
+                    .iter()
+                    .filter(|x| x.kind == DefKind::Class)
+                    .map(|x| x.name.clone()),
+            );
+        }
+    }
+    // Whole-name strings count for every language. A dotted path names its last part only for
+    // Python items, and only from Python files: the rule is Python's, and another language's
+    // answers are those of a string that must be the whole name.
+    let known = &measured;
     let strings: HashSet<&str> = files
         .iter()
         .filter_map(|f| f.dead_facts.as_ref())
         .flat_map(|d| d.strings.iter().map(String::as_str))
         .chain(pack.scripts.strings.iter().map(String::as_str))
+        .collect();
+    let dotted_names: HashSet<&str> = files
+        .iter()
+        .filter(|f| lang_of(f) == Language::Python)
+        .filter_map(|f| f.dead_facts.as_ref())
+        .flat_map(|d| {
+            d.dotted
+                .iter()
+                .filter(|(prev, _)| known.contains(prev.as_str()))
+                .map(|(_, last)| last.as_str())
+        })
         .collect();
     // `check` rejects a `[dead]` that doesn't compile before anything is measured.
     let roots = config.compiled_roots().ok();
@@ -808,6 +883,56 @@ pub fn sweep(
         }
         if !changed {
             break;
+        }
+    }
+
+    // Python classes whose `__init_subclass__` runs for each class derived from them: their own,
+    // and one a project base has. A class derived from one that is reached is reached (the
+    // hook registers it). Bases the project doesn't define say nothing here.
+    let mut hooked: Vec<bool> = (0..n)
+        .map(|g| {
+            let (fi, di) = world.at[g];
+            world.def(g).kind == DefKind::Class
+                && world.language(g) == Language::Python
+                && world.facts(fi).defs.iter().any(|m| {
+                    m.owner == Some(di as u32)
+                        && m.kind == DefKind::Method
+                        && m.name == "__init_subclass__"
+                })
+        })
+        .collect();
+    loop {
+        let mut changed = false;
+        for g in 0..n {
+            if hooked[g] || world.def(g).kind != DefKind::Class {
+                continue;
+            }
+            if world.language(g) != Language::Python {
+                continue;
+            }
+            let inherits = world.def(g).bases.iter().any(|(b, _)| {
+                world
+                    .by_name
+                    .get(&(Language::Python, b.as_str()))
+                    .is_some_and(|v| v.iter().any(|&x| hooked[x]))
+            });
+            if inherits {
+                hooked[g] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    // The classes derived from a hooked class, by its name.
+    let mut derived: HashMap<&str, Vec<Gid>> = HashMap::new();
+    for g in 0..n {
+        let d = world.def(g);
+        if d.kind == DefKind::Class && world.language(g) == Language::Python {
+            for (b, _) in &d.bases {
+                derived.entry(b.as_str()).or_default().push(g);
+            }
         }
     }
 
@@ -1152,6 +1277,16 @@ pub fn sweep(
                         m.mark(t);
                     }
                 }
+                // A class with an `__init_subclass__` hook reaches the classes derived from it.
+                if hooked[g]
+                    && let Some(v) = derived.get(d.name.as_str())
+                {
+                    for &t in v {
+                        if with_tests || !is_test_def(t) {
+                            m.mark(t);
+                        }
+                    }
+                }
                 // A class's dunder methods, and all the methods of one something outside can
                 // subclass, are reached with it.
                 let (fi, di) = world.at[g];
@@ -1248,7 +1383,9 @@ pub fn sweep(
                 parts.push((fi, d.code_lines, t.to_owned()));
                 continue;
             }
-            let confidence = if strings.contains(d.name.as_str()) {
+            let confidence = if strings.contains(d.name.as_str())
+                || (world.language(g) == Language::Python && dotted_names.contains(d.name.as_str()))
+            {
                 Confidence::Low
             } else if (!lib && d.public)
                 || used_names.contains(&(world.language(g), d.name.as_str()))
