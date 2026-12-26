@@ -357,25 +357,164 @@ fn new_pairs(c: &Changed, out: &mut Vec<Added>) {
     }
 }
 
+/// The branches each function of the result had before the change, by position in
+/// `c.now.functions`. A name that is unique on both sides is its function's. Closures share one
+/// (`outer.<anonymous>`), so those are paired within the name by their tokens (the clone
+/// tokens): identical ones first, then the most alike first, at least [`CLOSURE_SIMILARITY`] of
+/// the longer one's tokens, one to one, ties in file order. One with no old version is new, and
+/// is never compared with another closure's branches. Known limit: a single closure replaced
+/// by another of the same name still pairs, and can read as grown. A closure too short to have
+/// tokens (under `clones::MIN_TOKENS`) pairs only with an unchanged one (the same counts). Only
+/// the functions `grown_functions` can report (not tests, at least `complex` branches) are
+/// looked up; a name with none of those is left alone.
+fn branches_before(c: &Changed, complex: u64, max_work: usize) -> Vec<Option<u64>> {
+    use std::collections::{HashMap, VecDeque};
+    let Some(was) = c.was.as_ref() else {
+        return vec![None; c.now.functions.len()];
+    };
+    let mut old: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, g) in was.functions.iter().enumerate() {
+        old.entry(g.name.as_str()).or_default().push(i);
+    }
+    let mut new: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, g) in c.now.functions.iter().enumerate() {
+        new.entry(g.name.as_str()).or_default().push(i);
+    }
+    // Each function's tokens, by its place in `functions`.
+    fn tokens(f: &FileMetrics) -> Vec<Option<&[u32]>> {
+        let mut v = vec![None; f.functions.len()];
+        for t in &f.clone_tokens {
+            if let Some(slot) = v.get_mut(t.function) {
+                *slot = Some(t.ids.as_slice());
+            }
+        }
+        v
+    }
+    let (ids_was, ids_now) = (tokens(was), tokens(&c.now));
+    let mut out = vec![None; c.now.functions.len()];
+    for (name, rs) in &new {
+        let Some(ps) = old.get(name) else { continue };
+        if !rs.iter().any(|&r| {
+            let g = &c.now.functions[r];
+            !g.is_test && g.cyclomatic >= complex
+        }) {
+            continue;
+        }
+        if let ([r], [p]) = (rs.as_slice(), ps.as_slice()) {
+            out[*r] = Some(was.functions[*p].cyclomatic);
+            continue;
+        }
+        let (mut ps, mut rs) = (ps.clone(), rs.clone());
+        ps.sort_unstable();
+        rs.sort_unstable();
+        // Identical first: the same tokens, or, too short to have any, the same counts; the
+        // first old one in file order.
+        let counts = |g: &crate::measure::FunctionMetrics| (g.cyclomatic, g.lexical_tokens, g.sloc);
+        let mut by_tokens: HashMap<&[u32], VecDeque<usize>> = HashMap::new();
+        let mut by_counts: HashMap<(u64, u64, u64), VecDeque<usize>> = HashMap::new();
+        for &p in &ps {
+            match ids_was[p] {
+                Some(t) => by_tokens.entry(t).or_default().push_back(p),
+                None => by_counts
+                    .entry(counts(&was.functions[p]))
+                    .or_default()
+                    .push_back(p),
+            }
+        }
+        let mut taken_p = vec![false; was.functions.len()];
+        let mut left = Vec::new();
+        for r in rs {
+            let found = match ids_now[r] {
+                Some(t) => by_tokens.get_mut(t).and_then(VecDeque::pop_front),
+                None => by_counts
+                    .get_mut(&counts(&c.now.functions[r]))
+                    .and_then(VecDeque::pop_front),
+            };
+            match found {
+                Some(p) => {
+                    out[r] = Some(was.functions[p].cyclomatic);
+                    taken_p[p] = true;
+                }
+                None => left.push(r),
+            }
+        }
+        ps.retain(|&p| !taken_p[p]);
+        // Then the most alike first. The longest common subsequence is at most the shorter
+        // one's length, so a pair whose lengths differ by more than the bar is not compared.
+        let mut pairs: Vec<(usize, usize)> = Vec::new();
+        let mut work = 0usize;
+        'count: for &r in &left {
+            let Some(b) = ids_now[r] else { continue };
+            for &p in &ps {
+                let Some(a) = ids_was[p] else { continue };
+                if (a.len().min(b.len()) as f64) >= CLOSURE_SIMILARITY * a.len().max(b.len()) as f64
+                {
+                    pairs.push((r, p));
+                    // The bit-parallel comparison reads each token of one against the words of the other.
+                    work = work.saturating_add(b.len() * a.len().div_ceil(64));
+                    if work > max_work {
+                        // Leave at once: the pairs listed so far would only use memory.
+                        break 'count;
+                    }
+                }
+            }
+        }
+        if work > max_work {
+            // Too many to compare: none of these pairs, so they read as new, not as grown.
+            continue;
+        }
+        let mut masks: HashMap<usize, crate::clones::lcs::Masks> = HashMap::new();
+        let mut cand: Vec<(f64, usize, usize)> = Vec::new();
+        for (r, p) in pairs {
+            let (Some(a), Some(b)) = (ids_was[p], ids_now[r]) else {
+                continue;
+            };
+            let m = masks
+                .entry(p)
+                .or_insert_with(|| crate::clones::lcs::Masks::new(a));
+            let sim = m.lcs(b) as f64 / a.len().max(b.len()) as f64;
+            if sim >= CLOSURE_SIMILARITY {
+                cand.push((sim, r, p));
+            }
+        }
+        cand.sort_by(|x, y| y.0.total_cmp(&x.0).then(x.1.cmp(&y.1)).then(x.2.cmp(&y.2)));
+        let mut taken_r = vec![false; c.now.functions.len()];
+        for (_, r, p) in cand {
+            if !taken_r[r] && !taken_p[p] {
+                out[r] = Some(was.functions[p].cyclomatic);
+                taken_r[r] = true;
+                taken_p[p] = true;
+            }
+        }
+    }
+    out
+}
+
+/// The most work (word steps of the bit-parallel comparison: the tokens of one closure times the
+/// 64-token words of the other, summed over the pairs) spent on the closures of one name, after
+/// the identical ones are paired and the ones whose lengths differ by more than the bar are left
+/// out. More, and none of them is compared: they read as new, not as grown. About 2,000
+/// callbacks of one name, all edited, are 4 million pairs; 300 closures of 150 branches, 90,000
+/// pairs of 1,700 tokens each.
+const MAX_CLOSURE_WORK: usize = 20_000_000;
+
+/// How much of the longer closure's tokens the two share (their longest common subsequence)
+/// for one to be the other's old version. A choice, not a measurement: the clone search's bar
+/// is 0.93 of the shorter, which would lose a closure that really grows.
+const CLOSURE_SIMILARITY: f64 = 0.5;
+
 /// Functions the change pushed past the repository's most branching.
 fn grown_functions(c: &Changed, complex: u64, out: &mut Vec<Added>) {
-    let before: BTreeMap<&str, u64> = c
-        .was
-        .as_ref()
-        .map(|w| {
-            w.functions
-                .iter()
-                .map(|g| (g.name.as_str(), g.cyclomatic))
-                .collect()
-        })
-        .unwrap_or_default();
-    for g in c
-        .now
-        .functions
-        .iter()
-        .filter(|g| !g.is_test && g.cyclomatic >= complex)
-    {
-        let old = before.get(g.name.as_str()).copied();
+    grown_within(c, complex, MAX_CLOSURE_WORK, out);
+}
+
+/// `grown_functions`, comparing closures by their tokens up to `max_work`.
+fn grown_within(c: &Changed, complex: u64, max_work: usize, out: &mut Vec<Added>) {
+    let before = branches_before(c, complex, max_work);
+    for (g, old) in c.now.functions.iter().zip(before) {
+        if g.is_test || g.cyclomatic < complex {
+            continue;
+        }
         // Already past the line, a branch or two more says little: it counts when the change
         // takes it past the line, or adds 5 or more.
         if old.is_some_and(|o| o >= complex && g.cyclomatic < o + 5) {
@@ -595,7 +734,7 @@ pub fn review(
     let config = &project.config;
     let tests = crate::testcode::TestRules::new(&config.tests)?
         .with_typing(&config.typing)?
-        .with_clone_tokens(false);
+        .with_clone_tokens(true);
     let guidance_paths = changed_names(repo, against)?;
     let guidance_lines = added_lines_for_guidance(repo, against)?;
     let guidance = project.guidance.fired(&guidance_paths, &guidance_lines);
@@ -1219,6 +1358,235 @@ fn count(n: usize, noun: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn rust(code: &str) -> FileMetrics {
+        let path = Path::new("a.rs");
+        let (language, grammar) = crate::lang::Language::of(path).unwrap();
+        let tests = crate::testcode::TestRules::default();
+        crate::measure::measure_file(path, path, language, grammar, code.as_bytes(), &tests)
+            .unwrap()
+    }
+
+    /// A closure with `n` branches (plus one). Literals are blanked in the tokens, so closures of
+    /// one shape are alike whatever `tag` is; a `tag` starting with `L` is the other shape.
+    fn closure(tag: &str, n: usize) -> String {
+        let one = |k: usize| {
+            if tag.starts_with('L') {
+                format!("for i in 0..{k} {{ t += i * x; }}\\n")
+            } else {
+                format!("if x == {k} {{ return {k}{tag}; }}\\n")
+            }
+        };
+        let ifs: String = (0..n).map(one).collect();
+        format!("let _{tag} = |x: u32| -> u32 {{ let mut t = 0; {ifs} t }};\\n")
+    }
+
+    fn findings(was: &[(&str, usize)], now: &[(&str, usize)]) -> Vec<String> {
+        findings_within(was, now, super::MAX_CLOSURE_WORK)
+    }
+
+    fn findings_within(
+        was: &[(&str, usize)],
+        now: &[(&str, usize)],
+        max_work: usize,
+    ) -> Vec<String> {
+        let host = |cs: &[(&str, usize)]| {
+            let body: String = cs.iter().map(|(t, n)| closure(t, *n)).collect();
+            format!("fn host() {{\n{body}}}\n")
+        };
+        let c = Changed {
+            shown: "a.rs".into(),
+            now: rust(&host(now)),
+            was: Some(rust(&host(was))),
+            spots_now: Vec::new(),
+            spots_was: Vec::new(),
+        };
+        let mut out = Vec::new();
+        grown_within(&c, 10, max_work, &mut out);
+        out.into_iter().map(|a| a.text).collect()
+    }
+
+    #[test]
+    fn a_closure_is_not_compared_with_another_closure_of_the_same_name() {
+        // `a` is removed; `b` and `c` are not touched. Paired by name alone, `b` and `c` were
+        // compared with whichever closure came last.
+        let (a, b, c) = (("a", 1), ("b", 23), ("c", 24));
+        assert_eq!(findings(&[a, b, c], &[b, c]), Vec::<String>::new());
+        assert_eq!(findings(&[b, c], &[a, b, c]), Vec::<String>::new());
+        assert_eq!(findings(&[c, b], &[b, c]), Vec::<String>::new());
+        // The old last closure is small: by name alone every closure was compared with it.
+        assert_eq!(findings(&[b, c, a], &[b, c]), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_untouched_dense_short_closure_is_not_new() {
+        // Eleven branches in under 50 tokens: no tokens to pair by, and past the line of 10.
+        let dense = "let _d = |a: bool, b: bool| a && b && a && b && a && b && a && b && a && b && a && b;\n";
+        let host = |cs: String| rust(&format!("fn host() {{\n{cs}}}\n"));
+        let c = Changed {
+            shown: "a.rs".into(),
+            now: host(format!("{dense}{}", closure("b", 30))),
+            was: Some(host(format!("{}{dense}", closure("a", 1)))),
+            spots_now: Vec::new(),
+            spots_was: Vec::new(),
+        };
+        assert!(
+            c.now
+                .functions
+                .iter()
+                .any(|g| g.cyclomatic >= 10 && g.sloc <= 2)
+        );
+        let mut out = Vec::new();
+        grown_functions(&c, 10, &mut out);
+        let t: Vec<_> = out.iter().map(|a| a.text.as_str()).collect();
+        assert_eq!(t.len(), 1, "{t:?}");
+        assert!(t[0].contains("has 31 branches"), "{t:?}");
+    }
+
+    /// `n` closures of one name, each of `branches` branches.
+    fn many(n: usize, branches: usize) -> Vec<(String, usize)> {
+        (0..n).map(|k| (format!("m{k}"), branches)).collect()
+    }
+
+    /// The findings with a small limit on the work: 100,000 word steps, which 10 x 10 closures of
+    /// 12 branches use a third of, and 40 x 40 six times over.
+    fn findings_of(was: &[(String, usize)], now: &[(String, usize)]) -> Vec<String> {
+        let w: Vec<(&str, usize)> = was.iter().map(|(t, n)| (t.as_str(), *n)).collect();
+        let c: Vec<(&str, usize)> = now.iter().map(|(t, n)| (t.as_str(), *n)).collect();
+        findings_within(&w, &c, 100_000)
+    }
+
+    #[test]
+    fn many_edited_closures_of_one_name_pair_within_the_limit_and_read_new_beyond_it() {
+        // 10 x 10: paired, each grew by one branch, and nothing is said.
+        let r = findings_of(&many(10, 12), &many(10, 13));
+        assert!(
+            r.is_empty(),
+            "{} findings, the first {:?}",
+            r.len(),
+            r.first()
+        );
+        // 40 x 40 is past the limit: none is compared, each reads as new, never as grown.
+        let r = findings_of(&many(40, 12), &many(40, 13));
+        assert_eq!(r.len(), 40);
+        assert!(
+            r.iter().all(|t| t.starts_with("new function")),
+            "{:?}",
+            r.first()
+        );
+        // Past the limit the untouched ones still pair (they are identical): only the edited ones
+        // read new. Five untouched closures of 30 branches stand among 40 edited ones.
+        let (mut was, mut now) = (many(40, 12), many(40, 13));
+        for k in 0..5 {
+            was.push((format!("u{k}"), 30));
+            now.push((format!("u{k}"), 30));
+        }
+        let r = findings_of(&was, &now);
+        assert_eq!(
+            r.len(),
+            40,
+            "{:?}",
+            r.iter().find(|t| t.contains("31 branches"))
+        );
+        assert!(r.iter().all(|t| t.contains("has 14 branches")));
+        // The same closures unedited pair by their tokens, however many.
+        assert!(findings_of(&many(40, 12), &many(40, 12)).is_empty());
+    }
+
+    #[test]
+    fn a_closure_of_another_shape_is_not_paired_below_the_bar() {
+        // A rewritten closure shares under half of its tokens with the old one: new, not grown.
+        // (With the bar at 0 it would pair and read "grew from 13 to 26".)
+        let r = findings(&[("s", 30), ("a", 12)], &[("s", 30), ("La", 25)]);
+        assert_eq!(r.len(), 1, "{r:?}");
+        assert!(r[0].starts_with("new function"), "{r:?}");
+    }
+
+    #[test]
+    fn one_old_closure_is_paired_with_one_new_closure_only() {
+        // Two new closures are alike to the one old one; only one is its new version, the other
+        // is new. (Paired with both, the second would say nothing.)
+        let r = findings(
+            &[("p", 15), ("La", 30)],
+            &[("q", 16), ("r", 17), ("La", 30)],
+        );
+        assert_eq!(r.len(), 1, "{r:?}");
+        assert!(r[0].starts_with("new function"), "{r:?}");
+    }
+
+    #[test]
+    fn alike_new_closures_take_the_old_one_in_file_order() {
+        // Two new closures with the same tokens, one old one close to both: the first is its
+        // new version.
+        let host = |cs: &[(&str, usize)]| {
+            let body: String = cs.iter().map(|(t, n)| closure(t, *n)).collect();
+            rust(&format!("fn host() {{\n{body}}}\n"))
+        };
+        let c = Changed {
+            shown: "a.rs".into(),
+            now: host(&[("b", 31), ("c", 31)]),
+            was: Some(host(&[("a", 30), ("La", 15)])),
+            spots_now: Vec::new(),
+            spots_was: Vec::new(),
+        };
+        let before = branches_before(&c, 10, MAX_CLOSURE_WORK);
+        let first = c
+            .now
+            .functions
+            .iter()
+            .position(|g| g.name == "host.<anonymous>")
+            .unwrap();
+        assert_eq!(before[first], Some(31), "{before:?}");
+        assert_eq!(before[first + 1], None, "{before:?}");
+    }
+
+    #[test]
+    fn alike_closures_pair_in_file_order() {
+        // Literals are blanked in tokens and the sizes here are equal: the first old one goes
+        // with the first new one, so removing one before two alike closures changes nothing.
+        let (a, b, c) = (("a", 12), ("b", 12), ("c", 12));
+        assert_eq!(findings(&[a, b, c], &[b, c]), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_closure_without_an_old_version_is_new_not_grown() {
+        let r = findings(&[("a", 12)], &[("a", 12), ("b", 30)]);
+        assert_eq!(r.len(), 1, "{r:?}");
+        assert!(
+            r[0].starts_with("new function host.<anonymous> has 31 branches"),
+            "{r:?}"
+        );
+    }
+
+    #[test]
+    fn a_closure_left_over_is_new_not_grown_from_a_small_one() {
+        // A small closure is removed and an unrelated big one added: the only two left are not
+        // each other's old version.
+        let r = findings(&[("s", 30), ("a", 1)], &[("s", 30), ("b", 23)]);
+        assert_eq!(r.len(), 1, "{r:?}");
+        assert!(
+            r[0].starts_with("new function host.<anonymous> has 24 branches"),
+            "{r:?}"
+        );
+    }
+
+    #[test]
+    fn a_closure_that_grew_is_not_lost_to_a_removed_bigger_one() {
+        // A (other shape, 26 branches) is removed and B grows from 20 to 28: B is not A's
+        // successor, and its growth is said.
+        let r = findings(&[("La", 26), ("b", 20)], &[("b", 28)]);
+        assert_eq!(r.len(), 1, "{r:?}");
+        assert!(r[0].contains("grew from 21 to 29 branches"), "{r:?}");
+    }
+
+    #[test]
+    fn a_closure_that_grew_is_reported_also_when_another_was_removed() {
+        let r = findings(&[("a", 1), ("b", 3), ("c", 24)], &[("b", 3), ("c", 26)]);
+        assert_eq!(r.len(), 0, "2 is not 5 more: {r:?}");
+        let r = findings(&[("a", 1), ("b", 20), ("c", 30)], &[("b", 20), ("c", 40)]);
+        assert_eq!(r.len(), 1, "{r:?}");
+        assert!(r[0].contains("grew from 31 to 41 branches"), "{r:?}");
+    }
 
     #[test]
     fn exists_tells_a_lost_blob_from_a_missing_path() {
