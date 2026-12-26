@@ -189,6 +189,7 @@ fn exclusions(
         base: anchor,
         lists: vec![(what, crate::globs::compile(&config.paths.exclude, what)?)],
         attributes: (!options.vendored).then(Default::default),
+        keep_generated: options.vendored,
     };
     Ok((exclude, Arc::new(left_out)))
 }

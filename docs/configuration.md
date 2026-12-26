@@ -113,6 +113,12 @@ conventions still make it a test. A `[dead] roots` entry may name one definition
 `pattern::name`: the name is exact, not a pattern, and the entries that apply to a definition
 are read as above, so `!src/hooks.py::on_stop` takes one back.
 
+## Vendored and generated files
+
+Vendored directories, what `.gitattributes` marks and files whose header says they are generated
+are left out without any setting; no key in `footprint.toml` brings them back. `--include-vendored` does, and a
+file named on the command line is measured all the same ([commands](commands.md#use)).
+
 ## Copies
 
 `[copies]` sets the advice on copies ("whoever changes this function should look at that one

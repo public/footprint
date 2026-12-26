@@ -27,6 +27,8 @@ pub struct SourceFile {
     pub path: PathBuf,
     /// Within the root it was found under: what decides whether it is a test file.
     pub role: PathBuf,
+    /// Given as a root itself: measured though its header says it is generated.
+    pub named: bool,
     pub language: Language,
     pub grammar: big_code_analysis::LANG,
 }
@@ -57,6 +59,8 @@ pub struct LeftOut {
     pub lists: Vec<(&'static str, Gitignore)>,
     /// What `.gitattributes` files mark vendored or generated, when that is left out.
     pub attributes: Option<Attributes>,
+    /// Measure a file whose header says it is generated, too (`--include-vendored`).
+    pub keep_generated: bool,
 }
 
 impl LeftOut {
@@ -139,6 +143,7 @@ fn walk_without(
                 files.push(SourceFile {
                     path,
                     role,
+                    named: entry.depth() == 0,
                     language,
                     grammar,
                 });
@@ -173,7 +178,12 @@ fn walk_without(
         }
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
-    files.dedup_by(|a, b| a.path == b.path);
+    // Named as well as found under a directory is named.
+    files.dedup_by(|later, kept| {
+        let same = later.path == kept.path;
+        kept.named |= same && later.named;
+        same
+    });
     bare.sort();
     bare.dedup();
     Ok((files, bare))
@@ -232,7 +242,10 @@ impl Visible {
             .components()
             .any(|c| c.as_os_str().to_string_lossy().starts_with('.'));
         let left_out = exclusion(&self.excluded, &self.left_out, rel, &self.root.join(rel));
-        (!hidden && left_out.is_none() && machine_written(&bytes).is_none()).then_some(bytes)
+        let language = Language::of(rel).map(|(language, _)| language);
+        let generated =
+            !self.left_out.keep_generated && crate::generated::header_says_so(&bytes, language);
+        (!hidden && left_out.is_none() && !generated && too_long(&bytes).is_none()).then_some(bytes)
     }
 }
 
@@ -276,9 +289,9 @@ struct Entry {
     used: u64,
 }
 
-/// A file's path within its root, the length and hash of its contents, and whether `[tests]
-/// files` names it.
-type CacheKey = (PathBuf, usize, u64, bool);
+/// A file's path within its root, the length and hash of its contents, whether it is a test, and
+/// whether its header may leave it out.
+type CacheKey = (PathBuf, usize, u64, bool, bool);
 
 impl std::fmt::Debug for Cache {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -334,12 +347,13 @@ impl Cache {
         self.len() == 0
     }
 
-    fn key(role: &Path, code: &[u8], is_test: bool) -> CacheKey {
+    fn key(role: &Path, code: &[u8], is_test: bool, header_counts: bool) -> CacheKey {
         use std::hash::{Hash, Hasher};
         // SipHash with fixed keys: the same contents hash the same in every run.
         let mut h = std::hash::DefaultHasher::new();
         code.hash(&mut h);
-        (role.to_path_buf(), code.len(), h.finish(), is_test)
+        let (role, len) = (role.to_path_buf(), code.len());
+        (role, len, h.finish(), is_test, header_counts)
     }
 
     fn get(&self, key: &CacheKey, path: &Path) -> Option<Result<FileMetrics, Skipped>> {
@@ -423,7 +437,10 @@ pub fn measure_all_and_bare_without(
     let (sources, bare) = walk_without(roots, exclude, left_out)?;
     let results: Vec<Result<FileMetrics, Skipped>> = sources
         .into_par_iter()
-        .map(|f| measure_path(&f.path, &f.role, f.language, f.grammar, tests, cache))
+        .map(|f| {
+            let header_counts = !(left_out.keep_generated || f.named);
+            measure_path(&f, header_counts, tests, cache)
+        })
         .collect();
     let mut files = Vec::with_capacity(results.len());
     let mut skipped = Vec::new();
@@ -438,17 +455,11 @@ pub fn measure_all_and_bare_without(
 
 const SAYS_GENERATED: &str = "generated: its header says so";
 
-/// Why `code` reads as machine-written, if it does: a generated-file header in its first lines
-/// (Go's `Code generated … DO NOT EDIT.`, the cross-tool `@generated`), or lines too long for a
-/// person to have written (averaging over 300 bytes, or lines over 2,000 bytes making up most
-/// of it: a minified bundle, a data table). Nobody reads or edits these as code.
-fn machine_written(code: &[u8]) -> Option<&'static str> {
-    let head = String::from_utf8_lossy(&code[..code.len().min(2_000)]);
-    if head.lines().take(10).any(|l| {
-        (l.contains("Code generated") && l.contains("DO NOT EDIT")) || l.contains("@generated")
-    }) {
-        return Some(SAYS_GENERATED);
-    }
+/// Why `code` reads as machine-written by its shape, if it does: lines too long for a person to
+/// have written (averaging over 300 bytes, or lines over 2,000 bytes making up most of it: a
+/// minified bundle, a data table). Nobody reads or edits these as code. What a file says of itself
+/// is [`crate::generated`]'s.
+fn too_long(code: &[u8]) -> Option<&'static str> {
     let lines = code
         .split(|&b| b == b'\n')
         .filter(|l| !l.is_empty())
@@ -464,46 +475,52 @@ fn machine_written(code: &[u8]) -> Option<&'static str> {
 }
 
 fn measure_path(
-    path: &Path,
-    role: &Path,
-    language: Language,
-    grammar: big_code_analysis::LANG,
+    file: &SourceFile,
+    header_counts: bool,
     tests: &crate::testcode::TestRules,
     cache: Option<&Cache>,
 ) -> Result<FileMetrics, Skipped> {
+    let (path, role) = (&file.path, &file.role);
     let skip = |reason: String| Skipped {
         path: path.to_string_lossy().into_owned(),
         reason,
     };
     let code = std::fs::read(path).map_err(|e| skip(e.to_string()))?;
     let Some(cache) = cache else {
-        return measure_code(path, role, language, grammar, tests, &code);
+        return measure_code(file, header_counts, tests, &code);
     };
-    let key = Cache::key(role, &code, tests.is_measured_test(language, role, path));
+    let is_test = tests.is_measured_test(file.language, role, path);
+    let key = Cache::key(role, &code, is_test, header_counts);
     if let Some(found) = cache.get(&key, path) {
         return found;
     }
-    let measured = measure_code(path, role, language, grammar, tests, &code);
+    let measured = measure_code(file, header_counts, tests, &code);
     cache.put(key, &measured);
     measured
 }
 
 fn measure_code(
-    path: &Path,
-    role: &Path,
-    language: Language,
-    grammar: big_code_analysis::LANG,
+    file: &SourceFile,
+    header_counts: bool,
     tests: &crate::testcode::TestRules,
     code: &[u8],
 ) -> Result<FileMetrics, Skipped> {
     let skip = |reason: String| Skipped {
-        path: path.to_string_lossy().into_owned(),
+        path: file.path.to_string_lossy().into_owned(),
         reason,
     };
-    if crate::generated::header_says_so(code, language) {
+    let SourceFile {
+        path,
+        role,
+        language,
+        grammar,
+        ..
+    } = file;
+    let (language, grammar) = (*language, *grammar);
+    if header_counts && crate::generated::header_says_so(code, Some(language)) {
         return Err(skip(SAYS_GENERATED.into()));
     }
-    if let Some(why) = machine_written(code) {
+    if let Some(why) = too_long(code) {
         return Err(skip(why.into()));
     }
     let cancel = big_code_analysis::ParseCancel::new();
@@ -685,7 +702,7 @@ mod tests {
         let cache = Cache::default();
         let entry = |path: &str| {
             (
-                Cache::key(Path::new(path), path.as_bytes(), false),
+                Cache::key(Path::new(path), path.as_bytes(), false, true),
                 Err(Skipped {
                     path: path.to_owned(),
                     reason: "test".into(),
@@ -717,17 +734,28 @@ mod tests {
     }
 
     #[test]
-    fn machine_written_files() {
-        assert_eq!(machine_written(b"const a = 1;\nconst b = 2;\n"), None);
+    fn history_keeps_generated_files_when_asked_to() {
+        let code = b"# @generated\nx = 1\n".to_vec();
+        for keep_generated in [false, true] {
+            let left_out = LeftOut {
+                keep_generated,
+                ..Default::default()
+            };
+            let visible = Visible::new(Path::new("/r"), &[], Arc::new(left_out)).unwrap();
+            let kept = visible.keep(Path::new("a.py"), Some(code.clone()));
+            assert_eq!(kept.is_some(), keep_generated);
+        }
+    }
+
+    #[test]
+    fn lines_too_long_for_a_person() {
+        assert_eq!(too_long(b"const a = 1;\nconst b = 2;\n"), None);
         let bundle = format!("var a={};\n", "x,".repeat(1500));
-        assert!(machine_written(bundle.as_bytes()).is_some());
+        assert!(too_long(bundle.as_bytes()).is_some());
         let wide = format!("{}\n", "a;".repeat(200)).repeat(3);
-        assert!(machine_written(wide.as_bytes()).is_some());
+        assert!(too_long(wide.as_bytes()).is_some());
         // One long table line in a hand-written file doesn't make it machine-written.
         let mixed = format!("{}{}\n", "let x = 1;\n".repeat(2000), "1,".repeat(1500));
-        assert_eq!(machine_written(mixed.as_bytes()), None);
-        let go = b"// Code generated by stringer. DO NOT EDIT.\n\npackage x\n";
-        assert!(machine_written(go).is_some());
-        assert!(machine_written(b"/** @generated */\nexport const a = 1;\n").is_some());
+        assert_eq!(too_long(mixed.as_bytes()), None);
     }
 }

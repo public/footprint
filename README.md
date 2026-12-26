@@ -164,8 +164,8 @@ naming for hooks (`[beads]`), typing conventions per language, the advice on cop
 you turn it on) and your own guidance blocks: [docs/configuration.md](docs/configuration.md).
 Vendored and generated code is left out by default: by path (`vendor/`, `third_party/`), by
 `.gitattributes` (`linguist-vendored`, `linguist-generated`), and by a generated-file header in the
-file itself. `--include-vendored` brings back the first two only, never a file whose header says
-it is generated.
+file itself. `--include-vendored` brings all three back, and a file named on the command line is
+measured all the same.
 
 ## Learn more
 

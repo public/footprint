@@ -1521,17 +1521,50 @@ fn a_header_saying_the_file_is_generated_leaves_it_out() {
     let mut left_out = names(&generated);
     left_out.push("stringer.go".to_owned());
     left_out.sort();
-    // The flag measures vendored directories and marked paths, not what a header says.
-    for extra in [&[][..], &["--include-vendored"]] {
-        let (files, skipped) = measured(&root, extra);
-        assert_eq!(files, names(&written), "{extra:?}");
-        assert_eq!(skipped, says_so(&left_out), "{extra:?}");
-    }
-    // Nor does naming the file.
-    let (files, skipped) = measured(&root.join("parser.py"), &[]);
-    assert_eq!(
-        (files, skipped),
-        (vec![], says_so(&["parser.py".to_owned()]))
+    // Its lines say it is machine-written, whatever its header says.
+    let bundle = format!("var a={};\n", "x,".repeat(1500));
+    std::fs::write(root.join("bundle.js"), bundle).unwrap();
+    let too_long = (
+        "bundle.js".to_owned(),
+        "minified or generated: its lines are too long for a person to have written".to_owned(),
     );
+    let with_bundle = |mut skipped: Vec<(String, String)>| {
+        skipped.push(too_long.clone());
+        skipped.sort();
+        skipped
+    };
+    let (files, skipped) = measured(&root, &[]);
+    assert_eq!(files, names(&written));
+    assert_eq!(skipped, with_bundle(says_so(&left_out)));
+
+    // The flag measures what a header says is generated.
+    let mut all = names(&written);
+    all.extend(left_out.iter().cloned());
+    all.sort();
+    let (files, skipped) = measured(&root, &["--include-vendored"]);
+    assert_eq!(files, all);
+    assert_eq!(skipped, vec![too_long.clone()]);
+
+    // So does naming the file, by a header of either kind.
+    for name in ["parser.py", "stringer.go"] {
+        let (files, skipped) = measured(&root.join(name), &[]);
+        assert_eq!((files, skipped), (vec![name.to_owned()], vec![]));
+    }
+    let (files, skipped) = measured(&root.join("bundle.js"), &["--include-vendored"]);
+    assert_eq!((files, skipped), (vec![], vec![too_long.clone()]));
+
+    // Named beside its own directory, before it or after it, it is measured once.
+    let parser = root.join("parser.py");
+    let mut with_parser = names(&written);
+    with_parser.push("parser.py".to_owned());
+    with_parser.sort();
+    let mut others = left_out.clone();
+    others.retain(|name| name != "parser.py");
+    let dir: &std::path::Path = &root;
+    for (first, last) in [(parser.as_path(), dir), (dir, parser.as_path())] {
+        let (files, skipped) = measured(last, &[first.to_str().unwrap()]);
+        assert_eq!(files, with_parser, "{first:?}");
+        assert_eq!(skipped, with_bundle(says_so(&others)), "{first:?}");
+    }
     std::fs::remove_dir_all(&root).unwrap();
 }
