@@ -26,6 +26,7 @@ use serde_json::Value;
 
 use super::checkouts::Checkouts;
 use super::claude::{check_event, repo_root, tool_events, tool_paths};
+use crate::diff_text::{Line, Reader};
 use crate::events::{EVENTS_VERSION, Event};
 
 /// What `fp hook` remembers between calls in one session.
@@ -721,32 +722,26 @@ fn changed_lines(repo: &Path, commit: Option<&str>) -> Vec<crate::events::Change
 /// Blocks of changed lines per file from a `-U0` diff.
 fn parse_changed_lines(diff: &str) -> Vec<crate::events::ChangedLines> {
     let mut out: Vec<crate::events::ChangedLines> = Vec::new();
-    // `(start, count)` from `a,b` or `a` (count 1).
-    let block = |s: &str| -> Option<(usize, usize)> {
-        let (a, b) = s.split_once(',').unwrap_or((s, "1"));
-        Some((a.parse().ok()?, b.parse().ok()?))
-    };
+    let mut reader = Reader::default();
     for line in diff.lines() {
-        if let Some(rest) = line.strip_prefix("+++ ") {
-            // A deleted file (`/dev/null`) has no new side: its hunks are dropped below.
-            out.push(crate::events::ChangedLines {
-                path: crate::gitpath::header_path(rest, 'b').unwrap_or_default(),
-                ..Default::default()
-            });
-        } else if let Some(rest) = line.strip_prefix("@@ -")
-            && let Some(file) = out.last_mut()
-        {
-            // `@@ -a,b +c,d @@`
-            let mut parts = rest.split_whitespace();
-            let old = parts.next().and_then(block);
-            let new = parts
-                .next()
-                .and_then(|p| p.strip_prefix('+'))
-                .and_then(block);
-            if let (Some(o), Some(n)) = (old, new) {
-                file.old.push(o);
-                file.new.push(n);
+        match reader.read(line) {
+            Line::Other(line) => {
+                if let Some(rest) = line.strip_prefix("+++ ") {
+                    // A deleted file (`/dev/null`) has no new side: its hunks are dropped
+                    // below.
+                    out.push(crate::events::ChangedLines {
+                        path: crate::gitpath::header_path(rest, 'b').unwrap_or_default(),
+                        ..Default::default()
+                    });
+                }
             }
+            Line::Hunk(hunk) => {
+                if let Some(file) = out.last_mut() {
+                    file.old.push((hunk.old_start, hunk.old_len));
+                    file.new.push((hunk.new_start, hunk.new_len));
+                }
+            }
+            _ => {}
         }
     }
     out.retain(|f| !f.old.is_empty() && !f.path.is_empty());
@@ -1543,5 +1538,17 @@ mod tests {
             Some((3, "2026-12-21T11:00:00Z".to_owned()))
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lines_that_look_like_headers_are_a_hunks_content_in_changed_lines() {
+        let got = parse_changed_lines(crate::diff_text::scratch::DIFF);
+        assert_eq!(got.len(), 2);
+        assert_eq!(
+            (got[0].path.as_str(), got[1].path.as_str()),
+            ("a.py", "b.py")
+        );
+        assert_eq!(got[0].old, [(2, 1), (8, 1)]);
+        assert_eq!(got[0].new, [(2, 1), (8, 2)]);
     }
 }

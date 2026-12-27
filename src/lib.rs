@@ -14,6 +14,7 @@ pub mod config;
 pub mod couple;
 pub mod db;
 pub mod dead;
+mod diff_text;
 pub mod events;
 mod generated;
 mod gitpath;

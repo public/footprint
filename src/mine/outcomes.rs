@@ -631,4 +631,18 @@ mod tests {
         into_db(&mut conn, "r", &[], None, None).unwrap();
         assert_eq!(count(&conn), 1);
     }
+
+    #[test]
+    fn a_changes_lines_are_counted_whatever_they_begin_with() {
+        let repo = crate::diff_text::scratch::Repo::new("outcomes");
+        let change = Change {
+            merged: repo.git(&["rev-parse", "HEAD"]),
+            previous_main: repo.git(&["rev-parse", "HEAD~"]),
+            ..Change::default()
+        };
+        let got = base_metrics(repo.path(), std::slice::from_ref(&change));
+        let values = &got[&change.merged].0;
+        assert_eq!(values["patch_files"], 2.0);
+        assert_eq!(values["patch_lines"], 7.0);
+    }
 }

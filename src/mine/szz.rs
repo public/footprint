@@ -20,6 +20,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use super::git::CommitRecord;
+use crate::diff_text::{Line, Reader};
 use crate::lang::Language;
 
 /// A commit that induced a fix in one file.
@@ -178,28 +179,22 @@ fn removed_lines(
     Ok(removed_from_diff(&diff, language))
 }
 
-/// The parent's line numbers of the `-` lines in a `-U0` diff, cosmetic ones left out. A hunk
-/// holds as many as its `@@` line says, right after it: what begins with `-` elsewhere is a
-/// file's header, which a removed line `--x` looks the same as.
+/// The parent's line numbers of the `-` lines in a `-U0` diff, cosmetic ones left out.
 fn removed_from_diff(diff: &str, language: Language) -> Vec<usize> {
     let mut out = Vec::new();
-    // The number of the hunk's next removed line, and how many are still to come.
-    let (mut line, mut left) = (0usize, 0usize);
+    // The number of the hunk's next removed line.
+    let mut line = 0usize;
+    let mut reader = Reader::default();
     for l in diff.lines() {
-        if let Some(rest) = l.strip_prefix("@@ -") {
-            // `@@ -a[,b] +c[,d] @@`
-            let range = rest.split_whitespace().next().unwrap_or("");
-            let (start, count) = range.split_once(',').unwrap_or((range, "1"));
-            line = start.parse().unwrap_or(0);
-            left = count.parse().unwrap_or(0);
-        } else if left > 0
-            && let Some(text) = l.strip_prefix('-')
-        {
-            if !cosmetic(text, language) {
-                out.push(line);
+        match reader.read(l) {
+            Line::Hunk(hunk) => line = hunk.old_start,
+            Line::Removed(text) => {
+                if !cosmetic(text, language) {
+                    out.push(line);
+                }
+                line += 1;
             }
-            line += 1;
-            left -= 1;
+            _ => {}
         }
     }
     out

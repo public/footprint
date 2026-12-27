@@ -106,23 +106,42 @@ fn script_accesses(cmd: &Command, script: &str) -> Vec<Act> {
 }
 
 /// The files a patch text changes: `apply_patch`'s `*** Update File: p` (and Add, Delete,
-/// Move to), and a unified diff's `+++ b/p` (or `--- a/p` for a deleted file).
+/// Move to), or a unified diff's `+++ b/p`.
+///
+/// The patch is as an agent wrote it, so its `@@` counts may be wrong or missing and it isn't
+/// read by them. In `apply_patch`'s format only the `***` lines name files. In a unified diff
+/// `+++ ` starts a header only between a `--- ` line and an `@@` line, and in git's form only
+/// ahead of a file's first hunk: elsewhere it is an added line that begins `++ `.
 fn patch_targets(text: &str) -> Vec<String> {
+    const MARKERS: [&str; 4] = [
+        "*** Update File: ",
+        "*** Add File: ",
+        "*** Delete File: ",
+        "*** Move to: ",
+    ];
+    fn marked(line: &str) -> Option<&str> {
+        MARKERS.iter().find_map(|m| line.strip_prefix(m))
+    }
+    let lines: Vec<&str> = text.lines().collect();
+    let apply_patch = lines.iter().any(|l| marked(l).is_some());
+    let (mut git, mut in_hunks) = (false, false);
     let mut out: Vec<String> = Vec::new();
-    for l in text.lines() {
-        let p = [
-            "*** Update File: ",
-            "*** Add File: ",
-            "*** Delete File: ",
-            "*** Move to: ",
-        ]
-        .iter()
-        .find_map(|m| l.strip_prefix(m))
-        .or_else(|| {
+    for (i, l) in lines.iter().enumerate() {
+        if l.starts_with("diff --git ") {
+            (git, in_hunks) = (true, false);
+        } else if l.starts_with("@@") {
+            in_hunks = true;
+        }
+        let p = if apply_patch {
+            marked(l)
+        } else {
             l.strip_prefix("+++ ")
+                .filter(|_| !(git && in_hunks))
+                .filter(|_| i > 0 && lines[i - 1].starts_with("--- "))
+                .filter(|_| lines.get(i + 1).is_some_and(|next| next.starts_with("@@")))
                 .filter(|p| !p.starts_with("/dev/null"))
                 .map(|p| p.strip_prefix("b/").unwrap_or(p))
-        });
+        };
         if let Some(p) = p {
             let p = p.split('\t').next().unwrap_or(p).trim().to_owned();
             if !p.is_empty() && !out.contains(&p) {
@@ -1723,5 +1742,19 @@ mod tests {
             directories("cd /a && git -C b status; cd c"),
             ["/a", "/a/b", "/a/c"]
         );
+    }
+
+    #[test]
+    fn an_added_line_that_looks_like_a_header_is_no_patch_target() {
+        assert_eq!(
+            patch_targets(crate::diff_text::scratch::DIFF),
+            ["a.py", "b.py"]
+        );
+        // `apply_patch`'s own format has no `+++ ` headers.
+        let patch = "*** Begin Patch\n*** Update File: a.py\n@@\n--- old dash\n+++ new plus\n+++ b/c.py\n*** End Patch\n";
+        assert_eq!(patch_targets(patch), ["a.py"]);
+        // A patch written by hand, its counts wrong: the headers still count.
+        let patch = "--- x.py\n+++ x.py\n@@ -1,9 +1,9 @@\n+++ y\n--- a/z.py\n+++ b/z.py\n@@ -1 +1 @@\n-a\n+b\n";
+        assert_eq!(patch_targets(patch), ["x.py", "z.py"]);
     }
 }

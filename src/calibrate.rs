@@ -2076,4 +2076,28 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn a_guidance_trigger_sees_an_added_line_that_looks_like_a_header() {
+        let repo = crate::diff_text::scratch::Repo::new("trigger");
+        std::fs::write(
+            repo.path().join("shapes.md"),
+            "## Plus\n<!-- trigger: {\"diff\": \"^\\\\+\\\\+ new\"} -->\nLook.\n",
+        )
+        .unwrap();
+        let guidance = crate::config::Guidance {
+            files: vec!["shapes.md".into()],
+            blocks: Vec::new(),
+        };
+        let rules = crate::guidance::Rules::load(&guidance, repo.path()).unwrap();
+        let change = MeasuredChange {
+            commit: repo.git(&["rev-parse", "HEAD"]),
+            parent: repo.git(&["rev-parse", "HEAD~"]),
+            time: 0,
+            own: Vec::new(),
+            values: TaskCode::default(),
+        };
+        let ratios = guidance_ratios(repo.path(), &rules, &[(&change, false)]).unwrap();
+        assert_eq!(ratios[0].fired, 1);
+    }
 }

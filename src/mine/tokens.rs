@@ -27,6 +27,7 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 use super::snapshot_tree::{ReuseTree, remove_tree};
+use crate::diff_text::{Line, Reader};
 use crate::project::{self, Project};
 use crate::stats::{partial_spearman, spearman};
 
@@ -150,19 +151,25 @@ pub fn patch_hunks(patch: &str) -> BTreeMap<String, Vec<(usize, usize)>> {
 pub(crate) fn patch_lines_by_file(patch: &str) -> BTreeMap<String, (String, String)> {
     let mut out: BTreeMap<String, (String, String)> = BTreeMap::new();
     let mut current: Option<String> = None;
+    let mut reader = Reader::default();
     for l in patch.lines() {
-        if let Some(rest) = l.strip_prefix("diff --git ") {
-            current = crate::gitpath::diff_git_path(rest);
-        } else if l.starts_with("+++") || l.starts_with("---") {
-        } else if let Some(p) = &current
-            && let Some(first) = l.chars().next()
-            && (first == '+' || first == '-')
-        {
+        let (added, text) = match reader.read(l) {
+            Line::Added(text) => (true, text),
+            Line::Removed(text) => (false, text),
+            Line::Other(l) => {
+                if let Some(rest) = l.strip_prefix("diff --git ") {
+                    current = crate::gitpath::diff_git_path(rest);
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        if let Some(p) = &current {
             let e = out.entry(p.clone()).or_default();
-            e.0.push_str(&l[1..]);
+            e.0.push_str(text);
             e.0.push('\n');
-            if first == '+' {
-                e.1.push_str(&l[1..]);
+            if added {
+                e.1.push_str(text);
                 e.1.push('\n');
             }
         }
@@ -263,17 +270,23 @@ pub(crate) fn comments_added(language: crate::lang::Language, added: &str) -> us
 pub fn patch_changes(patch: &str) -> BTreeMap<String, usize> {
     let mut out: BTreeMap<String, usize> = BTreeMap::new();
     let mut current: Option<String> = None;
+    let mut reader = Reader::default();
     for l in patch.lines() {
-        if let Some(rest) = l.strip_prefix("diff --git ") {
-            current = crate::gitpath::diff_git_path(rest);
-            if let Some(p) = &current {
-                out.entry(p.clone()).or_default();
+        match reader.read(l) {
+            Line::Other(l) => {
+                if let Some(rest) = l.strip_prefix("diff --git ") {
+                    current = crate::gitpath::diff_git_path(rest);
+                    if let Some(p) = &current {
+                        out.entry(p.clone()).or_default();
+                    }
+                }
             }
-        } else if ((l.starts_with('+') && !l.starts_with("+++"))
-            || (l.starts_with('-') && !l.starts_with("---")))
-            && let Some(p) = &current
-        {
-            *out.entry(p.clone()).or_default() += 1;
+            Line::Added(_) | Line::Removed(_) => {
+                if let Some(p) = &current {
+                    *out.entry(p.clone()).or_default() += 1;
+                }
+            }
+            _ => {}
         }
     }
     out
@@ -285,28 +298,27 @@ pub fn patch_new_lines(patch: &str) -> BTreeMap<String, BTreeSet<usize>> {
     let mut out: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
     let mut current: Option<String> = None;
     let mut new = 0usize;
+    let mut reader = Reader::default();
     for l in patch.lines() {
-        if let Some(rest) = l.strip_prefix("diff --git ") {
-            current = crate::gitpath::diff_git_path(rest);
-        } else if let Some(h) = l.strip_prefix("@@ -") {
-            new = h
-                .split(" +")
-                .nth(1)
-                .and_then(|n| n.split([',', ' ']).next())
-                .and_then(|n| n.parse().ok())
-                .unwrap_or(0);
-        } else if l.starts_with("---") || l.starts_with("+++") {
-        } else if let Some(p) = &current {
-            match l.as_bytes().first() {
-                Some(b'+') => {
-                    out.entry(p.clone()).or_default().insert(new);
-                    new += 1;
+        match reader.read(l) {
+            Line::Other(l) => {
+                if let Some(rest) = l.strip_prefix("diff --git ") {
+                    current = crate::gitpath::diff_git_path(rest);
                 }
-                Some(b'-') => {
+            }
+            Line::Hunk(hunk) => new = hunk.new_start,
+            Line::Added(_) => {
+                if let Some(p) = &current {
+                    out.entry(p.clone()).or_default().insert(new);
+                }
+                new += 1;
+            }
+            Line::Removed(_) => {
+                if let Some(p) = &current {
                     out.entry(p.clone()).or_default().insert(new.max(1));
                 }
-                _ => new += 1,
             }
+            Line::Context => new += 1,
         }
     }
     out
@@ -318,29 +330,29 @@ pub fn patch_old_lines(patch: &str) -> BTreeMap<String, BTreeSet<usize>> {
     let mut out: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
     let mut current: Option<String> = None;
     let mut old = 0usize;
+    let mut reader = Reader::default();
     for l in patch.lines() {
-        if let Some(rest) = l.strip_prefix("diff --git ") {
-            current = crate::gitpath::diff_git_path(rest);
-        } else if let Some(h) = l.strip_prefix("@@ -") {
-            old = h
-                .split([',', ' '])
-                .next()
-                .and_then(|n| n.parse().ok())
-                .unwrap_or(0);
-        } else if l.starts_with("---") || l.starts_with("+++") {
-        } else if let Some(p) = &current {
-            match l.as_bytes().first() {
-                Some(b'-') => {
-                    out.entry(p.clone()).or_default().insert(old);
-                    old += 1;
+        match reader.read(l) {
+            Line::Other(l) => {
+                if let Some(rest) = l.strip_prefix("diff --git ") {
+                    current = crate::gitpath::diff_git_path(rest);
                 }
-                Some(b'+') => {
+            }
+            Line::Hunk(hunk) => old = hunk.old_start,
+            Line::Removed(_) => {
+                if let Some(p) = &current {
+                    out.entry(p.clone()).or_default().insert(old);
+                }
+                old += 1;
+            }
+            Line::Added(_) => {
+                if let Some(p) = &current {
                     out.entry(p.clone())
                         .or_default()
                         .insert(old.saturating_sub(1).max(1));
                 }
-                _ => old += 1,
             }
+            Line::Context => old += 1,
         }
     }
     out
@@ -1241,5 +1253,33 @@ mod tests {
         let total = &s["total_tokens"];
         assert!(total["t1"] < total["t3"] && total["t3"] < total["t5"]);
         assert!((total["t5"] - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn lines_that_look_like_headers_are_counted_as_changes() {
+        let diff = crate::diff_text::scratch::DIFF;
+        let (all, added) = &patch_lines_by_file(diff)["a.py"];
+        assert_eq!(all, "-- old dash\n++ new plus\nx8 = 8\n# note\nx8 = 80\n");
+        assert_eq!(added, "++ new plus\n# note\nx8 = 80\n");
+        assert_eq!(patch_changes(diff)["a.py"], 5);
+    }
+
+    #[test]
+    fn lines_that_look_like_headers_keep_the_numbers_of_those_after_them() {
+        let diff = crate::diff_text::scratch::DIFF;
+        assert_eq!(patch_new_lines(diff)["a.py"], BTreeSet::from([2, 8, 9]));
+        assert_eq!(patch_old_lines(diff)["a.py"], BTreeSet::from([2, 8]));
+        // With context, the line a skipped one would have shifted.
+        let diff =
+            "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,4 +1,4 @@\n a\n--- b\n+++ c\n d\n-e\n+f\n";
+        assert_eq!(patch_new_lines(diff)["x"], BTreeSet::from([2, 4]));
+        assert_eq!(patch_old_lines(diff)["x"], BTreeSet::from([2, 4]));
+    }
+
+    #[test]
+    fn a_missing_newline_marker_is_no_line() {
+        let diff = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -2 +2 @@\n-a\n\\ No newline at end of file\n+b\n\\ No newline at end of file\n";
+        assert_eq!(patch_new_lines(diff)["x"], BTreeSet::from([2]));
+        assert_eq!(patch_old_lines(diff)["x"], BTreeSet::from([2]));
     }
 }

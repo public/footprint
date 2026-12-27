@@ -29,6 +29,7 @@ use anyhow::{Context as _, Result, bail};
 use ignore::gitignore::Gitignore;
 use serde::Serialize;
 
+use crate::diff_text::{Line, Reader};
 use crate::lang::Language;
 use crate::project::Project;
 
@@ -164,27 +165,30 @@ fn parse_diff(diff: &str) -> BTreeMap<String, Vec<(usize, usize)>> {
     let mut files: BTreeMap<String, Vec<(usize, usize)>> = BTreeMap::new();
     let mut current: Option<String> = None;
     let mut old: Option<String> = None;
+    let mut reader = Reader::default();
     for line in diff.lines() {
-        if let Some(rest) = line.strip_prefix("--- ") {
-            old = crate::gitpath::header_path(rest, 'a');
-        } else if let Some(rest) = line.strip_prefix("+++ ") {
-            // `/dev/null` on the new side: a deleted file, named by the old side.
-            current = crate::gitpath::header_path(rest, 'b').or(old.take());
-            if let Some(f) = &current {
-                files.entry(f.clone()).or_default();
+        match reader.read(line) {
+            Line::Other(line) => {
+                if let Some(rest) = line.strip_prefix("--- ") {
+                    old = crate::gitpath::header_path(rest, 'a');
+                } else if let Some(rest) = line.strip_prefix("+++ ") {
+                    // `/dev/null` on the new side: a deleted file, named by the old side.
+                    current = crate::gitpath::header_path(rest, 'b').or(old.take());
+                    if let Some(f) = &current {
+                        files.entry(f.clone()).or_default();
+                    }
+                }
             }
-        } else if let Some(hunk) = line.strip_prefix("@@ -")
-            && let Some(file) = &current
-        {
-            let range = hunk.split(' ').next().unwrap_or("");
-            let (start, len) = match range.split_once(',') {
-                Some((s, l)) => (s.parse().unwrap_or(0), l.parse().unwrap_or(1)),
-                None => (range.parse().unwrap_or(0), 1usize),
-            };
-            // The lines replaced, inclusive; an insertion (length 0, after line `start`) is
-            // the line it goes after.
-            let end = if len == 0 { start } else { start + len - 1 };
-            files.entry(file.clone()).or_default().push((start, end));
+            Line::Hunk(hunk) => {
+                if let Some(file) = &current {
+                    let (start, len) = (hunk.old_start, hunk.old_len);
+                    // The lines replaced, inclusive; an insertion (length 0, after line
+                    // `start`) is the line it goes after.
+                    let end = if len == 0 { start } else { start + len - 1 };
+                    files.entry(file.clone()).or_default().push((start, end));
+                }
+            }
+            _ => {}
         }
     }
     // A file with no hunks (a mode change, a binary file): changed, in no known lines.
@@ -845,5 +849,12 @@ mod tests {
         ] {
             assert!(!g.is_global(path), "{path}");
         }
+    }
+
+    #[test]
+    fn lines_that_look_like_headers_are_a_hunks_content() {
+        let files = parse_diff(crate::diff_text::scratch::DIFF);
+        assert_eq!(files["a.py"], [(2, 2), (8, 8)]);
+        assert_eq!(files.keys().collect::<Vec<_>>(), ["a.py", "b.py"]);
     }
 }

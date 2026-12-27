@@ -26,6 +26,7 @@ use anyhow::Result;
 use rusqlite::Connection;
 use serde::Serialize;
 
+use crate::diff_text::{Line, Reader};
 use crate::project::{self, Project};
 use crate::stats::{partial_spearman, spearman};
 
@@ -113,31 +114,36 @@ pub fn patch_lines(patch: &str) -> BTreeMap<String, BTreeSet<usize>> {
     let mut line = 0usize;
     // Whether the current run of changed lines removed any: then its `+` lines replace them.
     let mut removed_in_run = false;
+    let mut reader = Reader::default();
     for l in patch.lines() {
-        if let Some(p) = l.strip_prefix("--- a/") {
-            file = Some(p.trim().to_owned());
-        } else if l.starts_with("--- ") {
-            file = None;
-        } else if l.starts_with("+++ ") {
-        } else if let Some(rest) = l.strip_prefix("@@ -") {
-            let old = rest.split_whitespace().next().unwrap_or("");
-            line = old
-                .split(',')
-                .next()
-                .and_then(|a| a.parse().ok())
-                .unwrap_or(0);
-            removed_in_run = false;
-        } else if let Some(f) = &file {
-            if l.starts_with('-') {
-                out.entry(f.clone()).or_default().insert(line);
-                removed_in_run = true;
-                line += 1;
-            } else if l.starts_with('+') {
+        match reader.read(l) {
+            Line::Other(l) => {
+                if let Some(p) = l.strip_prefix("--- a/") {
+                    file = Some(p.trim().to_owned());
+                } else if l.starts_with("--- ") {
+                    file = None;
+                }
+            }
+            Line::Hunk(hunk) => {
+                line = hunk.old_start;
+                removed_in_run = false;
+            }
+            Line::Removed(_) => {
+                if let Some(f) = &file {
+                    out.entry(f.clone()).or_default().insert(line);
+                    removed_in_run = true;
+                    line += 1;
+                }
+            }
+            Line::Added(_) => {
                 // A pure insertion touches the place it goes in.
-                if !removed_in_run {
+                if let Some(f) = &file
+                    && !removed_in_run
+                {
                     out.entry(f.clone()).or_default().insert(line.max(1));
                 }
-            } else if l.starts_with(' ') {
+            }
+            Line::Context => {
                 removed_in_run = false;
                 line += 1;
             }
@@ -556,5 +562,12 @@ mod tests {
         let got = patch_lines(patch);
         assert_eq!(got.len(), 1);
         assert_eq!(got["a.py"], BTreeSet::from([4, 21]));
+    }
+
+    #[test]
+    fn a_removed_line_that_looks_like_a_header_keeps_the_file() {
+        let got = patch_lines(crate::diff_text::scratch::DIFF);
+        assert_eq!(got["a.py"], BTreeSet::from([2, 8]));
+        assert_eq!(got["b.py"], BTreeSet::from([2]));
     }
 }

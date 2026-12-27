@@ -3,6 +3,8 @@
 //!
 //! Only paths, line numbers and byte counts come out, never the matched text.
 
+use crate::diff_text::{Line, Reader};
+
 /// One file in a search's output.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileHits {
@@ -51,9 +53,12 @@ pub fn parse_one(output: &str, path: &str) -> Vec<FileHits> {
 pub fn parse_diff(output: &str) -> Vec<FileHits> {
     let mut files: Vec<FileHits> = Vec::new();
     let mut current: Option<usize> = None;
+    let mut reader = Reader::default();
     for raw in output.split_inclusive('\n').take(MAX_LINES * 5) {
-        let line = raw.trim_end_matches(['\n', '\r']);
-        if let Some(p) = line.strip_prefix("+++ ") {
+        let read = reader.read(raw.trim_end_matches(['\n', '\r']));
+        if let Line::Other(line) = read
+            && let Some(p) = line.strip_prefix("+++ ")
+        {
             current = None;
             if p.starts_with("/dev/null") {
                 continue;
@@ -66,19 +71,14 @@ pub fn parse_diff(output: &str) -> Vec<FileHits> {
                 bytes: 0,
             });
             current = Some(files.len() - 1);
-        } else if let (Some(i), Some(rest)) = (current, line.strip_prefix("@@ ")) {
-            let new = rest.split_whitespace().find(|w| w.starts_with('+'));
-            if let Some(new) = new {
-                let mut parts = new[1..].split(',');
-                let start: usize = parts.next().and_then(|n| n.parse().ok()).unwrap_or(0);
-                let len: usize = parts.next().and_then(|n| n.parse().ok()).unwrap_or(1);
-                if start > 0 && len > 0 {
-                    files[i].lines.push(start);
-                    files[i].lines.push(start + len - 1);
-                }
-            }
-            files[i].bytes += raw.len() as u64;
         } else if let Some(i) = current {
+            if let Line::Hunk(hunk) = read
+                && hunk.new_start > 0
+                && hunk.new_len > 0
+            {
+                files[i].lines.push(hunk.new_start);
+                files[i].lines.push(hunk.new_start + hunk.new_len - 1);
+            }
             files[i].bytes += raw.len() as u64;
         }
     }
@@ -229,5 +229,16 @@ mod tests {
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].lines, [12, 13, 40]);
         assert!(parse_one("no numbers here\n", "a.py").is_empty());
+    }
+
+    #[test]
+    fn an_added_line_that_looks_like_a_header_names_no_file() {
+        let got = parse_diff(crate::diff_text::scratch::DIFF);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert_eq!(
+            (got[0].path.as_str(), got[1].path.as_str()),
+            ("a.py", "b.py")
+        );
+        assert_eq!(got[0].lines, [2, 2, 8, 9]);
     }
 }
