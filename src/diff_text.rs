@@ -1,4 +1,83 @@
-//! A diff's text: how its hunks are read.
+//! A diff's text: how git is asked for it, and how its hunks are read.
+//!
+//! What fp counts from git mustn't depend on the user's settings. Every `git diff`, `log` and
+//! `blame` a figure comes from starts with [`command`]; one that makes a diff's text or counts
+//! its lines takes [`AS_GIT_MAKES_IT`] as well. (`diff.relative` isn't held: fp-o383.)
+
+use std::path::Path;
+use std::process::Command;
+
+use anyhow::{Context, Result};
+
+/// The user's settings that would change what fp reads, each held at git's own default: `-c`
+/// stands over every configuration file.
+const DEFAULTS: [&str; 14] = [
+    "core.quotePath=false",
+    // Colour codes, around the lines a diff is read by.
+    "color.diff=false",
+    // Which lines a change adds and removes, and how they fall into hunks.
+    "diff.indentHeuristic=true",
+    "diff.interHunkContext=0",
+    "diff.suppressBlankEmpty=false",
+    // Which files it lists, in which order.
+    "diff.renames=true",
+    "diff.renameLimit=1000",
+    "diff.orderFile=/dev/null",
+    "diff.submodule=short",
+    "diff.ignoreSubmodules=none",
+    "diff.autoRefreshIndex=true",
+    // What `git log` shows of a commit.
+    "log.showSignature=false",
+    "log.showRoot=true",
+    "log.follow=false",
+];
+
+/// What `-c` can't hold: a diff driver is named by the repository's attributes, so its
+/// `textconv` and `command` can't be set from here, and its `algorithm` stands over
+/// `diff.algorithm`. For every `diff` and `log` that makes a diff's text or counts its lines.
+/// `myers` is git's default.
+pub(crate) const AS_GIT_MAKES_IT: [&str; 3] =
+    ["--no-ext-diff", "--no-textconv", "--diff-algorithm=myers"];
+
+/// git in `repo`, the user's settings held to [`DEFAULTS`].
+pub(crate) fn command(repo: &Path) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C").arg(repo);
+    for setting in DEFAULTS {
+        cmd.args(["-c", setting]);
+    }
+    // It overrides `-U`.
+    cmd.env_remove("GIT_DIFF_OPTS");
+    cmd
+}
+
+/// `git diff` in `repo` as fp's reader takes it, paths under `a/` and `b/`, taking no
+/// optional locks (the hooks run it).
+fn diff_command(repo: &Path) -> Command {
+    let mut cmd = command(repo);
+    cmd.arg("diff")
+        .args(AS_GIT_MAKES_IT)
+        .args(["--src-prefix=a/", "--dst-prefix=b/"])
+        .env("GIT_OPTIONAL_LOCKS", "0");
+    cmd
+}
+
+/// The text of `git diff` in `repo` with `args`: the revisions, and `-U` and rename detection
+/// where the reader depends on them.
+pub(crate) fn git_diff(repo: &Path, args: &[&str]) -> Result<String> {
+    let out = diff_command(repo)
+        .args(args)
+        .output()
+        .context("running git")?;
+    if !out.status.success() {
+        anyhow::bail!(
+            "git diff {}: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
 
 /// A hunk's two sides, from its `@@ -a[,b] +c[,d] @@` line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,12 +193,18 @@ diff --git a/b.py b/b.py
     pub(crate) struct Repo(PathBuf);
 
     impl Repo {
-        pub(crate) fn new(name: &str) -> Repo {
+        /// A repository with no commit yet.
+        pub(crate) fn empty(name: &str) -> Repo {
             let dir = std::env::temp_dir().join(format!("fp-diff-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             let repo = Repo(dir);
             repo.git(&["init", "-q"]);
+            repo
+        }
+
+        pub(crate) fn new(name: &str) -> Repo {
+            let repo = Repo::empty(name);
             let write = |name: &str, text: &str| std::fs::write(repo.0.join(name), text).unwrap();
             let a = "x1 = 1\n-- old dash\nx3 = 3\nx4 = 4\nx5 = 5\nx6 = 6\nx7 = 7\nx8 = 8\nx9 = 9\n";
             write("a.py", a);
@@ -147,6 +232,24 @@ diff --git a/b.py b/b.py
                 .unwrap();
             assert!(out.status.success(), "{args:?}");
             String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        }
+
+        /// Give the repository every setting that changes the text `git diff` prints.
+        pub(crate) fn unusual_settings(&self) {
+            for (name, value) in [
+                ("color.ui", "always"),
+                ("color.diff", "always"),
+                ("diff.context", "9"),
+                ("diff.external", "true"),
+                ("diff.interHunkContext", "20"),
+                ("diff.mnemonicPrefix", "true"),
+                ("diff.noprefix", "true"),
+                ("diff.renames", "false"),
+                ("diff.submodule", "log"),
+                ("diff.suppressBlankEmpty", "true"),
+            ] {
+                self.git(&["config", name, value]);
+            }
         }
     }
 
@@ -178,13 +281,23 @@ mod tests {
     #[test]
     fn the_scratch_repository_makes_the_scratch_diff() {
         let repo = scratch::Repo::new("own");
-        let text = repo.git(&["diff", "-U0", "HEAD~", "HEAD"]);
+        repo.unusual_settings();
+        let text = git_diff(repo.path(), &["-U0", "HEAD~", "HEAD"]).unwrap();
         let without_index: String = text
             .lines()
             .filter(|l| !l.starts_with("index "))
             .map(|l| format!("{l}\n"))
             .collect();
         assert_eq!(without_index, scratch::DIFF);
+    }
+
+    #[test]
+    fn git_diff_takes_no_options_from_the_environment_and_no_optional_locks() {
+        let cmd = diff_command(Path::new("."));
+        let env: Vec<_> = cmd.get_envs().collect();
+        let var = std::ffi::OsStr::new;
+        assert!(env.contains(&(var("GIT_DIFF_OPTS"), None)));
+        assert!(env.contains(&(var("GIT_OPTIONAL_LOCKS"), Some(var("0")))));
     }
 
     #[test]

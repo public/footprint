@@ -4,6 +4,7 @@
 `fp mine waste --costs` (wicket, microforge) and `fp mine tokens` (27,588 published runs by 58
 agent configurations over 243 tasks), each now scoring every file metric fp measures (`mine::agents`'
 list; a change or task takes a metric's largest value over its code files). fp at main e90cf8c.*
+A rerun of `fp mine tokens` can differ slightly ([why](08-tokens.md)).
 
 **Why.** Notes 08 to 12 and the beads of fp-8sv added about thirty metrics, each first checked
 against wicket's agent records alone. Which hold across datasets?

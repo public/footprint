@@ -17,11 +17,11 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::diff_text::git_diff;
 use crate::mine::tokens::{self, Task, TaskCode};
 
 /// Where a repository's calibration lives, at its root.
@@ -359,10 +359,7 @@ fn metric_of(kind: &str) -> Option<(Metric, &'static [&'static str])> {
 }
 
 fn git(repo: &Path, args: &[&str]) -> Result<String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["-c", "core.quotePath=false"])
+    let out = crate::diff_text::command(repo)
         .args(args)
         .output()
         .context("running git")?;
@@ -639,7 +636,7 @@ fn change_task_for_code(
             instance_id: commit.clone(),
             repo: "this".into(),
             base_commit: parent.clone(),
-            patch: git(repo, &["diff", parent, commit])?,
+            patch: git_diff(repo, &["--unified=3", "-M", parent, commit])?,
             head_commit: Some(commit.clone()),
         },
         own,
@@ -1095,7 +1092,7 @@ pub fn guidance_ratios(
     }
     let mut firing: Vec<Vec<crate::guidance::Fired>> = Vec::new();
     for (c, _) in rows {
-        let patch = git(repo, &["diff", "-U0", &c.parent, &c.commit])?;
+        let patch = git_diff(repo, &["-U0", "-M", &c.parent, &c.commit])?;
         let by_file = tokens::patch_lines_by_file(&patch);
         let paths: Vec<String> = by_file.keys().cloned().collect();
         let added: Vec<String> = by_file
@@ -1573,7 +1570,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let run = |args: &[&str], at: &str| {
-            let out = Command::new("git")
+            let out = std::process::Command::new("git")
                 .arg("-C")
                 .arg(&dir)
                 .args(["-c", "user.name=t", "-c", "user.email=t@t"])
@@ -2078,6 +2075,19 @@ mod tests {
     }
 
     #[test]
+    fn diff_settings_do_not_change_a_tasks_patch() {
+        let repo = crate::diff_text::scratch::Repo::new("task");
+        let head = repo.git(&["rev-parse", "HEAD"]);
+        let base = repo.git(&["rev-parse", "HEAD~"]);
+        let change = (head, base, 0);
+        let patch = || change_task_for_code(repo.path(), &change).unwrap().0.patch;
+        let plain = patch();
+        repo.unusual_settings();
+        assert_eq!(patch(), plain);
+        assert!(plain.contains("diff --git a/a.py b/a.py"), "{plain}");
+    }
+
+    #[test]
     fn a_guidance_trigger_sees_an_added_line_that_looks_like_a_header() {
         let repo = crate::diff_text::scratch::Repo::new("trigger");
         std::fs::write(
@@ -2090,6 +2100,7 @@ mod tests {
             blocks: Vec::new(),
         };
         let rules = crate::guidance::Rules::load(&guidance, repo.path()).unwrap();
+        repo.unusual_settings();
         let change = MeasuredChange {
             commit: repo.git(&["rev-parse", "HEAD"]),
             parent: repo.git(&["rev-parse", "HEAD~"]),

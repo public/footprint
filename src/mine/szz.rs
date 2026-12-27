@@ -14,10 +14,11 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::process::Command;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+
+use crate::diff_text::AS_GIT_MAKES_IT;
 
 use super::git::CommitRecord;
 use crate::diff_text::{Line, Reader};
@@ -136,12 +137,8 @@ fn in_tree(repo: &Path, commit: &str, path: &str) -> Result<bool> {
 }
 
 fn git(repo: &Path, args: &[&str]) -> Result<String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(repo)
+    let out = crate::diff_text::command(repo)
         .args(args)
-        // It overrides `-U0`, and context lines are not counted.
-        .env_remove("GIT_DIFF_OPTS")
         .output()
         .context("running git")?;
     if !out.status.success() {
@@ -155,27 +152,21 @@ fn git(repo: &Path, args: &[&str]) -> Result<String> {
 
 /// The line numbers (at the parent) of the lines `fix` removed or changed in a file, without
 /// whitespace-only changes, blank lines and comment-only lines.
-fn removed_lines(
+pub(crate) fn removed_lines(
     repo: &Path,
     fix: &CommitRecord,
     old: &str,
     new: &str,
     language: Language,
 ) -> Result<Vec<usize>> {
-    let diff = git(
-        repo,
-        &[
-            "diff",
-            "--no-color",
-            "--no-ext-diff",
-            "-U0",
-            // Nor by the user's `diff.interHunkContext`.
-            "--inter-hunk-context=0",
-            "-w",
-            &format!("{}:{old}", fix.parent),
-            &format!("{}:{new}", fix.commit),
-        ],
-    )?;
+    let (old, new) = (
+        format!("{}:{old}", fix.parent),
+        format!("{}:{new}", fix.commit),
+    );
+    let mut args = vec!["diff"];
+    args.extend(AS_GIT_MAKES_IT);
+    args.extend(["-U0", "-w", &old, &new]);
+    let diff = git(repo, &args)?;
     Ok(removed_from_diff(&diff, language))
 }
 
@@ -206,15 +197,25 @@ fn cosmetic(text: &str, language: Language) -> bool {
 }
 
 /// The commits `lines` of `path` at `revision` blame, with how many lines each and its time.
-fn blame(
+pub(crate) fn blame(
     repo: &Path,
     revision: &str,
     path: &str,
     lines: &[usize],
 ) -> Result<BTreeMap<String, (usize, i64)>> {
-    let mut args: Vec<String> = ["blame", "-w", "-M", "-C", "--porcelain"]
-        .map(str::to_owned)
-        .to_vec();
+    let mut args: Vec<String> = [
+        "blame",
+        "-w",
+        "-M",
+        "-C",
+        "--porcelain",
+        "--no-textconv",
+        // Not `-c blame.ignoreRevsFile=`: git reads the configured files sorted, so an empty
+        // name there clears none of them.
+        "--ignore-revs-file=",
+    ]
+    .map(str::to_owned)
+    .to_vec();
     for (start, end) in ranges(lines) {
         args.push("-L".into());
         args.push(format!("{start},{end}"));

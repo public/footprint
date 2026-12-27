@@ -26,7 +26,7 @@ use serde_json::Value;
 
 use super::checkouts::Checkouts;
 use super::claude::{check_event, repo_root, tool_events, tool_paths};
-use crate::diff_text::{Line, Reader};
+use crate::diff_text::{Line, Reader, git_diff};
 use crate::events::{EVENTS_VERSION, Event};
 
 /// What `fp hook` remembers between calls in one session.
@@ -538,8 +538,8 @@ fn response_bytes(response: &Value) -> u64 {
 /// `GIT_OPTIONAL_LOCKS=0` they never take the index lock for an opportunistic refresh, so
 /// they can't make the agent's own `git commit` fail on a held lock.
 fn git_command(repo: &Path) -> Command {
-    let mut cmd = Command::new("git");
-    cmd.env("GIT_OPTIONAL_LOCKS", "0").arg("-C").arg(repo);
+    let mut cmd = crate::diff_text::command(repo);
+    cmd.env("GIT_OPTIONAL_LOCKS", "0");
     cmd
 }
 
@@ -559,7 +559,7 @@ fn dirty(repo: &Path) -> Option<bool> {
 }
 
 /// Files changed since `commit` in the working tree, plus untracked files.
-fn changed_since(repo: &Path, commit: Option<&str>) -> Vec<String> {
+pub(crate) fn changed_since(repo: &Path, commit: Option<&str>) -> Vec<String> {
     let Some(commit) = commit else {
         return Vec::new();
     };
@@ -702,21 +702,9 @@ fn changed_lines(repo: &Path, commit: Option<&str>) -> Vec<crate::events::Change
     let Some(commit) = commit else {
         return Vec::new();
     };
-    git(
-        repo,
-        &[
-            "-c",
-            "core.quotePath=false",
-            "diff",
-            "-U0",
-            "--no-color",
-            "--no-ext-diff",
-            "-M",
-            commit,
-        ],
-    )
-    .map(|d| parse_changed_lines(&d))
-    .unwrap_or_default()
+    git_diff(repo, &["-U0", "-M", commit])
+        .map(|d| parse_changed_lines(&d))
+        .unwrap_or_default()
 }
 
 /// Blocks of changed lines per file from a `-U0` diff.
@@ -1256,10 +1244,12 @@ mod tests {
             std::ffi::OsStr::new("GIT_OPTIONAL_LOCKS"),
             Some(std::ffi::OsStr::new("0"))
         )));
-        // The one helper is the only place the hook starts git outside tests.
+        // The one helper is the only place the hook starts git outside tests (its diffs'
+        // text comes from `git_diff`, which takes no locks either).
         let source = include_str!("hook.rs");
         let code = source.split("#[cfg(test)]").next().unwrap();
-        assert_eq!(code.matches("Command::new(\"git\")").count(), 1);
+        assert_eq!(code.matches("Command::new(\"git\")").count(), 0);
+        assert_eq!(code.matches("diff_text::command(").count(), 1);
     }
 
     #[test]
@@ -1550,5 +1540,22 @@ mod tests {
         );
         assert_eq!(got[0].old, [(2, 1), (8, 1)]);
         assert_eq!(got[0].new, [(2, 1), (8, 2)]);
+    }
+
+    #[test]
+    fn diff_settings_do_not_move_changed_lines() {
+        let repo = crate::diff_text::scratch::Repo::new("hook");
+        let base = repo.git(&["rev-parse", "HEAD~"]);
+        let check = || {
+            let got = changed_lines(repo.path(), Some(&base));
+            assert_eq!(got.len(), 2, "{got:?}");
+            assert_eq!(got[0].path, "a.py");
+            assert_eq!(got[0].new, [(2, 1), (8, 2)]);
+        };
+        // A diff against the working tree is where `mnemonicPrefix` counts.
+        repo.git(&["config", "diff.mnemonicPrefix", "true"]);
+        check();
+        repo.unusual_settings();
+        check();
     }
 }

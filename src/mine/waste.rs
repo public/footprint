@@ -26,6 +26,7 @@ use anyhow::{Context, Result};
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::diff_text::git_diff;
 use crate::lang::Language;
 use crate::project::Project;
 use crate::stats::{partial_spearman, spearman};
@@ -56,12 +57,7 @@ impl Default for Refs {
 }
 
 fn git(repo: &Path, args: &[&str]) -> Result<String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["-c", "core.quotePath=false"])
-        .args(args)
-        .output()?;
+    let out = crate::diff_text::command(repo).args(args).output()?;
     if !out.status.success() {
         anyhow::bail!(
             "git {}: {}",
@@ -464,7 +460,10 @@ pub fn changes(repo: &Path, refs: &Refs, bugs: &BTreeSet<String>) -> Result<Vec<
         if sha.is_empty() || prev.is_empty() {
             continue;
         }
-        let numstat = git(repo, &["diff", "--numstat", "-z", &prev, &sha]).unwrap_or_default();
+        let mut args = vec!["diff"];
+        args.extend(crate::diff_text::AS_GIT_MAKES_IT);
+        args.extend(["--numstat", "-z", &prev, &sha]);
+        let numstat = git(repo, &args).unwrap_or_default();
         let mut files = Vec::new();
         let mut lines = 0usize;
         for entry in crate::gitpath::numstat_z(&numstat) {
@@ -1022,7 +1021,8 @@ pub fn analyse(project: &Project, changes: &[Change], min_changes: usize) -> Was
                 .iter()
                 .filter_map(|&i| relative(&project.files[i].path))
                 .collect();
-            let diff = git(repo, &["diff", &c.previous_main, &c.merged]).unwrap_or_default();
+            let diff = git_diff(repo, &["--unified=3", "-M", &c.previous_main, &c.merged])
+                .unwrap_or_default();
             let (mut added, mut comments) = (0usize, 0usize);
             let mut typed = [0u32; 3];
             for (path, (_, plus)) in super::tokens::patch_lines_by_file(&diff) {
@@ -1616,6 +1616,49 @@ mod tests {
             "The flow is removed (chan.rs:1645-1648) and resumed() returns false (:1817); see crates/wicket-node/src/nodesrv.rs and https://x.io/a.html.",
         );
         assert_eq!(c, ["chan.rs", "crates/wicket-node/src/nodesrv.rs"]);
+    }
+
+    #[test]
+    fn diff_settings_do_not_change_the_comments_a_change_adds() {
+        let repo = crate::diff_text::scratch::Repo::new("waste");
+        let mut changes = Vec::new();
+        // The scratch change adds one comment line in two files; then changes adding three
+        // and none, so that the count's correlation has something to say.
+        let head = || repo.git(&["rev-parse", "HEAD"]);
+        let mut add = |previous_main: String, failed: usize| {
+            changes.push(Change {
+                previous_main,
+                merged: head(),
+                files: vec!["a.py".into()],
+                ci_failed_runs: failed,
+                ..Change::default()
+            });
+        };
+        add(repo.git(&["rev-parse", "HEAD~"]), 1);
+        for (text, failed) in [("# c\n# d\n# e\n", 2), ("y = 1\n", 0)] {
+            let previous = head();
+            let path = repo.path().join("a.py");
+            let old = std::fs::read_to_string(&path).unwrap();
+            std::fs::write(&path, old + text).unwrap();
+            repo.git(&["commit", "-q", "-a", "-m", "more"]);
+            add(previous, failed);
+        }
+        let options = crate::project::Options {
+            history: false,
+            agents_db: None,
+            ..crate::project::Options::default()
+        };
+        let project = Project::load(&[repo.path().to_owned()], &options).unwrap();
+        let report = || serde_json::to_string(&analyse(&project, &changes, 1)).unwrap();
+        let plain = report();
+        let comments = analyse(&project, &changes, 1)
+            .change_correlations
+            .into_iter()
+            .find(|c| c.metric == "comments_added" && c.outcome == "ci_failed")
+            .unwrap();
+        assert!(comments.raw.is_some(), "{comments:?}");
+        repo.unusual_settings();
+        assert_eq!(report(), plain);
     }
 }
 

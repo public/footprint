@@ -29,7 +29,7 @@ use anyhow::{Context as _, Result, bail};
 use ignore::gitignore::Gitignore;
 use serde::Serialize;
 
-use crate::diff_text::{Line, Reader};
+use crate::diff_text::{Line, Reader, git_diff};
 use crate::lang::Language;
 use crate::project::Project;
 
@@ -138,20 +138,7 @@ pub fn change_of(repo: &Path, base: &str, branch: &str) -> Result<Change> {
         .with_context(|| format!("{branch} and {base} share no commit"))?
         .trim()
         .to_owned();
-    let diff = git(
-        repo,
-        &[
-            "-c",
-            "core.quotePath=false",
-            "diff",
-            "-U0",
-            "--no-renames",
-            "--no-color",
-            &merge_base,
-            branch,
-            "--",
-        ],
-    )?;
+    let diff = git_diff(repo, &["-U0", "--no-renames", &merge_base, branch, "--"])?;
     Ok(Change {
         branch: branch.to_owned(),
         merge_base,
@@ -856,5 +843,14 @@ mod tests {
         let files = parse_diff(crate::diff_text::scratch::DIFF);
         assert_eq!(files["a.py"], [(2, 2), (8, 8)]);
         assert_eq!(files.keys().collect::<Vec<_>>(), ["a.py", "b.py"]);
+    }
+
+    #[test]
+    fn diff_settings_do_not_move_a_change() {
+        let repo = crate::diff_text::scratch::Repo::new("couple");
+        repo.unusual_settings();
+        let change = change_of(repo.path(), "HEAD~", "HEAD").unwrap();
+        assert_eq!(change.files["a.py"], [(2, 2), (8, 8)]);
+        assert_eq!(change.files["b.py"], [(2, 2)]);
     }
 }

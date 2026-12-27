@@ -111,7 +111,8 @@ the mining results to settle files against packages.
 ## Other metrics in the AIDev run
 
 `fp mine tokens` scored every file metric against not-merged (368 pull requests, 74 metrics;
-about 4 would pass |r| 0.10 by chance). Strongest, with repository and size held:
+about 4 would pass |r| 0.10 by chance; a [rerun can differ slightly](08-tokens.md)).
+Strongest, with repository and size held:
 dynamic_names +0.18, max_lcom4 +0.15, test_distance +0.15, max_state_flow +0.13,
 mutating_methods +0.10. The state metrics (note 14) point the same way here as on SWE-bench,
 weakly. selected_tests −0.43 rests on 29 pull requests.

@@ -15,7 +15,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::process::Command;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -841,10 +840,7 @@ fn changed_files(repo: &Path, parent: &str, commit: &str) -> Result<Vec<review::
 }
 
 fn git(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["-c", "core.quotePath=false"])
+    let out = crate::diff_text::command(repo)
         .args(args)
         .output()
         .context("running git")?;
@@ -1049,7 +1045,7 @@ mod tests {
         let commit = |file: &str, code: String, at: &str| {
             std::fs::write(dir.join(file), code).unwrap();
             for args in [vec!["add", "."], vec!["commit", "-q", "-m", file]] {
-                let out = Command::new("git")
+                let out = std::process::Command::new("git")
                     .arg("-C")
                     .arg(&dir)
                     .args(["-c", "user.name=t", "-c", "user.email=t@t"])
@@ -1061,7 +1057,7 @@ mod tests {
                 assert!(out.status.success());
             }
         };
-        let init = Command::new("git")
+        let init = std::process::Command::new("git")
             .arg("-C")
             .arg(&dir)
             .args(["init", "-q", "-b", "main"])

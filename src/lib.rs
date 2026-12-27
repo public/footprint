@@ -14,6 +14,8 @@ pub mod config;
 pub mod couple;
 pub mod db;
 pub mod dead;
+#[cfg(test)]
+mod diff_settings_tests;
 mod diff_text;
 pub mod events;
 mod generated;

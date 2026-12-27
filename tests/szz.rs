@@ -274,13 +274,15 @@ fn a_removed_line_beginning_with_dashes_is_a_line_like_the_others() {
 #[test]
 fn of_what_git_said_only_the_first_line_is_shown() {
     let dir = fixed("first-line", &["a.py"], "");
-    // A textconv command that isn't there makes `git diff` fail with two lines.
-    std::fs::write(dir.join(".git/info/attributes"), "*.py diff=broken\n").unwrap();
-    git(&dir, &["config", "diff.broken.textconv", "no-such-command"]);
+    // A colour only `git blame` reads, which it refuses with two lines.
+    git(
+        &dir,
+        &["config", "color.blame.highlightRecent", "no-such-colour"],
+    );
     let (_, _, stderr) = cli(&dir, ".");
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(stderr.contains("no-such-command"), "{stderr}");
-    assert!(!stderr.contains("unable to read files"), "{stderr}");
+    assert!(stderr.contains("invalid color value"), "{stderr}");
+    assert!(!stderr.contains("expecting a color"), "{stderr}");
 }
 
 /// Either would put unchanged lines into a `-U0` diff, between two changes near each other.

@@ -37,12 +37,7 @@ pub struct Group {
 const MAX_COMMITS: usize = 100;
 
 fn git(repo: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(args)
-        .output()
-        .ok()?;
+    let out = crate::diff_text::command(repo).args(args).output().ok()?;
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
@@ -50,17 +45,15 @@ fn git(repo: &Path, args: &[&str]) -> Option<String> {
 
 /// Each commit (newest first) that changed `rel` in the history `log_args` select, with the
 /// new-side lines it changed (a pure deletion: the line after it).
-fn commits_changing(repo: &Path, rel: &str, log_args: &[String]) -> Vec<(String, Vec<usize>)> {
-    let mut args: Vec<String> = [
-        "log",
-        "--no-merges",
-        "-U0",
-        "--no-color",
-        "--no-ext-diff",
-        "--format=%x1e%H",
-    ]
-    .map(str::to_owned)
-    .to_vec();
+pub(crate) fn commits_changing(
+    repo: &Path,
+    rel: &str,
+    log_args: &[String],
+) -> Vec<(String, Vec<usize>)> {
+    let mut args: Vec<String> = ["log", "--no-merges", "-U0", "--format=%x1e%H"]
+        .map(str::to_owned)
+        .to_vec();
+    args.extend(crate::diff_text::AS_GIT_MAKES_IT.map(str::to_owned));
     args.push(format!("-n{MAX_COMMITS}"));
     args.extend(log_args.iter().cloned());
     args.push("--".into());
@@ -318,4 +311,17 @@ pub fn splits(
         out[i] = s;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diff_settings_do_not_move_the_lines_a_commit_changed() {
+        let repo = crate::diff_text::scratch::Repo::new("splits");
+        repo.unusual_settings();
+        let got = commits_changing(repo.path(), "a.py", &["HEAD".to_owned()]);
+        assert_eq!(got[0].1, [2, 8, 9]);
+    }
 }

@@ -1059,14 +1059,8 @@ pub(crate) fn cost_text(p: Purpose) -> Option<&'static str> {
 /// commits for the same issue family (the id before its first `.`) touched most.
 pub fn pickup(repo: &Path) -> anyhow::Result<Option<String>> {
     use std::collections::BTreeMap;
-    use std::process::Command;
     let git = |args: &[&str]| -> Option<String> {
-        let o = Command::new("git")
-            .arg("-C")
-            .arg(repo)
-            .args(args)
-            .output()
-            .ok()?;
+        let o = crate::diff_text::command(repo).args(args).output().ok()?;
         o.status
             .success()
             .then(|| String::from_utf8_lossy(&o.stdout).into_owned())

@@ -22,6 +22,7 @@ use super::tokens::{Task, measure_snapshots};
 use super::waste::Change;
 use crate::branches::{BranchActivity, ModelShare};
 use crate::config::Beads;
+use crate::diff_text::git_diff;
 
 /// An issue from the tracker's export (`bd list --all --json`).
 #[derive(Clone, Debug, Default)]
@@ -241,23 +242,12 @@ pub fn base_metrics(repo: &Path, changes: &[Change]) -> HashMap<String, BaseMetr
         .iter()
         .filter(|c| !c.previous_main.is_empty())
         .filter_map(|c| {
-            let out = std::process::Command::new("git")
-                .arg("-C")
-                .arg(repo)
-                .args([
-                    "-c",
-                    "core.quotePath=false",
-                    "diff",
-                    &c.previous_main,
-                    &c.merged,
-                ])
-                .output()
-                .ok()?;
-            out.status.success().then(|| Task {
+            let patch = git_diff(repo, &["--unified=3", "-M", &c.previous_main, &c.merged]);
+            Some(Task {
                 instance_id: c.merged.clone(),
                 repo: "repo".into(),
                 base_commit: c.previous_main.clone(),
-                patch: String::from_utf8_lossy(&out.stdout).into_owned(),
+                patch: patch.ok()?,
                 head_commit: None,
             })
         })
@@ -633,13 +623,14 @@ mod tests {
     }
 
     #[test]
-    fn a_changes_lines_are_counted_whatever_they_begin_with() {
+    fn diff_settings_and_header_like_lines_do_not_change_what_a_change_measures() {
         let repo = crate::diff_text::scratch::Repo::new("outcomes");
         let change = Change {
             merged: repo.git(&["rev-parse", "HEAD"]),
             previous_main: repo.git(&["rev-parse", "HEAD~"]),
             ..Change::default()
         };
+        repo.unusual_settings();
         let got = base_metrics(repo.path(), std::slice::from_ref(&change));
         let values = &got[&change.merged].0;
         assert_eq!(values["patch_files"], 2.0);

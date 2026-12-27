@@ -3,6 +3,11 @@
 *Research note for fp-ul4, 2026-12-06. Command: `fp mine tokens`. Data in local scratch: run
 totals, step counts and output sizes, command shapes; no source text.*
 
+**Reruns.** The `fp mine tokens` figures here and in notes
+[13](13-every-metric.md) and [18](18-change-size.md) were made before fp-src8, when changed lines
+whose diff line begins `---` or `+++` (a removed `-- x`, say) were skipped, so a rerun can differ
+slightly.
+
 **Question.** fp's findings were checked against what agents read (notes 01, 06, 07), their
 turns and fix loops. Tokens are what an agent's work costs, and code can cost tokens without
 costing reading: through turns (every turn carries the context so far), tool output (test runs,

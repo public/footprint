@@ -100,7 +100,8 @@ A bare repository has no work tree, so `szz` and `outcomes` find no `footprint.t
 removed or changed in each code file; blank lines, comment-only lines, changes of whitespace alone
 and test files are left out. Lines of a file that a fix deletes aren't blamed: a file may go
 because its code moved or was replaced. In our three repositories this concerned 1 of 742 fixes
-(December 2026). A file that git fails to diff or blame blames nothing, and `szz`, `waste` and
+(December 2026). Commits listed in a `blame.ignoreRevsFile` are blamed like any other: that setting
+is each user's own. A file that git fails to diff or blame blames nothing, and `szz`, `waste` and
 `calibrate` say so in one line on stderr, "git failed on N changed file(s) of fix commits", with
 the first line of git's first error.
 
@@ -108,11 +109,22 @@ A file left out of measuring still counts in the pairs of modules that change to
 towards the limit on the files in one commit.
 
 **The history cache.** Reading history is most of a warm run, so fp keeps what `git log` said about
-each commit in `fp/commits-v1.jsonl` inside the repository's git directory (shared by worktrees,
+each commit in `fp/commits-v2.jsonl` inside the repository's git directory (shared by worktrees,
 never committed), and asks git only for commits not in it. Commits are keyed by id, which is a hash
 of their content, and fp's own rules (modules, excludes, skipped and bot commits) are applied after
 loading, so the cache never goes stale. It is safe to delete at any time; a damaged file is ignored.
+A `fp/commits-v1.jsonl` an earlier fp wrote stays beside it until you delete it, which is safe.
 `FP_CACHE_DIR=DIR` puts it elsewhere and `FP_CACHE_DIR=off` turns it off.
+
+**Most of your git settings don't move the figures.** Where fp counts from `git diff`, `log` or
+`blame`, it holds the settings that would change the answer (colour, context between hunks, prefixes,
+rename detection, the diff algorithm, external diff and textconv drivers, blame's ignored revisions
+and the like) at git's own defaults. Not held, so these can still move a figure: `diff.relative` (not
+yet); `diff.<driver>.binary`, which like a `binary` attribute makes git count a file as binary;
+`submodule.<name>.ignore`, which can hide a submodule's change; and what your own setup leaves out of
+files or rewrites in them. Files your `core.excludesFile` ignores aren't measured, and where fp
+measures a past commit from a `git archive` export, your `export-ignore` attributes leave files out
+and `core.autocrlf`, `core.eol` and filters change their bytes.
 
 **`fp plan FILE...`** is for an agent about to change files: for each, a verdict,
 *consider refactoring first* or *fine to change*, the reasons in a few words, the files that

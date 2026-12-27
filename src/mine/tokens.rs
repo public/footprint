@@ -21,7 +21,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -777,9 +777,7 @@ fn commit_times<'c>(
 ) -> std::collections::HashMap<String, i64> {
     use std::io::Write;
     let mut times = std::collections::HashMap::new();
-    let Ok(mut child) = Command::new("git")
-        .arg("-C")
-        .arg(repo)
+    let Ok(mut child) = crate::diff_text::command(repo)
         .args([
             "log",
             "--no-walk=unsorted",

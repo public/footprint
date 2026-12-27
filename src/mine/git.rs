@@ -308,7 +308,7 @@ struct StoredCommit {
 type StoredChange = (String, Option<String>, Option<u64>, Option<u64>);
 
 /// Bump when what `git log` is asked for, or how it is read into a `StoredCommit`, changes.
-const STORE_VERSION: u32 = 1;
+const STORE_VERSION: u32 = 2;
 
 impl From<&RawCommit> for StoredCommit {
     fn from(r: &RawCommit) -> Self {
@@ -412,9 +412,7 @@ fn save_store(dir: &Path, commits: &[&StoredCommit]) {
 
 /// The ids of the commits `log_args` select, newest first.
 fn list_commits(repo: &Path, log_args: &[String]) -> Result<Vec<String>> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo)
+    let output = crate::diff_text::command(repo)
         .args(["log", "--format=%H"])
         .args(log_args)
         .output()
@@ -435,10 +433,9 @@ fn list_commits(repo: &Path, log_args: &[String]) -> Result<Vec<String>> {
 fn log_commits(repo: &Path, args: &[String], stdin: Option<&str>) -> Result<Vec<RawCommit>> {
     use std::io::Write;
     use std::process::Stdio;
-    let mut child = Command::new("git")
-        .arg("-C")
-        .arg(repo)
+    let mut child = crate::diff_text::command(repo)
         .args(["log", "-z", "-M", "--numstat"])
+        .args(crate::diff_text::AS_GIT_MAKES_IT)
         .arg(LOG_FORMAT)
         .args(args)
         .stdin(if stdin.is_some() {

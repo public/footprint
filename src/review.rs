@@ -13,6 +13,7 @@ use std::process::Command;
 use anyhow::{Context, Result};
 use serde::Serialize;
 
+use crate::diff_text::{AS_GIT_MAKES_IT, git_diff};
 use crate::hazards::Spot;
 use crate::measure::{FileMetrics, operation_pairs};
 use crate::project::Project;
@@ -98,10 +99,7 @@ pub struct Unvouched {
 const DECIDING_CHECKS: &[&str] = &["swallowed_errors", "complex_function", "paired_state"];
 
 pub(crate) fn git(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["-c", "core.quotePath=false"])
+    let out = crate::diff_text::command(repo)
         .args(args)
         .output()
         .context("running git")?;
@@ -293,12 +291,12 @@ fn changed_names(repo: &Path, against: &Against) -> Result<Vec<String>> {
 /// the working tree against the base), plus every line of untracked files in the working tree.
 fn added_lines_for_guidance(repo: &Path, against: &Against) -> Result<Vec<String>> {
     let out = match against {
-        Against::Staged => git(repo, &["diff", "--cached", "-U0", "--no-renames", "HEAD"])?,
-        Against::WorkingTree(base) => git(repo, &["diff", "-U0", "--no-renames", base])?,
+        Against::Staged => git_diff(repo, &["--cached", "-U0", "--no-renames", "HEAD"])?,
+        Against::WorkingTree(base) => git_diff(repo, &["-U0", "--no-renames", base])?,
     };
     let mut lines = Vec::new();
     let mut in_hunk = false;
-    for line in String::from_utf8_lossy(&out).lines() {
+    for line in out.lines() {
         if line.starts_with("diff --git ") {
             in_hunk = false;
         } else if line.starts_with("@@") {
@@ -702,11 +700,20 @@ fn merge_base(repo: &Path, base: &str) -> Result<String> {
     Ok(sha)
 }
 
+/// `git diff --numstat` with `args`.
+fn numstat(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
+    let mut all = vec!["diff"];
+    all.extend(AS_GIT_MAKES_IT);
+    all.push("--numstat");
+    all.extend(args);
+    git(repo, &all)
+}
+
 /// Lines the change adds and removes, in every file (git's numstat; binary files count 0).
-fn changed_lines(repo: &Path, against: &Against) -> usize {
+pub(crate) fn changed_lines(repo: &Path, against: &Against) -> usize {
     let out = match against {
-        Against::Staged => git(repo, &["diff", "--cached", "--numstat", "-z", "HEAD"]),
-        Against::WorkingTree(base) => git(repo, &["diff", "--numstat", "-z", base]),
+        Against::Staged => numstat(repo, &["--cached", "-z", "HEAD"]),
+        Against::WorkingTree(base) => numstat(repo, &["-z", base]),
     };
     let text = String::from_utf8_lossy(&out.unwrap_or_default()).into_owned();
     crate::gitpath::numstat_z(&text)
@@ -1885,5 +1892,14 @@ mod tests {
             all.contains("src/b.py changed in 80% of src/a.py's changes, and isn't in this one"),
             "{all}"
         );
+    }
+
+    #[test]
+    fn diff_settings_do_not_hide_the_added_lines() {
+        let repo = crate::diff_text::scratch::Repo::new("review");
+        repo.unusual_settings();
+        let against = Against::WorkingTree("HEAD~".into());
+        let got = added_lines_for_guidance(repo.path(), &against).unwrap();
+        assert_eq!(got, ["++ new plus", "# note", "x8 = 80", "m = 3"]);
     }
 }
