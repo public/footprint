@@ -178,7 +178,10 @@ fn changes(repo: &Path, against: &Against) -> Result<Vec<Change>> {
 /// batch go to `git show` one by one, as before.
 fn blobs(repo: &Path, specs: &[String]) -> Vec<Option<Vec<u8>>> {
     let one_by_one = |specs: &[String]| -> Vec<Option<Vec<u8>>> {
-        specs.iter().map(|s| git(repo, &["show", s]).ok()).collect()
+        specs
+            .iter()
+            .map(|s| git(repo, &["show", s, "--"]).ok())
+            .collect()
     };
     if specs.is_empty() {
         return Vec::new();
@@ -1057,22 +1060,16 @@ pub fn change_measures(
         Against::Staged => "HEAD".to_owned(),
         Against::WorkingTree(base) => base.clone(),
     };
-    // A side that has the file but whose bytes can't be had is an error, not "not there".
-    let at_base = |name: &str| -> Result<Option<Vec<u8>>> {
-        match git(repo, &["show", &format!("{base}:{name}")]) {
-            Ok(b) => Ok(Some(b)),
-            Err(_) if !exists(repo, &format!("{base}:{name}"))? => Ok(None),
-            Err(e) => Err(e.context(format!("{name} at {base}"))),
-        }
-    };
+    let at_base = |name: &str| blob_at(repo, &base, name);
     let mut edits = Vec::new();
     for (name, before, after) in changes(repo, &against)? {
         // The walk skips symlinks: a link is no file here, on either side (its "bytes" would be
-        // its target's, or its target path).
+        // its target's, or its target path). Nor is a submodule's pointer one, though its path
+        // may look like a file's: the working tree has a directory there.
         let link_now = match &against {
             Against::Staged => is_link(repo, &["ls-files", "-s", "--", &name])?,
             Against::WorkingTree(_) => std::fs::symlink_metadata(repo.join(&name))
-                .is_ok_and(|m| m.file_type().is_symlink()),
+                .is_ok_and(|m| m.file_type().is_symlink() || m.is_dir()),
         };
         let link_was = is_link(repo, &["ls-tree", &base, "--", &name])?;
         let (before, after) = (before.filter(|_| !link_was), after.filter(|_| !link_now));
@@ -1177,11 +1174,38 @@ pub fn change_measures(
     )
 }
 
+/// The bytes of the file `name` at `base`; `None` where it isn't there. A side that has the
+/// file but whose bytes can't be had is an error, not "not there". What is no file at the base
+/// (a submodule's pointer, a directory) is not there as one, whatever objects the repository
+/// has: a pointer's commit may be among them. `cat-file blob` takes only a blob, and a path
+/// with a glob character (`*`, `?`, `[`) that isn't there is an error for it: `git show
+/// BASE:no*pe` of that prints nothing and succeeds.
+fn blob_at(repo: &Path, base: &str, name: &str) -> Result<Option<Vec<u8>>> {
+    let spec = format!("{base}:{name}");
+    match git(repo, &["cat-file", "blob", &spec]) {
+        Ok(b) => Ok(Some(b)),
+        Err(_) if !exists(repo, &spec)? => Ok(None),
+        Err(_) if listed_as(repo, &["ls-tree", base, "--", name], &["160000", "040000"])? => {
+            Ok(None)
+        }
+        Err(e) => Err(e.context(format!("{name} at {base}"))),
+    }
+}
+
 /// Whether the listing a git command gives (`ls-files -s`, `ls-tree`) says its path is a
-/// symbolic link (mode 120000).
+/// symbolic link (mode 120000) or a submodule (160000): neither is a file with bytes to read.
 fn is_link(repo: &Path, args: &[&str]) -> Result<bool> {
-    let out = git(repo, args)?;
-    Ok(String::from_utf8_lossy(&out).starts_with("120000"))
+    listed_as(repo, args, &["120000", "160000"])
+}
+
+/// Whether the listing a git command gives (`ls-files -s`, `ls-tree`) starts with one of
+/// `modes`. The path is a name, not a pattern: a `*` or `[` in it matches itself only.
+fn listed_as(repo: &Path, args: &[&str], modes: &[&str]) -> Result<bool> {
+    let mut literal = vec!["--literal-pathspecs"];
+    literal.extend_from_slice(args);
+    let out = git(repo, &literal)?;
+    let out = String::from_utf8_lossy(&out);
+    Ok(modes.iter().any(|m| out.starts_with(m)))
 }
 
 /// Whether git has a path by this name (`rev:path`, `:path` for the index), whether or not its
@@ -1786,7 +1810,77 @@ mod tests {
         std::fs::remove_file(root.join(".git/objects").join(&sha[..2]).join(&sha[2..])).unwrap();
         assert!(exists(&root, "HEAD:a.py").unwrap());
         assert!(!exists(&root, "HEAD:b.py").unwrap());
+        // A path with a glob character that isn't there is none, as a path without one.
+        for spec in ["HEAD:b*.py", "HEAD:b?.py", "HEAD:b[1].py"] {
+            assert!(!exists(&root, spec).unwrap(), "{spec}");
+        }
         assert!(exists(&root.join("nowhere"), "HEAD:a.py").is_err());
+    }
+
+    #[test]
+    fn a_path_at_the_base_is_its_bytes_or_not_there_or_an_error_when_git_cannot_read_it() {
+        let root = std::env::temp_dir().join(format!("review-blob-at-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (sub, par) = (root.join("sub"), root.join("par"));
+        let git = |dir: &Path, args: &[&str]| {
+            let o = Command::new("git")
+                .current_dir(dir)
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "-c",
+                    "protocol.file.allow=always",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{args:?}");
+            String::from_utf8(o.stdout).unwrap()
+        };
+        for d in [&sub, &par.join("dir")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        git(&sub, &["init", "-q"]);
+        std::fs::write(sub.join("x"), "1\n").unwrap();
+        git(&sub, &["add", "."]);
+        git(&sub, &["commit", "-q", "-m", "s"]);
+        git(&par, &["init", "-q"]);
+        std::fs::write(par.join("a.py"), "x = 1\n").unwrap();
+        std::fs::write(par.join("star*.py"), "y = 2\n").unwrap();
+        std::fs::write(par.join("dir/in.py"), "z = 3\n").unwrap();
+        git(&par, &["add", "."]);
+        for pointer in ["sm", "lib*.py"] {
+            git(&par, &["submodule", "add", "-q", "../sub", pointer]);
+        }
+        git(&par, &["commit", "-q", "-m", "m"]);
+        let at = |name: &str| blob_at(&par, "HEAD", name);
+        assert_eq!(at("a.py").unwrap(), Some(b"x = 1\n".to_vec()));
+        assert_eq!(at("star*.py").unwrap(), Some(b"y = 2\n".to_vec()));
+        for none in ["b.py", "b*.py", "b?.py", "b[1].py", "dir", "sm", "lib*.py"] {
+            assert_eq!(at(none).unwrap(), None, "{none}");
+        }
+        // Answered one by one (a name with a line break goes to `git show` so): a path with a
+        // glob character that isn't there is none (`git show REV:no*` alone prints nothing and
+        // succeeds), and one that is there is read.
+        let one_by_one = blobs(&par, &["HEAD:no*\nx".to_owned(), "HEAD:a.py".to_owned()]);
+        assert_eq!(one_by_one, vec![None, Some(b"x = 1\n".to_vec())]);
+        // The pointer's commit is among the parent's objects too: `git show HEAD:sm` prints it.
+        git(&par, &["fetch", "-q", "../sub"]);
+        let shown = git(&par, &["show", "HEAD:sm"]);
+        assert!(shown.starts_with("commit "), "{shown}");
+        for none in ["sm", "lib*.py"] {
+            assert_eq!(at(none).unwrap(), None, "{none}: its commit is no file");
+        }
+        // A blob git has lost is an error that names the path, not "not there".
+        let sha = git(&par, &["rev-parse", "HEAD:a.py"]);
+        let sha = sha.trim();
+        std::fs::remove_file(par.join(".git/objects").join(&sha[..2]).join(&sha[2..])).unwrap();
+        let lost = format!("{:#}", at("a.py").unwrap_err());
+        assert!(lost.contains("a.py at HEAD"), "{lost}");
     }
 
     #[test]
