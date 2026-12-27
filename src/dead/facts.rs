@@ -75,6 +75,8 @@ pub struct DeadPass<'a> {
     defs: Vec<Def>,
     /// The definitions being walked: (node id, index in `defs`).
     frames: Vec<(usize, u32)>,
+    /// For each definition, the byte range before its body (its signature or bases).
+    sig_ranges: Vec<(usize, usize)>,
     module_uses: Vec<Use>,
     strings: Vec<String>,
     dotted: Vec<(String, String)>,
@@ -245,6 +247,7 @@ impl<'a> DeadPass<'a> {
             code,
             defs: Vec::new(),
             frames: Vec::new(),
+            sig_ranges: Vec::new(),
             module_uses: Vec::new(),
             strings: Vec::new(),
             dotted: Vec::new(),
@@ -346,6 +349,11 @@ impl<'a> DeadPass<'a> {
     }
 
     fn add_use(&mut self, name: &str, form: Form) {
+        let frame = self.frames.last().map(|f| f.1);
+        self.add_use_in(frame, name, form);
+    }
+
+    fn add_use_in(&mut self, frame: Option<u32>, name: &str, form: Form) {
         if name.is_empty() {
             return;
         }
@@ -353,15 +361,38 @@ impl<'a> DeadPass<'a> {
             name: self.intern(name),
             form,
         };
-        match self.frames.last() {
-            Some(&(_, d)) => self.defs[d as usize].uses.push(u),
+        match frame {
+            Some(d) => self.defs[d as usize].uses.push(u),
             None => self.module_uses.push(u),
         }
+    }
+
+    /// The class whose body evaluates `n`, when `n` is in the signature of a method written
+    /// directly in it (a default value, an annotation, the return type: they run when the class
+    /// body does, not when the method does), or of a class nested in it (its bases and keywords).
+    /// (Decided from the byte range recorded when the frame was pushed: climbing with `parent()`
+    /// searches from the root each time, which made names in deep method bodies slow.)
+    fn class_of_signature(&self, n: Node<'_>) -> Option<u32> {
+        let &(_, d) = self.frames.last()?;
+        let owner = self.defs[d as usize].owner?;
+        if self.defs[owner as usize].kind != Kind::Class {
+            return None;
+        }
+        // The part of the definition before its body, recorded when the frame was pushed.
+        let (from, to) = self.sig_ranges[d as usize];
+        (from <= n.start_byte() && n.start_byte() < to).then_some(owner)
     }
 
     fn push_def(&mut self, node: Node<'_>, span: Node<'_>, name: &str, kind: Kind) -> usize {
         let owner = self.frames.last().map(|f| f.1);
         let idx = self.defs.len();
+        self.sig_ranges
+            .push(match node.child_by_field_name("body") {
+                Some(b) if matches!(node.kind(), "function_definition" | "class_definition") => {
+                    (node.start_byte(), b.start_byte())
+                }
+                _ => (0, 0),
+            });
         self.defs.push(Def {
             name: name.to_owned(),
             kind,
@@ -753,7 +784,51 @@ impl<'a> DeadPass<'a> {
             "assignment" if is("left") => {}
             "for_statement" | "for_in_clause" if is("left") => {}
             "global_statement" | "nonlocal_statement" | "as_pattern_target" => {}
-            _ => self.add_use(name, Form::Bare),
+            _ => {
+                // A bare name directly in a class body (not in a method's) may be a method of
+                // that class: `name = cached_property(_get_stem)`, `alias = _plain`.
+                let in_body = self
+                    .frames
+                    .last()
+                    .is_some_and(|&(_, d)| self.defs[d as usize].kind == Kind::Class);
+                let signature = self.class_of_signature(n);
+                let in_class_body = in_body || signature.is_some();
+                // (`@name.setter` names the property it completes, not a use of it.)
+                let completes = p.kind() == "attribute"
+                    && p.child_by_field_name("object") == Some(n)
+                    && p.child_by_field_name("attribute")
+                        .is_some_and(|a| matches!(self.text(a), "setter" | "getter" | "deleter"));
+                // A name written in a class body (unpacked, deleted) is no use of a method.
+                let written = in_class_body
+                    && (matches!(
+                        p.kind(),
+                        "pattern_list" | "tuple_pattern" | "list_pattern" | "delete_statement"
+                    ) || {
+                        // `del a, b` and `del (a, b)`: names in the tuples under a `del`.
+                        let mut up = Some(p);
+                        while let Some(x) = up
+                            && matches!(
+                                x.kind(),
+                                "expression_list" | "tuple" | "list" | "parenthesized_expression"
+                            )
+                        {
+                            up = x.parent();
+                        }
+                        up.is_some_and(|x| x.kind() == "delete_statement") && up != Some(p)
+                    });
+                if written {
+                    return;
+                }
+                let form = if in_class_body && !completes {
+                    Form::Path
+                } else {
+                    Form::Bare
+                };
+                match signature {
+                    Some(c) => self.add_use_in(Some(c), name, form),
+                    None => self.add_use(name, form),
+                }
+            }
         }
     }
 

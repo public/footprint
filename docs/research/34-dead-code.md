@@ -61,6 +61,16 @@ test roots.
 
 ## Known limits
 
+- A name read in a class body (`name = cached_property(_get_stem)`, `alias = _plain`, a decorator
+  argument, an item of a list or dict) may be a method, so a read of `size` there keeps every
+  method called `size` of every class alive, since fp links by name. Names that are written
+  (`size = 3`, `size: int = 3`, `a, size = 1, 2`, `for size in ...`, a keyword
+  `field(size=1)`, `del size`, `del (a, size)`) are no use; `size += 1` reads. A default value, an
+  annotation or a return annotation of a method, and the bases and keywords of a nested class, run
+  when the class body does, so they are reads there; those of a function inside a method are not.
+  Names that only look like reads also keep a method of that name alive, which errs towards "not
+  dead": a lambda's parameter used in its body, a comprehension's variable, a name captured by a
+  `match` pattern.
 - The name-based link: a method named like a live one elsewhere is not reported as dead because of
   that name; when a definition is reported although its name is used in live code, it is *medium*.
   Aliases (`import x as y`, `use a::X as Y`) are followed; exact import resolution is not done (a

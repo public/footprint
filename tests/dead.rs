@@ -2130,3 +2130,94 @@ fn python_file_and_host_names_are_no_dotted_paths() {
     let d = go("py-dotted-files", &[("app.py", app)]);
     assert_eq!(d, ["com:medium", "py:medium"]);
 }
+
+const CLASS_BODY_APP: &str = "from functools import cached_property\n\n\nclass File:\n    def _get_stem(self):\n        return 1\n\n    def _get_url(self):\n        return 2\n\n    def _plain(self):\n        return 3\n\n    def _unused(self):\n        return 4\n\n    name = cached_property(_get_stem)\n    url = property(fget=_get_url)\n    alias = _plain\n\n\nif __name__ == \"__main__\":\n    File()\n";
+
+#[test]
+fn python_a_method_named_bare_in_its_class_body_is_used() {
+    let d = go("py-classbody", &[("app.py", CLASS_BODY_APP)]);
+    assert_eq!(d, ["_unused:high"]);
+}
+
+#[test]
+fn python_a_method_named_in_a_decorator_or_a_container_in_its_class_body_is_used() {
+    let app = "def deco(f):\n    return lambda g: g\n\n\nclass Q:\n    def _a(self):\n        return 1\n\n    def _b(self):\n        return 2\n\n    def _c(self):\n        return 3\n\n    def _d(self):\n        return 4\n\n    @deco(_a)\n    def run(self):\n        return 5\n\n    table = [_b]\n    named = {\"k\": _c}\n\n\nif __name__ == \"__main__\":\n    Q().run()\n";
+    let d = go("py-classbody2", &[("app.py", app)]);
+    assert_eq!(d, ["_d:high"]);
+}
+
+#[test]
+fn python_a_method_named_in_a_methods_default_or_annotation_is_used() {
+    // A default, an annotation and a return annotation run when the class body does.
+    let app = "class Q:\n    def _d(self):\n        return 1\n\n    def _a(self):\n        return 2\n\n    def _r(self):\n        return 3\n\n    def _s(self):\n        return 4\n\n    def _t(self):\n        return 5\n\n    def f(self, x=_d, y: _a = 1) -> _r:\n        return x, y\n\n    async def g(self, v=_s):\n        return v\n\n\nif __name__ == \"__main__\":\n    Q().f()\n    Q().g()\n";
+    let d = go("py-classbody-sig", &[("app.py", app)]);
+    assert_eq!(d, ["_t:high"]);
+}
+
+#[test]
+fn python_a_method_named_in_a_dead_nested_classs_bases_or_keywords_is_used() {
+    let app = "class Q:\n    def _b(self):\n        return 1\n\n    def _k(self):\n        return 2\n\n    class N(_b, metaclass=_k):\n        pass\n\n\nif __name__ == \"__main__\":\n    Q()\n";
+    let d = go("py-classbody-bases", &[("app.py", app)]);
+    // The bases and keywords run in `Q`'s body: used even though `N` is dead.
+    assert_eq!(d, ["N:medium"]);
+}
+
+#[test]
+fn python_a_name_in_a_methods_body_defaults_is_no_class_body_read() {
+    // A default of a function inside a method runs with the method, not the class body.
+    let app = "class Q:\n    def _h(self):\n        return 1\n\n    def run(self):\n        def inner(x=_h):\n            return x\n        return inner\n\n\nif __name__ == \"__main__\":\n    Q().run()\n";
+    let d = go("py-classbody-inner", &[("app.py", app)]);
+    assert_eq!(d, ["_h:medium"]);
+}
+
+#[test]
+fn python_a_parenthesised_del_is_no_use_of_a_method() {
+    let app = "class Q:\n    def _a(self):\n        return 1\n\n    def _b(self):\n        return 2\n\n    del (_a, _b)\n\n\nif __name__ == \"__main__\":\n    Q()\n";
+    let d = go("py-classbody-del", &[("app.py", app)]);
+    assert_eq!(d, ["_a:high", "_b:high"]);
+}
+
+#[test]
+fn python_a_bare_name_inside_a_method_body_does_not_keep_a_method_alive() {
+    // `_helper` in `run` is a name in a function body: it can't be the method.
+    let app = "class Q:\n    def _helper(self):\n        return 1\n\n    def run(self):\n        _helper = 2\n        return _helper + len([_helper])\n\n\nif __name__ == \"__main__\":\n    Q().run()\n";
+    let d = go("py-classbody3", &[("app.py", app)]);
+    assert_eq!(d, ["_helper:medium"]);
+}
+
+#[test]
+fn python_a_method_named_in_the_body_of_a_dead_class_is_dead() {
+    // `Live._m` is named only by the dead class's body, so it stays dead too.
+    let app = "class Dead:\n    def _m(self):\n        return 1\n\n    x = property(_m)\n\n\nclass Live:\n    def _m(self):\n        return 2\n\n    def run(self):\n        return 3\n\n\nif __name__ == \"__main__\":\n    Live().run()\n";
+    let d = go("py-classbody4", &[("app.py", app)]);
+    assert_eq!(d, ["Dead:medium", "_m:high"]);
+}
+
+#[test]
+fn python_a_property_setter_decorator_is_no_use_of_the_property() {
+    let app = "class Q:\n    @property\n    def size(self):\n        return 1\n\n    @size.setter\n    def size(self, v):\n        pass\n\n\nif __name__ == \"__main__\":\n    Q()\n";
+    let d = go("py-classbody5", &[("app.py", app)]);
+    assert_eq!(d, ["size:medium", "size:medium"]);
+}
+
+#[test]
+fn python_names_written_in_a_class_body_are_no_use_of_a_method_of_that_name() {
+    // `a`, `b`, `c`, `d`, `e` and `f` are written in `Live`'s body (assigned, annotated, unpacked,
+    // looped over, deleted, a keyword); none is a read, so the methods of `Other` stay dead.
+    let app = "class Live:\n    a = 1\n    b: int = 2\n    c, d = 1, 2\n    for e in range(2):\n        pass\n    f = 3\n    del f\n    g = dict(h=1)\n\n\nclass Other:\n    def a(self):\n        return 1\n\n    def b(self):\n        return 1\n\n    def c(self):\n        return 1\n\n    def d(self):\n        return 1\n\n    def e(self):\n        return 1\n\n    def f(self):\n        return 1\n\n    def g(self):\n        return 1\n\n    def h(self):\n        return 1\n\n\nif __name__ == \"__main__\":\n    Live()\n    Other()\n";
+    let d = go("py-classbody6", &[("app.py", app)]);
+    assert_eq!(
+        d,
+        [
+            "a:medium", "b:medium", "c:medium", "d:medium", "e:medium", "f:medium", "g:medium",
+            "h:medium"
+        ]
+    );
+}
+
+#[test]
+fn python_an_augmented_assignment_in_a_class_body_reads_its_name() {
+    let app = "class Live:\n    size = 1\n    size += 1\n\n\nclass Other:\n    def size(self):\n        return 1\n\n\nif __name__ == \"__main__\":\n    Live()\n    Other()\n";
+    let d = go("py-classbody7", &[("app.py", app)]);
+    assert!(d.is_empty(), "{d:?}");
+}
