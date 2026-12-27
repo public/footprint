@@ -1258,6 +1258,8 @@ pub fn sweep(
                 m.mark(g);
             }
         }
+        // The project classes whose methods a reached subclass with an outside base reaches.
+        let mut from_outside = vec![false; n];
         while let Some(g) = m.queue.pop() {
             let d = world.def(g);
             let lang = world.language(g);
@@ -1284,6 +1286,40 @@ pub fn sweep(
                     for &t in v {
                         if with_tests || !is_test_def(t) {
                             m.mark(t);
+                        }
+                    }
+                }
+                // A reached class with a base outside the project (directly or through project
+                // bases) is called into by that base: the methods of the project bases it
+                // derives from, at any depth, are reached as its own are. A base seen once.
+                if extensible[g] {
+                    let mut up = vec![g];
+                    while let Some(c) = up.pop() {
+                        for (b, _) in &world.def(c).bases {
+                            for &x in world
+                                .by_name
+                                .get(&(Language::Python, b.as_str()))
+                                .into_iter()
+                                .flatten()
+                            {
+                                if world.def(x).kind != DefKind::Class
+                                    || from_outside[x]
+                                    || (!with_tests && is_test_def(x))
+                                {
+                                    continue;
+                                }
+                                from_outside[x] = true;
+                                m.mark(x);
+                                let (xi, xd) = world.at[x];
+                                for (j, other) in world.facts(xi).defs.iter().enumerate() {
+                                    if other.owner == Some(xd as u32)
+                                        && other.kind == DefKind::Method
+                                    {
+                                        m.mark(world.first[xi] + j);
+                                    }
+                                }
+                                up.push(x);
+                            }
                         }
                     }
                 }

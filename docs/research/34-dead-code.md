@@ -47,6 +47,9 @@ build scripts, benches and examples, `[dead] roots` of footprint.toml, test code
 Python's `__all__`, the entry points the packaging files name (`[project.scripts]`, `[project.gui-scripts]`, `[project.entry-points.*]`, poetry's scripts and plugins, setup.cfg's `entry_points`, setup.py's `entry_points=` argument: its strings that read `name = module:attr`, also those of a name assigned elsewhere in the file, but not an argument passed through `**kwargs` or built by a helper function (an accepted gap: such an entry point is not a root); the names after the colon, by name), a module's own `__getattr__`/`__dir__`, and the module-level names (constants and variables, not functions or classes) of a Python file that nothing imports and that has no main guard (a tool outside reads them: Sphinx's `conf.py`, a PyInstaller hook, a server's configuration). Python classes with a `TestCase` or `IsolatedAsyncioTestCase` base (or a base that is one in the project) are test code. A Rust `pub use module::*` in the public API makes the `pub` items of that module API, through further globs of such modules (a plain `use module::*` or a glob in a module the crate does not export does not). Scripts without an extension whose first line is a Python shebang are read for
 what they use (entry points); they are not measured and have no file entry. Dunder methods, a trait
 implementation's methods and a class with a base from outside are reached when their type is.
+The methods of the project bases of such a class (a mixin) are reached too, at any depth and all
+of them, since the outside base may call any: this errs towards "not dead". Bases are found by
+name, as everything here.
 
 Links are **by name**, not resolved to the definition: a bare call reaches functions, classes and
 constants of that name anywhere (not methods); `x.f` reaches methods and, in Python, any of that
@@ -320,7 +323,7 @@ wrong ones: documented API or compatibility of a library-like application, kept 
 twice, `Files.src_paths`, `create_media_urls`; glances 1: `set_stats`), a name used in a class
 body (`cached_property(_get_stem)`, 3, mkdocs), a method that a framework calls because it
 overrides the framework's (glances 2: `do_open` of an urllib handler mixin and the function it
-uses), and a class found by a build tool by convention (`hatch_build.py`, 1). Of the right ones in
+uses; the mixin rule above now covers that case, with the 23 of 38 not recounted), and a class found by a build tool by convention (`hatch_build.py`, 1). Of the right ones in
 mkdocs, two are functions that say themselves they are unused (`_filter_paths`, `_set_title`).
 
 The new rules removed the cases they were made for in pip and mitmproxy, but this reading does not show a higher precision overall: 23 of 38 is the same figure as 24 of 40, on other projects, within a wide interval. Two of the causes above are bugs with their own beads: a method used by its bare name in a class body (fp-3mnh) and the framework-called override (fp-y9lf).

@@ -2221,3 +2221,74 @@ fn python_an_augmented_assignment_in_a_class_body_reads_its_name() {
     let d = go("py-classbody7", &[("app.py", app)]);
     assert!(d.is_empty(), "{d:?}");
 }
+
+const MIXIN_HEAD: &str = "import urllib.request\n\n\n";
+
+fn mixin_app(classes: &str, tail: &str) -> String {
+    format!("{MIXIN_HEAD}{classes}\n\nif __name__ == \"__main__\":\n    {tail}\n")
+}
+
+#[test]
+fn python_a_mixin_of_a_reached_class_with_an_outside_base_is_reached() {
+    let app = mixin_app(
+        "class Guard:\n    def do_open(self, conn, req):\n        return super().do_open(conn, req)\n\n    def other(self):\n        return 1\n\n\nclass Handler(Guard, urllib.request.HTTPHandler):\n    pass\n",
+        "Handler()",
+    );
+    let d = go("py-mixin1", &[("app.py", &app)]);
+    assert!(d.is_empty(), "{d:?}");
+}
+
+#[test]
+fn python_a_mixin_two_levels_up_is_reached() {
+    let app = mixin_app(
+        "class Root:\n    def hook(self):\n        return 1\n\n\nclass Guard(Root):\n    def do_open(self):\n        return 1\n\n\nclass Handler(Guard, urllib.request.HTTPHandler):\n    pass\n",
+        "Handler()",
+    );
+    let d = go("py-mixin2", &[("app.py", &app)]);
+    assert!(d.is_empty(), "{d:?}");
+}
+
+#[test]
+fn python_a_mixin_of_a_class_nobody_reaches_stays_dead() {
+    let app = mixin_app(
+        "class Guard:\n    def do_open(self):\n        return 1\n\n\nclass Handler(Guard, urllib.request.HTTPHandler):\n    pass\n",
+        "pass",
+    );
+    let d = go("py-mixin3", &[("app.py", &app)]);
+    assert_eq!(d, ["Guard:medium", "Handler:medium"]);
+}
+
+#[test]
+fn python_a_mixin_none_of_whose_subclasses_has_an_outside_base_is_unchanged() {
+    let app = mixin_app(
+        "class Guard:\n    def do_open(self):\n        return 1\n\n\nclass Handler(Guard):\n    pass\n",
+        "Handler()",
+    );
+    let d = go("py-mixin4", &[("app.py", &app)]);
+    assert_eq!(d, ["do_open:medium"]);
+}
+
+#[test]
+fn python_a_mixin_reached_by_tests_only_is_test_only() {
+    let classes = "class Guard:\n    def do_open(self):\n        return 1\n\n\nclass Handler(Guard, urllib.request.HTTPHandler):\n    pass\n";
+    let app = mixin_app(classes, "pass");
+    let test = "from app import Handler\n\n\ndef test_it():\n    assert Handler()\n";
+    let (dead, test_only) = run(
+        "py-mixin5",
+        &[("app.py", &app), ("test_app.py", test)],
+        dead::Config::default(),
+    );
+    assert!(dead.is_empty(), "{dead:?}");
+    // Not live in production: the classes (and the mixin's method with them) are test-only.
+    assert_eq!(test_only, ["Guard", "Handler"]);
+}
+
+#[test]
+fn python_a_cycle_of_bases_ends() {
+    let app = mixin_app(
+        "class A(B):\n    def a(self):\n        return 1\n\n\nclass B(A, urllib.request.HTTPHandler):\n    def b(self):\n        return 1\n",
+        "B()",
+    );
+    let d = go("py-mixin6", &[("app.py", &app)]);
+    assert!(d.is_empty(), "{d:?}");
+}
