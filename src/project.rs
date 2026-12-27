@@ -49,6 +49,9 @@ pub struct Options {
     /// Measure the clone tokens even when `clones` is off (what `fp review --json` reads the
     /// change measures from, so the tree is measured once). The files then carry them.
     pub clone_tokens: bool,
+    /// Don't say on standard error what couldn't be read (`Project::unreadable`): for a caller
+    /// that says it itself, or nothing at all.
+    pub quiet_unreadable: bool,
 }
 
 impl Default for Options {
@@ -66,6 +69,7 @@ impl Default for Options {
             splits: true,
             clones: true,
             clone_tokens: false,
+            quiet_unreadable: false,
         }
     }
 }
@@ -83,6 +87,9 @@ pub struct Project {
     pub base: PathBuf,
     pub files: Vec<FileMetrics>,
     pub skipped: Vec<Skipped>,
+    /// What is under the paths measured and may not be read, as reported, in order: nothing of
+    /// it is in `files`, so no count over them is of the whole.
+    pub unreadable: Vec<String>,
     pub graph: Graph,
     /// The copies among its functions, and their groups.
     pub clones: crate::clones::Clones,
@@ -161,7 +168,7 @@ pub fn measure_tree(
             config.tests, config.typing, true
         ));
     }
-    let (files, _, bare) =
+    let crate::walk::Measured { files, bare, .. } =
         crate::walk::measure_all_and_bare_without(&roots, &exclude, &left_out, &rules, cache)?;
     Ok(TreeFiles {
         files,
@@ -201,6 +208,9 @@ fn load_config(
     explicit: Option<&Path>,
 ) -> Result<(crate::config::Config, crate::guidance::Rules)> {
     let config_root = repo.unwrap_or(root);
+    if let Some(repo) = repo {
+        crate::calibrate::require_readable(repo)?;
+    }
     let config = crate::config::Config::load(config_root, explicit)?;
     let guidance = crate::guidance::Rules::load(&config.guidance, config_root)?;
     Ok((config, guidance))
@@ -260,13 +270,31 @@ impl Project {
             .then(|| repo.as_deref().and_then(crate::filecache::open_for))
             .flatten()
             .map(crate::walk::Cache::on_disk);
-        let (mut files, skipped, bare) = crate::walk::measure_all_and_bare_without(
+        let crate::walk::Measured {
+            mut files,
+            skipped,
+            bare,
+            mut unreadable,
+        } = crate::walk::measure_all_and_bare_without(
             &roots,
             &exclude,
             &left_out,
             &rules,
             options.cache.as_deref().or(on_disk.as_ref()),
         )?;
+        // Where dead code is read from these files (here, or by the change measures from their
+        // tokens), a script that can't be read may be what uses a definition.
+        if options.clones || options.clone_tokens {
+            let scripts = crate::dead::scripts::unreadable(&bare);
+            unreadable.extend(scripts.map(|p| crate::walk::tidy(p).display().to_string()));
+            unreadable.sort();
+            unreadable.dedup();
+        }
+        if !options.quiet_unreadable
+            && let Some(text) = crate::walk::unreadable_text(&unreadable)
+        {
+            crate::sanitize::eprintln(format_args!("fp: not measured: {text}"));
+        }
         if let Some(c) = &on_disk {
             c.flush_disk();
         }
@@ -390,6 +418,7 @@ impl Project {
             base,
             files,
             skipped,
+            unreadable,
             graph,
             clones,
             repeats,

@@ -422,6 +422,12 @@ fn beads_id_len(s: &str) -> Option<usize> {
     Some(i)
 }
 
+/// Whether an error says there is no such file.
+pub(crate) fn is_missing(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    matches!(e.kind(), NotFound | NotADirectory)
+}
+
 impl Config {
     /// The configuration for measuring `root`: the file `explicit` names, else `root`'s
     /// `footprint.toml`, else the defaults.
@@ -430,10 +436,14 @@ impl Config {
             Some(p) => p.to_path_buf(),
             None => {
                 let p = root.join(FILE);
-                if !p.is_file() {
-                    return Ok(Config::default());
+                match std::fs::metadata(&p) {
+                    Ok(m) if m.is_file() => p,
+                    // Not knowing whether there is one is no default.
+                    Err(e) if !is_missing(&e) => {
+                        return Err(e).with_context(|| format!("reading {}", p.display()));
+                    }
+                    _ => return Ok(Config::default()),
                 }
-                p
             }
         };
         let text = std::fs::read_to_string(&path)

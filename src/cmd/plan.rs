@@ -9,7 +9,7 @@ use footprint::plan::{self, Detail, Target};
 use footprint::project::Project;
 use footprint::show;
 
-use super::{Load, require_existing};
+use super::{Load, require_existing, require_readable};
 
 #[derive(Args)]
 pub struct PlanArgs {
@@ -58,6 +58,7 @@ pub fn run(args: PlanArgs, out: &mut impl Write) -> Result<()> {
         .map(|s| Target::parse(s).map_err(|e| anyhow!(e)))
         .collect::<Result<Vec<_>>>()?;
     for t in &targets {
+        require_readable(&t.path)?;
         if !t.path.is_file() {
             bail!("no file {}", t.path.display());
         }

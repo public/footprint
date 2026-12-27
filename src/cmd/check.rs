@@ -56,6 +56,9 @@ pub struct CheckArgs {
 struct Checked<'a> {
     violations: Vec<check::Violation>,
     findings: Vec<&'a Finding>,
+    /// What couldn't be read, so wasn't checked.
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    unreadable: &'a [String],
 }
 
 pub fn run(args: CheckArgs, out: &mut impl Write) -> Result<ExitCode> {
@@ -77,6 +80,8 @@ pub fn run(args: CheckArgs, out: &mut impl Write) -> Result<ExitCode> {
     // History and agent activity only matter for findings.
     let mut options = args.load.options(!kinds.is_empty());
     options.clones = false;
+    // Said below, by what it does to the answer.
+    options.quiet_unreadable = true;
     let project = Project::load(&args.paths, &options)?;
     let overview = project.overview();
     let checked = Checked {
@@ -86,12 +91,16 @@ pub fn run(args: CheckArgs, out: &mut impl Write) -> Result<ExitCode> {
             .iter()
             .filter(|f| kinds.contains(&f.kind))
             .collect(),
+        unreadable: &project.unreadable,
     };
+    // What wasn't read may break any limit: it is no 0.
+    let whole = project.unreadable.is_empty();
+    let found = !checked.violations.is_empty() || !checked.findings.is_empty();
     if args.json {
         serde_json::to_writer(&mut *out, &checked)?;
         writeln!(out)?;
     } else {
-        if limits.any() {
+        if limits.any() && (whole || !checked.violations.is_empty()) {
             write!(out, "{}", check::text(&checked.violations))?;
         }
         if !kinds.is_empty() {
@@ -104,18 +113,25 @@ pub fn run(args: CheckArgs, out: &mut impl Write) -> Result<ExitCode> {
                 write!(out, "{}", overview::finding_text(f))?;
             }
             match checked.findings.len() {
-                0 => writeln!(out, "no findings of those kinds")?,
+                0 if whole => writeln!(out, "no findings of those kinds")?,
+                0 => {}
                 n => writeln!(out, "{n} finding(s) of those kinds")?,
             }
         }
     }
-    Ok(
-        if checked.violations.is_empty() && checked.findings.is_empty() {
-            ExitCode::SUCCESS
+    if let Some(text) = footprint::walk::unreadable_text(&project.unreadable) {
+        let what = if found {
+            "not measured"
         } else {
-            ExitCode::from(1)
-        },
-    )
+            "can't tell whether this passes"
+        };
+        footprint::sanitize::eprintln(format_args!("fp: {what}: {text}"));
+    }
+    Ok(match (found, whole) {
+        (true, _) => ExitCode::from(1),
+        (false, true) => ExitCode::SUCCESS,
+        (false, false) => ExitCode::from(2),
+    })
 }
 
 /// Kinds that are not among the overview's findings, so `fp check` could never report them:

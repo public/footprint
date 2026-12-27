@@ -29,23 +29,46 @@ use footprint::project::Options;
 
 use crate::{Cli, Command};
 
-/// Fails when a path or repository of the command line isn't there: measuring it as an empty one
-/// would pass any limit. Each command calls this on what it is given, before it measures anything.
-/// A path is there if the kernel finds it, following links; one that may not be looked at counts
-/// as there, and is left to the command.
+/// Fails when a path or repository of the command line isn't there, or may not be read:
+/// measuring it as an empty one would pass any limit. Each command calls this on what it is
+/// given, before it measures anything. A path is there if the kernel finds it, following links.
 pub fn require_existing(paths: impl IntoIterator<Item = impl AsRef<Path>>) -> Result<()> {
     for path in paths {
         let path = path.as_ref();
-        match std::fs::metadata(path) {
-            Ok(_) => {}
-            Err(e) if e.kind() == ErrorKind::PermissionDenied => {}
-            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
-                bail!("no file or directory {}", path.display())
-            }
-            Err(e) => bail!("{}: {e}", path.display()),
+        match read_error(path) {
+            None => {}
+            Some(e) if is_missing(&e) => bail!("no file or directory {}", path.display()),
+            Some(e) => bail!("{}: {e}", path.display()),
         }
     }
     Ok(())
+}
+
+/// Fails when `path` is there and may not be read; that it isn't there is left to the caller.
+pub fn require_readable(path: &Path) -> Result<()> {
+    match read_error(path) {
+        Some(e) if !is_missing(&e) => bail!("{}: {e}", path.display()),
+        _ => Ok(()),
+    }
+}
+
+fn is_missing(e: &std::io::Error) -> bool {
+    matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+}
+
+/// Why `path` can't be read, if it can't: it may not be looked at, a directory can't be listed,
+/// or a file can't be opened. Other kinds of file aren't opened: a pipe would wait for a writer.
+fn read_error(path: &Path) -> Option<std::io::Error> {
+    let read = std::fs::metadata(path).and_then(|m| {
+        if m.is_dir() {
+            std::fs::read_dir(path).map(drop)
+        } else if m.is_file() {
+            std::fs::File::open(path).map(drop)
+        } else {
+            Ok(())
+        }
+    });
+    read.err()
 }
 
 /// How to load a project: shared by the commands that measure one.
@@ -105,6 +128,7 @@ impl Load {
             splits: true,
             clones: true,
             clone_tokens: false,
+            quiet_unreadable: false,
         }
     }
 }

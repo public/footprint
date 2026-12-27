@@ -59,6 +59,8 @@ fn review(args: &ReviewArgs, out: &mut impl Write) -> anyhow::Result<()> {
     options.clones = false;
     // The one measurement of the tree serves the change measures too.
     options.clone_tokens = args.json;
+    // The commit hook's one line stays one.
+    options.quiet_unreadable = args.hint;
     let project = Project::load(std::slice::from_ref(&repo), &options)?;
     let against = if args.staged {
         Against::Staged
@@ -73,6 +75,18 @@ fn review(args: &ReviewArgs, out: &mut impl Write) -> anyhow::Result<()> {
             .unwrap_or_else(|_| p.to_owned())
     };
     let mut r = review::review(&project, &repo, &against, &shown)?;
+    // A changed file that can't be read and that loading didn't name (no code, say).
+    let left: Vec<String> = r
+        .unreadable
+        .iter()
+        .map(|n| footprint::walk::tidy(&repo.join(n)).display().to_string())
+        .filter(|p| !project.unreadable.contains(p))
+        .collect();
+    if let Some(text) = footprint::walk::unreadable_text(&left)
+        && !args.hint
+    {
+        footprint::sanitize::eprintln(format_args!("fp review: left out of the change: {text}"));
+    }
     if args.json {
         // Only here: the text output doesn't pay for it.
         match review::change_measures(&repo, &against, &project) {

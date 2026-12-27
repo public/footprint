@@ -18,7 +18,8 @@ fp --exclude third_party/ --exclude 'experiments/**'   # leave vendored code out
 fp license               # footprint's licence and the third-party notices
 ```
 
-A path to measure or a repository that doesn't exist is an error: fp names it and exits 2 (`fp review`, which always exits 0, only names it; `fp mine report --repo`, which reads nothing there, also takes one the activity database knows).
+A path to measure or a repository that doesn't exist, or that may not be read, is an error: fp names it and exits 2 (`fp review`, which always exits 0, only names it; `fp mine report --repo`, which reads nothing there, also takes one the activity database knows).
+What can't be read inside a measured tree (a directory, a source file, a manifest such as `go.mod`; a script without an extension where dead code is computed) isn't measured, and one line on stderr says how many and names the first. What you leave out on purpose isn't named: for a directory that can't be opened, that takes `--exclude` or `[paths] exclude` leaving it out (`gen/`, `gen/*` or `gen/**`), one `.gitattributes` line that marks everything under it vendored or generated (`theirs/**`) with none that takes the mark off again, or `.gitignore` naming the directory itself (`gen/`). A `footprint.toml` or `footprint.calibration.json` that can't be read is an error.
 
 **`fp`** gives one overview of a project, from everything it has:
 
@@ -461,7 +462,10 @@ cyclomatic complexity, tokens, imported/local names and definition span.
 `--json` gives the same for a program.
 
 **`fp check`** takes limits and prints each file or function past one, then
-exits 1 (0 when all are within, 2 on an error). Limits: `--max-file-tokens`,
+exits 1 (0 when all are within, 2 on an error). When something can't be read
+and nothing read is past a limit, it can't tell: it doesn't print `within
+limits`, says so on stderr, exits 2, and lists what it couldn't read under
+`unreadable` in `--json`. Limits: `--max-file-tokens`,
 `--max-function-tokens`, `--max-cognitive`, `--max-branches`, `--max-reach-tokens`,
 `--max-cycle-size` (1 forbids cycles), `--max-imported-names`.
 `--findings KIND,...` also fails on the overview's findings of those kinds

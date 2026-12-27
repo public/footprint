@@ -74,6 +74,9 @@ pub struct Review {
     /// only when it could be measured (the reason is said on stderr otherwise).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub change_measures: Option<crate::change::Change>,
+    /// What the change names and can't be read, so none of the above counts it.
+    #[serde(skip)]
+    pub unreadable: Vec<String>,
 }
 
 /// A changed code file whose clean result fp can't vouch for: fp couldn't read all of it, or a
@@ -117,6 +120,57 @@ pub(crate) fn git(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
 /// it didn't exist then).
 type Change = (String, Option<Vec<u8>>, Option<Vec<u8>>);
 
+/// What a change to the working tree names that can't be read, relative to the repository: a
+/// file, or the directory that keeps the files in it from being looked at. A review of the index
+/// reads none of them.
+fn unreadable_in<'a>(
+    repo: &Path,
+    against: &Against,
+    names: impl IntoIterator<Item = &'a String>,
+) -> BTreeSet<String> {
+    let mut unread = BTreeSet::new();
+    if matches!(against, Against::Staged) {
+        return unread;
+    }
+    for name in names {
+        match std::fs::symlink_metadata(repo.join(name)) {
+            Ok(m) if m.is_file() => {
+                let opened = std::fs::File::open(repo.join(name));
+                if opened.is_err_and(|e| crate::walk::cannot_read(&e)) {
+                    unread.insert(name.clone());
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                let seen = Path::new(name)
+                    .ancestors()
+                    .find(|d| repo.join(d).symlink_metadata().is_ok());
+                if let Some(dir) = seen.filter(|d| !d.as_os_str().is_empty()) {
+                    unread.insert(dir.to_string_lossy().into_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+    unread
+}
+
+/// Whether `name` is one of `unread`, or in one.
+fn under(unread: &BTreeSet<String>, name: &str) -> bool {
+    unread.iter().any(|u| Path::new(name).starts_with(u))
+}
+
+/// Arguments for `git diff` that keep it from opening any of `unread`.
+fn without(unread: &BTreeSet<String>) -> Vec<String> {
+    let mut args: Vec<String> = unread
+        .iter()
+        .map(|u| format!(":(top,literal,exclude){u}"))
+        .collect();
+    if !args.is_empty() {
+        args.insert(0, "--".to_owned());
+    }
+    args
+}
+
 /// The changed paths and their contents before and after.
 fn changes(repo: &Path, against: &Against) -> Result<Vec<Change>> {
     let (base, names) = match against {
@@ -147,9 +201,11 @@ fn changes(repo: &Path, against: &Against) -> Result<Vec<Change>> {
         }
     };
     let names: BTreeSet<String> = names.into_iter().filter(|l| !l.is_empty()).collect();
+    // One that can't be read is left out, not taken for deleted.
+    let unread = unreadable_in(repo, against, &names);
     let names: Vec<String> = names
         .into_iter()
-        .filter(|n| crate::lang::Language::of(Path::new(n)).is_some())
+        .filter(|n| crate::lang::Language::of(Path::new(n)).is_some() && !under(&unread, n))
         .collect();
     // Every object in one `git cat-file --batch`, not two `git show` processes per file.
     let mut specs = Vec::new();
@@ -319,11 +375,18 @@ fn changed_names(repo: &Path, against: &Against) -> Result<Vec<String>> {
 
 /// The lines a change adds, for guidance diff triggers: git diff -U0 (staged against HEAD or
 /// the working tree against the base), plus every line of untracked files in the working tree.
-fn added_lines_for_guidance(repo: &Path, against: &Against) -> Result<Vec<String>> {
-    let out = match against {
-        Against::Staged => git_diff(repo, &["--cached", "-U0", "--no-renames", "HEAD"])?,
-        Against::WorkingTree(base) => git_diff(repo, &["-U0", "--no-renames", base])?,
+fn added_lines_for_guidance(
+    repo: &Path,
+    against: &Against,
+    unread: &BTreeSet<String>,
+) -> Result<Vec<String>> {
+    let leave = without(unread);
+    let mut args = match against {
+        Against::Staged => vec!["--cached", "-U0", "--no-renames", "HEAD"],
+        Against::WorkingTree(base) => vec!["-U0", "--no-renames", base],
     };
+    args.extend(leave.iter().map(String::as_str));
+    let out = git_diff(repo, &args)?;
     let mut lines = Vec::new();
     let mut in_hunk = false;
     for line in out.lines() {
@@ -742,11 +805,14 @@ fn numstat(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
 }
 
 /// Lines the change adds and removes, in every file (git's numstat; binary files count 0).
-pub(crate) fn changed_lines(repo: &Path, against: &Against) -> usize {
-    let out = match against {
-        Against::Staged => numstat(repo, &["--cached", "-z", "HEAD"]),
-        Against::WorkingTree(base) => numstat(repo, &["-z", base]),
+pub(crate) fn changed_lines(repo: &Path, against: &Against, unread: &BTreeSet<String>) -> usize {
+    let leave = without(unread);
+    let mut args = match against {
+        Against::Staged => vec!["--cached", "-z", "HEAD"],
+        Against::WorkingTree(base) => vec!["-z", base],
     };
+    args.extend(leave.iter().map(String::as_str));
+    let out = numstat(repo, &args);
     let text = String::from_utf8_lossy(&out.unwrap_or_default()).into_owned();
     crate::gitpath::numstat_z(&text)
         .iter()
@@ -886,7 +952,17 @@ pub fn review(
         .with_typing(&config.typing)?
         .with_clone_tokens(true);
     let guidance_paths = changed_names(repo, against)?;
-    let guidance_lines = added_lines_for_guidance(repo, against)?;
+    let unread = unreadable_in(repo, against, &guidance_paths);
+    // To be named: those the walk's rules don't leave out anyway.
+    let visible = crate::walk::Visible::new(repo, &project.exclude, project.left_out.clone())?;
+    let unreadable: BTreeSet<String> = unreadable_in(
+        repo,
+        against,
+        guidance_paths
+            .iter()
+            .filter(|n| visible.keep(Path::new(n), Some(Vec::new())).is_some()),
+    );
+    let guidance_lines = added_lines_for_guidance(repo, against, &unread)?;
     let guidance = project.guidance.fired(&guidance_paths, &guidance_lines);
     let not_measured: Vec<String> = guidance_paths
         .iter()
@@ -978,7 +1054,7 @@ pub fn review(
         }
     }
     // Per changed line of the whole change, every file included, as the research measured it.
-    names.changed_lines = changed_lines(repo, against);
+    names.changed_lines = changed_lines(repo, against, &unread);
     names.note(
         crate::calibrate::load(repo).and_then(|c| c.new_names_per_line_p75),
         &mut added,
@@ -1048,6 +1124,7 @@ pub fn review(
         guidance,
         unvouched,
         change_measures: None,
+        unreadable: unreadable.into_iter().collect(),
     })
 }
 
@@ -1284,6 +1361,8 @@ fn packaging_changes(repo: &Path, against: &Against, base: &str) -> Result<Vec<S
     };
     names.sort();
     names.dedup();
+    let unread = unreadable_in(repo, against, &names);
+    names.retain(|n| !under(&unread, n));
     Ok(names)
 }
 
@@ -2034,6 +2113,7 @@ mod tests {
             guidance: Vec::new(),
             unvouched,
             change_measures: None,
+            unreadable: Vec::new(),
         };
         let said = text(&r, Shown::default());
         assert!(
@@ -2074,6 +2154,7 @@ mod tests {
             guidance: Vec::new(),
             unvouched: Vec::new(),
             change_measures: None,
+            unreadable: Vec::new(),
         };
         let said = text(&r, Shown::default());
         assert_eq!(said, "fp review: COMMIT AS IS  (1 code file changed)\n");
@@ -2103,7 +2184,41 @@ mod tests {
         let repo = crate::diff_text::scratch::Repo::new("review");
         repo.unusual_settings();
         let against = Against::WorkingTree("HEAD~".into());
-        let got = added_lines_for_guidance(repo.path(), &against).unwrap();
+        let got = added_lines_for_guidance(repo.path(), &against, &BTreeSet::new()).unwrap();
         assert_eq!(got, ["++ new plus", "# note", "x8 = 80", "m = 3"]);
+    }
+
+    /// git takes a file in a directory that is shut for one that is gone: none of its lines count
+    /// as removed, and its name stands for the directory.
+    #[cfg(unix)]
+    #[test]
+    fn lines_of_a_file_that_cant_be_read_are_no_lines_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let repo = crate::diff_text::scratch::Repo::empty("unreadable");
+        let locked = repo.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        let shut = |mode| {
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        std::fs::write(repo.path().join("a.py"), "x = 1\n").unwrap();
+        std::fs::write(locked.join("b.py"), "y = 1\n".repeat(50)).unwrap();
+        repo.git(&["add", "."]);
+        repo.git(&["commit", "-q", "-m", "one"]);
+        std::fs::write(repo.path().join("a.py"), "x = 2\n").unwrap();
+        shut(0);
+        let refused = std::fs::read_dir(&locked).is_err();
+        let against = Against::WorkingTree("HEAD".into());
+        let names = ["a.py".to_owned(), "locked/b.py".to_owned()];
+        let unread = unreadable_in(repo.path(), &against, &names);
+        let lines = changed_lines(repo.path(), &against, &unread);
+        let staged = unreadable_in(repo.path(), &Against::Staged, &names);
+        shut(0o755);
+        assert!(
+            refused,
+            "these tests need a user that chmod shuts out (not root)"
+        );
+        assert_eq!(unread.into_iter().collect::<Vec<_>>(), ["locked"]);
+        assert_eq!(lines, 2);
+        assert!(staged.is_empty(), "the index is read from git's objects");
     }
 }

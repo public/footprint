@@ -11,7 +11,7 @@ use footprint::project::Project;
 use footprint::show;
 use serde::Serialize;
 
-use super::{Load, require_existing};
+use super::{Load, require_existing, require_readable};
 
 #[derive(Args)]
 pub struct ShowArgs {
@@ -54,6 +54,7 @@ fn agents_line(project: &Project, out: &mut impl Write) -> Result<()> {
 pub fn run(args: ShowArgs, out: &mut impl Write) -> Result<()> {
     require_existing(&args.root)?;
     for file in &args.files {
+        require_readable(file)?;
         if !file.is_file() {
             bail!("no file {}", file.display());
         }

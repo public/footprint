@@ -327,6 +327,18 @@ impl Calibration {
     }
 }
 
+/// Fails when a calibration is committed and may not be read: every finding it decides would be
+/// decided as if there were none.
+pub fn require_readable(repo: &Path) -> anyhow::Result<()> {
+    let file = repo.join(FILE);
+    match std::fs::File::open(&file) {
+        Err(e) if !crate::config::is_missing(&e) => {
+            Err(e).with_context(|| format!("reading {}", file.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// The calibration committed at `repo`'s root, if there is one fp can read.
 pub fn load(repo: &Path) -> Option<Calibration> {
     let text = std::fs::read_to_string(repo.join(FILE)).ok()?;

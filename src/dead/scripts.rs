@@ -29,6 +29,12 @@ fn python_shebang(first: &[u8]) -> bool {
     line.starts_with(b"#!") && String::from_utf8_lossy(line).contains("python")
 }
 
+/// The files among `bare` that can't be read, so whose uses are unknown.
+pub fn unreadable(bare: &[PathBuf]) -> impl Iterator<Item = &PathBuf> {
+    bare.iter()
+        .filter(|p| std::fs::File::open(p).is_err_and(|e| crate::walk::cannot_read(&e)))
+}
+
 /// Reads the scripts among `bare`, the files without an extension that the walk of the tree
 /// (`crate::walk::walk_files`) met.
 pub fn read(bare: &[PathBuf]) -> Scripts {

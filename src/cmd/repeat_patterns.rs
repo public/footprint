@@ -27,8 +27,12 @@ pub fn run(args: RepeatPatternsArgs, out: &mut impl Write) -> Result<()> {
         attributes: Some(Default::default()),
         ..Default::default()
     };
-    let (files, _, _) =
-        footprint::walk::measure_all_and_bare_without(&[dir], &exclude, &left_out, &rules, None)?;
+    let footprint::walk::Measured {
+        files, unreadable, ..
+    } = footprint::walk::measure_all_and_bare_without(&[dir], &exclude, &left_out, &rules, None)?;
+    if let Some(text) = footprint::walk::unreadable_text(&unreadable) {
+        footprint::sanitize::eprintln(format_args!("fp: not measured: {text}"));
+    }
     let mut seen = BTreeSet::new();
     for f in files.iter().filter(|f| !f.is_test) {
         for t in &f.clone_tokens {

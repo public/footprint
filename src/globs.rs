@@ -23,6 +23,11 @@ pub fn compile<S: AsRef<str>>(lines: &[S], what: &str) -> Result<Gitignore> {
         .with_context(|| format!("{what}: bad patterns"))
 }
 
+/// A file name no pattern spells out or meets by chance, short of a negated class (`[!a]*`
+/// meets it): what a list says of a file by this name in a directory, it says of whatever that
+/// directory could hold.
+pub const ANY_NAME: &str = "\u{1}any file\u{1}";
+
 /// Whether the repository-relative `path` matches: the path itself or any parent directory.
 /// Check the path before its parents, so a `!` negation can bring a file back even when its
 /// directory matched an earlier pattern (git's own check-ignore cannot re-include it). Skip

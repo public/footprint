@@ -148,7 +148,12 @@ fn readings(repo: &Repo) -> Vec<(&'static str, String)> {
         ("mined commits", format!("{commits:?}")),
         (
             "changed lines",
-            crate::review::changed_lines(dir, &Against::WorkingTree("HEAD~".into())).to_string(),
+            crate::review::changed_lines(
+                dir,
+                &Against::WorkingTree("HEAD~".into()),
+                &Default::default(),
+            )
+            .to_string(),
         ),
         (
             "first-parent changes",
@@ -256,7 +261,7 @@ fn relative() {
             format!("{blamed:?}"),
             format!("{:?}", git_diff(&below, &["-U0", "HEAD~", "HEAD"])),
             format!("{:?}", hook::changed_since(&below, Some("HEAD~"))),
-            crate::review::changed_lines(&below, &against).to_string(),
+            crate::review::changed_lines(&below, &against, &Default::default()).to_string(),
         ]
     };
     let plain = readings();

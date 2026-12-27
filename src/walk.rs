@@ -41,13 +41,24 @@ pub fn source_files(roots: &[PathBuf], exclude: &[String]) -> anyhow::Result<Vec
     Ok(walk_files(roots, exclude)?.0)
 }
 
+/// What a walk found.
+struct Walked {
+    files: Vec<SourceFile>,
+    /// The files without an extension.
+    bare: Vec<PathBuf>,
+    /// What it met and may not read (see [`cannot_read`]): directories it couldn't list, and
+    /// manifests it couldn't open. A source file is only found out when it is read.
+    unreadable: Vec<PathBuf>,
+}
+
 /// `source_files`, and with it the files without an extension (a script may be one: the dead-code
 /// sweep reads those whose first line is a shebang), from the same walk of the tree.
 pub fn walk_files(
     roots: &[PathBuf],
     exclude: &[String],
 ) -> anyhow::Result<(Vec<SourceFile>, Vec<PathBuf>)> {
-    walk_without(roots, exclude, &LeftOut::default())
+    let walked = walk_without(roots, exclude, &LeftOut::default())?;
+    Ok((walked.files, walked.bare))
 }
 
 /// What a project itself says to leave out, whose paths count from `base`, the project's root,
@@ -73,18 +84,29 @@ impl LeftOut {
             marked.then_some(".gitattributes")
         })
     }
+
+    /// Whether `.gitattributes` marks whatever the directory `dir`, which can't be listed,
+    /// could hold (see [`Attributes::marks_all`]).
+    fn marks_all_in(&self, dir: &Path) -> bool {
+        self.attributes.as_ref().is_some_and(|attributes| {
+            self.base
+                .split(dir)
+                .is_some_and(|(base, dir)| attributes.marks_all(base, &dir))
+        })
+    }
 }
 
 fn walk_without(
     roots: &[PathBuf],
     exclude: &[String],
     left_out: &LeftOut,
-) -> anyhow::Result<(Vec<SourceFile>, Vec<PathBuf>)> {
+) -> anyhow::Result<Walked> {
     // Not the walker's own overrides: they can't take back with `!`, as history's reading of
     // the same globs can.
     let excluded = globs::compile(exclude, "--exclude")?;
     let mut files = Vec::new();
     let mut bare = Vec::new();
+    let mut unreadable = Vec::new();
     for root in roots {
         // For a root the project leaves wholly out: what did.
         let mut kept = false;
@@ -116,7 +138,18 @@ fn walk_without(
                 false
             }
         });
-        for entry in walker.build().flatten() {
+        for entry in walker.build() {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(e) => {
+                    if let Some(dir) = unlisted(&e)
+                        && !left_out_dir(&excluded, left_out, root, dir)
+                    {
+                        unreadable.push(tidy(dir));
+                    }
+                    continue;
+                }
+            };
             if !entry.file_type().is_some_and(|t| t.is_file()) {
                 continue;
             }
@@ -135,6 +168,11 @@ fn walk_without(
                 continue;
             }
             let path = tidy(entry.path());
+            if read_by_name(entry.path())
+                && std::fs::File::open(entry.path()).is_err_and(|e| cannot_read(&e))
+            {
+                unreadable.push(path.clone());
+            }
             if entry.path().extension().is_none() {
                 bare.push(entry.path().to_path_buf());
             }
@@ -186,7 +224,70 @@ fn walk_without(
     });
     bare.sort();
     bare.dedup();
-    Ok((files, bare))
+    Ok(Walked {
+        files,
+        bare,
+        unreadable,
+    })
+}
+
+/// Whether an error on reading what the walk found means that it is there and fp can't have it:
+/// anything but that it is gone, as a file removed between listing and reading is.
+pub fn cannot_read(e: &std::io::Error) -> bool {
+    e.kind() != std::io::ErrorKind::NotFound
+}
+
+/// The directory an error of the walk says it couldn't list, if that is what it says.
+fn unlisted(e: &ignore::Error) -> Option<&Path> {
+    match e {
+        ignore::Error::WithPath { path, err } => {
+            err.io_error().filter(|e| cannot_read(e)).map(|_| &**path)
+        }
+        ignore::Error::WithDepth { err, .. } => unlisted(err),
+        _ => None,
+    }
+}
+
+/// Whether the directory `dir`, which can't be listed, is left out itself: a file in it would
+/// be, whatever it were called, as with `gen/`, `gen/*` and `gen/**`. (Of what `.gitignore`
+/// leaves out the walk only tells by not entering a directory it names.)
+fn left_out_dir(excluded: &Gitignore, left_out: &LeftOut, root: &Path, dir: &Path) -> bool {
+    let file = dir.join(globs::ANY_NAME);
+    let role = file.strip_prefix(root).unwrap_or(&file);
+    globs::matches(excluded, &role.to_string_lossy())
+        || left_out.base.relative(&file).is_some_and(|file| {
+            let mut lists = left_out.lists.iter();
+            lists.any(|(_, list)| globs::matches(list, &file))
+        })
+        || left_out.marks_all_in(dir)
+}
+
+/// Whether fp reads the file for what it says of the code around it: without it, imports don't
+/// resolve.
+fn read_by_name(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|name| {
+            matches!(
+                name,
+                "Cargo.toml"
+                    | "go.mod"
+                    | "package.json"
+                    | "jsconfig.json"
+                    | "pyproject.toml"
+                    | "setup.cfg"
+            ) || (name.starts_with("tsconfig") && name.ends_with(".json"))
+        })
+}
+
+/// What to say of paths that can't be read: how many, the first of them, and the way out.
+/// `None` when there are none.
+pub fn unreadable_text(unreadable: &[String]) -> Option<String> {
+    let first = unreadable.first()?;
+    Some(match unreadable.len() {
+        1 => format!("1 path can't be read: {first} (--exclude leaves it out)"),
+        n => format!("{n} paths can't be read, the first {first} (--exclude leaves them out)"),
+    })
 }
 
 /// Whether the file at `full`, `role` from the path measured, is left out: the walk's answer,
@@ -440,6 +541,16 @@ pub fn measure_all_cached(
     Ok((files, skipped))
 }
 
+/// A tree measured.
+pub struct Measured {
+    pub files: Vec<FileMetrics>,
+    pub skipped: Vec<Skipped>,
+    /// The files without an extension the walk met.
+    pub bare: Vec<PathBuf>,
+    /// What is there and couldn't be read, as reported, in order: nothing of it is measured.
+    pub unreadable: Vec<String>,
+}
+
 /// `measure_all_cached`, and the paths of the files without an extension the walk met.
 pub fn measure_all_and_bare(
     roots: &[PathBuf],
@@ -447,7 +558,8 @@ pub fn measure_all_and_bare(
     tests: &crate::testcode::TestRules,
     cache: Option<&Cache>,
 ) -> anyhow::Result<(Vec<FileMetrics>, Vec<Skipped>, Vec<PathBuf>)> {
-    measure_all_and_bare_without(roots, exclude, &LeftOut::default(), tests, cache)
+    let measured = measure_all_and_bare_without(roots, exclude, &LeftOut::default(), tests, cache)?;
+    Ok((measured.files, measured.skipped, measured.bare))
 }
 
 /// `measure_all_and_bare`, leaving out also what the project says to (see [`LeftOut`]).
@@ -457,24 +569,52 @@ pub fn measure_all_and_bare_without(
     left_out: &LeftOut,
     tests: &crate::testcode::TestRules,
     cache: Option<&Cache>,
-) -> anyhow::Result<(Vec<FileMetrics>, Vec<Skipped>, Vec<PathBuf>)> {
-    let (sources, bare) = walk_without(roots, exclude, left_out)?;
-    let results: Vec<Result<FileMetrics, Skipped>> = sources
+) -> anyhow::Result<Measured> {
+    let walked = walk_without(roots, exclude, left_out)?;
+    // Each file's measurement, and whether it couldn't be read.
+    let results: Vec<(Result<FileMetrics, Skipped>, bool)> = walked
+        .files
         .into_par_iter()
-        .map(|f| {
-            let header_counts = !(left_out.keep_generated || f.named);
-            measure_path(&f, header_counts, tests, cache)
+        .map(|f| match std::fs::read(&f.path) {
+            Ok(code) => {
+                let header_counts = !(left_out.keep_generated || f.named);
+                (measure_path(&f, &code, header_counts, tests, cache), false)
+            }
+            Err(e) => {
+                let skipped = Skipped {
+                    path: f.path.to_string_lossy().into_owned(),
+                    reason: e.to_string(),
+                };
+                (Err(skipped), cannot_read(&e))
+            }
         })
         .collect();
     let mut files = Vec::with_capacity(results.len());
     let mut skipped = Vec::new();
-    for r in results {
-        match r {
+    let mut unreadable: Vec<String> = walked
+        .unreadable
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    for (measured, unread) in results {
+        match measured {
             Ok(f) => files.push(f),
-            Err(s) => skipped.push(s),
+            Err(s) => {
+                if unread {
+                    unreadable.push(s.path.clone());
+                }
+                skipped.push(s);
+            }
         }
     }
-    Ok((files, skipped, bare))
+    unreadable.sort();
+    unreadable.dedup();
+    Ok(Measured {
+        files,
+        skipped,
+        bare: walked.bare,
+        unreadable,
+    })
 }
 
 pub(crate) const SAYS_GENERATED: &str = "generated: its header says so";
@@ -507,38 +647,34 @@ fn too_long(code: &[u8]) -> Option<&'static str> {
 
 fn measure_path(
     file: &SourceFile,
+    code: &[u8],
     header_counts: bool,
     tests: &crate::testcode::TestRules,
     cache: Option<&Cache>,
 ) -> Result<FileMetrics, Skipped> {
     let (path, role) = (&file.path, &file.role);
-    let skip = |reason: String| Skipped {
-        path: path.to_string_lossy().into_owned(),
-        reason,
-    };
-    let code = std::fs::read(path).map_err(|e| skip(e.to_string()))?;
     let Some(cache) = cache else {
         return measure_code(
             file,
             &tests.inputs(file.language, file.grammar, &file.role, path, header_counts),
-            &code,
+            code,
         );
     };
     let inputs = tests.inputs(file.language, file.grammar, role, path, header_counts);
     if let Some(disk) = &cache.disk {
-        let key = crate::filecache::Store::key(role, &code, &inputs);
+        let key = crate::filecache::Store::key(role, code, &inputs);
         if let Some(found) = disk.get(&key) {
             return relabel(found, path);
         }
-        let measured = measure_code(file, &inputs, &code);
+        let measured = measure_code(file, &inputs, code);
         disk.put(&key, &measured);
         return measured;
     }
-    let key = Cache::key(role, &code, inputs.is_test, header_counts);
+    let key = Cache::key(role, code, inputs.is_test, header_counts);
     if let Some(found) = cache.get(&key, path) {
         return found;
     }
-    let measured = measure_code(file, &inputs, &code);
+    let measured = measure_code(file, &inputs, code);
     cache.put(key, &measured);
     measured
 }
