@@ -2292,3 +2292,103 @@ fn python_a_cycle_of_bases_ends() {
     let d = go("py-mixin6", &[("app.py", &app)]);
     assert!(d.is_empty(), "{d:?}");
 }
+
+const HOOK_BASE: &str = "class Base:\n    registry = []\n\n    def __init_subclass__(cls, **kw):\n        super().__init_subclass__(**kw)\n        Base.registry.append(cls)\n";
+
+#[test]
+fn python_a_hook_class_imported_under_another_name_registers_its_subclasses() {
+    let app = "from base import Base as B\n\n\nclass A(B):\n    pass\n\n\nif __name__ == \"__main__\":\n    print(B.registry)\n";
+    let d = go("py-alias-hook", &[("app.py", app), ("base.py", HOOK_BASE)]);
+    assert!(d.is_empty(), "{d:?}");
+}
+
+#[test]
+fn python_a_hook_class_renamed_twice_registers_its_subclasses() {
+    let mid = "from base import Base as Middle\n";
+    let app = "from mid import Middle as B\n\n\nclass A(B):\n    pass\n\n\nif __name__ == \"__main__\":\n    print(B.registry)\n";
+    let d = go(
+        "py-alias-hook2",
+        &[("app.py", app), ("mid.py", mid), ("base.py", HOOK_BASE)],
+    );
+    assert!(d.is_empty(), "{d:?}");
+}
+
+#[test]
+fn python_a_class_without_a_hook_imported_under_another_name_leaves_subclasses_dead() {
+    let base = "class Base:\n    registry = []\n";
+    let app = "from base import Base as B\n\n\nclass A(B):\n    pass\n\n\nif __name__ == \"__main__\":\n    print(B.registry)\n";
+    let d = go("py-alias-nohook", &[("app.py", app), ("base.py", base)]);
+    assert_eq!(d, ["A:medium"]);
+}
+
+#[test]
+fn python_a_mixin_imported_under_another_name_is_reached() {
+    let mix = "class Guard:\n    def do_open(self):\n        return 1\n";
+    let app = "import urllib.request\nfrom mix import Guard as G\n\n\nclass Handler(G, urllib.request.HTTPHandler):\n    pass\n\n\nif __name__ == \"__main__\":\n    Handler()\n";
+    let d = go("py-alias-mixin", &[("app.py", app), ("mix.py", mix)]);
+    assert!(d.is_empty(), "{d:?}");
+}
+
+#[test]
+fn python_a_base_a_file_defines_itself_is_not_given_another_files_original() {
+    let one = "from base import Base as B\n\n\nprint(B.registry)\n";
+    let two = "class B:\n    pass\n\n\nclass A(B):\n    pass\n";
+    let d = go(
+        "py-alias-own",
+        &[("one.py", one), ("two.py", two), ("base.py", HOOK_BASE)],
+    );
+    assert_eq!(d, ["A:medium"]);
+}
+
+#[test]
+fn python_a_mixin_a_file_defines_itself_is_not_given_another_files_original() {
+    let mix = "class Guard:\n    def do_open(self):\n        return 1\n";
+    let one = "from mix import Guard as G\n\n\nprint(G)\n";
+    let two = "import urllib.request\n\n\nclass G:\n    def own(self):\n        return 1\n\n\nclass K(G, urllib.request.HTTPHandler):\n    pass\n\n\nK()\n";
+    let d = go(
+        "py-alias-own-mixin",
+        &[("mix.py", mix), ("one.py", one), ("two.py", two)],
+    );
+    assert_eq!(d, ["do_open:medium"]);
+}
+
+#[test]
+fn python_a_base_a_star_import_brings_in_is_followed_by_the_projects_aliases() {
+    let mid = "from base import Base as Middle\n";
+    let app = "from mid import *\n\n\nclass A(Middle):\n    pass\n\n\nif __name__ == \"__main__\":\n    print(Middle.registry)\n";
+    let d = go(
+        "py-alias-star",
+        &[("app.py", app), ("mid.py", mid), ("base.py", HOOK_BASE)],
+    );
+    assert!(d.is_empty(), "{d:?}");
+}
+
+#[test]
+fn python_a_base_renamed_to_two_originals_in_its_file_takes_both() {
+    let other = HOOK_BASE.replace("Base", "Other");
+    let app = "try:\n    from nothere import Thing as B\nexcept ImportError:\n    from other import Other as B\n\n\nclass A(B):\n    pass\n\n\nif __name__ == \"__main__\":\n    print(B.registry)\n";
+    let d = go("py-alias-two", &[("app.py", app), ("other.py", &other)]);
+    assert!(d.is_empty(), "{d:?}");
+}
+
+#[test]
+fn python_a_base_renamed_in_one_branch_and_defined_in_another_keeps_its_own_name() {
+    let app = "try:\n    from nothere import Base as B\nexcept ImportError:\n    class B:\n        registry = []\n\n        def __init_subclass__(cls, **kw):\n            B.registry.append(cls)\n\n\nclass A(B):\n    pass\n\n\nif __name__ == \"__main__\":\n    print(B.registry)\n";
+    let d = go("py-alias-branch", &[("app.py", app)]);
+    assert!(d.is_empty(), "{d:?}");
+}
+
+#[test]
+fn python_a_mixin_renamed_in_one_branch_and_defined_in_another_keeps_its_own_name() {
+    let app = "import urllib.request\n\ntry:\n    from nothere import Guard as G\nexcept ImportError:\n    class G:\n        def do_open(self):\n            return 1\n\n\nclass H(G, urllib.request.HTTPHandler):\n    pass\n\n\nif __name__ == \"__main__\":\n    H()\n";
+    let d = go("py-alias-branch-mixin", &[("app.py", app)]);
+    assert!(d.is_empty(), "{d:?}");
+}
+
+#[test]
+fn python_a_base_imported_plainly_and_renamed_inside_a_function_keeps_its_own_name() {
+    let mid = HOOK_BASE.replace("Base", "B");
+    let app = "from mid import B\n\n\ndef later():\n    from x import Y as B\n    return B\n\n\nclass A(B):\n    pass\n\n\nif __name__ == \"__main__\":\n    later()\n    print(B.registry)\n";
+    let d = go("py-alias-fn", &[("app.py", app), ("mid.py", &mid)]);
+    assert!(d.is_empty(), "{d:?}");
+}

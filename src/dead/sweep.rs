@@ -840,6 +840,98 @@ pub fn sweep(
     };
     let n = world.at.len();
 
+    let mut alias_of: HashMap<(Language, &str), Vec<&str>> = HashMap::new();
+    for f in files.iter() {
+        if let Some(d) = f.dead_facts.as_ref() {
+            for (a, o) in &d.aliases {
+                alias_of
+                    .entry((lang_of(f), a.as_str()))
+                    .or_default()
+                    .push(o.as_str());
+            }
+        }
+    }
+    for (a, o) in &pack.scripts.aliases {
+        alias_of
+            .entry((Language::Python, a.as_str()))
+            .or_default()
+            .push(o.as_str());
+    }
+    // The names a Python class's bases stand for: each as written, always, and besides it what
+    // the class's own file renames to it (`import ... as`, `from ... import X as Y`, every branch
+    // of an `if` or a `try`). A name the file defines as a class at its top level stands for
+    // itself and nothing else; one it does neither with (a star import, say) is asked of the
+    // project's aliases. What an original stands for in turn goes by the project's aliases, by
+    // name alone, so a name that can't be told stays among the answers: this errs towards "used",
+    // and no base has fewer names than its written one. Every rule that goes by a base's name
+    // asks these.
+    let mut closure: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut base_names: Vec<Vec<&str>> = vec![Vec::new(); n];
+    // Per file: what it renames to each name, and the classes it defines at its top level.
+    type Names<'a> = (HashMap<&'a str, Vec<&'a str>>, HashSet<&'a str>);
+    let mut file_names: HashMap<usize, Names> = HashMap::new();
+    for (g, slot) in base_names.iter_mut().enumerate() {
+        let d = world.def(g);
+        if d.kind != DefKind::Class || world.language(g) != Language::Python {
+            continue;
+        }
+        let fi = world.at[g].0;
+        let (renames, tops) = file_names.entry(fi).or_insert_with(|| {
+            let mut m: HashMap<&str, Vec<&str>> = HashMap::new();
+            for (a, o) in &world.facts(fi).aliases {
+                m.entry(a.as_str()).or_default().push(o.as_str());
+            }
+            let tops = (world.facts(fi).defs.iter())
+                .filter(|x| x.owner.is_none() && x.kind == DefKind::Class)
+                .map(|x| x.name.as_str())
+                .collect();
+            (m, tops)
+        });
+        let mut names: Vec<&str> = Vec::new();
+        let mut seen: HashSet<&str> = HashSet::new();
+        for (b, _) in &d.bases {
+            let b = b.as_str();
+            if seen.insert(b) {
+                names.push(b);
+            }
+            let roots: Vec<&str> = match renames.get(b) {
+                Some(v) => v.clone(),
+                None if tops.contains(b) => continue,
+                None => vec![b],
+            };
+            for r in roots {
+                let all = closure.entry(r).or_insert_with(|| {
+                    let mut list = vec![r];
+                    let mut set: HashSet<&str> = HashSet::from([r]);
+                    let mut i = 0;
+                    while i < list.len() {
+                        for &o in alias_of
+                            .get(&(Language::Python, list[i]))
+                            .into_iter()
+                            .flatten()
+                        {
+                            if set.insert(o) {
+                                list.push(o);
+                            }
+                        }
+                        i += 1;
+                    }
+                    // Only a project class's name can be looked up by a rule.
+                    list.retain(|&x| {
+                        (world.by_name.get(&(Language::Python, x)))
+                            .is_some_and(|v| v.iter().any(|&g| world.def(g).kind == DefKind::Class))
+                    });
+                    list
+                });
+                for &x in all.iter() {
+                    if seen.insert(x) {
+                        names.push(x);
+                    }
+                }
+            }
+        }
+        *slot = names;
+    }
     // Python classes that something outside can subclass or call into: a base the project
     // doesn't define (or is written dotted), or a project class that has one.
     let mut extensible: Vec<bool> = vec![false; n];
@@ -867,14 +959,11 @@ pub fn sweep(
             if world.language(g) != Language::Python {
                 continue;
             }
-            let inherits = world.def(g).bases.iter().any(|(b, _)| {
-                world
-                    .by_name
-                    .get(&(Language::Python, b.as_str()))
-                    .is_some_and(|v| {
-                        v.iter()
-                            .any(|&x| world.def(x).kind == DefKind::Class && extensible[x])
-                    })
+            let inherits = base_names[g].iter().any(|b| {
+                world.by_name.get(&(Language::Python, *b)).is_some_and(|v| {
+                    v.iter()
+                        .any(|&x| world.def(x).kind == DefKind::Class && extensible[x])
+                })
             });
             if inherits {
                 extensible[g] = true;
@@ -910,10 +999,10 @@ pub fn sweep(
             if world.language(g) != Language::Python {
                 continue;
             }
-            let inherits = world.def(g).bases.iter().any(|(b, _)| {
+            let inherits = base_names[g].iter().any(|b| {
                 world
                     .by_name
-                    .get(&(Language::Python, b.as_str()))
+                    .get(&(Language::Python, *b))
                     .is_some_and(|v| v.iter().any(|&x| hooked[x]))
             });
             if inherits {
@@ -927,12 +1016,9 @@ pub fn sweep(
     }
     // The classes derived from a hooked class, by its name.
     let mut derived: HashMap<&str, Vec<Gid>> = HashMap::new();
-    for g in 0..n {
-        let d = world.def(g);
-        if d.kind == DefKind::Class && world.language(g) == Language::Python {
-            for (b, _) in &d.bases {
-                derived.entry(b.as_str()).or_default().push(g);
-            }
+    for (g, names) in base_names.iter().enumerate() {
+        for &b in names {
+            derived.entry(b).or_default().push(g);
         }
     }
 
@@ -943,23 +1029,6 @@ pub fn sweep(
             .owner
             .map(|o| world.first[world.at[g].0] + o as usize)
     };
-    let mut alias_of: HashMap<(Language, &str), Vec<&str>> = HashMap::new();
-    for f in files.iter() {
-        if let Some(d) = f.dead_facts.as_ref() {
-            for (a, o) in &d.aliases {
-                alias_of
-                    .entry((lang_of(f), a.as_str()))
-                    .or_default()
-                    .push(o.as_str());
-            }
-        }
-    }
-    for (a, o) in &pack.scripts.aliases {
-        alias_of
-            .entry((Language::Python, a.as_str()))
-            .or_default()
-            .push(o.as_str());
-    }
     // Python classes that are test cases: a base named `TestCase` (or the async one, also
     // under another name), or a project class that is one (what is inside one is test code too).
     let mut test_class = vec![false; n];
@@ -1295,10 +1364,10 @@ pub fn sweep(
                 if extensible[g] {
                     let mut up = vec![g];
                     while let Some(c) = up.pop() {
-                        for (b, _) in &world.def(c).bases {
+                        for &b in &base_names[c] {
                             for &x in world
                                 .by_name
-                                .get(&(Language::Python, b.as_str()))
+                                .get(&(Language::Python, b))
                                 .into_iter()
                                 .flatten()
                             {
