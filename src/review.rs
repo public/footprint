@@ -228,10 +228,11 @@ fn changes(repo: &Path, against: &Against) -> Result<Vec<Change>> {
     Ok(out)
 }
 
-/// What `git show` would print for each of `specs` (`<rev>:<path>`, or `:<path>` for the index),
-/// `None` where git has no such blob, in one `git cat-file --batch`. A spec git can't be asked
-/// in one line (a name with a line break), an object that isn't a blob and any trouble with the
-/// batch go to `git show` one by one, as before.
+/// What `git cat-file blob` would print for each of `specs` (`<rev>:<path>`, or `:<path>` for
+/// the index), `None` where git has no such blob, in one `git cat-file --batch`. What isn't a blob at a path
+/// (a directory, a submodule's pointer: git has a tree or a commit there) is no file, and is
+/// `None` as a missing path is. A spec git can't be asked in one line (a name with a line break)
+/// and any trouble with the batch go to `git cat-file blob` one by one, which says the same.
 fn blobs(repo: &Path, specs: &[String]) -> Vec<Option<Vec<u8>>> {
     blobs_by(repo, specs, batch)
 }
@@ -245,7 +246,7 @@ fn blobs_by(
     let one_by_one = |specs: &[String]| -> Vec<Option<Vec<u8>>> {
         specs
             .iter()
-            .map(|s| git(repo, &["show", s, "--"]).ok())
+            .map(|s| git(repo, &["cat-file", "blob", s]).ok())
             .collect()
     };
     if specs.is_empty() {
@@ -284,7 +285,7 @@ fn batch(repo: &Path, specs: &[String]) -> Option<Vec<Option<Vec<u8>>>> {
             let _ = w.flush();
             // `stdin` drops here: git sees the end of the requests.
         });
-        let got = answers(repo, specs, &mut stdout);
+        let got = answers(specs, &mut stdout);
         if got.is_none() {
             // So the thread writing the requests, if git is no longer reading, gets an error.
             let _ = child.kill();
@@ -302,14 +303,10 @@ const FIRST_RESERVE: usize = 1 << 20;
 /// `None` where it isn't as expected, or shorter than it announced. The size it announces is
 /// no more than a claim until the bytes have come: the buffer starts at `FIRST_RESERVE` at most
 /// and grows with what arrives.
-fn answers(
-    repo: &Path,
-    specs: &[String],
-    stdout: &mut impl std::io::BufRead,
-) -> Option<Vec<Option<Vec<u8>>>> {
+fn answers(specs: &[String], stdout: &mut impl std::io::BufRead) -> Option<Vec<Option<Vec<u8>>>> {
     use std::io::Read;
     let mut got: Vec<Option<Vec<u8>>> = Vec::with_capacity(specs.len());
-    for spec in specs {
+    for _ in specs {
         let mut head = String::new();
         if stdout.read_line(&mut head).ok()? == 0 {
             return None;
@@ -324,20 +321,19 @@ fn answers(
         let size: usize = last.parse().ok()?;
         let kind = parts.next()?;
         let mut body = Vec::with_capacity(size.min(FIRST_RESERVE));
-        std::io::Read::take(&mut *stdout, size as u64)
-            .read_to_end(&mut body)
-            .ok()?;
-        if body.len() != size {
+        let mut object = std::io::Read::take(&mut *stdout, size as u64);
+        let read = if kind == "blob" {
+            object.read_to_end(&mut body).ok()?
+        } else {
+            // A tree or a commit is no file: its bytes are read past, not kept.
+            std::io::copy(&mut object, &mut std::io::sink()).ok()? as usize
+        };
+        if read != size {
             return None;
         }
         let mut newline = [0u8; 1];
         stdout.read_exact(&mut newline).ok()?;
-        // A tree or a tag is shown differently by `git show`: ask it.
-        got.push(if kind == "blob" {
-            Some(body)
-        } else {
-            git(repo, &["show", spec]).ok()
-        });
+        got.push((kind == "blob").then_some(body));
     }
     Some(got)
 }
@@ -1685,6 +1681,35 @@ mod tests {
         root
     }
 
+    /// `repo` gets a submodule's commit among its objects, and the index a pointer to it at `name`.
+    fn pointer_at(repo: &Path, name: &str) {
+        let sub = repo.with_file_name(format!(
+            "{}-sub",
+            repo.file_name().unwrap().to_string_lossy()
+        ));
+        let _ = std::fs::remove_dir_all(&sub);
+        std::fs::create_dir_all(&sub).unwrap();
+        let run = |dir: &Path, args: &[&str]| {
+            let o = Command::new("git")
+                .current_dir(dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{args:?}");
+            String::from_utf8(o.stdout).unwrap().trim().to_owned()
+        };
+        run(&sub, &["init", "-q"]);
+        std::fs::write(sub.join("x"), "1\n").unwrap();
+        run(&sub, &["add", "."]);
+        run(&sub, &["commit", "-q", "-m", "s"]);
+        let sha = run(&sub, &["rev-parse", "HEAD"]);
+        run(repo, &["fetch", "-q", sub.to_str().unwrap()]);
+        let info = format!("160000,{sha},{name}");
+        run(repo, &["update-index", "--add", "--cacheinfo", &info]);
+    }
+
     fn specs(names: &[&str]) -> Vec<String> {
         names.iter().map(|n| (*n).to_owned()).collect()
     }
@@ -1697,7 +1722,7 @@ mod tests {
         assert_eq!(got[0].as_deref(), Some(&vec![b'x'; 3 << 20][..]));
         assert_eq!(got[1].as_deref(), Some(&b"one\n"[..]));
         assert_eq!(got[2], None, "git has no such blob");
-        let one = |text: &[u8]| answers(&repo, &specs(&["a"]), &mut std::io::Cursor::new(text));
+        let one = |text: &[u8]| answers(&specs(&["a"]), &mut std::io::Cursor::new(text));
         assert_eq!(one(b"h blob 3\nabc\n"), Some(vec![Some(b"abc".to_vec())]));
         assert_eq!(one(b"a missing\n"), Some(vec![None]));
         // Fewer bytes than announced, no bytes, a missing newline, a head that isn't one.
@@ -1715,10 +1740,13 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_batch_is_answered_by_git_show_one_by_one() {
+    fn a_failed_batch_is_answered_one_by_one_as_git_cat_file_blob_says() {
         let repo = blob_repo("failed");
         let s = specs(&["HEAD:small", "HEAD:nothing", "HEAD:dir/f"]);
-        let shown: Vec<_> = s.iter().map(|s| git(&repo, &["show", s]).ok()).collect();
+        let shown: Vec<_> = s
+            .iter()
+            .map(|s| git(&repo, &["cat-file", "blob", s]).ok())
+            .collect();
         assert_eq!(shown[0].as_deref(), Some(&b"one\n"[..]));
         let got = blobs_by(&repo, &s, |_, _| None);
         assert_eq!(got, shown);
@@ -1729,14 +1757,70 @@ mod tests {
     }
 
     #[test]
-    fn an_object_that_is_not_a_blob_is_what_git_show_prints() {
+    fn a_pointer_or_a_directory_that_became_a_file_has_no_version_before() {
+        let repo = blob_repo("became");
+        pointer_at(&repo, "lib.py");
+        std::fs::create_dir_all(repo.join("bar.py")).unwrap();
+        std::fs::write(repo.join("bar.py/in.py"), "x = 1\n").unwrap();
+        let run = |args: &[&str]| {
+            let o = Command::new("git")
+                .current_dir(&repo)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{args:?}");
+        };
+        run(&["add", "bar.py"]);
+        run(&["commit", "-q", "-m", "a pointer and a directory"]);
+        // Each becomes a file, staged.
+        run(&["rm", "-q", "--cached", "lib.py"]);
+        run(&["rm", "-q", "-r", "--cached", "bar.py"]);
+        std::fs::remove_dir_all(repo.join("bar.py")).unwrap();
+        let _ = std::fs::remove_dir_all(repo.join("lib.py"));
+        for name in ["lib.py", "bar.py"] {
+            std::fs::write(repo.join(name), "y = 2\n").unwrap();
+        }
+        run(&["add", "lib.py", "bar.py"]);
+        let mut got = changes(&repo, &Against::Staged).unwrap();
+        got.retain(|c| c.0 == "lib.py" || c.0 == "bar.py");
+        let new = Some(b"y = 2\n".to_vec());
+        assert_eq!(
+            got,
+            vec![
+                ("bar.py".to_owned(), None, new.clone()),
+                ("lib.py".to_owned(), None, new),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_object_that_is_no_blob_is_no_file_by_the_batch_and_one_by_one_alike() {
         let repo = blob_repo("tree");
-        let s = specs(&["HEAD:dir", "HEAD:small"]);
+        // A directory (a tree), and a submodule's pointer whose commit is among the objects
+        // (`git show` would print it).
+        pointer_at(&repo, "ptr.py");
+        let s = specs(&[
+            "HEAD:dir",
+            "HEAD:small",
+            ":ptr.py",
+            "HEAD:nothing",
+            "HEAD:big",
+        ]);
+        let shown = git(&repo, &["show", ":ptr.py"]).unwrap();
+        assert!(
+            shown.starts_with(b"commit "),
+            "git show prints it: {shown:?}"
+        );
+        let one_by_one = blobs_by(&repo, &s, |_, _| None);
         let got = blobs(&repo, &s);
-        let shown = git(&repo, &["show", "HEAD:dir"]).unwrap();
-        assert!(shown.starts_with(b"tree HEAD:dir"), "{shown:?}");
-        assert_eq!(got[0].as_deref(), Some(&shown[..]));
         assert_eq!(got[1].as_deref(), Some(&b"one\n"[..]));
+        assert_eq!(got[4].as_deref(), Some(&vec![b'x'; 3 << 20][..]));
+        for i in [0, 2, 3] {
+            assert_eq!(got[i], None, "{}", s[i]);
+        }
+        assert_eq!(got, one_by_one, "the batch and one by one agree");
     }
 
     fn rust(code: &str) -> FileMetrics {
@@ -2052,9 +2136,9 @@ mod tests {
         for none in ["b.py", "b*.py", "b?.py", "b[1].py", "dir", "sm", "lib*.py"] {
             assert_eq!(at(none).unwrap(), None, "{none}");
         }
-        // Answered one by one (a name with a line break goes to `git show` so): a path with a
-        // glob character that isn't there is none (`git show REV:no*` alone prints nothing and
-        // succeeds), and one that is there is read.
+        // Answered one by one (a name with a line break goes to `git cat-file blob` so): a path
+        // with a glob character that isn't there is none (`git show REV:no*` alone prints nothing
+        // and succeeds), and one that is there is read.
         let one_by_one = blobs(&par, &["HEAD:no*\nx".to_owned(), "HEAD:a.py".to_owned()]);
         assert_eq!(one_by_one, vec![None, Some(b"x = 1\n".to_vec())]);
         // The pointer's commit is among the parent's objects too: `git show HEAD:sm` prints it.
