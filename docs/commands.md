@@ -116,6 +116,26 @@ loading, so the cache never goes stale. It is safe to delete at any time; a dama
 A `fp/commits-v1.jsonl` an earlier fp wrote stays beside it until you delete it, which is safe.
 `FP_CACHE_DIR=DIR` puts it elsewhere and `FP_CACHE_DIR=off` turns it off.
 
+**The measurement cache.** `fp review` (without `--json`), `check`, `couple` and `plan` without the
+copy search measure every file they read, which is most of their time. fp keeps each file's
+measurement in `fp/files-<build>-<time>-<pid>.seg` beside the history cache, under a key of the
+file's path in the project, its bytes, and everything else measuring reads (its language and
+grammar, test or not, the `[typing]` rules, whether a "generated" header counts), so a file is
+measured again only when one of those changed. Each run appends what it measured to a segment of
+its own, while it measures (a run the hook kills still leaves what it did), and each entry is
+checksummed and compressed by itself: a cut or damaged entry is measured again, and nothing is
+ever printed about the cache or changes the command's output or exit code. Another build of fp
+never reads the segments of this one (`build.rs` hashes its source, dependencies and compiler, and
+fp adds its own executable's size and time). Segments of one build are merged when there are more
+than eight; entries unused for 14 days are dropped (an entry's day is renewed only when segments
+are merged, so an entry in use can be dropped after 14 days too, and is then measured again), the
+directory is kept to about 64 MB (a merge trims it to 48 MB, other builds' segments first, then the
+least recently used; segments written in the last ten minutes are left alone, so a burst of
+writing can pass 64 MB until they settle), and other builds' segments go after 7 days. It is safe
+to delete the files or the directory at any time. `FP_CACHE_DIR` and `off` apply to it as to the
+history cache; fp believes what it finds there, so point it only at a directory that you alone can
+write to. `FP_CACHE_STATS=1` prints a run's hits and misses.
+
 **Most of your git settings don't move the figures.** Where fp counts from `git diff`, `log` or
 `blame`, it holds the settings that would change the answer (colour, context between hunks, prefixes,
 rename detection, the diff algorithm, external diff and textconv drivers, blame's ignored revisions

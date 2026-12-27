@@ -20,7 +20,9 @@ use serde::Serialize;
 pub use sweep::{Config, Kind as ProjectKind, find};
 
 /// What a definition is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, serde::Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Function,
@@ -167,7 +169,7 @@ pub struct Facts {
 }
 
 /// A definition reported as dead.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(serde::Deserialize, Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Dead {
     pub name: String,
     pub line: u32,
@@ -175,11 +177,11 @@ pub struct Dead {
     pub kind: Kind,
     pub confidence: Confidence,
     /// Under `allow(dead_code)`.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allowed: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Confidence {
     High,
@@ -188,7 +190,7 @@ pub enum Confidence {
 }
 
 /// A definition that only tests reach.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(serde::Deserialize, Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct TestOnly {
     pub name: String,
     pub line: u32,

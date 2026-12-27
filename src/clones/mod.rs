@@ -118,7 +118,7 @@ pub struct Clones {
 }
 
 /// One copy of a function, as `fp --json` lists it.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, serde::Deserialize)]
 pub struct Copy {
     pub path: String,
     pub function: String,

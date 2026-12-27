@@ -17,7 +17,7 @@ mod typescript;
 pub(crate) use rust::MODULE_DIR;
 
 /// How a file refers to another unit of code.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[derive(serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ImportKind {
     /// It reads items from it (`use`, `import`, `from … import`).
@@ -29,7 +29,7 @@ pub enum ImportKind {
 }
 
 /// One imported path, split into the module and the item taken from it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(serde::Deserialize, Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Import {
     /// The module path as written, e.g. `crate::proto` or `std::collections`.
     pub module: String,
@@ -107,7 +107,7 @@ impl Import {
 }
 
 /// A name a file declares at its top level, and the line it is declared on (1-based).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Declared {
     pub name: String,
     pub line: usize,
@@ -127,7 +127,7 @@ impl Declared {
 }
 
 /// What a file brings in and what it defines at its top level.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct FileFacts {
     pub imports: Vec<Import>,
     /// Names of the items the file declares at its top level (types, traits, functions…). A
@@ -174,7 +174,7 @@ pub struct FileFacts {
 /// binding) or `export { local as name } from "from"`. `local` is empty for a whole module
 /// (`export * as name from`) and `*` for `export * from`, which exports every name but
 /// `default`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Exported {
     pub name: String,
     pub local: String,

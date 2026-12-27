@@ -68,10 +68,8 @@ fn whole(files: &[(&str, &str)], changed: &BTreeSet<&str>) -> BTreeSet<(Place, P
                 footprint::measure::measure_file(
                     Path::new(path),
                     Path::new(path),
-                    language,
-                    grammar,
                     text.as_bytes(),
-                    &rules,
+                    &rules.inputs(language, grammar, Path::new(path), Path::new(path), true),
                 )
                 .unwrap(),
             )
@@ -633,10 +631,8 @@ fn real_history_short_way_equals_the_whole_search() {
                 let Ok(m) = footprint::measure::measure_file(
                     Path::new(path),
                     Path::new(path),
-                    language,
-                    grammar,
                     &code,
-                    &rules,
+                    &rules.inputs(language, grammar, Path::new(path), Path::new(path), true),
                 ) else {
                     continue;
                 };
@@ -943,10 +939,14 @@ fn files_measured_without_clone_tokens_or_dead_facts_are_an_error_not_zeros() {
             footprint::measure::measure_file(
                 Path::new("m.py"),
                 Path::new("m.py"),
-                language,
-                grammar,
                 text.as_bytes(),
-                rules,
+                &rules.inputs(
+                    language,
+                    grammar,
+                    Path::new("m.py"),
+                    Path::new("m.py"),
+                    true,
+                ),
             )
             .unwrap(),
         ]
@@ -986,10 +986,14 @@ fn files_measured_without_clone_tokens_or_dead_facts_are_an_error_not_zeros() {
         footprint::measure::measure_file(
             Path::new("m.py"),
             Path::new("m.py"),
-            language,
-            grammar,
             tiny.as_bytes(),
-            on,
+            &on.inputs(
+                language,
+                grammar,
+                Path::new("m.py"),
+                Path::new("m.py"),
+                true,
+            ),
         )
         .unwrap(),
     ];
@@ -1013,10 +1017,14 @@ fn a_version_at_the_parent_that_is_not_python_still_measures_so_no_error_is_reac
         footprint::measure::measure_file(
             Path::new("m.py"),
             Path::new("m.py"),
-            language,
-            grammar,
             text.as_bytes(),
-            &rules,
+            &rules.inputs(
+                language,
+                grammar,
+                Path::new("m.py"),
+                Path::new("m.py"),
+                true,
+            ),
         )
         .unwrap(),
     ];

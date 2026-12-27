@@ -18,6 +18,7 @@ pub mod dead;
 mod diff_settings_tests;
 mod diff_text;
 pub mod events;
+pub mod filecache;
 mod generated;
 mod gitpath;
 pub mod globs;

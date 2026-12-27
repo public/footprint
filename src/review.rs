@@ -328,7 +328,9 @@ fn measured(
 ) -> Option<FileMetrics> {
     let path = PathBuf::from(name);
     let (language, grammar) = crate::lang::Language::of(&path)?;
-    crate::measure::measure_file(&repo.join(name), &path, language, grammar, code, tests).ok()
+    let full = repo.join(name);
+    let inputs = tests.inputs(language, grammar, &path, &full, true);
+    crate::measure::measure_file(&full, &path, code, &inputs).ok()
 }
 
 /// The branches past which a function stands out: the repository's top 1% (at least 10), as
@@ -1109,10 +1111,8 @@ pub fn change_measures(
                 fresh.push(crate::measure::measure_file(
                     Path::new(&path),
                     rel,
-                    language,
-                    grammar,
                     bytes,
-                    &rules,
+                    &rules.inputs(language, grammar, rel, Path::new(&path), true),
                 )?);
             }
         }
@@ -1530,8 +1530,8 @@ mod tests {
         let path = Path::new("a.rs");
         let (language, grammar) = crate::lang::Language::of(path).unwrap();
         let tests = crate::testcode::TestRules::default();
-        crate::measure::measure_file(path, path, language, grammar, code.as_bytes(), &tests)
-            .unwrap()
+        let inputs = tests.inputs(language, grammar, path, path, true);
+        crate::measure::measure_file(path, path, code.as_bytes(), &inputs).unwrap()
     }
 
     /// A closure with `n` branches (plus one). Literals are blanked in the tokens, so closures of

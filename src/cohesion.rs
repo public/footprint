@@ -17,7 +17,7 @@ use serde::Serialize;
 use crate::lang::Language;
 
 /// One type's cohesion.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(serde::Deserialize, Clone, Debug, PartialEq, Serialize)]
 pub struct TypeCohesion {
     pub name: String,
     /// The line its first method group starts on (its `impl`, class or first method).

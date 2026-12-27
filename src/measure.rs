@@ -14,7 +14,7 @@ use crate::locality;
 use crate::testcode;
 
 /// One file's metrics.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, serde::Deserialize)]
 pub struct FileMetrics {
     pub path: String,
     pub language: Language,
@@ -38,7 +38,7 @@ pub struct FileMetrics {
     /// Whether it is a test file by its language's conventions.
     pub is_test: bool,
     /// The lines its inline tests span (1-based, inclusive), for a file that isn't a test file.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub test_regions: Vec<(usize, usize)>,
     /// The highest cognitive complexity of any of its code functions: its worst spot. (A sum
     /// over functions would be size again.)
@@ -50,7 +50,7 @@ pub struct FileMetrics {
     /// The deepest block nesting in any of its code functions.
     pub max_nesting: u32,
     /// Its types with two or more instance methods, and LCOM4 for each (`crate::cohesion`).
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub types: Vec<crate::cohesion::TypeCohesion>,
     /// The most disconnected method groups in any of its types (LCOM4); 0 without types.
     pub max_lcom4: usize,
@@ -83,11 +83,11 @@ pub struct FileMetrics {
     /// Its places of rules repeated in other functions (`crate::repeats`), the rules among them
     /// and the lines they cover; filled in with the clones. `None` (left out of the JSON) when the
     /// detector did not run, which is not a measured 0.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repeats: Vec<crate::repeats::Place>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repeated_rules: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rule_lines: Option<u64>,
     /// Whether the repeated-rule detector ran over the project this file is in. Not part of the
     /// output.
@@ -98,29 +98,29 @@ pub struct FileMetrics {
     #[serde(skip)]
     pub dead_facts: Option<Box<crate::dead::Facts>>,
     /// The definitions nothing reaches from the roots, outermost only, with their confidence.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dead: Vec<crate::dead::Dead>,
     /// Definitions that only tests reach (their roots left out).
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub test_only: Vec<crate::dead::TestOnly>,
     /// The measures of `dead`; `None` (left out of the JSON) where the sweep did not run, which
     /// is not a measured 0. `dead_definitions` and `dead_density` count high and medium items
     /// only; low items (a string spells the name) are in `dead` and in `dead_low`, not counted.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dead_definitions: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dead_density: Option<f64>,
     /// The lines of dead code and the lines of code `dead_density` is the share of; for the
     /// project's own share. Not part of the output.
     #[serde(skip)]
     pub dead_code_lines: (u32, u32),
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dead_high: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dead_medium: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dead_low: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub test_only_definitions: Option<u64>,
     /// Whether the sweep ran over the project this file is in. Not part of the output.
     #[serde(skip)]
@@ -159,7 +159,7 @@ fn is_zero(n: &usize) -> bool {
 }
 
 /// One function's (or method's) metrics.
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[derive(serde::Deserialize, Clone, Debug, Default, PartialEq, Serialize)]
 pub struct FunctionMetrics {
     /// The function's name, qualified by the classes, impls or modules around it.
     pub name: String,
@@ -201,10 +201,10 @@ pub struct FunctionMetrics {
     /// Its normalised tokens when the clone detector compares it, else 0.
     pub compared_tokens: usize,
     /// How many copies it has (`copies` lists the most similar).
-    #[serde(skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub copy_count: usize,
     /// The functions it is a copy of, with where they are.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub copies: Vec<crate::clones::Copy>,
 }
 
@@ -218,10 +218,10 @@ pub fn measure_source(
     measure_file(
         path,
         path,
-        language,
-        grammar,
         code,
-        &testcode::TestRules::default().with_clone_tokens(false),
+        &testcode::TestRules::default()
+            .with_clone_tokens(false)
+            .inputs(language, grammar, path, path, true),
     )
 }
 
@@ -383,11 +383,17 @@ fn walk_once(
 pub fn measure_file(
     path: &Path,
     role_path: &Path,
-    language: Language,
-    grammar: LANG,
     code: &[u8],
-    tests: &testcode::TestRules,
+    inputs: &testcode::MeasureInputs,
 ) -> Result<FileMetrics> {
+    let testcode::MeasureInputs {
+        language,
+        grammar,
+        is_test,
+        header_counts: _,
+        typing,
+        clone_tokens: keep_tokens,
+    } = *inputs;
     let display = path.to_string_lossy().into_owned();
     let ast = Ast::parse(Source::new(grammar, code).with_name(Some(display.clone())))
         .with_context(|| format!("parsing {display}"))?;
@@ -397,7 +403,6 @@ pub fn measure_file(
 
     let mut functions = Vec::new();
     collect_functions(&unit, &mut Vec::new(), &mut functions);
-    let is_test = tests.is_measured_test(language, role_path, path);
     let types = crate::cohesion::types(language, ast.as_tree_sitter(), code);
     let sequential: std::collections::BTreeSet<String> = types
         .iter()
@@ -410,8 +415,8 @@ pub fn measure_file(
         role_path,
         is_test,
         &sequential,
-        &tests.typing,
-        tests.clone_tokens,
+        typing,
+        keep_tokens,
     );
     let Walked {
         mut facts,

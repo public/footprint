@@ -41,7 +41,7 @@ pub enum Paths {
 }
 
 /// One candidate subtree.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Sub {
     pub hash: u64,
     /// The hash of the nearest candidate that holds this one (0 when none does): a rule that is

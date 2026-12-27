@@ -73,7 +73,7 @@ pub struct Repeats {
 }
 
 /// One place of a rule, as `fp --json` lists it for a file.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, serde::Deserialize)]
 pub struct Place {
     /// The group, as an index in `Repeats::groups` (the same rule has the same number in every
     /// file of the report).

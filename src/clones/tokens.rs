@@ -16,7 +16,7 @@ use big_code_analysis::tree_sitter::Node;
 use crate::lang::Language;
 
 /// One function's normalised tokens.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct FnTokens {
     /// Which of the file's functions (`FileMetrics::functions`).
     pub function: usize,

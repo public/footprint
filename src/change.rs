@@ -197,10 +197,8 @@ pub fn between_reading(
             files.push(measure::measure_file(
                 Path::new(path),
                 Path::new(path),
-                language,
-                grammar,
                 text.as_bytes(),
-                &tests,
+                &tests.inputs(language, grammar, Path::new(path), Path::new(path), true),
             )?);
         }
     }
@@ -496,10 +494,14 @@ fn measure_core(
                     measure::measure_file(
                         Path::new(&edit.path),
                         Path::new(&edit.role),
-                        *language,
-                        grammar,
                         b,
-                        setup.tests,
+                        &setup.tests.inputs(
+                            *language,
+                            grammar,
+                            Path::new(&edit.role),
+                            Path::new(&edit.path),
+                            true,
+                        ),
                     )
                     .with_context(|| {
                         format!("{}: its version at the parent can't be measured", edit.path)

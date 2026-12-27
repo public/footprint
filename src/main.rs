@@ -84,7 +84,7 @@ enum Command {
 }
 
 fn main() -> ExitCode {
-    match run() {
+    let code = match run() {
         Ok(code) => code,
         // The reader went away (`fp show x | head`): not a failure.
         Err(e) if broken_pipe(&e) => ExitCode::SUCCESS,
@@ -92,7 +92,11 @@ fn main() -> ExitCode {
             footprint::sanitize::eprintln(format_args!("fp: {e:#}"));
             ExitCode::from(2)
         }
-    }
+    };
+    // The output is out; only now the cache tidies its files.
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+    footprint::filecache::finish_all();
+    code
 }
 
 fn run() -> Result<ExitCode> {

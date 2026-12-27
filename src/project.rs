@@ -254,13 +254,22 @@ impl Project {
                 options.clones || options.clone_tokens
             ));
         }
+        // Without clone tokens a file's measurement is a function of its bytes and its rules,
+        // and is kept on disk between runs.
+        let on_disk = (options.cache.is_none() && !(options.clones || options.clone_tokens))
+            .then(|| repo.as_deref().and_then(crate::filecache::open_for))
+            .flatten()
+            .map(crate::walk::Cache::on_disk);
         let (mut files, skipped, bare) = crate::walk::measure_all_and_bare_without(
             &roots,
             &exclude,
             &left_out,
             &rules,
-            options.cache.as_deref(),
+            options.cache.as_deref().or(on_disk.as_ref()),
         )?;
+        if let Some(c) = &on_disk {
+            c.flush_disk();
+        }
         // Before the clones: the facts are given back before that search holds its tokens.
         if options.clones {
             crate::dead::find(&mut files, &config.dead, &{

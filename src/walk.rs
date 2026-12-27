@@ -15,7 +15,7 @@ use crate::lang::Language;
 use crate::measure::{FileMetrics, measure_file};
 
 /// A file footprint tried to measure and couldn't.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, serde::Deserialize)]
 pub struct Skipped {
     pub path: String,
     pub reason: String,
@@ -278,6 +278,9 @@ pub fn tidy(path: &Path) -> PathBuf {
 /// are in the key; the cache empties itself when that one changes (`scope`).
 #[derive(Default)]
 pub struct Cache {
+    /// The measurements kept on disk between runs, when this cache is one for them: it then
+    /// holds nothing in memory.
+    disk: Option<std::sync::Arc<crate::filecache::Store>>,
     scope: std::sync::Mutex<String>,
     files: std::sync::Mutex<std::collections::HashMap<CacheKey, Entry>>,
     /// The number of the snapshot being loaded (`begin_snapshot` counts them).
@@ -357,6 +360,21 @@ impl Cache {
         (role, len, h.finish(), is_test, header_counts)
     }
 
+    /// A cache of the measurements on disk (`filecache`) and nothing else.
+    pub fn on_disk(store: std::sync::Arc<crate::filecache::Store>) -> Cache {
+        Cache {
+            disk: Some(store),
+            ..Cache::default()
+        }
+    }
+
+    /// Appends the measurements of this run that are still buffered to the file on disk.
+    pub fn flush_disk(&self) {
+        if let Some(d) = &self.disk {
+            d.flush();
+        }
+    }
+
     fn get(&self, key: &CacheKey, path: &Path) -> Option<Result<FileMetrics, Skipped>> {
         let now = self.snapshot.load(std::sync::atomic::Ordering::Relaxed);
         let found = {
@@ -368,18 +386,7 @@ impl Cache {
             entry.used = now;
             entry.measured.clone()
         };
-        // The same file under another snapshot's directory.
-        let shown = path.to_string_lossy().into_owned();
-        Some(match found {
-            Ok(mut f) => {
-                f.path = shown;
-                Ok(f)
-            }
-            Err(mut s) => {
-                s.path = shown;
-                Err(s)
-            }
-        })
+        Some(relabel(found, path))
     }
 
     fn put(&self, key: CacheKey, measured: &Result<FileMetrics, Skipped>) {
@@ -394,6 +401,22 @@ impl Cache {
                     used,
                 },
             );
+    }
+}
+
+/// A stored measurement as the file at `path` now: the same file may have been measured under
+/// another snapshot's directory, another worktree, or from another directory.
+fn relabel(found: Result<FileMetrics, Skipped>, path: &Path) -> Result<FileMetrics, Skipped> {
+    let shown = path.to_string_lossy().into_owned();
+    match found {
+        Ok(mut f) => {
+            f.path = shown;
+            Ok(f)
+        }
+        Err(mut s) => {
+            s.path = shown;
+            Err(s)
+        }
     }
 }
 
@@ -454,7 +477,15 @@ pub fn measure_all_and_bare_without(
     Ok((files, skipped, bare))
 }
 
-const SAYS_GENERATED: &str = "generated: its header says so";
+pub(crate) const SAYS_GENERATED: &str = "generated: its header says so";
+pub(crate) const TOO_LONG: &str =
+    "minified or generated: its lines are too long for a person to have written";
+
+/// Whether a skip's reason is one of the texts that hold no path and no time: what a measurement
+/// cache may keep for a file whatever directory it is read from.
+pub(crate) fn names_no_path(reason: &str) -> bool {
+    reason == SAYS_GENERATED || reason == TOO_LONG
+}
 
 /// Why `code` reads as machine-written by its shape, if it does: lines too long for a person to
 /// have written (averaging over 300 bytes, or lines over 2,000 bytes making up most of it: a
@@ -471,8 +502,7 @@ fn too_long(code: &[u8]) -> Option<&'static str> {
         .filter(|l| l.len() > 2_000)
         .map(<[u8]>::len)
         .sum();
-    (code.len() / lines > 300 || long * 2 > code.len())
-        .then_some("minified or generated: its lines are too long for a person to have written")
+    (code.len() / lines > 300 || long * 2 > code.len()).then_some(TOO_LONG)
 }
 
 fn measure_path(
@@ -488,37 +518,42 @@ fn measure_path(
     };
     let code = std::fs::read(path).map_err(|e| skip(e.to_string()))?;
     let Some(cache) = cache else {
-        return measure_code(file, header_counts, tests, &code);
+        return measure_code(
+            file,
+            &tests.inputs(file.language, file.grammar, &file.role, path, header_counts),
+            &code,
+        );
     };
-    let is_test = tests.is_measured_test(file.language, role, path);
-    let key = Cache::key(role, &code, is_test, header_counts);
+    let inputs = tests.inputs(file.language, file.grammar, role, path, header_counts);
+    if let Some(disk) = &cache.disk {
+        let key = crate::filecache::Store::key(role, &code, &inputs);
+        if let Some(found) = disk.get(&key) {
+            return relabel(found, path);
+        }
+        let measured = measure_code(file, &inputs, &code);
+        disk.put(&key, &measured);
+        return measured;
+    }
+    let key = Cache::key(role, &code, inputs.is_test, header_counts);
     if let Some(found) = cache.get(&key, path) {
         return found;
     }
-    let measured = measure_code(file, header_counts, tests, &code);
+    let measured = measure_code(file, &inputs, &code);
     cache.put(key, &measured);
     measured
 }
 
 fn measure_code(
     file: &SourceFile,
-    header_counts: bool,
-    tests: &crate::testcode::TestRules,
+    inputs: &crate::testcode::MeasureInputs,
     code: &[u8],
 ) -> Result<FileMetrics, Skipped> {
     let skip = |reason: String| Skipped {
         path: file.path.to_string_lossy().into_owned(),
         reason,
     };
-    let SourceFile {
-        path,
-        role,
-        language,
-        grammar,
-        ..
-    } = file;
-    let (language, grammar) = (*language, *grammar);
-    if header_counts && crate::generated::header_says_so(code, Some(language)) {
+    let SourceFile { path, role, .. } = file;
+    if inputs.header_counts && crate::generated::header_says_so(code, Some(inputs.language)) {
         return Err(skip(SAYS_GENERATED.into()));
     }
     if let Some(why) = too_long(code) {
@@ -526,7 +561,7 @@ fn measure_code(
     }
     let cancel = big_code_analysis::ParseCancel::new();
     let _watch = watchdog::watch(cancel.clone(), PARSE_LIMIT);
-    let measured = cancel.run(|| measure_file(path, role, language, grammar, code, tests));
+    let measured = cancel.run(|| measure_file(path, role, code, inputs));
     if cancel.is_cancelled() {
         return Err(skip(format!(
             "parsing took over {} s (tree-sitter's error recovery on this file)",

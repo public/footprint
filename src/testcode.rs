@@ -44,6 +44,42 @@ pub struct TestRules {
     pub clone_tokens: bool,
 }
 
+/// Everything `measure_file` reads besides the file's own bytes and name. A stored measurement
+/// is good for the same bytes under the same inputs; the key of one (`key_text`) names every
+/// field, so a field added here doesn't compile until it is in the key.
+#[derive(Clone, Debug)]
+pub struct MeasureInputs<'a> {
+    /// The language it is measured as (decided by its path, which for a link isn't its role).
+    pub language: Language,
+    /// The grammar it is parsed with. `.ts` and `.tsx` are one language and two grammars
+    /// (`<T>x` is an assertion in one and an element in the other), and a file named on the
+    /// command line has no role to tell them apart by.
+    pub grammar: big_code_analysis::LANG,
+    /// Whether the file is test code.
+    pub is_test: bool,
+    /// Whether a header saying "generated" leaves the file out.
+    pub header_counts: bool,
+    /// What counts as a type escape, assertion and suppression.
+    pub typing: &'a crate::typing::Rules,
+    /// Whether to keep each function's tokens for the duplication measures.
+    pub clone_tokens: bool,
+}
+
+impl MeasureInputs<'_> {
+    /// The inputs as text: equal text, equal inputs.
+    pub fn key_text(&self) -> String {
+        let MeasureInputs {
+            language,
+            grammar,
+            is_test,
+            header_counts,
+            typing,
+            clone_tokens,
+        } = self;
+        format!("{language:?} {grammar:?} {is_test} {header_counts} {clone_tokens} {typing:?}")
+    }
+}
+
 impl Default for TestRules {
     fn default() -> Self {
         TestRules::new(&crate::config::Tests::default()).expect("the default rules compile")
@@ -66,6 +102,25 @@ impl TestRules {
     pub fn with_typing(mut self, config: &crate::config::Typing) -> anyhow::Result<Self> {
         self.typing = crate::typing::Rules::new(config)?;
         Ok(self)
+    }
+
+    /// What measuring the file at `path` (`role` within the project) reads from these rules.
+    pub fn inputs(
+        &self,
+        language: Language,
+        grammar: big_code_analysis::LANG,
+        role: &Path,
+        path: &Path,
+        header_counts: bool,
+    ) -> MeasureInputs<'_> {
+        MeasureInputs {
+            language,
+            grammar,
+            is_test: self.is_measured_test(language, role, path),
+            header_counts,
+            typing: &self.typing,
+            clone_tokens: self.clone_tokens,
+        }
     }
 
     /// These rules, with the tokens for duplication kept or not.
