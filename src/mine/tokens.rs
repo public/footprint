@@ -938,7 +938,7 @@ pub fn analyse(
                 .filter(|&i| is_control || rows[i].values.contains_key(predictor))
                 .collect();
             let pick = |v: &[f64]| have.iter().map(|&i| v[i]).collect::<Vec<f64>>();
-            let x = pick(&col(predictor));
+            let x: Vec<f64> = have.iter().map(|&i| rows[i].values[predictor]).collect();
             let y = pick(&y);
             let ctl: Vec<Vec<f64>> = controls.iter().map(|c| pick(c)).collect();
             let ctl_refs: Vec<&[f64]> = ctl.iter().map(Vec::as_slice).collect();
@@ -1281,5 +1281,70 @@ mod tests {
         let diff = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -2 +2 @@\n-a\n\\ No newline at end of file\n+b\n\\ No newline at end of file\n";
         assert_eq!(patch_new_lines(diff)["x"], BTreeSet::from([2]));
         assert_eq!(patch_old_lines(diff)["x"], BTreeSet::from([2]));
+    }
+
+    #[test]
+    fn a_task_that_adds_no_line_is_left_out_of_comment_share_alone() {
+        let repos = std::env::temp_dir().join(format!("fp-tokens-noadd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repos);
+        let repo = repos.join("o__r");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let commit = |text: &str| {
+            std::fs::write(repo.join("m.py"), text).unwrap();
+            git(&["add", "m.py"]);
+            git(&["commit", "-q", "-m", "c"]);
+        };
+        git(&["init", "-q"]);
+        let mut body = "def f():\n    return 2\n".to_owned();
+        commit(&body);
+        let (mut tasks, mut runs) = (Vec::new(), Vec::new());
+        // Four tasks add a line; the fifth only removes one. A configuration's runs are scored
+        // from five tasks up.
+        for i in 0..5 {
+            body = if i < 4 {
+                body.replace("    return", &format!("    a{i} = {i}\n    return"))
+            } else {
+                body.replace("    a0 = 0\n", "")
+            };
+            commit(&body);
+            tasks.push(Task {
+                instance_id: format!("t{i}"),
+                repo: "o/r".into(),
+                base_commit: git(&["rev-parse", "HEAD~"]).trim().to_owned(),
+                patch: git(&["diff", "HEAD~", "HEAD"]),
+                head_commit: None,
+            });
+            runs.push(Run {
+                source: "s".into(),
+                model: "m".into(),
+                instance_id: format!("t{i}"),
+                input_tokens: Some(f64::from(10 + i)),
+                ..Run::default()
+            });
+        }
+        let report = analyse(&runs, &tasks, &repos, |_, _| {}).unwrap();
+        let _ = std::fs::remove_dir_all(&repos);
+        let n = |predictor: &str| {
+            report
+                .correlations
+                .iter()
+                .find(|c| c.outcome == "total_tokens" && c.predictor == predictor)
+                .unwrap()
+                .n
+        };
+        assert_eq!(n("comment_share_added"), 4);
+        assert_eq!(n("comments_added"), 5);
+        assert_eq!(n("patch_lines"), 5);
     }
 }
