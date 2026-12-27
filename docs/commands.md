@@ -137,14 +137,15 @@ history cache; fp believes what it finds there, so point it only at a directory 
 write to. `FP_CACHE_STATS=1` prints a run's hits and misses.
 
 **Most of your git settings don't move the figures.** Where fp counts from `git diff`, `log` or
-`blame`, it holds the settings that would change the answer (colour, context between hunks, prefixes,
-rename detection, the diff algorithm, external diff and textconv drivers, blame's ignored revisions
-and the like) at git's own defaults. Not held, so these can still move a figure: `diff.relative` (not
-yet); `diff.<driver>.binary`, which like a `binary` attribute makes git count a file as binary;
-`submodule.<name>.ignore`, which can hide a submodule's change; and what your own setup leaves out of
-files or rewrites in them. Files your `core.excludesFile` ignores aren't measured, and where fp
-measures a past commit from a `git archive` export, your `export-ignore` attributes leave files out
-and `core.autocrlf`, `core.eol` and filters change their bytes.
+`blame`, it holds the settings that would change the answer (colour, context between hunks,
+prefixes, relative paths, rename detection, the diff algorithm, external diff and textconv drivers,
+blame's ignored revisions and the like) at git's own defaults, and where it measures a past commit
+from a `git archive` export, `core.autocrlf` and `core.eol`. Not held, so these can still move a
+figure: `diff.<driver>.binary`, which like a `binary` attribute makes git count a file as binary;
+`submodule.<name>.ignore`, which can hide a submodule's change (the history cache keeps what was
+counted under it, so after changing it delete `fp/commits-v2.jsonl`); and what your own setup leaves
+out of files or rewrites in them. Files your `core.excludesFile` ignores aren't measured, and in
+those exports your `export-ignore` attributes leave files out and your filters change their bytes.
 
 **`fp plan FILE...`** is for an agent about to change files: for each, a verdict,
 *consider refactoring first* or *fine to change*, the reasons in a few words, the files that

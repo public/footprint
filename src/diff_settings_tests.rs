@@ -1,5 +1,5 @@
 //! The user's git settings that would move what fp reads from git, a test for each: a
-//! repository that sets it reads as it does without. Without the setting's pin in
+//! repository that sets it reads, or is exported, as it is without. Without the setting's pin in
 //! `diff_text.rs` (or, for blame, `mine/szz.rs`) its test fails.
 
 use std::os::unix::fs::PermissionsExt;
@@ -9,6 +9,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use crate::diff_text::git_diff;
 use crate::diff_text::scratch::Repo;
 use crate::lang::Language;
+use crate::mine::snapshot_tree::ReuseTree;
 use crate::mine::{git, hook, szz};
 use crate::review::Against;
 
@@ -224,3 +225,95 @@ setting!(
     blame_ignore_revs,
     "blame.ignoreRevsFile" = ".git/ignore-revs"
 );
+
+/// Run from below the root, `diff.relative` would leave out every path outside the directory and
+/// name the rest from there.
+#[test]
+fn relative() {
+    let repo = Repo::empty("relative");
+    let dir = repo.path();
+    let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+    let below = dir.join("below");
+    std::fs::create_dir(&below).unwrap();
+    write("below/in.py", "a = 1\nb = 2\n");
+    write("out.py", "c = 3\n");
+    repo.git(&["add", "."]);
+    repo.git(&["commit", "-q", "-m", "one"]);
+    write("below/in.py", "a = 1\nb = 20\n");
+    write("out.py", "c = 30\n");
+    repo.git(&["commit", "-q", "-a", "-m", "fix: two"]);
+    let readings = || {
+        let options = git::Options {
+            max_files: 100,
+            exclude: Vec::new(),
+            log_args: Vec::new(),
+        };
+        let commits = git::mine(&below, &options).unwrap();
+        let blamed = szz::mine(&below, &commits, |_, _| {}).unwrap().inducing;
+        let against = Against::WorkingTree("HEAD~".into());
+        [
+            format!("{commits:?}"),
+            format!("{blamed:?}"),
+            format!("{:?}", git_diff(&below, &["-U0", "HEAD~", "HEAD"])),
+            format!("{:?}", hook::changed_since(&below, Some("HEAD~"))),
+            crate::review::changed_lines(&below, &against).to_string(),
+        ]
+    };
+    let plain = readings();
+    for got in &plain[..4] {
+        assert!(
+            got.contains("below/in.py") && got.contains("out.py"),
+            "{got}"
+        );
+    }
+    assert_eq!(plain[4], "4");
+    repo.git(&["config", "diff.relative", "true"]);
+    assert_eq!(readings(), plain);
+}
+
+/// A past commit is exported with the same bytes with `key` set as without, both whole and
+/// brought up from the commit before: a file no attribute speaks of, one the repository's
+/// `.gitattributes` calls text, and one it says ends its lines with CRLF.
+fn exports_the_same(name: &str, key: &str, value: &str) {
+    let repo = Repo::empty(name);
+    let dir = repo.path();
+    let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+    let files = ["plain.py", "text.txt", "own.bat"];
+    write(".gitattributes", "*.txt text\n*.bat eol=crlf\n");
+    let commits = ["one", "two"].map(|text| {
+        for file in files {
+            write(file, &format!("{text}\n"));
+        }
+        repo.git(&["add", "."]);
+        repo.git(&["commit", "-q", "-m", text]);
+        repo.git(&["rev-parse", "HEAD"])
+    });
+    let export = |into: &str| {
+        let scratch = dir.join(".git").join(into);
+        let mut reuse = ReuseTree::default();
+        let trees = commits.each_ref().map(|commit| {
+            let tree = reuse.prepare(&scratch, "repo", dir, commit).unwrap();
+            let read = files.map(|f| std::fs::read_to_string(tree.join(f)).unwrap());
+            (tree, read)
+        });
+        assert_eq!(trees[0].0, trees[1].0, "the second is brought up in place");
+        trees.map(|(_, read)| read)
+    };
+    let plain = export("without");
+    assert_eq!(
+        plain,
+        [["one\n", "one\n", "one\r\n"], ["two\n", "two\n", "two\r\n"]]
+    );
+    repo.git(&["config", key, value]);
+    assert_eq!(export("with"), plain);
+}
+
+#[test]
+fn autocrlf() {
+    exports_the_same("autocrlf", "core.autocrlf", "true");
+}
+
+#[test]
+fn eol() {
+    exports_the_same("eol", "core.eol", "crlf");
+}

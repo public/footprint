@@ -192,9 +192,7 @@ pub(crate) fn export(repo: &Path, revision: &str, dir: &Path) -> Result<()> {
         bail!("refusing revision {revision:?}");
     }
     std::fs::create_dir_all(dir)?;
-    let mut archive = Command::new("git")
-        .arg("-C")
-        .arg(repo)
+    let mut archive = crate::diff_text::archive_command(repo)
         .args(["archive", "--format=tar", revision])
         .stdout(Stdio::piped())
         .spawn()

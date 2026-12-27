@@ -2,7 +2,8 @@
 //!
 //! What fp counts from git mustn't depend on the user's settings. Every `git diff`, `log` and
 //! `blame` a figure comes from starts with [`command`]; one that makes a diff's text or counts
-//! its lines takes [`AS_GIT_MAKES_IT`] as well. (`diff.relative` isn't held: fp-o383.)
+//! its lines takes [`AS_GIT_MAKES_IT`] as well. A past commit is exported with
+//! [`archive_command`].
 
 use std::path::Path;
 use std::process::Command;
@@ -11,7 +12,7 @@ use anyhow::{Context, Result};
 
 /// The user's settings that would change what fp reads, each held at git's own default: `-c`
 /// stands over every configuration file.
-const DEFAULTS: [&str; 14] = [
+const DEFAULTS: [&str; 15] = [
     "core.quotePath=false",
     // Colour codes, around the lines a diff is read by.
     "color.diff=false",
@@ -22,6 +23,9 @@ const DEFAULTS: [&str; 14] = [
     // Which files it lists, in which order.
     "diff.renames=true",
     "diff.renameLimit=1000",
+    // Below the root of the work tree it would leave out every path outside that directory,
+    // and name the rest from there.
+    "diff.relative=false",
     "diff.orderFile=/dev/null",
     "diff.submodule=short",
     "diff.ignoreSubmodules=none",
@@ -48,6 +52,21 @@ pub(crate) fn command(repo: &Path) -> Command {
     }
     // It overrides `-U`.
     cmd.env_remove("GIT_DIFF_OPTS");
+    cmd
+}
+
+/// The settings that change the bytes `git archive` writes for a commit, at git's own defaults
+/// on Unix. Not in [`DEFAULTS`]: a diff of the work tree needs the user's, to read the files on
+/// disk as they were checked out.
+const AS_COMMITTED: [&str; 2] = ["core.autocrlf=false", "core.eol=lf"];
+
+/// git in `repo` for `archive`: line ends as the commit and its `.gitattributes` have them.
+pub(crate) fn archive_command(repo: &Path) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C").arg(repo);
+    for setting in AS_COMMITTED {
+        cmd.args(["-c", setting]);
+    }
     cmd
 }
 

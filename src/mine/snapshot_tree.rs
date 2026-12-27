@@ -357,10 +357,8 @@ fn update_tree(repo: &Path, old: &str, new: &str, tree: &Path) -> Result<UpdateO
     if paths.is_empty() {
         return Ok(UpdateOutcome::Updated);
     }
-    let mut command = Command::new("git");
+    let mut command = crate::diff_text::archive_command(repo);
     command
-        .arg("-C")
-        .arg(repo)
         .arg("--literal-pathspecs")
         .args(["archive", "--format=tar", new, "--"]);
     for path in &paths {
