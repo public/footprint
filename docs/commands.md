@@ -47,7 +47,10 @@ rest of its own repository (its worst few percent, with a floor so a tidy
 project isn't flagged for its least-bad file). Then come the project's totals,
 the history as a whole (how concentrated change is, the most changed files, how
 often dependents and other modules change with them), and what wasn't measured. `--top N` lists more files, `--no-history` and
-`--no-agents` leave sources out. Paths are printed relative to the working directory (as git
+`--no-agents` leave sources out. `--history-days N` (`fp`, `plan`, `review`, `show`, `couple` and
+`check`) reads only the last N days of git history, as `git log --since=N.days` does: the default is
+all of it, and `--no-history` wins over it. `fp check` reads history only with `--findings`, so
+there the option does nothing otherwise. Paths are printed relative to the working directory (as git
 prints them). Every command takes `--exclude GLOB` (gitignore syntax,
 repeatable) on top of the `.gitignore` files it already honours, and leaves
 out vendored and generated code (`vendor/`, `third_party/`, `third-party/`,
@@ -115,7 +118,10 @@ loading, so the cache never goes stale. It is safe to delete at any time; a dama
 *consider refactoring first* or *fine to change*, the reasons in a few words, the files that
 changed with it in at least 70% of its changes (its likely partners, with their share; the rest
 with `--all`) and its narrowest test (none for a test file), then how many code files the change spans. `FILE:START-END` or
-`FILE#function` judges only the part being changed. The verdict comes from the findings fp's
+`FILE#function` judges only the part being changed. `--pickup` is for a post-checkout hook
+(`fp install-hooks` sets it up): when the current branch was just created for an issue and has not
+been hinted before, it says to run `fp plan` and which code files earlier work on the issue's family
+changed, if any (the branch name must match `[beads] branch`); in every other case it prints nothing, and it needs no file. The verdict comes from the findings fp's
 research supports: `priors.toml` holds what each study measured for each finding and outcome
 (its strength beyond a change's size and date, and how many changes it rests on), fp pools them
 (sources that disagree widen the uncertainty; several outcomes measured on the same or

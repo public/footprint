@@ -16,6 +16,7 @@ scripts)
   python3 scripts/ci/test-verify-release
   python3 scripts/ci/test-third-party-notices
   python3 scripts/ci/test-check-doc-links
+  python3 scripts/ci/test-check-doc-options
   python3 scripts/ci/test-checks
   ;;
 notices)
@@ -27,6 +28,8 @@ links)
 build)
   # shellcheck disable=SC2086
   cargo build $flags
+  # Every option of the program just built is in a page of docs/ (name only; fp-jfzl).
+  python3 scripts/ci/check-doc-options
   ;;
 clippy)
   # shellcheck disable=SC2086

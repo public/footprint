@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""Checks that every option of the built fp program is named in a page of docs/ (fp-jfzl).
+
+How it finds the options: it runs `fp --help`, reads the names under "Commands:", runs `--help` of
+each of those, and goes on down, so every subcommand and nested one is visited; each "Options:"
+section gives that command's long options (`--name`; --help and --version are skipped).
+Nothing is kept by hand. It fails (exit 1) when the program is missing, when `fp --help` shows no
+option at all, or when an option is in no page.
+
+What it can't tell: it looks for the NAME only, in docs/*.md (not docs/research/, not README), so
+`--dir` described for one command counts for every command that has a `--dir`; the list it prints
+says which commands have each missing name, but whether the right command's page describes it is
+for a reader. A name in a code block or in passing counts too. It can't see hidden options
+(`hide = true` is not in --help) or options of commands whose --help fails (that stops it). Short options without a long name
+are not looked for. It stops when a --help's Usage line shows [OPTIONS] or <COMMAND> and none was read.
+Usage: check-doc-options [--fp PROGRAM] [--docs DIR]
+(default: $CARGO_TARGET_DIR/debug/fp or target/debug/fp, and docs). Python 3 standard library."""
+import argparse
+import glob
+import os
+import re
+import subprocess
+import sys
+
+OPT = re.compile(r"^ {1,8}(?:-[A-Za-z], )?(--[a-z][a-z0-9-]*)")
+CMD = re.compile(r"^  ([a-z][a-z0-9-]*)(?:\s|$)")
+SKIP = {"--help", "--version"}
+USAGE_OPTS = re.compile(r"^\s*(?:Usage:\s+)?fp\b.*\[OPTIONS\]")
+USAGE_CMDS = re.compile(r"^\s*(?:Usage:\s+)?fp\b.*[<\[]COMMAND[>\]]")
+
+
+def help_of(fp, path):
+    r = subprocess.run([fp, *path, "--help"], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    if r.returncode != 0:
+        raise SystemExit(f"{' '.join([fp, *path])} --help failed (exit {r.returncode}): {r.stderr.strip()}")
+    return r.stdout
+
+
+def parse(text):
+    """The long options and the subcommand names of one --help text; SystemExit when the Usage
+    line promises options or subcommands and none was read (another layout than the one this
+    reads), counting --help and the `help` command as read."""
+    section, opts, cmds, seen_opt, seen_cmd = None, [], [], False, False
+    for line in text.splitlines():
+        if re.match(r"^[A-Z][A-Za-z ]*:$", line):
+            section = line[:-1]
+        elif section == "Options":
+            m = OPT.match(line)
+            if m:
+                seen_opt = True
+                if m.group(1) not in SKIP:
+                    opts.append(m.group(1))
+        elif section == "Commands":
+            m = CMD.match(line)
+            if m:
+                seen_cmd = True
+                if m.group(1) != "help":
+                    cmds.append(m.group(1))
+    usage = [ln for ln in text.splitlines() if ln.lstrip().startswith(("Usage:", "fp "))]
+    if any(USAGE_OPTS.match(ln) for ln in usage) and not seen_opt:
+        raise SystemExit("check-doc-options: a --help says [OPTIONS] but no option was read (a layout it can't read?)")
+    if any(USAGE_CMDS.match(ln) for ln in usage) and not seen_cmd:
+        raise SystemExit("check-doc-options: a --help says <COMMAND> but no subcommand was read (a layout it can't read?)")
+    return opts, cmds
+
+
+def walk(fp, path=()):
+    """Yield (command path, option) for fp and every subcommand below it."""
+    opts, cmds = parse(help_of(fp, list(path)))
+    for o in opts:
+        yield path, o
+    for c in cmds:
+        yield from walk(fp, (*path, c))
+
+
+def documented(docs):
+    names = set()
+    for p in sorted(glob.glob(os.path.join(docs, "*.md"))):
+        with open(p, encoding="utf-8") as f:
+            names.update(re.findall(r"(?<![\w-])(--[a-z][a-z0-9-]*)", f.read()))
+    return names
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    target = os.environ.get("CARGO_TARGET_DIR", "target")
+    ap.add_argument("--fp", default=os.path.join(target, "debug", "fp"))
+    ap.add_argument("--docs", default="docs")
+    a = ap.parse_args()
+    if not os.access(a.fp, os.X_OK):
+        print(f"check-doc-options: no program at {a.fp} (build first)", file=sys.stderr)
+        return 1
+    found = {}
+    for path, o in walk(a.fp):
+        found.setdefault(o, []).append(" ".join(("fp", *path)))
+    if not found:
+        print(f"check-doc-options: {a.fp} --help shows no options", file=sys.stderr)
+        return 1
+    have = documented(a.docs)
+    missing = sorted(o for o in found if o not in have)
+    for o in missing:
+        print(f"{o}: in no page of {a.docs}/ (of: {', '.join(found[o])})")
+    print(f"{len(found)} options, {len(missing)} undocumented")
+    return 1 if missing else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

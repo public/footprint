@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""Tests scripts/ci/check-doc-options with a fake program that prints clap-style --help: all
+options documented passes; each rule, broken once, fails: an option of a nested subcommand left out
+(and the message names its command), a program that is missing, one that prints no options, a name
+only in docs/research/ or only as a longer name (--dirs for --dir), a --help that fails, and a help layout it can't read (Usage says [OPTIONS] or <COMMAND>, none read).
+-h/--help and --version are not asked for. Python 3 standard library only."""
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SCRIPT = os.path.join(HERE, "check-doc-options")
+
+FAKE = """#!/bin/sh
+case "$*" in
+"--help") cat <<'T'
+Measure things.
+
+Usage: fp [OPTIONS] [PATHS]...
+       fp <COMMAND>
+
+Commands:
+  plan  Before changing files
+  mine  Turn sessions into records
+  help  Print this message
+
+Arguments:
+  [PATHS]...
+          Files to measure
+
+Options:
+      --top <TOP>
+          How many files
+          
+          [default: 10]
+
+  -V, --version
+          Print version
+  -h, --help
+          Print help
+T
+;;
+"plan --help") cat <<'T'
+Usage: fp plan [OPTIONS]
+
+Options:
+      --where                The lines behind each reason
+  -j, --json                 Print as JSON [default: --not-an-option]
+  -h, --help                 Print help
+T
+;;
+"mine --help") cat <<'T'
+Usage: fp mine <COMMAND>
+
+Commands:
+  git   History
+  help  Print this message
+
+Options:
+  -h, --help  Print help
+T
+;;
+"mine git --help") cat <<'T'
+Usage: fp mine git [OPTIONS]
+
+Options:
+      --max-files <N>  Sweeping changes [default: 50]
+  -h, --help           Print help
+T
+;;
+*) echo "boom" >&2; exit 3 ;;
+esac
+"""
+
+ALL = "`--top` `--where` `--json` `--max-files`\n"
+
+
+def fake(d, text=FAKE):
+    p = os.path.join(d, "fp")
+    with open(p, "w") as f:
+        f.write(text)
+    os.chmod(p, os.stat(p).st_mode | stat.S_IXUSR)
+    return p
+
+
+def run(pages, program=True, text=FAKE):
+    with tempfile.TemporaryDirectory() as d:
+        docs = os.path.join(d, "docs")
+        for rel, body in pages.items():
+            os.makedirs(os.path.dirname(os.path.join(docs, rel)), exist_ok=True)
+            with open(os.path.join(docs, rel), "w") as f:
+                f.write(body)
+        os.makedirs(docs, exist_ok=True)
+        fp = fake(d, text) if program else os.path.join(d, "none")
+        r = subprocess.run([sys.executable, "-I", SCRIPT, "--fp", fp, "--docs", docs], capture_output=True, text=True)
+        return r.returncode, r.stdout + r.stderr
+
+
+code, out = run({"a.md": ALL})
+assert code == 0, out
+assert "4 options, 0 undocumented" in out, out
+
+# a name left out, found in a nested command: named with its command
+code, out = run({"a.md": "`--top` `--where` `--json`\n"})
+assert code == 1 and "--max-files" in out and "fp mine git" in out, out
+# --help, --version and a default that looks like an option are not options
+assert "--help" not in out and "--version" not in out and "--not-an-option" not in out, out
+
+# the name must be whole: --max-files-per is not --max-files
+code, out = run({"a.md": "`--top` `--where` `--json` `--max-files-per`\n"})
+assert code == 1 and "--max-files:" in out, out
+
+# docs/research/ doesn't count, other pages do
+code, out = run({"a.md": "`--top` `--where` `--json`\n", "research/n.md": "`--max-files`\n"})
+assert code == 1 and "--max-files" in out, out
+code, out = run({"a.md": "`--top` `--where`\n", "b.md": "`--json` `--max-files`\n"})
+assert code == 0, out
+
+# no program, a program with no options, a program whose --help fails: red, not green
+code, out = run({"a.md": ALL}, program=False)
+assert code == 1 and "no program" in out, out
+code, out = run({"a.md": ALL}, text="#!/bin/sh\necho 'Usage: fp'\n")
+assert code == 1 and "no options" in out, out
+code, out = run({"a.md": ALL}, text="#!/bin/sh\nexit 3\n")
+assert code != 0 and "--help failed" in out, out
+
+# a layout it can't read must stop it, not pass: Usage promises options or subcommands, none read
+code, out = run({"a.md": ALL}, text=FAKE.replace('"plan --help") cat <<\'T\'\nUsage: fp plan [OPTIONS]\n\nOptions:', '"plan --help") cat <<\'T\'\nUsage: fp plan [OPTIONS]\n\nFlags:'))
+assert code != 0 and "no option was read" in out, out
+code, out = run({"a.md": ALL}, text=FAKE.replace("\n  plan  Before changing files\n  mine  Turn sessions into records\n  help  Print this message\n",
+                                                  "\n    plan  Before changing files\n    mine  Turn sessions into records\n    help  Print this message\n"))
+assert code != 0 and "no subcommand was read" in out, out
+# a name glued to other text is not an option: x--top doesn't document --top
+code, out = run({"a.md": "x--top `--where` `--json` `--max-files`\n"})
+assert code == 1 and "--top:" in out, out
+
+print("check-doc-options self-test: ok")

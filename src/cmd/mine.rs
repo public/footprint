@@ -112,18 +112,22 @@ pub struct WasteArgs {
     /// `bd list --all --type bug --json`), or one id per line.
     #[arg(long)]
     bugs: Option<PathBuf>,
-    /// Count a file only with this many changes.
+    /// Rank and count a file (in the table and in the correlations with fp's metrics) only with
+    /// this many changes.
     #[arg(long, default_value_t = 3)]
     min_changes: usize,
-    /// The forge's notes and audit refs.
+    /// The ref holding the forge's CI results, as notes on commits.
     #[arg(long, default_value = "refs/notes/ci")]
     ci_notes: String,
     /// The forge's reviews, one ref each (threads included); the review notes are read only
     /// when there are none.
     #[arg(long, default_value = "refs/mf/reviews")]
     reviews: String,
+    /// The ref holding older forges' reviews, as notes on commits; read only when there are no
+    /// reviews.
     #[arg(long, default_value = "refs/notes/review")]
     review_notes: String,
+    /// The ref holding the forge's log of merges (`audit.jsonl`).
     #[arg(long, default_value = "refs/mf/audit")]
     audit: String,
     /// Tie changes to the agent tasks that worked on their branch (`checkout` records) and
@@ -280,8 +284,8 @@ pub struct JoinArgs {
     /// Mark each row with whether a fix later blamed it, from `fp mine szz` output.
     #[arg(long, value_name = "FILE")]
     szz: Option<PathBuf>,
-    /// How soon a fix must follow a change to count as its rework, in days; changes younger
-    /// than this are left unmarked.
+    /// How soon a fix must follow a change to count as its rework, in days; changes made
+    /// less than this before the newest commit are left unmarked.
     #[arg(long, default_value_t = 7)]
     rework_days: i64,
     /// Count every commit a fix blames, not only the most recent per file.

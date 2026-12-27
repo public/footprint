@@ -100,9 +100,18 @@ back out.
 fp db stats                                   # what is stored
 fp db export --session ID > session.jsonl     # back out as JSON lines
 fp db import trajectories.jsonl --source swe-bench
+fp db import --replace --source transcript again.jsonl   # records of the same sessions, in place of the old
 sqlite3 ~/.local/share/footprint/footprint.db \
   "SELECT path, SUM(bytes) FROM reads GROUP BY path ORDER BY 2 DESC LIMIT 10"
 ```
+
+`fp db import` adds the file's records under `--source` (default `import`). With `--replace`, what that
+source already has for each session in the file is deleted first and the file's records go in, in
+one transaction: for mining the same transcripts again. With `--source transcript` it also
+deletes the records the hook wrote of what transcripts hold (reads, searches, edits, checks and
+runs) for those sessions; its other records (sessions, task ends, checkouts, tokens) stay. `fp hook --dir DIR` writes the database
+and the spill file in `DIR` instead of the default data directory (`$XDG_DATA_HOME/footprint`,
+else `~/.local/share/footprint`).
 
 ## Transcripts from boxes and cloud sessions
 

@@ -1,7 +1,28 @@
 # The data loop
 
-Design for fp-xej. Status: design only; nothing here is built yet. The beads that build it are
-fp-xej.2 (IN), fp-xej.3 (OUT) and fp-xej.4 (fp reads the summary).
+**What this is.** The design of footprint's own setup for getting what agents did in wicket boxes
+into `fp plan` and `fp` in other boxes (bead fp-xej), with the decisions taken and the commands we
+run on our server (named home1 here). It is not a guide to fp: a reader who only runs fp needs
+[commands.md](commands.md) and [events.md](events.md), and can skip this page. The parts that
+hold for anyone are the summary's format (section 4) and how fp reads it (section 5); the rest
+(sections 1, 2, 6 and 7; section 3 is the privacy rule both parts follow) is the choices of one machine and the people who run it.
+
+**What is built** (checked in the code on 26 December 2026):
+
+- IN (fp-xej.2): `fp mine sessions --harness pi --into-db --source NAME` reads pi's sessions and
+  keeps each session once however many run directories hold a copy (src/cmd/mine.rs,
+  src/mine/pi.rs), and `scripts/loop/fp-loop-in` with its systemd units drives it.
+- OUT (fp-xej.3): `fp activity export` writes the per-file summary of section 4 (src/activity.rs),
+  and `scripts/loop/fp-loop-out` with its units publishes it as an mf package.
+- fp reads the summary (fp-xej.4): src/activity_fetch.rs fetches the repository's package when
+  there is no database and the forge is set up (`MF_URL` is set and `origin` is a repository on
+  it), caches it and uses it while it is at most a week old (section 5).
+
+**What is not built**: the fork rule of section 2 (a fork's shared entries are counted again:
+src/mine/pi.rs has no `parentSession` handling), options B and C of section 1, and mining on the
+other nodes. The measurement plan (section 6) is a plan. Whether the timers run on a given
+machine can't be seen in the code: the units are in `scripts/loop/`, and installing them is the
+commands of section 7.
 
 ## Problem
 

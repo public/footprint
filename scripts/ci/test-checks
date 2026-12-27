@@ -45,10 +45,11 @@ PY = "python3 scripts/"
 COMMANDS = {
     "format": ["cargo fmt --check"],
     "scripts": [PY + "ci/test-verify-release", PY + "ci/test-third-party-notices",
-                PY + "ci/test-check-doc-links", PY + "ci/test-checks"],
+                PY + "ci/test-check-doc-links", PY + "ci/test-check-doc-options",
+                PY + "ci/test-checks"],
     "notices": [PY + "third-party-notices.py --check"],
     "links": [PY + "ci/check-doc-links"],
-    "build": ["cargo build --offline --locked"],
+    "build": ["cargo build --offline --locked", PY + "ci/check-doc-options"],
     "clippy": ["cargo clippy --offline --locked --all-targets -- -D warnings"],
     "tests": ["cargo test --offline --locked --no-fail-fast"],
     "research": [PY + "github-prs/join --self-test", PY + "github-prs/lint-rules --self-test"],
@@ -97,7 +98,7 @@ with tempfile.TemporaryDirectory() as tmp:
                        ("clippy", "cargo clippy --x --y --all-targets -- -D warnings"),
                        ("tests", "cargo test --x --y --no-fail-fast")):
         rc, ran = run_step(step, bindir, log, flags="--x --y")
-        assert rc == 0 and ran == [want], (step, ran)
+        assert rc == 0 and ran == [want] + COMMANDS[step][1:], (step, ran)
 
     # On GitHub (GITHUB_ACTIONS) a failed run names its failed tests in one ::error annotation and
     # keeps the exit code; elsewhere it prints none; a passing run prints none anywhere.

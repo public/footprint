@@ -30,6 +30,40 @@ fp mine outcomes REPO --issues ISSUES.json [--since DATE]
                                               # db's `outcomes` table, replaced per --since/--until)
 ```
 
+## Options of the mining commands
+
+The options below change what a run counts; each is for the command named. Every option's
+one-line help is in `fp mine COMMAND --help`.
+
+- **`--max-files N`** (`mine git`, `join`, `szz`; 50): a commit that changes more files than this is
+  a sweeping change (a reformat, an import, a mass rename). `git` still prints it, marked skipped
+  (`too many files`); `join` doesn't sample it and `szz` doesn't take it as a fix.
+- **`--include-bots`** (`mine join`; off): sample commits by bots too. A bot is an author whose
+  address looks like one (`dependabot[bot]@…`, `renovate-bot@…`); by default their commits are
+  skipped.
+- **`--szz FILE`** (`mine join`): mark each row with whether a later fix blamed it, from the output
+  of `fp mine szz` on the same repository. **`--rework-days N`** (7) is how soon a fix must follow
+  the change to count as its rework; changes made less than N days before the repository's
+  newest commit are left unmarked, as a fix may yet come. **`--all-candidates`** counts every commit a fix blames, not only the most recent
+  one per file.
+- **`--min-changes N`** (`mine waste`; 3): a file is ranked in the per-file table, and
+  counted in the per-file correlations of fp's metrics with the outcomes, only with at least this many
+  changes: a higher number changes those figures and the number of files they rest on.
+- **`--ci-notes REF`**, **`--reviews REF`**, **`--review-notes REF`**, **`--audit REF`**
+  (`mine waste`; `refs/notes/ci`, `refs/mf/reviews`, `refs/notes/review`, `refs/mf/audit`): where the
+  forge keeps what `waste` reads: CI results as notes on commits, reviews (one ref each, with their
+  threads), the older review notes (read only when there are no reviews), and the log of merges
+  (`audit.jsonl` in the audit ref, also read for queue drops and breakages of main; `waste` fails
+  without it, and `--reviews` is a prefix: one ref per review beneath it). Fetch them into your clone first, then name another ref only
+  if your forge keeps them elsewhere.
+- **`--no-metrics`** (`mine outcomes`): leave fp's metrics at each branch's base out: `base_metrics` and
+  `base_files` are left empty (`no_base_metrics` says so) and the other fields are the same. They
+  measure the repository once for each commit main was at before a merge, which takes a while.
+- **`fp activity export`** also takes **`-o`/`--output DIR`** (required), the directory that gets
+  `activity.json` and `activity.manifest.json` (nothing is written when there was no activity), and
+  **`--today YYYY-MM-DD`**, the day the window ends before (default: today, UTC): the summary covers
+  the `--days` (90) days up to yesterday, so a rerun with the same `--today` gives the same window.
+
 `fp report models [--lane NAME] [--min-beads N] [--json]` compares models per area from the outcomes
 ledger (`fp mine outcomes --into-db`'s table, or `--rows FILE` of its JSON lines). A bead's area is
 its files' package or top directory (one in several counts in each); its model is the one with most
