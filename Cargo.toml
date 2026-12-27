@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.94"
 license = "MIT"
-description = "Static code metrics that predict how much context an agent needs to change code"
+description = "An evidence based linter and static analysis tool to help agents write better code"
 
 [[bin]]
 name = "fp"

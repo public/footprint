@@ -5,7 +5,7 @@ use clap::{Parser, Subcommand};
 
 mod cmd;
 
-/// Measure how much context code asks of an agent that has to change it.
+/// An evidence based linter and static analysis tool to help agents write better code.
 ///
 /// With no command, gives an overview of the given paths: the files that need attention, with
 /// evidence from the code, its tests, git history and what agents did, and what to do.

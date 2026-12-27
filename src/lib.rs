@@ -1,4 +1,4 @@
-//! footprint: static code metrics that predict how much context an agent needs to change code.
+//! footprint: an evidence based linter and static analysis tool to help agents write better code.
 
 pub mod activity;
 pub mod activity_fetch;

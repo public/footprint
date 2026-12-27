@@ -1,14 +1,18 @@
 # footprint
 
-`fp` measures how much context code asks of an agent that has to change it. It reads Python,
-TypeScript (and JavaScript), Rust and Go, and reports size and complexity per file and per
-function, each file's place in the dependency graph (coupling, cycles, how much code it reaches),
-its git history, and, when you have them, records of what coding agents did there.
+footprint is an evidence based linter and static analysis tool to help agents write better code.
+
+Its command is `fp`. It reads Python, TypeScript (and JavaScript), Rust and Go, and reports
+size and complexity per file and per function, each file's place in the dependency graph
+(coupling, cycles, how much code it reaches, so how much context a change asks of whoever makes
+it), its git history, and, when you have them, records of what coding agents did there. Its JSON
+also counts duplicated code and, for Python and Rust, definitions nothing reaches.
 
 It lists the files that need attention. Each comes with *findings*: a statement, the numbers
-behind it, and a suggested action. A finding is tagged with its *purpose* (the question about
+behind it, and a suggested action; `fp` never changes your code, and `fp check` fails (exit 1) when
+you set limits and the code goes past them. A finding is tagged with its *purpose* (the question about
 agents' work it answers, for instance "how much does an agent read to change this file") and
-with how well that is supported: *observed* (it happened in this repository), *weak*, *not shown*
+with how well that is supported (this is what "evidence based" means here): *observed* (it happened in this repository), *weak*, *not shown*
 (studied, and the effect was not found) and so on. [docs/findings.md](docs/findings.md) explains
 every one.
 
