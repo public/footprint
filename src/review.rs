@@ -177,6 +177,15 @@ fn changes(repo: &Path, against: &Against) -> Result<Vec<Change>> {
 /// in one line (a name with a line break), an object that isn't a blob and any trouble with the
 /// batch go to `git show` one by one, as before.
 fn blobs(repo: &Path, specs: &[String]) -> Vec<Option<Vec<u8>>> {
+    blobs_by(repo, specs, batch)
+}
+
+/// `blobs`, with the batch (`batch` itself, or what a test puts in its place).
+fn blobs_by(
+    repo: &Path,
+    specs: &[String],
+    batch: impl FnOnce(&Path, &[String]) -> Option<Vec<Option<Vec<u8>>>>,
+) -> Vec<Option<Vec<u8>>> {
     let one_by_one = |specs: &[String]| -> Vec<Option<Vec<u8>>> {
         specs
             .iter()
@@ -195,7 +204,7 @@ fn blobs(repo: &Path, specs: &[String]) -> Vec<Option<Vec<u8>>> {
 /// The batch itself; `None` when git or its answer isn't as expected. The requests are written
 /// from another thread while the answers are read, so neither side waits on a full pipe.
 fn batch(repo: &Path, specs: &[String]) -> Option<Vec<Option<Vec<u8>>>> {
-    use std::io::{BufRead, Read, Write};
+    use std::io::Write;
     use std::process::Stdio;
     let mut child = Command::new("git")
         .arg("-C")
@@ -219,36 +228,7 @@ fn batch(repo: &Path, specs: &[String]) -> Option<Vec<Option<Vec<u8>>>> {
             let _ = w.flush();
             // `stdin` drops here: git sees the end of the requests.
         });
-        let mut read = || -> Option<Vec<Option<Vec<u8>>>> {
-            let mut got: Vec<Option<Vec<u8>>> = Vec::with_capacity(specs.len());
-            for spec in specs {
-                let mut head = String::new();
-                if stdout.read_line(&mut head).ok()? == 0 {
-                    return None;
-                }
-                let head = head.trim_end_matches('\n');
-                let mut parts = head.rsplitn(3, ' ');
-                let last = parts.next()?;
-                if last == "missing" || last == "ambiguous" {
-                    got.push(None);
-                    continue;
-                }
-                let size: usize = last.parse().ok()?;
-                let kind = parts.next()?;
-                let mut body = vec![0u8; size];
-                stdout.read_exact(&mut body).ok()?;
-                let mut newline = [0u8; 1];
-                stdout.read_exact(&mut newline).ok()?;
-                // A tree or a tag is shown differently by `git show`: ask it.
-                got.push(if kind == "blob" {
-                    Some(body)
-                } else {
-                    git(repo, &["show", spec]).ok()
-                });
-            }
-            Some(got)
-        };
-        let got = read();
+        let got = answers(repo, specs, &mut stdout);
         if got.is_none() {
             // So the thread writing the requests, if git is no longer reading, gets an error.
             let _ = child.kill();
@@ -257,6 +237,53 @@ fn batch(repo: &Path, specs: &[String]) -> Option<Vec<Option<Vec<u8>>>> {
     });
     let _ = child.wait();
     got
+}
+
+/// The most `answers` reserves before the bytes of an object have arrived.
+const FIRST_RESERVE: usize = 1 << 20;
+
+/// What `git cat-file --batch` answered (`stdout`) for each of `specs`, as `batch` reads it:
+/// `None` where it isn't as expected, or shorter than it announced. The size it announces is
+/// no more than a claim until the bytes have come: the buffer starts at `FIRST_RESERVE` at most
+/// and grows with what arrives.
+fn answers(
+    repo: &Path,
+    specs: &[String],
+    stdout: &mut impl std::io::BufRead,
+) -> Option<Vec<Option<Vec<u8>>>> {
+    use std::io::Read;
+    let mut got: Vec<Option<Vec<u8>>> = Vec::with_capacity(specs.len());
+    for spec in specs {
+        let mut head = String::new();
+        if stdout.read_line(&mut head).ok()? == 0 {
+            return None;
+        }
+        let head = head.trim_end_matches('\n');
+        let mut parts = head.rsplitn(3, ' ');
+        let last = parts.next()?;
+        if last == "missing" || last == "ambiguous" {
+            got.push(None);
+            continue;
+        }
+        let size: usize = last.parse().ok()?;
+        let kind = parts.next()?;
+        let mut body = Vec::with_capacity(size.min(FIRST_RESERVE));
+        std::io::Read::take(&mut *stdout, size as u64)
+            .read_to_end(&mut body)
+            .ok()?;
+        if body.len() != size {
+            return None;
+        }
+        let mut newline = [0u8; 1];
+        stdout.read_exact(&mut newline).ok()?;
+        // A tree or a tag is shown differently by `git show`: ask it.
+        got.push(if kind == "blob" {
+            Some(body)
+        } else {
+            git(repo, &["show", spec]).ok()
+        });
+    }
+    Some(got)
 }
 
 /// Every changed path for guidance matching: all files, not only the languages fp reads, and
@@ -1549,6 +1576,89 @@ fn count(n: usize, noun: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A repository of its own with `big` (3 MB), `small`, and `dir/` in its one commit.
+    fn blob_repo(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("fp-blobs-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("dir")).unwrap();
+        std::fs::write(root.join("big"), vec![b'x'; 3 << 20]).unwrap();
+        std::fs::write(root.join("small"), "one\n").unwrap();
+        std::fs::write(root.join("dir/f"), "two\n").unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["add", "."],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "-m",
+                "c",
+            ],
+        ] {
+            git(&root, args).unwrap();
+        }
+        root
+    }
+
+    fn specs(names: &[&str]) -> Vec<String> {
+        names.iter().map(|n| (*n).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_big_object_is_read_whole_and_a_short_answer_is_a_failed_batch() {
+        let repo = blob_repo("big");
+        let s = specs(&["HEAD:big", "HEAD:small", "HEAD:nothing"]);
+        let got = blobs(&repo, &s);
+        assert_eq!(got[0].as_deref(), Some(&vec![b'x'; 3 << 20][..]));
+        assert_eq!(got[1].as_deref(), Some(&b"one\n"[..]));
+        assert_eq!(got[2], None, "git has no such blob");
+        let one = |text: &[u8]| answers(&repo, &specs(&["a"]), &mut std::io::Cursor::new(text));
+        assert_eq!(one(b"h blob 3\nabc\n"), Some(vec![Some(b"abc".to_vec())]));
+        assert_eq!(one(b"a missing\n"), Some(vec![None]));
+        // Fewer bytes than announced, no bytes, a missing newline, a head that isn't one.
+        assert_eq!(one(b"h blob 10\nabc"), None);
+        assert_eq!(one(b"h blob 3\nabc"), None);
+        assert_eq!(one(b""), None);
+        assert_eq!(one(b"junk\n"), None);
+        // An announced size is only a claim: this one is far past what memory could hold, and
+        // the answer is a failed batch, not an allocation.
+        assert_eq!(one(b"h blob 1099511627776\nabc\n"), None);
+        assert_eq!(
+            one(format!("h blob {}\nabc", usize::MAX >> 1).as_bytes()),
+            None
+        );
+    }
+
+    #[test]
+    fn a_failed_batch_is_answered_by_git_show_one_by_one() {
+        let repo = blob_repo("failed");
+        let s = specs(&["HEAD:small", "HEAD:nothing", "HEAD:dir/f"]);
+        let shown: Vec<_> = s.iter().map(|s| git(&repo, &["show", s]).ok()).collect();
+        assert_eq!(shown[0].as_deref(), Some(&b"one\n"[..]));
+        let got = blobs_by(&repo, &s, |_, _| None);
+        assert_eq!(got, shown);
+        // And a name with a line break never goes to a batch at all.
+        let broken = specs(&["HEAD:a\nb"]);
+        let got = blobs_by(&repo, &broken, |_, _| panic!("asked the batch"));
+        assert_eq!(got, vec![None]);
+    }
+
+    #[test]
+    fn an_object_that_is_not_a_blob_is_what_git_show_prints() {
+        let repo = blob_repo("tree");
+        let s = specs(&["HEAD:dir", "HEAD:small"]);
+        let got = blobs(&repo, &s);
+        let shown = git(&repo, &["show", "HEAD:dir"]).unwrap();
+        assert!(shown.starts_with(b"tree HEAD:dir"), "{shown:?}");
+        assert_eq!(got[0].as_deref(), Some(&shown[..]));
+        assert_eq!(got[1].as_deref(), Some(&b"one\n"[..]));
+    }
 
     fn rust(code: &str) -> FileMetrics {
         let path = Path::new("a.rs");

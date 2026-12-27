@@ -43,6 +43,10 @@ const ENTRY_HEAD: usize = 4 + 32 + 2 + 8;
 const MAX_ENTRY: usize = 8 << 20;
 /// The most an entry may take on disk, compressed (its text is under `MAX_ENTRY`).
 const MAX_ON_DISK: usize = MAX_ENTRY + MAX_ENTRY / 8;
+/// The most a stored frame may declare as its window. The decoder reserves what the header
+/// declares before it reads a byte of the data (up to 100 MB or more for a forged header), so a
+/// header over this is a miss and is never given to it. fp's own encoder declares 128 KiB.
+const MAX_WINDOW: u64 = 1 << 20;
 /// What a run buffers before it appends to its segment, and for how long.
 const FLUSH_BYTES: usize = 1 << 20;
 const FLUSH_EVERY: Duration = Duration::from_millis(500);
@@ -198,6 +202,45 @@ fn entry_ok(buf: &[u8], key: &Key) -> bool {
     head[..32] == key[..] && head[34..] == checksum(&head[..32], payload)
 }
 
+/// What the decoder would reserve for the zstd frame `payload` begins with, from its header
+/// alone: the window it declares, or for a single-segment frame (no window byte) its content
+/// size. `None` for what isn't a frame header of the kind fp writes (cut, damaged, skippable,
+/// with a dictionary).
+fn frame_window(payload: &[u8]) -> Option<u64> {
+    if payload.get(..4)? != [0x28, 0xB5, 0x2F, 0xFD] {
+        return None;
+    }
+    let descriptor = *payload.get(4)?;
+    // Bit 3 is reserved, and a dictionary is none that fp has.
+    if descriptor & 0x08 != 0 || descriptor & 0x03 != 0 {
+        return None;
+    }
+    if descriptor & 0x20 == 0 {
+        let window = *payload.get(5)?;
+        let base = 1u64 << (10 + u32::from(window >> 3));
+        return Some(base + base / 8 * u64::from(window & 7));
+    }
+    // Single segment: no window byte, the content size (1, 2, 4 or 8 bytes) is the window.
+    let size = match descriptor >> 6 {
+        0 => 1,
+        1 => 2,
+        2 => 4,
+        _ => 8,
+    };
+    let mut bytes = [0u8; 8];
+    bytes[..size].copy_from_slice(payload.get(5..5 + size)?);
+    let n = u64::from_le_bytes(bytes);
+    Some(if size == 2 { n + 256 } else { n })
+}
+
+/// Whether the frame `payload` begins with declares no more than a stored entry needs: its
+/// window within `MAX_WINDOW`, or for a single segment its content within `MAX_ENTRY`.
+fn window_fits(payload: &[u8]) -> bool {
+    let single = payload.get(4).is_some_and(|d| d & 0x20 != 0);
+    let limit = if single { MAX_ENTRY as u64 } else { MAX_WINDOW };
+    frame_window(payload).is_some_and(|w| w <= limit)
+}
+
 fn checksum(key: &[u8], payload: &[u8]) -> [u8; 8] {
     let mut h = Sha256::new();
     h.update(key);
@@ -295,6 +338,9 @@ impl Store {
             return None;
         }
         let payload = &buf[ENTRY_HEAD - 4..];
+        if !window_fits(payload) {
+            return None;
+        }
         let mut json = Vec::new();
         ruzstd::decoding::StreamingDecoder::new(payload)
             .ok()?
@@ -983,6 +1029,145 @@ mod tests {
         let s = Store::open(d, "b");
         assert!(s.get(&key(2)).is_some());
         assert!(s.get(&key(3)).is_none());
+    }
+
+    /// A segment of `build` holding entries whose compressed bytes are given as they are.
+    fn forge_raw(d: &Path, build: &str, entries: &[(Key, Vec<u8>)]) -> PathBuf {
+        let id = hex(&Sha256::digest(build)[..BUILD_LEN / 2]);
+        let n = std::fs::read_dir(d).map_or(0, |r| r.count());
+        std::fs::create_dir_all(d).unwrap();
+        let path = d.join(format!("files-{id}-{n:024}-1.seg"));
+        let mut out = MAGIC.to_vec();
+        out.extend_from_slice(id.as_bytes());
+        for (key, payload) in entries {
+            out.extend_from_slice(&((ENTRY_HEAD - 4 + payload.len()) as u32).to_le_bytes());
+            out.extend_from_slice(key);
+            out.extend_from_slice(&days_now().to_le_bytes());
+            out.extend_from_slice(&checksum(key, payload));
+            out.extend_from_slice(payload);
+        }
+        std::fs::write(&path, out).unwrap();
+        path
+    }
+
+    fn frame_of(len: usize) -> Vec<u8> {
+        let text: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+        ruzstd::encoding::compress_to_vec(&text[..], ruzstd::encoding::CompressionLevel::Fastest)
+    }
+
+    #[test]
+    fn the_frames_fp_writes_declare_a_window_of_128_kib_and_fit() {
+        for len in [0, 1, 100, 1 << 17, (1 << 17) + 1, 1 << 20, MAX_ENTRY] {
+            let frame = frame_of(len);
+            // magic, descriptor (not a single segment: bit 5 clear), window byte 0x38 = 2^17.
+            assert_eq!(
+                frame[..6],
+                [0x28, 0xB5, 0x2F, 0xFD, frame[4], 0x38],
+                "{len}"
+            );
+            assert_eq!(frame[4] & 0x20, 0, "{len}: the descriptor");
+            assert_eq!(frame_window(&frame), Some(128 << 10), "{len}");
+            assert!(window_fits(&frame), "{len}");
+        }
+    }
+
+    #[test]
+    fn a_header_that_declares_more_than_an_entry_needs_or_is_not_whole_is_not_given_to_the_decoder()
+    {
+        let ours = frame_of(1000);
+        let with_window = |byte: u8| {
+            let mut f = ours.clone();
+            f[5] = byte;
+            f
+        };
+        // 2^(10+exp) * (1 + mantissa / 8): 1 MiB (exp 10) fits, a step more does not.
+        assert!(window_fits(&with_window(10 << 3)));
+        assert_eq!(
+            frame_window(&with_window(10 << 3 | 1)),
+            Some((1 << 20) + (1 << 17))
+        );
+        assert!(!window_fits(&with_window(10 << 3 | 1)));
+        assert!(!window_fits(&with_window(17 << 3)), "128 MiB");
+        assert!(
+            !window_fits(&with_window(31 << 3 | 7)),
+            "the biggest the byte can say"
+        );
+        // Single segment: the content size is the window; it must be within an entry's cap.
+        let single = |flag: u8, size: &[u8]| {
+            let mut f = vec![0x28, 0xB5, 0x2F, 0xFD, 0x20 | flag << 6];
+            f.extend_from_slice(size);
+            f.extend_from_slice(&[1, 0, 0]);
+            f
+        };
+        assert!(window_fits(&single(0, &[200])));
+        assert_eq!(frame_window(&single(1, &[1, 0])), Some(257));
+        assert!(window_fits(&single(2, &(MAX_ENTRY as u32).to_le_bytes())));
+        assert!(!window_fits(&single(
+            2,
+            &(MAX_ENTRY as u32 + 1).to_le_bytes()
+        )));
+        assert!(!window_fits(&single(3, &(1u64 << 40).to_le_bytes())));
+        // Cut anywhere in the header, damaged, skippable, with a dictionary id: a miss.
+        for cut in 0..6 {
+            assert!(!window_fits(&ours[..cut]), "cut at {cut}");
+        }
+        assert!(
+            !window_fits(&[0x28, 0xB5, 0x2F, 0xFD, 0x20 | 2 << 6, 1, 2]),
+            "a size cut short"
+        );
+        assert!(!window_fits(&single(3, &[1; 4])));
+        let mut other = ours.clone();
+        other[0] ^= 1;
+        assert!(!window_fits(&other), "not a zstd magic");
+        let mut skippable = ours.clone();
+        skippable[..4].copy_from_slice(&[0x50, 0x2A, 0x4D, 0x18]);
+        assert!(!window_fits(&skippable));
+        let mut dict = ours.clone();
+        dict[4] |= 1;
+        assert!(!window_fits(&dict), "a dictionary id");
+        let mut reserved = ours;
+        reserved[4] |= 0x08;
+        assert!(!window_fits(&reserved), "the reserved bit");
+    }
+
+    #[test]
+    fn an_entry_whose_frame_declares_a_big_window_is_a_miss_though_it_would_unpack() {
+        let d = dir("window");
+        let rules = crate::typing::Rules::default();
+        let key = |n: u8| Store::key(Path::new("a.py"), &[n], &inputs(&rules, false, true, false));
+        let text = text_of(&measure("x = 1\n"));
+        let whole = ruzstd::encoding::compress_to_vec(
+            &text[..],
+            ruzstd::encoding::CompressionLevel::Fastest,
+        );
+        // The same data under a header that says 128 MiB: the decoder would take it, after
+        // reserving the window.
+        let mut big = whole.clone();
+        big[5] = 17 << 3;
+        let mut single = whole.clone();
+        single[5] = 10 << 3;
+        let seg = forge_raw(
+            &d,
+            "b",
+            &[(key(1), whole), (key(2), big.clone()), (key(3), single)],
+        );
+        age(&seg, 3600);
+        let s = Store::open(d.clone(), "b");
+        assert!(s.get(&key(1)).is_some(), "an entry of fp's own");
+        assert!(s.get(&key(2)).is_none(), "128 MiB declared");
+        assert!(s.get(&key(3)).is_some(), "1 MiB declared is within the cap");
+        // Proof that the window is all there is to it: the decoder reads that entry.
+        let mut json = Vec::new();
+        ruzstd::decoding::StreamingDecoder::new(&big[..])
+            .unwrap()
+            .read_to_end(&mut json)
+            .unwrap();
+        assert_eq!(json, text);
+        // After a merge (which copies entries as they are) a read of it is a miss still.
+        s.merge(&[0], u64::MAX).unwrap();
+        let merged = Store::open(d, "b");
+        assert!(merged.get(&key(2)).is_none());
+        assert!(merged.get(&key(1)).is_some());
     }
 
     fn ahead(path: &Path, secs: u64) {
