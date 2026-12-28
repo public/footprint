@@ -113,7 +113,11 @@ fn review(args: &ReviewArgs, out: &mut impl Write) -> anyhow::Result<()> {
             all: args.all,
             command: &command,
         };
-        write!(out, "{}", review::text(&r, how))?;
+        write!(
+            out,
+            "{}",
+            review::text_with_repo(&r, how, project.repo.as_deref())
+        )?;
     }
     Ok(())
 }

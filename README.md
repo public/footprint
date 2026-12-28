@@ -118,8 +118,11 @@ past the limit or has a finding you named.
 with `not vouched for` (in `fp plan`, `unvouched`): fp can't stand behind a clean result for a
 file whose parser found a syntax error (findings past it may be missing), or, until
 `fp calibrate` has measured your repository, for Python and TypeScript files, because the
-research behind the deciding findings is of Rust and Go. fp then says so: "run fp calibrate
-before trusting a clean result here".
+research behind the deciding findings is of Rust and Go. fp then says so: the repository isn't
+calibrated, and to "run fp calibrate before trusting a clean result here"; when this clone's
+first-parent history has fewer changes than the 30 `fp calibrate` needs, it says the repository
+"can't be calibrated for it yet", that its history has at most that many changes (or none), and
+"don't take a clean result here as an all-clear".
 
 `fp calibrate` tunes the research's numbers to your repository from its own history. It needs
 at least 30 changes with code that are old enough to have been fixed later (`--window`, `--window none`

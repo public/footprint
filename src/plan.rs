@@ -758,8 +758,19 @@ impl Default for Detail<'_> {
 
 /// The plan as text for an agent.
 pub fn text(p: &Plan, detail: Detail) -> String {
+    text_with_repo(p, detail, None)
+}
+
+/// The plan as text for an agent, with the repository it was loaded from (so unstudied text can
+/// say when this clone's history is plainly too short to calibrate).
+pub fn text_with_repo(p: &Plan, detail: Detail, repo: Option<&Path>) -> String {
     use std::fmt::Write;
     let mut out = String::new();
+    let too_few = if p.files.iter().any(|f| !f.unstudied.is_empty()) {
+        too_few_changes(repo)
+    } else {
+        None
+    };
     for f in &p.files {
         let part = f
             .lines
@@ -795,7 +806,7 @@ pub fn text(p: &Plan, detail: Detail) -> String {
             }
         }
         reference_text(&mut out, f, detail.all, detail.command);
-        unvouched_text(&mut out, f);
+        unvouched_text(&mut out, f, too_few);
         if detail.locations {
             for r in &f.reasons {
                 where_text(&mut out, r);
@@ -934,7 +945,7 @@ fn reference_text(out: &mut String, f: &Planned, all: bool, command: &str) {
 }
 
 /// Why fp can't vouch for a clean result in the file, if it can't.
-fn unvouched_text(out: &mut String, f: &Planned) {
+fn unvouched_text(out: &mut String, f: &Planned, too_few: Option<usize>) {
     use std::fmt::Write;
     if let Some(line) = f.parse_error {
         let _ = writeln!(
@@ -948,22 +959,61 @@ fn unvouched_text(out: &mut String, f: &Planned) {
         let _ = writeln!(
             out,
             "  unvouched {}",
-            unstudied_text(language, &f.unstudied)
+            unstudied_text(language, &f.unstudied, too_few)
         );
     }
 }
 
+/// At how many first-parent changes this clone's history has, when that is certainly fewer
+/// than `MIN_CHANGES` (so `fp calibrate` must refuse); `None` when there may be enough or git
+/// can't answer. Calibrate reads HEAD's first-parent commits that have a parent: with fewer
+/// than `MIN_CHANGES` of those it cannot calibrate. One `git rev-list` asked only when the text
+/// is about to print; the repo's history count leaves out merges, so it is not a safe upper
+/// bound. Some of the changes counted may touch no code, so the number is an upper bound.
+pub(crate) fn too_few_changes(repo: Option<&Path>) -> Option<usize> {
+    let repo = repo?;
+    let cap = crate::calibrate::MIN_CHANGES + 1;
+    let cap_arg = format!("--max-count={cap}");
+    let out = crate::diff_text::command(repo)
+        .args(["rev-list", "--first-parent", &cap_arg, "HEAD"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let commits = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .count();
+    if commits >= cap {
+        return None;
+    }
+    // The last commit `rev-list` lists is this clone's root (or a shallow clone's boundary);
+    // calibrate skips it because it has no parent.
+    Some(commits.saturating_sub(1))
+}
+
 /// What a clean result for `kinds` in `language` rests on, when no later-fix study measured
 /// them in it and the repository isn't calibrated for them (`priors::unstudied_in`).
-pub(crate) fn unstudied_text(language: &str, kinds: &[&str]) -> String {
+pub(crate) fn unstudied_text(language: &str, kinds: &[&str], too_few: Option<usize>) -> String {
     let listed = match kinds {
         [] => String::new(),
         [one] => (*one).to_owned(),
         [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     };
+    let them = if kinds.len() == 1 { "it" } else { "them" };
+    if let Some(changes) = too_few {
+        let has = match changes {
+            0 => "this clone's history has none".to_owned(),
+            n => format!("this clone's history has at most {n}"),
+        };
+        return format!(
+            "fp's research on {listed} measured no {language} code, and this repository can't be calibrated for {them} yet (fp calibrate needs at least {} changes with code, {has}): don't take a clean result here as an all-clear",
+            crate::calibrate::MIN_CHANGES,
+        );
+    }
     format!(
-        "fp's research on {listed} measured no {language} code, and this repository isn't calibrated for {}: run fp calibrate before trusting a clean result here",
-        if kinds.len() == 1 { "it" } else { "them" },
+        "fp's research on {listed} measured no {language} code, and this repository isn't calibrated for {them}: run fp calibrate before trusting a clean result here",
     )
 }
 

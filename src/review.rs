@@ -1379,6 +1379,12 @@ pub struct Shown<'a> {
 /// reference*, the rest, as counts per file with the command that lists them (`all` lists
 /// them here). Then the files whose clean result fp can't vouch for. Advice either way.
 pub fn text(r: &Review, how: Shown) -> String {
+    text_with_repo(r, how, None)
+}
+
+/// Like [`text`], with the repository reviewed (so unstudied text can say when this clone's
+/// history is plainly too short to calibrate).
+pub fn text_with_repo(r: &Review, how: Shown, repo: Option<&Path>) -> String {
     use std::fmt::Write;
     let mut out = String::new();
     // Partners left out are named only with `all`: no share predicted that a left-out partner
@@ -1452,7 +1458,12 @@ pub fn text(r: &Review, how: Shown) -> String {
         }
         out.push_str(&reference);
     }
-    unvouched_text(&r.unvouched, &mut out);
+    let too_few = if r.unvouched.iter().any(|u| !u.unstudied.is_empty()) {
+        crate::plan::too_few_changes(repo)
+    } else {
+        None
+    };
+    unvouched_text(&r.unvouched, &mut out, too_few);
     // Said once, and only beside other advice: a hint isn't the place to start with it.
     if let Some(why) = &r.stale_calibration
         && !out.is_empty()
@@ -1601,7 +1612,7 @@ fn reference_counts(r: &Review, wide: usize) -> String {
 
 /// The files whose clean result fp can't vouch for: those it couldn't read all of, one line
 /// each, then those in a language the research never measured, one line per language.
-fn unvouched_text(unvouched: &[Unvouched], out: &mut String) {
+fn unvouched_text(unvouched: &[Unvouched], out: &mut String, too_few: Option<usize>) {
     use std::fmt::Write;
     if unvouched.is_empty() {
         return;
@@ -1635,7 +1646,7 @@ fn unvouched_text(unvouched: &[Unvouched], out: &mut String) {
             out,
             "  {}{more}  {}",
             shown.join(", "),
-            crate::plan::unstudied_text(language, kinds)
+            crate::plan::unstudied_text(language, kinds, too_few)
         );
     }
 }

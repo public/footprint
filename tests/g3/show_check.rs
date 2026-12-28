@@ -473,7 +473,10 @@ fn fp_review_reports_what_a_staged_change_added_and_never_fails() {
         "{clean}"
     );
     assert!(
-        clean.contains("run fp calibrate before trusting a clean result here"),
+        clean.contains(&format!(
+            "yet (fp calibrate needs at least {} changes with code, this clone's history has none): don't take a clean result here as an all-clear",
+            footprint::calibrate::MIN_CHANGES
+        )),
         "{clean}"
     );
     // A change that swallows an error.
@@ -1686,4 +1689,194 @@ fn fp_calibrate_renaming_code_to_a_test_says_no_code_file_left_to_measure() {
         ),
         "{said}"
     );
+}
+
+fn advice_git(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .current_dir(dir)
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+fn python_history(name: &str, changes: usize) -> Temp {
+    let root = temp(name);
+    advice_git(&root, &["init", "-q", "-b", "main"]);
+    std::fs::write(root.join("a.py"), "def g():\n    return 0\n").unwrap();
+    advice_git(&root, &["add", "."]);
+    advice_git(&root, &["commit", "-q", "-m", "base"]);
+    for i in 1..=changes {
+        std::fs::write(root.join("a.py"), format!("def g():\n    return {i}\n")).unwrap();
+        advice_git(&root, &["add", "a.py"]);
+        advice_git(&root, &["commit", "-q", "-m", &format!("change {i}")]);
+    }
+    root
+}
+
+fn fp_says(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_fp"))
+        .env("XDG_DATA_HOME", env!("CARGO_TARGET_TMPDIR"))
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "fp {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn assert_impossible_advice(said: &str, history: usize) {
+    assert!(said.contains("can't be calibrated for "), "{said}");
+    let has = if history == 0 {
+        "this clone's history has none".to_owned()
+    } else {
+        format!("this clone's history has at most {history}")
+    };
+    assert!(
+        said.contains(&format!(
+            "yet (fp calibrate needs at least {} changes with code, {has}): don't take a clean result here as an all-clear",
+            footprint::calibrate::MIN_CHANGES
+        )),
+        "{said}"
+    );
+    assert!(
+        !said.contains("run fp calibrate before trusting a clean result here"),
+        "{said}"
+    );
+}
+
+fn assert_old_advice(said: &str) {
+    assert!(said.contains("isn't calibrated for "), "{said}");
+    assert!(
+        said.contains(": run fp calibrate before trusting a clean result here"),
+        "{said}"
+    );
+    assert!(!said.contains("can't be calibrated for "), "{said}");
+}
+
+#[test]
+fn unstudied_advice_says_calibration_is_impossible_yet_in_plan_and_review() {
+    let root = python_history("advice-short", 1); // two commits: the root and one change
+    let plan = fp_says(&root, &["plan", "--root", ".", "--no-history", "a.py"]);
+    assert_impossible_advice(&plan, 1);
+    std::fs::write(root.join("a.py"), "def g():\n    return 99\n").unwrap();
+    advice_git(&root, &["add", "a.py"]);
+    let review = fp_says(&root, &["review", "--staged", "--no-history"]);
+    assert!(review.contains("not vouched for"), "{review}");
+    assert_impossible_advice(&review, 1);
+}
+
+#[test]
+fn unstudied_advice_switches_at_the_calibration_limit() {
+    for (changes, old) in [(29, false), (30, true), (31, true)] {
+        let root = python_history(&format!("advice-limit-{changes}"), changes);
+        let said = fp_says(&root, &["plan", "--root", ".", "--no-history", "a.py"]);
+        if old {
+            assert_old_advice(&said);
+        } else {
+            assert_impossible_advice(&said, changes);
+        }
+    }
+}
+
+#[test]
+fn unstudied_advice_counts_first_parent_changes_when_merges_make_total_larger() {
+    let root = temp("advice-merges");
+    advice_git(&root, &["init", "-q", "-b", "main"]);
+    std::fs::write(root.join("a.py"), "def g():\n    return 0\n").unwrap();
+    advice_git(&root, &["add", "."]);
+    advice_git(&root, &["commit", "-q", "-m", "base"]);
+    advice_git(&root, &["checkout", "-q", "-b", "side"]);
+    for i in 1..=15 {
+        std::fs::write(root.join("side.py"), format!("def s():\n    return {i}\n")).unwrap();
+        advice_git(&root, &["add", "side.py"]);
+        advice_git(&root, &["commit", "-q", "-m", &format!("side {i}")]);
+    }
+    advice_git(&root, &["checkout", "-q", "main"]);
+    for i in 1..=20 {
+        std::fs::write(root.join("a.py"), format!("def g():\n    return {i}\n")).unwrap();
+        advice_git(&root, &["add", "a.py"]);
+        advice_git(&root, &["commit", "-q", "-m", &format!("main {i}")]);
+    }
+    advice_git(
+        &root,
+        &["merge", "--no-ff", "-q", "side", "-m", "merge side"],
+    );
+    let total: usize = advice_git(&root, &["rev-list", "--count", "HEAD"])
+        .parse()
+        .unwrap();
+    assert!(total > footprint::calibrate::MIN_CHANGES, "{total}");
+    let said = fp_says(&root, &["plan", "--root", ".", "--no-history", "a.py"]);
+    assert_impossible_advice(&said, 21);
+}
+
+#[test]
+fn stored_calibration_silences_both_unstudied_texts() {
+    let root = python_history("advice-stored", 1);
+    let plan = fp_says(&root, &["plan", "--root", ".", "--no-history", "a.py"]);
+    assert_impossible_advice(&plan, 1);
+    std::fs::write(root.join("a.py"), "def g():\n    return 99\n").unwrap();
+    advice_git(&root, &["add", "a.py"]);
+    let review = fp_says(&root, &["review", "--staged", "--no-history"]);
+    assert_impossible_advice(&review, 1);
+    let head = advice_git(&root, &["rev-parse", "HEAD"]);
+    let findings: Vec<serde_json::Value> = [
+        "swallowed_errors",
+        "config_gates",
+        "paired_state",
+        "external_io",
+        "complex_function",
+        "wide_change",
+    ]
+    .into_iter()
+    .map(|kind| {
+        serde_json::json!({
+            "kind": kind,
+            "metric": kind,
+            "estimate": 0.0,
+            "se": 0.1,
+        })
+    })
+    .collect();
+    let calibration = serde_json::json!({
+        "fp": "0.1.0",
+        "head": head,
+        "from": "2026-01-01",
+        "to": "2026-01-02",
+        "changes": 30,
+        "later_fixed": 1,
+        "findings": findings,
+    });
+    std::fs::write(
+        root.join("footprint.calibration.json"),
+        serde_json::to_string_pretty(&calibration).unwrap(),
+    )
+    .unwrap();
+    for said in [
+        fp_says(&root, &["plan", "--root", ".", "--no-history", "a.py"]),
+        fp_says(&root, &["review", "--staged", "--no-history"]),
+    ] {
+        assert!(!said.contains("can't be calibrated for "), "{said}");
+        assert!(
+            !said.contains("run fp calibrate before trusting a clean result here"),
+            "{said}"
+        );
+    }
 }

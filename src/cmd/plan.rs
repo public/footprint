@@ -94,7 +94,11 @@ pub fn run(args: PlanArgs, out: &mut impl Write) -> Result<()> {
             all: args.all,
             command: &command,
         };
-        write!(out, "{}", plan::text(&planned, detail))?;
+        write!(
+            out,
+            "{}",
+            plan::text_with_repo(&planned, detail, project.repo.as_deref())
+        )?;
     }
     Ok(())
 }
