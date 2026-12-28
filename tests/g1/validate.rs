@@ -1,8 +1,11 @@
 //! `fp validate`: the walk-forward check, on a synthetic history with dated commits.
 
+use std::io::Read;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use footprint::calibrate::{Measured, Options as CalOptions};
 use footprint::validate::{self, Options, Period, Report};
@@ -971,4 +974,233 @@ fn calibrate_dump_samples_since_and_per_week_and_fails_on_zero_judged() {
     assert!(err.contains("zero judged changes"), "{err}");
     assert!(err.contains("--window"), "{err}");
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A command that exited or was killed at its deadline, with what it wrote.
+struct Run {
+    succeeded: bool,
+    stderr: Vec<u8>,
+    timed_out: bool,
+}
+
+/// Run a command, killing it at `limit`; a hang fails the test instead of stalling CI.
+fn run_with_timeout(mut cmd: Command, limit: Duration) -> Run {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().unwrap();
+    let mut out = child.stdout.take().unwrap();
+    let mut err = child.stderr.take().unwrap();
+    let out_thread = std::thread::spawn(move || {
+        let mut sink = Vec::new();
+        out.read_to_end(&mut sink).unwrap();
+    });
+    let err_thread = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        err.read_to_end(&mut bytes).unwrap();
+        bytes
+    });
+    let start = Instant::now();
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait().unwrap() {
+            Some(status) => break Some(status),
+            None if start.elapsed() >= limit => {
+                let _ = child.kill();
+                let _ = child.wait();
+                timed_out = true;
+                break None;
+            }
+            None => std::thread::sleep(Duration::from_millis(10)),
+        }
+    };
+    out_thread.join().unwrap();
+    let stderr = err_thread.join().unwrap();
+    Run {
+        succeeded: status.is_some_and(|s| s.success()),
+        stderr,
+        timed_out,
+    }
+}
+
+fn scratch_dir(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// The real git, before a wrapper directory is put ahead of it in PATH.
+fn real_git() -> PathBuf {
+    std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|dir| dir.join("git"))
+        .find(|path| path.is_file())
+        .expect("git in PATH")
+}
+
+fn wrapper(dir: &Path, body: &str) {
+    std::fs::create_dir_all(dir).unwrap();
+    let path = dir.join("git");
+    std::fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn wrapped_path(dir: &Path) -> String {
+    format!(
+        "{}:{}",
+        dir.display(),
+        std::env::var("PATH").unwrap_or_default()
+    )
+}
+
+fn history(root: &Path, docs: usize) {
+    git(root, &["init", "-q", "-b", "main"], at(0, 0));
+    std::fs::write(root.join("base.py"), "def base():\n    return 0\n").unwrap();
+    std::fs::write(root.join("notes.md"), "start\n").unwrap();
+    git(root, &["add", "."], at(0, 0));
+    git(root, &["commit", "-q", "-m", "base"], at(0, 0));
+    for i in 0..docs {
+        let mut text = std::fs::read_to_string(root.join("notes.md")).unwrap();
+        text.push_str(&format!("note {i}\n"));
+        std::fs::write(root.join("notes.md"), text).unwrap();
+        git(
+            root,
+            &["commit", "-q", "-a", "-m", &format!("note {i}")],
+            at(i as i64 + 1, 0),
+        );
+    }
+}
+
+/// `fp calibrate` starts one git for a names stream and one for patches whatever the number of
+/// changes; a per-change command would grow with it.
+#[test]
+fn git_processes_do_not_grow_with_the_number_of_changes() {
+    let dir = scratch_dir("git-count");
+    let real = real_git();
+    let wrap = dir.join("bin");
+    wrapper(
+        &wrap,
+        "printf '%s\\n' \"$*\" >> \"$FP_GIT_LOG\"\nexec \"$FP_REAL_GIT\" \"$@\"\n",
+    );
+    let mut counts = Vec::new();
+    let mut logs = Vec::new();
+    for docs in [2usize, 8] {
+        let root = dir.join(format!("repo{docs}"));
+        std::fs::create_dir_all(&root).unwrap();
+        history(&root, docs);
+        let log = dir.join(format!("log{docs}.txt"));
+        let run = run_with_timeout(
+            {
+                let mut cmd = Command::new(env!("CARGO_BIN_EXE_fp"));
+                cmd.env("XDG_DATA_HOME", dir.join("xdg"))
+                    .env("PATH", wrapped_path(&wrap))
+                    .env("FP_REAL_GIT", &real)
+                    .env("FP_GIT_LOG", &log)
+                    .args([
+                        "calibrate",
+                        "--root",
+                        root.to_str().unwrap(),
+                        "--dry-run",
+                        "--max-changes",
+                        "100",
+                    ]);
+                cmd
+            },
+            Duration::from_secs(30),
+        );
+        assert!(
+            !run.timed_out,
+            "fp hung: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let text = std::fs::read_to_string(&log).unwrap();
+        counts.push(text.lines().count());
+        logs.push(text);
+    }
+    assert_eq!(
+        counts[0], counts[1],
+        "git processes grew with the number of changes: {counts:?}"
+    );
+    for text in &logs {
+        assert!(text.contains("diff-tree --stdin"), "{text}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A patch larger than the pipe buffer (80 KB of added lines) must be read while git writes it.
+#[test]
+fn a_patch_larger_than_the_pipe_buffer_does_not_block() {
+    let root = scratch_dir("git-huge-patch");
+    git(&root, &["init", "-q", "-b", "main"], at(0, 0));
+    std::fs::write(root.join("base.py"), "def base():\n    return 0\n").unwrap();
+    git(&root, &["add", "."], at(0, 0));
+    git(&root, &["commit", "-q", "-m", "base"], at(0, 0));
+    let big = "value = 1\n".repeat(8_000);
+    assert!(big.len() > 64 * 1024, "{}", big.len());
+    std::fs::write(root.join("big.py"), big).unwrap();
+    git(&root, &["add", "."], at(1, 0));
+    git(&root, &["commit", "-q", "-m", "big"], at(1, 0));
+    let run = run_with_timeout(
+        {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_fp"));
+            cmd.env("XDG_DATA_HOME", root.join("xdg")).args([
+                "calibrate",
+                "--root",
+                root.to_str().unwrap(),
+                "--dry-run",
+                "--max-changes",
+                "1",
+            ]);
+            cmd
+        },
+        Duration::from_secs(30),
+    );
+    let err = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        !run.timed_out,
+        "a patch over the pipe buffer blocked the reader: {err}"
+    );
+    assert!(err.contains("measuring"), "did not reach measuring: {err}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A git that dies after writing part of a response is an error carrying git's own text, not a
+/// shorter list of changes.
+#[test]
+fn git_dying_mid_response_is_an_error_with_its_text() {
+    let dir = scratch_dir("git-dies");
+    let root = dir.join("repo");
+    std::fs::create_dir_all(&root).unwrap();
+    history(&root, 1);
+    let wrap = dir.join("bin");
+    wrapper(
+        &wrap,
+        "case \" $* \" in\n  *\" diff-tree \"*) printf 'partial'; printf 'fatal: fake diff-tree death\\n' >&2; exit 7 ;;\nesac\nexec \"$FP_REAL_GIT\" \"$@\"\n",
+    );
+    let run = run_with_timeout(
+        {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_fp"));
+            cmd.env("XDG_DATA_HOME", dir.join("xdg"))
+                .env("PATH", wrapped_path(&wrap))
+                .env("FP_REAL_GIT", real_git())
+                .args([
+                    "calibrate",
+                    "--root",
+                    root.to_str().unwrap(),
+                    "--dry-run",
+                    "--max-changes",
+                    "10",
+                ]);
+            cmd
+        },
+        Duration::from_secs(30),
+    );
+    let err = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.timed_out, "fp hung on a dying git: {err}");
+    assert!(!run.succeeded, "a dying git was not an error: {err}");
+    assert!(
+        err.contains("fatal: fake diff-tree death"),
+        "git's text is missing: {err}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

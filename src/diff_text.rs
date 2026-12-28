@@ -98,6 +98,29 @@ pub(crate) fn git_diff(repo: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// `git diff-tree --stdin` in `repo` for the names of changed files, as
+/// `git diff --name-only -z` reads them: one long-lived process answers one change per
+/// request. Rename detection is explicit (`-M`) and uses [`DEFAULTS`]'s limit.
+pub(crate) fn names_stdin_command(repo: &Path) -> Command {
+    let mut cmd = command(repo);
+    cmd.args(["diff-tree", "--stdin", "-r", "--name-only", "-z", "-M"])
+        .args(AS_GIT_MAKES_IT)
+        .args(["--src-prefix=a/", "--dst-prefix=b/"])
+        .env("GIT_OPTIONAL_LOCKS", "0");
+    cmd
+}
+
+/// `git diff-tree --stdin` in `repo` for one change's patch, as
+/// `git diff --unified=3 -M` reads it.
+pub(crate) fn patches_stdin_command(repo: &Path) -> Command {
+    let mut cmd = command(repo);
+    cmd.args(["diff-tree", "--stdin", "-r", "-p", "--unified=3", "-M"])
+        .args(AS_GIT_MAKES_IT)
+        .args(["--src-prefix=a/", "--dst-prefix=b/"])
+        .env("GIT_OPTIONAL_LOCKS", "0");
+    cmd
+}
+
 /// A hunk's two sides, from its `@@ -a[,b] +c[,d] @@` line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Hunk {

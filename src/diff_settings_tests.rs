@@ -137,6 +137,10 @@ fn readings(repo: &Repo) -> Vec<(&'static str, String)> {
         )
     };
     let diff = |args: &[&str]| format!("{:?}", git_diff(dir, args));
+    let measured = format!(
+        "{:?}",
+        crate::calibrate::Measured::load(dir, 100, 100, &mut |_: &str, _: usize, _: usize| {})
+    );
     // It hints once for a branch.
     let _ = std::fs::remove_file(dir.join(".git/fp-pickup-hinted"));
     vec![
@@ -159,6 +163,7 @@ fn readings(repo: &Repo) -> Vec<(&'static str, String)> {
             "first-parent changes",
             format!("{:?}", crate::calibrate::first_parent_changes(dir)),
         ),
+        ("measured changes", measured),
         ("splits of a renamed file", changing("renamed.py")),
         ("splits of a converted file", changing("conv.dat")),
         ("blame", blame("slide.py", 13)),
@@ -265,6 +270,12 @@ fn relative() {
         ]
     };
     let plain = readings();
+    let stream = crate::calibrate::stream_readings(&below).unwrap();
+    let text = stream.join("\n");
+    assert!(
+        text.contains("below/in.py") && text.contains("out.py") && text.contains("diff --git"),
+        "{text}"
+    );
     for got in &plain[..4] {
         assert!(
             got.contains("below/in.py") && got.contains("out.py"),
@@ -274,6 +285,7 @@ fn relative() {
     assert_eq!(plain[4], "4");
     repo.git(&["config", "diff.relative", "true"]);
     assert_eq!(readings(), plain);
+    assert_eq!(crate::calibrate::stream_readings(&below).unwrap(), stream);
 }
 
 /// A past commit is exported with the same bytes with `key` set as without, both whole and
@@ -309,8 +321,11 @@ fn exports_the_same(name: &str, key: &str, value: &str) {
         plain,
         [["one\n", "one\n", "one\r\n"], ["two\n", "two\n", "two\r\n"]]
     );
+    let stream = crate::calibrate::stream_readings(dir).unwrap();
+    assert!(!stream.is_empty());
     repo.git(&["config", key, value]);
     assert_eq!(export("with"), plain);
+    assert_eq!(crate::calibrate::stream_readings(dir).unwrap(), stream);
 }
 
 #[test]

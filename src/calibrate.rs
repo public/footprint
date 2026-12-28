@@ -16,7 +16,10 @@
 //! `--date-control` for histories where the window doesn't apply.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::thread::JoinHandle;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -431,22 +434,395 @@ impl Default for Options {
 /// when it landed on the branch (committer time), not when its code was written: a fix written
 /// before a cutoff and merged after it was not known at the cutoff.
 pub(crate) fn first_parent_changes(repo: &Path) -> Result<Vec<(String, String, i64)>> {
+    Ok(first_parent_changes_detailed(repo)?
+        .into_iter()
+        .map(|c| (c.commit, c.parent, c.time))
+        .collect())
+}
+
+/// One first-parent change as loading needs it: its first parent and whether it is a merge
+/// (more than one parent).
+#[derive(Clone, Debug)]
+struct Change {
+    commit: String,
+    parent: String,
+    time: i64,
+    merge: bool,
+}
+
+fn first_parent_changes_detailed(repo: &Path) -> Result<Vec<Change>> {
     let log = git(
         repo,
         &["log", "--first-parent", "--format=%H %P %ct", "HEAD"],
     )?;
-    Ok(log
+    let mut out = Vec::new();
+    for line in log.lines() {
+        let parts: Vec<&str> = line.split(' ').collect();
+        // A root commit has no parent.
+        if parts.len() < 3 || parts[1].is_empty() {
+            continue;
+        }
+        let Some(time) = parts.last().and_then(|t| t.parse().ok()) else {
+            continue;
+        };
+        let parents = &parts[1..parts.len() - 1];
+        out.push(Change {
+            commit: parts[0].to_owned(),
+            parent: parents[0].to_owned(),
+            time,
+            merge: parents.len() > 1,
+        });
+    }
+    Ok(out)
+}
+
+impl Change {
+    /// The commits in `parent..commit`: just `commit` for a single-parent change, and
+    /// `rev-list` for a merge.
+    fn own_commits(&self, repo: &Path) -> Result<Vec<String>> {
+        if !self.merge {
+            return Ok(vec![self.commit.clone()]);
+        }
+        Ok(git(
+            repo,
+            &["rev-list", &format!("{}..{}", self.parent, self.commit)],
+        )?
         .lines()
-        .filter_map(|line| {
-            let parts: Vec<&str> = line.split(' ').collect();
-            // A root commit has no parent.
-            if parts.len() < 3 || parts[1].is_empty() {
-                return None;
-            }
-            let time = parts.last()?.parse().ok()?;
-            Some((parts[0].to_owned(), parts[1].to_owned(), time))
-        })
+        .map(str::to_owned)
         .collect())
+    }
+}
+
+/// A stdin line that is not an object id. `git diff-tree --stdin` echoes such a line to stdout
+/// and flushes it at once (builtin/diff-tree.c, checked in v2.10.0, v2.20.0 and v2.39.5);
+/// `log_tree_commit` flushes each commit's diff before the next line is read (log-tree.c). So
+/// this line ends one response without needing `--always`. The echoed line is a whole line:
+/// it is the whole answer when the change has no output, or comes straight after the stream's
+/// separator (`\n` after a patch, NUL after the last name). It cannot be a path (paths have no
+/// empty component), and no patch line starts with `//end`: content lines start with a space,
+/// `+`, `-` or `\`, and headers start with `diff`, `index`, `---`, `+++` or `@@`. So a changed
+/// line ending in `//end` is not the mark.
+const END_MARK: &[u8] = b"//end\n";
+
+/// One long-lived `git diff-tree --stdin` process. Each request is a `COMMIT PARENT` line and
+/// the end mark, written before the response is read; a git whose stdout fills the pipe is
+/// drained concurrently, and stderr is drained by its own thread, so neither side can block
+/// the other. A git that dies or ends before its end mark is an error with its stderr text.
+struct StdinDiff {
+    what: &'static str,
+    /// The byte that ends the stream's non-mark output: `\n` for patches, NUL for names.
+    separator: u8,
+    child: Child,
+    stdin: Option<ChildStdin>,
+    stdout: BufReader<ChildStdout>,
+    stderr: Option<JoinHandle<io::Result<Vec<u8>>>>,
+}
+
+impl StdinDiff {
+    fn start(mut cmd: Command, what: &'static str, separator: u8) -> Result<StdinDiff> {
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = cmd.spawn().with_context(|| format!("starting {what}"))?;
+        let stdin = child
+            .stdin
+            .take()
+            .with_context(|| format!("{what}: no stdin"))?;
+        let stdout = child
+            .stdout
+            .take()
+            .with_context(|| format!("{what}: no stdout"))?;
+        let mut stderr = child
+            .stderr
+            .take()
+            .with_context(|| format!("{what}: no stderr"))?;
+        let stderr = std::thread::spawn(move || {
+            let mut text = Vec::new();
+            stderr.read_to_end(&mut text).map(|_| text)
+        });
+        Ok(StdinDiff {
+            what,
+            separator,
+            child,
+            stdin: Some(stdin),
+            stdout: BufReader::new(stdout),
+            stderr: Some(stderr),
+        })
+    }
+
+    fn request(&mut self, commit: &str, parent: &str) -> Result<Vec<u8>> {
+        let mut line = Vec::with_capacity(commit.len() + parent.len() + END_MARK.len() + 2);
+        line.extend_from_slice(commit.as_bytes());
+        line.push(b' ');
+        line.extend_from_slice(parent.as_bytes());
+        line.push(b'\n');
+        line.extend_from_slice(END_MARK);
+        let wrote = self
+            .stdin
+            .as_mut()
+            .context("diff-tree stdin closed")
+            .and_then(|stdin| {
+                stdin
+                    .write_all(&line)
+                    .and_then(|_| stdin.flush())
+                    .map_err(anyhow::Error::from)
+            });
+        if let Err(err) = wrote {
+            return Err(self.failure(format!("writing request: {err}")));
+        }
+        match read_until_mark(&mut self.stdout, END_MARK, self.separator) {
+            Ok(Some(bytes)) => Ok(bytes),
+            Ok(None) => Err(self.failure("output ended before its end mark".to_owned())),
+            Err(err) => Err(self.failure(format!("reading output: {err}"))),
+        }
+    }
+
+    fn failure(&mut self, why: String) -> anyhow::Error {
+        let _ = self.stdin.take();
+        let status = self.child.wait();
+        let text = self
+            .stderr
+            .take()
+            .and_then(|handle| handle.join().ok())
+            .and_then(|read| read.ok())
+            .unwrap_or_default();
+        let text = String::from_utf8_lossy(&text);
+        let text = text.trim();
+        let mut message = format!("{}: {why}", self.what);
+        match (&status, text.is_empty()) {
+            (Ok(status), true) if !status.success() => {
+                message.push_str(&format!(" ({status})"));
+            }
+            (Err(err), _) => message.push_str(&format!(" (wait: {err})")),
+            _ => {}
+        }
+        if !text.is_empty() {
+            message.push_str(": ");
+            message.push_str(text);
+        }
+        anyhow::anyhow!(message)
+    }
+
+    fn finish(&mut self) -> Result<()> {
+        let _ = self.stdin.take();
+        let status = self
+            .child
+            .wait()
+            .with_context(|| format!("waiting for {}", self.what))?;
+        let text = self
+            .stderr
+            .take()
+            .map(|handle| {
+                handle
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("{}: stderr thread panicked", self.what))?
+                    .with_context(|| format!("{}: reading stderr", self.what))
+            })
+            .transpose()?
+            .unwrap_or_default();
+        let text = String::from_utf8_lossy(&text);
+        let text = text.trim();
+        if !status.success() {
+            if text.is_empty() {
+                bail!("{} exited with {status}", self.what);
+            }
+            bail!("{}: {text}", self.what);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for StdinDiff {
+    fn drop(&mut self) {
+        let _ = self.stdin.take();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        if let Some(handle) = self.stderr.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// Read stdout until `mark`, returning the bytes before it and leaving nothing after it (one
+/// request is in flight at a time, so nothing follows the echoed end mark). The mark counts
+/// only at the very start of the answer or straight after `separator`, the stream's own last
+/// byte (`\n` for patches, NUL for names). `out` keeps every byte, so the byte before a mark
+/// that starts in a later read is still there to check.
+fn read_until_mark(
+    reader: &mut impl BufRead,
+    mark: &[u8],
+    separator: u8,
+) -> io::Result<Option<Vec<u8>>> {
+    let mut out = Vec::new();
+    loop {
+        let buf = reader.fill_buf()?;
+        if buf.is_empty() {
+            return Ok(None);
+        }
+        let old = out.len();
+        let n = buf.len();
+        out.extend_from_slice(buf);
+        reader.consume(n);
+        if out.len() >= mark.len() {
+            let from = old.saturating_sub(mark.len().saturating_sub(1));
+            let last = out.len() - mark.len();
+            for start in from..=last {
+                if out[start..start + mark.len()] == *mark
+                    && (start == 0 || out[start - 1] == separator)
+                {
+                    out.truncate(start);
+                    return Ok(Some(out));
+                }
+            }
+        }
+    }
+}
+
+/// One `git diff-tree --stdin` for names and one for patches, started on first use.
+struct ChangeLoader<'a> {
+    repo: &'a Path,
+    names: Option<StdinDiff>,
+    patches: Option<StdinDiff>,
+}
+
+impl<'a> ChangeLoader<'a> {
+    fn new(repo: &'a Path) -> ChangeLoader<'a> {
+        ChangeLoader {
+            repo,
+            names: None,
+            patches: None,
+        }
+    }
+
+    fn read_names(&mut self, change: &Change) -> Result<Vec<String>> {
+        if self.names.is_none() {
+            self.names = Some(StdinDiff::start(
+                crate::diff_text::names_stdin_command(self.repo),
+                "git diff-tree --stdin --name-only",
+                b'\0',
+            )?);
+        }
+        let bytes = self
+            .names
+            .as_mut()
+            .expect("names stream started")
+            .request(&change.commit, &change.parent)?;
+        if bytes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut header = Vec::with_capacity(change.commit.len() + 1);
+        header.extend_from_slice(change.commit.as_bytes());
+        header.push(0);
+        let rest = bytes
+            .as_slice()
+            .strip_prefix(header.as_slice())
+            .with_context(|| {
+                format!(
+                    "git diff-tree --stdin --name-only: unexpected header for {}",
+                    change.commit
+                )
+            })?;
+        Ok(crate::gitpath::nul_paths(rest))
+    }
+
+    /// Whether a change touches at least one file fp reads, and no more than `max_files`.
+    fn reads_change(&mut self, change: &Change, max_files: usize) -> Result<bool> {
+        let files = self.read_names(change)?;
+        let n = files.len();
+        let reads = |f: &str| crate::lang::Language::of(Path::new(f)).is_some();
+        Ok(n > 0 && n <= max_files && files.iter().any(|f| reads(f)))
+    }
+
+    fn read_patch(&mut self, change: &Change) -> Result<String> {
+        if self.patches.is_none() {
+            self.patches = Some(StdinDiff::start(
+                crate::diff_text::patches_stdin_command(self.repo),
+                "git diff-tree --stdin -p",
+                b'\n',
+            )?);
+        }
+        let bytes = self
+            .patches
+            .as_mut()
+            .expect("patches stream started")
+            .request(&change.commit, &change.parent)?;
+        if bytes.is_empty() {
+            return Ok(String::new());
+        }
+        let mut header = Vec::with_capacity(change.commit.len() + 1);
+        header.extend_from_slice(change.commit.as_bytes());
+        header.push(b'\n');
+        let rest = bytes
+            .as_slice()
+            .strip_prefix(header.as_slice())
+            .with_context(|| {
+                format!(
+                    "git diff-tree --stdin -p: unexpected header for {}",
+                    change.commit
+                )
+            })?;
+        Ok(String::from_utf8_lossy(rest).into_owned())
+    }
+
+    /// The change as a task to measure at its parent, and its own commits; the caller already
+    /// knows it touches code fp reads.
+    fn task_for_code(&mut self, change: &Change) -> Result<(Task, Vec<String>, i64)> {
+        let own = change.own_commits(self.repo)?;
+        let patch = self.read_patch(change)?;
+        Ok((
+            Task {
+                instance_id: change.commit.clone(),
+                repo: "this".into(),
+                base_commit: change.parent.clone(),
+                patch,
+                head_commit: Some(change.commit.clone()),
+            },
+            own,
+            change.time,
+        ))
+    }
+
+    fn change_task(
+        &mut self,
+        change: &Change,
+        max_files: usize,
+    ) -> Result<Option<(Task, Vec<String>, i64)>> {
+        if !self.reads_change(change, max_files)? {
+            return Ok(None);
+        }
+        self.task_for_code(change).map(Some)
+    }
+
+    fn finish(&mut self) -> Result<()> {
+        let mut first = Ok(());
+        if let Some(mut names) = self.names.take()
+            && let Err(err) = names.finish()
+        {
+            first = Err(err);
+        }
+        if let Some(mut patches) = self.patches.take()
+            && let Err(err) = patches.finish()
+            && first.is_ok()
+        {
+            first = Err(err);
+        }
+        first
+    }
+}
+
+/// The names and patches `ChangeLoader` streams for every first-parent change of `repo`, for
+/// settings tests (not measurement).
+#[cfg(test)]
+pub(crate) fn stream_readings(repo: &Path) -> Result<Vec<String>> {
+    let mut loader = ChangeLoader::new(repo);
+    let mut out = Vec::new();
+    for change in &first_parent_changes_detailed(repo)? {
+        let names = loader.read_names(change)?;
+        let (task, _, _) = loader.task_for_code(change)?;
+        out.push(format!("{names:?}\n{}", task.patch));
+    }
+    loader.finish()?;
+    Ok(out)
 }
 
 /// When each commit reachable from HEAD landed on its first-parent history: a first-parent
@@ -624,55 +1000,6 @@ fn index<'a>(pairs: &[&'a FixPair]) -> BTreeMap<&'a str, Vec<&'a FixPair>> {
     by_inducing
 }
 
-/// Whether a change touches at least one file fp reads, and no more than `max_files`.
-fn reads_change(
-    repo: &Path,
-    (commit, parent, _): &(String, String, i64),
-    max_files: usize,
-) -> Result<bool> {
-    let files = git(repo, &["diff", "--name-only", "-z", parent, commit])?;
-    let files = crate::gitpath::nul_text(&files);
-    let n = files.len();
-    let reads = |f: &str| crate::lang::Language::of(Path::new(f)).is_some();
-    Ok(n > 0 && n <= max_files && files.iter().any(|f| reads(f)))
-}
-
-/// The change `commit` against `parent` as a task to measure at `parent`, and its own commits;
-/// the caller already knows it touches code fp reads (`reads_change`).
-fn change_task_for_code(
-    repo: &Path,
-    (commit, parent, time): &(String, String, i64),
-) -> Result<(Task, Vec<String>, i64)> {
-    let own: Vec<String> = git(repo, &["rev-list", &format!("{parent}..{commit}")])?
-        .lines()
-        .map(str::to_owned)
-        .collect();
-    Ok((
-        Task {
-            instance_id: commit.clone(),
-            repo: "this".into(),
-            base_commit: parent.clone(),
-            patch: git_diff(repo, &["--unified=3", "-M", parent, commit])?,
-            head_commit: Some(commit.clone()),
-        },
-        own,
-        *time,
-    ))
-}
-
-/// The change `commit` against `parent` as a task to measure at `parent`, unless it touches no
-/// file fp reads or too many; and its own commits.
-fn change_task(
-    repo: &Path,
-    change: &(String, String, i64),
-    max_files: usize,
-) -> Result<Option<(Task, Vec<String>, i64)>> {
-    if !reads_change(repo, change, max_files)? {
-        return Ok(None);
-    }
-    Ok(Some(change_task_for_code(repo, change)?))
-}
-
 /// The Monday 00:00 UTC of the week `time` falls in.
 fn week_start(time: i64) -> i64 {
     let days = time.div_euclid(86_400);
@@ -695,8 +1022,9 @@ fn sample_indices(n: usize, per_week: usize) -> Vec<usize> {
 /// sampled old-enough count to `MIN_CHANGES`; without enough old-enough changes in the history,
 /// the history's earliest change.
 fn default_since(
-    repo: &Path,
-    changes: &[(String, String, i64)],
+    loader: &mut ChangeLoader<'_>,
+    changes: &[Change],
+    reads: &mut [Option<bool>],
     anchor: i64,
     window_days: f64,
     per_week: usize,
@@ -705,15 +1033,15 @@ fn default_since(
     let cutoff = anchor as f64 - window_days * 86_400.0;
     let cutoff_week = week_start(cutoff.floor() as i64);
     // Candidate changes by week, oldest first inside each week's list.
-    let mut weeks: BTreeMap<i64, Vec<(String, String, i64)>> = BTreeMap::new();
-    for c in changes.iter().rev() {
-        let w = week_start(c.2);
+    let mut weeks: BTreeMap<i64, Vec<Change>> = BTreeMap::new();
+    for (i, c) in changes.iter().enumerate().rev() {
+        let w = week_start(c.time);
         if w > cutoff_week {
             continue;
         }
         // Only the cutoff's week can hold changes after the cutoff; earlier weeks are wholly
         // old enough.
-        if reads_change(repo, c, max_files)? {
+        if reads_cached(loader, changes, reads, i, max_files)? {
             weeks.entry(w).or_default().push(c.clone());
         }
     }
@@ -723,7 +1051,7 @@ fn default_since(
         let selected = sample_indices(list.len(), per_week);
         let old_enough = selected
             .iter()
-            .filter(|&&i| (anchor - list[i].2) as f64 / 86_400.0 >= window_days)
+            .filter(|&&i| (anchor - list[i].time) as f64 / 86_400.0 >= window_days)
             .count();
         enough += old_enough;
         since = Some(w);
@@ -734,9 +1062,25 @@ fn default_since(
     Ok(since.unwrap_or_else(|| {
         changes
             .last()
-            .map(|c| c.2)
+            .map(|c| c.time)
             .unwrap_or_else(|| week_start(anchor))
     }))
+}
+
+/// `reads_change` for the change at index `i`, asked once per load.
+fn reads_cached(
+    loader: &mut ChangeLoader<'_>,
+    changes: &[Change],
+    reads: &mut [Option<bool>],
+    i: usize,
+    max_files: usize,
+) -> Result<bool> {
+    if let Some(answer) = reads[i] {
+        return Ok(answer);
+    }
+    let answer = loader.reads_change(&changes[i], max_files)?;
+    reads[i] = Some(answer);
+    Ok(answer)
 }
 
 /// Measure `tasks` at their own commits (at their parents when none of a change's code files
@@ -796,19 +1140,21 @@ impl Measured {
             .parse()
             .context("reading HEAD's date")?;
         let pairs = fix_pairs(repo, progress)?;
-        let all = first_parent_changes(repo)?;
-        let history_from = all.last().map_or(head_time, |c| c.2);
+        let all = first_parent_changes_detailed(repo)?;
+        let history_from = all.last().map_or(head_time, |c| c.time);
+        let mut loader = ChangeLoader::new(repo);
         let mut tasks: Vec<(Task, Vec<String>, i64)> = Vec::new();
         let mut span_from = head_time;
         for c in &all {
             if tasks.len() >= max_changes {
                 break;
             }
-            if let Some(t) = change_task(repo, c, max_files)? {
-                span_from = c.2;
+            if let Some(t) = loader.change_task(c, max_files)? {
+                span_from = c.time;
                 tasks.push(t);
             }
         }
+        loader.finish()?;
         let span_changes = tasks.len();
         let changes = measure_tasks(repo, &tasks, progress)?;
         Ok(Measured {
@@ -849,8 +1195,10 @@ impl Measured {
             .parse()
             .context("reading HEAD's date")?;
         let pairs = fix_pairs(repo, progress)?;
-        let all = first_parent_changes(repo)?;
-        let history_from = all.last().map_or(head_time, |c| c.2);
+        let all = first_parent_changes_detailed(repo)?;
+        let history_from = all.last().map_or(head_time, |c| c.time);
+        let mut loader = ChangeLoader::new(repo);
+        let mut reads: Vec<Option<bool>> = vec![None; all.len()];
         let since = match since {
             Some(t) => t,
             None => match anchor {
@@ -866,23 +1214,31 @@ impl Measured {
                     let window = choose_window(Window::Auto, &fix_delays)
                         .0
                         .unwrap_or(AUTO_FALLBACK_DAYS);
-                    default_since(repo, &all, anchor, window, per_week, max_files)?
+                    default_since(
+                        &mut loader,
+                        &all,
+                        &mut reads,
+                        anchor,
+                        window,
+                        per_week,
+                        max_files,
+                    )?
                 }
                 None => history_from,
             },
         };
         // Candidate changes in the span, grouped by calendar week, commit order oldest first.
-        let mut weeks: BTreeMap<i64, Vec<(String, String, i64)>> = BTreeMap::new();
-        for c in all.iter().rev() {
-            if c.2 < since {
+        let mut weeks: BTreeMap<i64, Vec<Change>> = BTreeMap::new();
+        for (i, c) in all.iter().enumerate().rev() {
+            if c.time < since {
                 continue;
             }
-            if reads_change(repo, c, max_files)? {
-                weeks.entry(week_start(c.2)).or_default().push(c.clone());
+            if reads_cached(&mut loader, &all, &mut reads, i, max_files)? {
+                weeks.entry(week_start(c.time)).or_default().push(c.clone());
             }
         }
         let mut span_changes = 0usize;
-        let mut selected: Vec<(String, String, i64)> = Vec::new();
+        let mut selected: Vec<Change> = Vec::new();
         for list in weeks.values() {
             span_changes += list.len();
             for i in sample_indices(list.len(), per_week) {
@@ -891,8 +1247,9 @@ impl Measured {
         }
         let mut tasks = Vec::new();
         for c in &selected {
-            tasks.push(change_task_for_code(repo, c)?);
+            tasks.push(loader.task_for_code(c)?);
         }
+        loader.finish()?;
         let changes = measure_tasks(repo, &tasks, progress)?;
         Ok(Measured {
             head,
@@ -1710,11 +2067,13 @@ mod tests {
         .unwrap();
         run(&["add", "."]);
         run(&["commit", "-q", "-m", "three"]);
-        let all = first_parent_changes(&dir).unwrap();
+        let all = first_parent_changes_detailed(&dir).unwrap();
+        let mut loader = ChangeLoader::new(&dir);
         let tasks: Vec<_> = all
             .iter()
-            .map(|c| change_task_for_code(&dir, c).unwrap())
+            .map(|c| loader.task_for_code(c).unwrap())
             .collect();
+        loader.finish().unwrap();
         let changes = measure_tasks(&dir, &tasks, &mut |_, _, _| {}).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(changes.len(), 2, "both changes are measured");
@@ -1763,11 +2122,13 @@ mod tests {
         .unwrap();
         run(&["add", "."]);
         run(&["commit", "-q", "-m", "two"]);
-        let all = first_parent_changes(&dir).unwrap();
+        let all = first_parent_changes_detailed(&dir).unwrap();
+        let mut loader = ChangeLoader::new(&dir);
         let tasks: Vec<_> = all
             .iter()
-            .map(|c| change_task_for_code(&dir, c).unwrap())
+            .map(|c| loader.task_for_code(c).unwrap())
             .collect();
+        loader.finish().unwrap();
         let changes = measure_tasks(&dir, &tasks, &mut |_, _, _| {}).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(changes.len(), 1);
@@ -2101,12 +2462,411 @@ mod tests {
         let repo = crate::diff_text::scratch::Repo::new("task");
         let head = repo.git(&["rev-parse", "HEAD"]);
         let base = repo.git(&["rev-parse", "HEAD~"]);
-        let change = (head, base, 0);
-        let patch = || change_task_for_code(repo.path(), &change).unwrap().0.patch;
+        let change = Change {
+            commit: head,
+            parent: base,
+            time: 0,
+            merge: false,
+        };
+        let patch = || {
+            let mut loader = ChangeLoader::new(repo.path());
+            let patch = loader.task_for_code(&change).unwrap().0.patch;
+            loader.finish().unwrap();
+            patch
+        };
         let plain = patch();
         repo.unusual_settings();
         assert_eq!(patch(), plain);
         assert!(plain.contains("diff --git a/a.py b/a.py"), "{plain}");
+    }
+
+    /// Root, merge, rename, a name with a line break, a submodule pointer, an empty change
+    /// between two others and one over max_files all read the way the old per-change commands
+    /// read them, from one long-lived names stream and one patches stream.
+    #[test]
+    fn streams_read_each_shape_of_change_once() {
+        let dir = std::env::temp_dir().join(format!("fp-stream-shapes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = |args: &[&str]| {
+            git(
+                &dir,
+                &[&["-c", "user.name=t", "-c", "user.email=t@t"], args].concat(),
+            )
+            .unwrap()
+            .trim()
+            .to_owned()
+        };
+        let commit = |message: &str| {
+            run(&["add", "-A"]);
+            run(&["commit", "-q", "-m", message]);
+            run(&["rev-parse", "HEAD"])
+        };
+        run(&["init", "-q", "-b", "main"]);
+        std::fs::write(dir.join("root.py"), "a = 1\n").unwrap();
+        std::fs::write(dir.join("old.py"), "def old():\n    return 1\n").unwrap();
+        let root = commit("root");
+        std::fs::write(dir.join("root.py"), "a = 1\nb = 2\n").unwrap();
+        let edit = commit("edit");
+        run(&["commit", "-q", "--allow-empty", "-m", "empty"]);
+        let empty = run(&["rev-parse", "HEAD"]);
+        std::fs::write(dir.join("next.py"), "c = 3\n").unwrap();
+        let next = commit("next");
+        run(&["mv", "old.py", "renamed.py"]);
+        let renamed = commit("rename");
+        std::fs::write(dir.join("line\nbreak.py"), "d = 4\n").unwrap();
+        let newline_name = commit("newline name");
+        run(&["checkout", "-q", "-b", "side"]);
+        std::fs::write(dir.join("side.py"), "e = 5\n").unwrap();
+        let side = commit("side");
+        run(&["checkout", "-q", "main"]);
+        std::fs::write(dir.join("main.py"), "f = 6\n").unwrap();
+        let main_extra = commit("main extra");
+        run(&["merge", "-q", "--no-ff", "-m", "merge side", "side"]);
+        let merge = run(&["rev-parse", "HEAD"]);
+        for name in ["m1.py", "m2.py", "m3.py"] {
+            std::fs::write(dir.join(name), "g = 7\n").unwrap();
+        }
+        let many = commit("many");
+        run(&[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{root},sub"),
+        ]);
+        run(&["commit", "-q", "-m", "submodule"]);
+        let submodule = run(&["rev-parse", "HEAD"]);
+
+        let all = first_parent_changes_detailed(&dir).unwrap();
+        assert!(!all.iter().any(|c| c.commit == root));
+        let change = |sha: &str| all.iter().find(|c| c.commit == sha).unwrap().clone();
+        let mut loader = ChangeLoader::new(&dir);
+        let edit_change = change(&edit);
+        assert_eq!(edit_change.own_commits(&dir).unwrap(), vec![edit.clone()]);
+        assert!(loader.reads_change(&edit_change, 100).unwrap());
+        let (edit_task, own, _) = loader.task_for_code(&edit_change).unwrap();
+        assert_eq!(own, vec![edit.clone()]);
+        assert!(
+            edit_task.patch.contains("diff --git a/root.py b/root.py"),
+            "{}",
+            edit_task.patch
+        );
+        let empty_change = change(&empty);
+        assert!(loader.read_names(&empty_change).unwrap().is_empty());
+        assert!(!loader.reads_change(&empty_change, 100).unwrap());
+        assert_eq!(loader.task_for_code(&empty_change).unwrap().0.patch, "");
+        let next_change = change(&next);
+        let (next_task, _, _) = loader.task_for_code(&next_change).unwrap();
+        assert!(
+            next_task.patch.contains("diff --git a/next.py b/next.py"),
+            "{}",
+            next_task.patch
+        );
+        let renamed_change = change(&renamed);
+        assert_eq!(
+            loader.read_names(&renamed_change).unwrap(),
+            vec!["renamed.py"]
+        );
+        assert!(loader.reads_change(&renamed_change, 100).unwrap());
+        let (rename_task, _, _) = loader.task_for_code(&renamed_change).unwrap();
+        assert!(
+            rename_task.patch.contains("rename to renamed.py"),
+            "{}",
+            rename_task.patch
+        );
+        let newline_change = change(&newline_name);
+        assert_eq!(
+            loader.read_names(&newline_change).unwrap(),
+            vec!["line\nbreak.py"]
+        );
+        assert!(loader.reads_change(&newline_change, 100).unwrap());
+        let (newline_task, _, _) = loader.task_for_code(&newline_change).unwrap();
+        assert!(
+            newline_task.patch.contains("break.py"),
+            "{}",
+            newline_task.patch
+        );
+        let submodule_change = change(&submodule);
+        assert_eq!(loader.read_names(&submodule_change).unwrap(), vec!["sub"]);
+        assert!(!loader.reads_change(&submodule_change, 100).unwrap());
+        let (submodule_task, _, _) = loader.task_for_code(&submodule_change).unwrap();
+        assert!(
+            submodule_task.patch.contains("Subproject commit"),
+            "{}",
+            submodule_task.patch
+        );
+        let merge_change = change(&merge);
+        assert!(merge_change.merge);
+        assert_eq!(merge_change.parent, main_extra);
+        let own = merge_change.own_commits(&dir).unwrap();
+        assert!(own.contains(&merge) && own.contains(&side), "{own:?}");
+        assert_eq!(loader.read_names(&merge_change).unwrap(), vec!["side.py"]);
+        let (merge_task, own, _) = loader.task_for_code(&merge_change).unwrap();
+        assert_eq!(merge_task.base_commit, main_extra);
+        assert!(own.contains(&merge) && own.contains(&side), "{own:?}");
+        assert!(
+            merge_task.patch.contains("diff --git a/side.py b/side.py"),
+            "{}",
+            merge_task.patch
+        );
+        let many_change = change(&many);
+        assert_eq!(loader.read_names(&many_change).unwrap().len(), 3);
+        assert!(!loader.reads_change(&many_change, 2).unwrap());
+        assert!(loader.reads_change(&many_change, 3).unwrap());
+        loader.finish().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn end_mark_repo(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("fp-end-mark-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        end_mark_git(&dir, &["init", "-q", "-b", "main"]);
+        dir
+    }
+
+    fn end_mark_git(dir: &Path, args: &[&str]) -> String {
+        git(
+            dir,
+            &[&["-c", "user.name=t", "-c", "user.email=t@t"], args].concat(),
+        )
+        .unwrap()
+    }
+
+    fn end_mark_commit(dir: &Path, message: &str) -> String {
+        end_mark_git(dir, &["add", "-A"]);
+        end_mark_git(dir, &["commit", "-q", "-m", message]);
+        end_mark_git(dir, &["rev-parse", "HEAD"]).trim().to_owned()
+    }
+
+    fn end_mark_change(dir: &Path, commit: &str) -> Change {
+        first_parent_changes_detailed(dir)
+            .unwrap()
+            .into_iter()
+            .find(|c| c.commit == commit)
+            .unwrap()
+    }
+
+    fn expected_patch(dir: &Path, change: &Change) -> String {
+        end_mark_git(
+            dir,
+            &["diff", "--unified=3", "-M", &change.parent, &change.commit],
+        )
+    }
+
+    /// A changed line ending in `//end`, followed by more changed lines and a second file,
+    /// stays in the patch, and the next change still reads.
+    #[test]
+    fn stream_patch_keeps_a_line_ending_in_end_more_changes_and_a_second_file() {
+        let dir = end_mark_repo("ending");
+        std::fs::write(dir.join("a.py"), "start = 0\ncontext = 1 //end\nend = 0\n").unwrap();
+        std::fs::write(dir.join("b.py"), "b = 0\n").unwrap();
+        end_mark_commit(&dir, "base");
+        std::fs::write(
+            dir.join("a.py"),
+            "start = 0\ncontext = 1 //end\nvalue = 2 //end\nmore = 3\nend = 0\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("b.py"), "b = 1\n").unwrap();
+        let change = end_mark_commit(&dir, "lookalike");
+        std::fs::write(dir.join("next.py"), "n = 1\n").unwrap();
+        let next = end_mark_commit(&dir, "next");
+        let change = end_mark_change(&dir, &change);
+        let next_change = end_mark_change(&dir, &next);
+        let mut loader = ChangeLoader::new(&dir);
+        let patch = loader.read_patch(&change).unwrap();
+        assert!(patch.contains("context = 1 //end"), "{patch}");
+        assert!(patch.contains("value = 2 //end"), "{patch}");
+        assert!(patch.contains("diff --git a/b.py b/b.py"), "{patch}");
+        assert_eq!(patch, expected_patch(&dir, &change));
+        let next_patch = loader.read_patch(&next_change).unwrap();
+        assert_eq!(next_patch, expected_patch(&dir, &next_change));
+        loader.finish().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A changed line that is exactly `//end` stays in the patch, and the next change reads.
+    #[test]
+    fn stream_patch_keeps_a_line_that_is_only_end() {
+        let dir = end_mark_repo("only");
+        std::fs::write(dir.join("only.py"), "value = 0\n").unwrap();
+        end_mark_commit(&dir, "base");
+        std::fs::write(dir.join("only.py"), "value = 0\n//end\nmore = 1\n").unwrap();
+        let change = end_mark_commit(&dir, "only end");
+        std::fs::write(dir.join("next.py"), "n = 1\n").unwrap();
+        let next = end_mark_commit(&dir, "next");
+        let change = end_mark_change(&dir, &change);
+        let next_change = end_mark_change(&dir, &next);
+        let mut loader = ChangeLoader::new(&dir);
+        let patch = loader.read_patch(&change).unwrap();
+        assert!(patch.contains("+//end"), "{patch}");
+        assert!(patch.contains("+more = 1"), "{patch}");
+        assert_eq!(patch, expected_patch(&dir, &change));
+        assert_eq!(
+            loader.read_patch(&next_change).unwrap(),
+            expected_patch(&dir, &next_change)
+        );
+        loader.finish().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `//end` as the last line of the last file, with a newline at the end, stays in the
+    /// patch, and the next change reads.
+    #[test]
+    fn stream_patch_keeps_end_as_the_last_line_with_a_final_newline() {
+        let dir = end_mark_repo("last-newline");
+        std::fs::write(dir.join("last.py"), "value = 0\n").unwrap();
+        end_mark_commit(&dir, "base");
+        std::fs::write(dir.join("last.py"), "value = 1\n//end\n").unwrap();
+        let change = end_mark_commit(&dir, "last end newline");
+        std::fs::write(dir.join("next.py"), "n = 1\n").unwrap();
+        let next = end_mark_commit(&dir, "next");
+        let change = end_mark_change(&dir, &change);
+        let next_change = end_mark_change(&dir, &next);
+        let mut loader = ChangeLoader::new(&dir);
+        let patch = loader.read_patch(&change).unwrap();
+        assert!(patch.ends_with("+//end\n"), "{patch:?}");
+        assert_eq!(patch, expected_patch(&dir, &change));
+        assert_eq!(
+            loader.read_patch(&next_change).unwrap(),
+            expected_patch(&dir, &next_change)
+        );
+        loader.finish().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `//end` as the last line of the last file, without a newline at the end, stays in the
+    /// patch, and the next change reads.
+    #[test]
+    fn stream_patch_keeps_end_as_the_last_line_without_a_final_newline() {
+        let dir = end_mark_repo("last-no-newline");
+        std::fs::write(dir.join("last.py"), "value = 0\n").unwrap();
+        end_mark_commit(&dir, "base");
+        std::fs::write(dir.join("last.py"), "value = 1\n//end").unwrap();
+        let change = end_mark_commit(&dir, "last end without newline");
+        std::fs::write(dir.join("next.py"), "n = 1\n").unwrap();
+        let next = end_mark_commit(&dir, "next");
+        let change = end_mark_change(&dir, &change);
+        let next_change = end_mark_change(&dir, &next);
+        let mut loader = ChangeLoader::new(&dir);
+        let patch = loader.read_patch(&change).unwrap();
+        assert!(patch.contains("+//end\n"), "{patch:?}");
+        assert!(patch.contains("No newline at end of file"), "{patch:?}");
+        assert_eq!(patch, expected_patch(&dir, &change));
+        assert_eq!(
+            loader.read_patch(&next_change).unwrap(),
+            expected_patch(&dir, &next_change)
+        );
+        loader.finish().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A patch over the 64 KiB pipe buffer, whose look-alike end mark is in an earlier read
+    /// than the real mark, stays whole, and the next change reads.
+    #[test]
+    fn stream_patch_keeps_a_huge_patch_with_a_lookalike_end_mark() {
+        let dir = end_mark_repo("huge");
+        std::fs::write(dir.join("base.py"), "base = 0\n").unwrap();
+        end_mark_commit(&dir, "base");
+        let mut big = String::from("value = 1 //end\n");
+        for i in 0..8_000 {
+            big.push_str(&format!("line_{i:04} = 1\n"));
+        }
+        assert!(big.len() > 64 * 1024, "{}", big.len());
+        std::fs::write(dir.join("huge.py"), big).unwrap();
+        let change = end_mark_commit(&dir, "huge");
+        std::fs::write(dir.join("next.py"), "n = 1\n").unwrap();
+        let next = end_mark_commit(&dir, "next");
+        let change = end_mark_change(&dir, &change);
+        let next_change = end_mark_change(&dir, &next);
+        let expected = expected_patch(&dir, &change);
+        assert!(expected.len() > 64 * 1024, "{}", expected.len());
+        let mut loader = ChangeLoader::new(&dir);
+        let patch = loader.read_patch(&change).unwrap();
+        assert_eq!(patch, expected);
+        assert_eq!(
+            loader.read_patch(&next_change).unwrap(),
+            expected_patch(&dir, &next_change)
+        );
+        loader.finish().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    struct OneByteReader {
+        bytes: Vec<u8>,
+        pos: usize,
+    }
+
+    impl Read for OneByteReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let Some(byte) = self.bytes.get(self.pos) else {
+                return Ok(0);
+            };
+            buf[0] = *byte;
+            self.pos += 1;
+            Ok(1)
+        }
+    }
+
+    impl BufRead for OneByteReader {
+        fn fill_buf(&mut self) -> io::Result<&[u8]> {
+            if self.pos < self.bytes.len() {
+                Ok(&self.bytes[self.pos..self.pos + 1])
+            } else {
+                Ok(&[])
+            }
+        }
+
+        fn consume(&mut self, amount: usize) {
+            self.pos += amount;
+        }
+    }
+
+    /// `read_until_mark` counts a mark only at the start of the answer or straight after a
+    /// separator, looking one byte back even when every read returns one byte.
+    #[test]
+    fn read_until_mark_counts_only_at_start_or_after_a_separator_one_byte_at_a_time() {
+        let one = |bytes: &[u8]| OneByteReader {
+            bytes: bytes.to_vec(),
+            pos: 0,
+        };
+        let mut r = one(b"//end\n");
+        assert_eq!(
+            read_until_mark(&mut r, END_MARK, b'\n').unwrap(),
+            Some(Vec::new())
+        );
+        let mut r = one(b"line //end\nstill\n//end\n");
+        assert_eq!(
+            read_until_mark(&mut r, END_MARK, b'\n').unwrap(),
+            Some(b"line //end\nstill\n".to_vec())
+        );
+        let mut r = one(b"path\0//end\nmore\n//end\n");
+        assert_eq!(
+            read_until_mark(&mut r, END_MARK, b'\n').unwrap(),
+            Some(b"path\0//end\nmore\n".to_vec())
+        );
+        let mut r = one(b"path\0//end\nmore\n//end\n");
+        assert_eq!(
+            read_until_mark(&mut r, END_MARK, b'\0').unwrap(),
+            Some(b"path\0".to_vec())
+        );
+        let mut r = one(b"line //end\nonly\n");
+        assert_eq!(read_until_mark(&mut r, END_MARK, b'\n').unwrap(), None);
+    }
+
+    #[test]
+    fn a_stream_ending_early_reports_gits_text() {
+        let mut cmd = Command::new("sh");
+        cmd.args([
+            "-c",
+            "read line; printf 'partial'; printf 'fatal: fake diff-tree died\\n' >&2; exit 7",
+        ]);
+        let mut stream = StdinDiff::start(cmd, "fake diff-tree", b'\n').unwrap();
+        let head = "a".repeat(40);
+        let parent = "b".repeat(40);
+        let err = stream.request(&head, &parent).unwrap_err().to_string();
+        assert!(err.contains("ended before its end mark"), "{err}");
+        assert!(err.contains("fatal: fake diff-tree died"), "{err}");
     }
 
     #[test]
