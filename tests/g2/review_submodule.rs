@@ -283,3 +283,201 @@ fn a_file_the_base_has_that_git_cannot_read_is_still_an_error() {
         "an unreadable file is not \"not there\""
     );
 }
+
+/// A base object git has lost is an error in the change measures for a code file and for both
+/// kinds of packaging file (metadata and a bare script), not a new file or "not there". The
+/// `.gitattributes` `-diff` lets the guidance diff succeed, so the error is the base-object
+/// one.
+#[test]
+fn a_lost_base_object_is_an_error_for_a_code_file_and_packaging_files() {
+    for (name, base, edited) in [
+        ("a.py", BASE, EDITED),
+        ("setup.cfg", "proxy = 1\n", "proxy = 2\n"),
+        ("script", "#!/bin/sh\necho hi\n", "#!/bin/sh\necho bye\n"),
+    ] {
+        let (root, _) = world(&format!("lost-change-{}", slug(name)));
+        let par = root.join("par");
+        std::fs::create_dir_all(&par).unwrap();
+        git(&par, &["init", "-q", "-b", "main"]);
+        std::fs::write(par.join(name), base).unwrap();
+        std::fs::write(par.join(".gitattributes"), format!("{name} -diff\n")).unwrap();
+        git(&par, &["add", "."]);
+        git(&par, &["commit", "-q", "-m", "base"]);
+        let sha = git(&par, &["rev-parse", &format!("HEAD:{name}")]);
+        std::fs::remove_file(par.join(".git/objects").join(&sha[..2]).join(&sha[2..])).unwrap();
+        std::fs::write(par.join(name), edited).unwrap();
+        git(&par, &["add", name]);
+        let (code, stdout, stderr) = review(&par, &["--staged", "--json", "--no-history"]);
+        assert_eq!(code, Some(0), "{name}: {stderr}");
+        assert_eq!(
+            stderr,
+            format!(
+                "fp review: change measures: {name} at HEAD: git cat-file blob HEAD:{name}: fatal: git cat-file HEAD:{name}: bad file\n"
+            ),
+            "{name}"
+        );
+        let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        assert!(v.get("change_measures").is_none(), "{name}: {v}");
+    }
+}
+
+/// A changed name that isn't UTF-8 is not read as a code file (as before: git knows its
+/// object but there is no UTF-8 path fp can ask the file system for).
+#[cfg(unix)]
+#[test]
+fn a_changed_name_that_is_not_utf8_is_left_out() {
+    use std::os::unix::ffi::OsStrExt;
+    let (root, _) = world("non-utf8");
+    let par = parent(&root);
+    let odd = std::ffi::OsStr::from_bytes(b"bad\xff.py");
+    std::fs::write(par.join(odd), "x = 1\n").unwrap();
+    git(&par, &["add", "-A"]);
+    git(&par, &["commit", "-q", "-m", "odd"]);
+    std::fs::write(par.join("a.py"), EDITED).unwrap();
+    std::fs::write(par.join(odd), "x = 2\n").unwrap();
+    git(&par, &["add", "-A"]);
+    let (code, stdout, stderr) = review(&par, &["--staged", "--json", "--no-history"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(stderr, "");
+    let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(v["files"], serde_json::json!(["a.py"]));
+    assert_eq!(v["code_files"], 1);
+}
+
+/// A valid UTF-8 path and an invalid-byte path whose lossy spelling is the same do not
+/// collapse into one file: the valid one stays a changed code file (both sides read by its
+/// real UTF-8 name, as before).
+#[cfg(unix)]
+fn check_lossy_files(par: &Path, args: &[&str]) {
+    let (code, stdout, stderr) = review(par, args);
+    assert_eq!(code, Some(0), "{args:?}: {stderr}");
+    assert_eq!(stderr, "", "{args:?}");
+    let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(v["files"], serde_json::json!(["a.py", "bad\u{fffd}.py"]));
+    assert_eq!(v["code_files"], 2);
+}
+
+#[cfg(unix)]
+fn lossy_base(name: &str) -> (PathBuf, &'static std::ffi::OsStr, &'static std::ffi::OsStr) {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let valid = OsStr::from_bytes(b"bad\xef\xbf\xbd.py");
+    let invalid = OsStr::from_bytes(b"bad\xff.py");
+    let (root, _) = world(name);
+    let par = parent(&root);
+    std::fs::write(par.join(valid), "x = 1\n").unwrap();
+    std::fs::write(par.join(invalid), "x = 1\n").unwrap();
+    git(&par, &["add", "-A"]);
+    git(&par, &["commit", "-q", "-m", "names"]);
+    std::fs::write(par.join("a.py"), EDITED).unwrap();
+    std::fs::write(par.join(valid), "x = 2\n").unwrap();
+    std::fs::write(par.join(invalid), "x = 2\n").unwrap();
+    (par, valid, invalid)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_valid_utf8_name_wins_over_an_invalid_one_when_staged() {
+    let (par, _, _) = lossy_base("lossy-staged");
+    git(&par, &["add", "-A"]);
+    check_lossy_files(&par, &["--staged", "--json", "--no-history"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_valid_utf8_name_wins_over_an_invalid_one_in_the_working_tree() {
+    let (par, _, _) = lossy_base("lossy-working");
+    check_lossy_files(&par, &["--base", "HEAD", "--json", "--no-history"]);
+}
+
+/// An invalid tracked path changed in the working tree, and a valid untracked file with its
+/// lossy name: the untracked file is the one the working tree has and is kept.
+#[cfg(unix)]
+#[test]
+fn a_valid_untracked_name_wins_over_an_invalid_tracked_one() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let valid = OsStr::from_bytes(b"bad\xef\xbf\xbd.py");
+    let invalid = OsStr::from_bytes(b"bad\xff.py");
+    let (root, _) = world("lossy-untracked");
+    let par = parent(&root);
+    std::fs::write(par.join(invalid), "x = 1\n").unwrap();
+    git(&par, &["add", "-A"]);
+    git(&par, &["commit", "-q", "-m", "tracked odd"]);
+    std::fs::write(par.join("a.py"), EDITED).unwrap();
+    std::fs::write(par.join(invalid), "x = 2\n").unwrap();
+    std::fs::write(par.join(valid), "def z():\n    return 2\n").unwrap();
+    check_lossy_files(&par, &["--base", "HEAD", "--json", "--no-history"]);
+}
+
+/// One git start per question, not per changed file: staging and reviewing a change with one
+/// code file and with four starts the same number of git processes, and `--json` reuses the
+/// review's answers instead of asking again.
+#[test]
+fn review_asks_git_each_question_once_not_once_per_changed_file() {
+    use crate::runnable_helper;
+
+    let (root, _) = world("count-starts");
+    let par = parent(&root);
+    let real_git = String::from_utf8_lossy(
+        &Command::new("sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .trim()
+    .to_owned();
+    let bin = root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let log = root.join("git.log");
+    let wrapper = bin.join("git");
+    runnable_helper::executable(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$FP_GIT_LOG\"\nexec \"{real_git}\" \"$@\"\n"
+        ),
+    );
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let count = |args: &[&str]| -> usize {
+        let _ = std::fs::remove_file(&log);
+        let out = Command::new(env!("CARGO_BIN_EXE_fp"))
+            .env("XDG_DATA_HOME", env!("CARGO_TARGET_TMPDIR"))
+            .env("FP_CACHE_DIR", "off")
+            .env("PATH", &path)
+            .env("FP_GIT_LOG", &log)
+            .current_dir(&par)
+            .args(["review", "--no-agents", "--no-history"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let lines = std::fs::read_to_string(&log).unwrap_or_default();
+        lines.lines().count()
+    };
+    // One changed code file staged (a.py edited), then three more new code files changed.
+    std::fs::write(par.join("a.py"), EDITED).unwrap();
+    git(&par, &["add", "a.py"]);
+    let staged_one = count(&["--staged", "--json"]);
+    let base_one = count(&["--base", "HEAD", "--json"]);
+    for name in ["b.py", "c.py", "d.py"] {
+        std::fs::write(par.join(name), "def f(x):\n    return x\n").unwrap();
+    }
+    git(&par, &["add", "."]);
+    let staged_four = count(&["--staged", "--json"]);
+    let base_four = count(&["--base", "HEAD", "--json"]);
+    assert_eq!(staged_one, staged_four, "staged starts grew with the files");
+    assert_eq!(base_one, base_four, "base starts grew with the files");
+    assert!(staged_four <= 6, "staged asked git {staged_four} times");
+    assert!(base_four <= 8, "base asked git {base_four} times");
+    assert!(count(&["--staged"]) <= staged_four + 1);
+}

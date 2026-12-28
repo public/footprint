@@ -171,61 +171,369 @@ fn without(unread: &BTreeSet<String>) -> Vec<String> {
     args
 }
 
-/// The changed paths and their contents before and after.
-fn changes(repo: &Path, against: &Against) -> Result<Vec<Change>> {
-    let (base, names) = match against {
-        Against::Staged => (
-            "HEAD".to_owned(),
-            crate::gitpath::nul_paths(&git(
-                repo,
-                &[
-                    "diff",
-                    "--cached",
-                    "--name-only",
-                    "-z",
-                    "--no-renames",
-                    "HEAD",
-                ],
-            )?),
-        ),
-        Against::WorkingTree(base) => {
-            let mut n = crate::gitpath::nul_paths(&git(
-                repo,
-                &["diff", "--name-only", "-z", "--no-renames", base],
-            )?);
-            n.extend(crate::gitpath::nul_paths(&git(
-                repo,
-                &["ls-files", "-z", "--others", "--exclude-standard"],
-            )?));
-            (base.clone(), n)
+/// One changed path's two sides as `git diff --raw` gives them: the modes and object ids.
+/// A zero mode is a side that isn't there; a zero object id is no object for that side (the
+/// working tree side of `git diff`, or an intent-to-add file's new side).
+#[derive(Clone, Debug)]
+struct RawChange {
+    old_mode: u32,
+    new_mode: u32,
+    old_oid: String,
+    new_oid: String,
+    status: u8,
+    /// The raw path was valid UTF-8 (a path that isn't has no name git can be asked by).
+    valid_utf8: bool,
+}
+
+/// Whether a mode is a blob (bytes in an object, a symlink's target among them), rather than
+/// a tree or a submodule's commit.
+fn mode_is_blob(mode: u32) -> bool {
+    mode != 0 && mode != 0o040000 && mode != 0o160000
+}
+
+/// Whether a mode is a symbolic link or a submodule's pointer: neither is a file with bytes
+/// to count, whatever its name suggests.
+fn mode_is_link(mode: u32) -> bool {
+    mode == 0o120000 || mode == 0o160000
+}
+
+/// An object id that names no object (all zeros, or absent in a synthetic entry).
+fn zero_oid(oid: &str) -> bool {
+    oid.bytes().all(|b| b == b'0')
+}
+
+/// `git diff --raw --no-abbrev --no-renames -z` entries: one header and one path per NUL
+/// separator. A header is `:oldmode newmode oldoid newoid status`.
+fn parse_raw_changes(out: &[u8]) -> Result<BTreeMap<String, RawChange>> {
+    let mut entries = BTreeMap::new();
+    let mut tokens = out.split(|&b| b == 0);
+    while let Some(header) = tokens.next() {
+        if header.is_empty() {
+            continue;
         }
-    };
-    let names: BTreeSet<String> = names.into_iter().filter(|l| !l.is_empty()).collect();
-    // One that can't be read is left out, not taken for deleted.
-    let unread = unreadable_in(repo, against, &names);
-    let names: Vec<String> = names
-        .into_iter()
-        .filter(|n| crate::lang::Language::of(Path::new(n)).is_some() && !under(&unread, n))
-        .collect();
-    // Every object in one `git cat-file --batch`, not two `git show` processes per file.
-    let mut specs = Vec::new();
-    for name in &names {
-        specs.push(format!("{base}:{name}"));
-        if matches!(against, Against::Staged) {
-            specs.push(format!(":{name}"));
+        let path = tokens.next().ok_or_else(|| {
+            anyhow::anyhow!(
+                "git diff --raw: no path after {}",
+                String::from_utf8_lossy(header)
+            )
+        })?;
+        if path.is_empty() {
+            continue;
         }
-    }
-    let mut objects = blobs(repo, &specs).into_iter();
-    let mut out = Vec::new();
-    for name in names {
-        let before = objects.next().flatten();
-        let after = match against {
-            Against::Staged => objects.next().flatten(),
-            Against::WorkingTree(_) => std::fs::read(repo.join(&name)).ok(),
+        let header = String::from_utf8_lossy(header);
+        let rest = header
+            .strip_prefix(':')
+            .ok_or_else(|| anyhow::anyhow!("git diff --raw: unexpected header {header}"))?;
+        let mut fields = rest.split(' ');
+        let old_mode = fields
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("git diff --raw: no old mode in {header}"))?;
+        let new_mode = fields
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("git diff --raw: no new mode in {header}"))?;
+        let old_oid = fields
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("git diff --raw: no old object id in {header}"))?
+            .to_owned();
+        let new_oid = fields
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("git diff --raw: no new object id in {header}"))?
+            .to_owned();
+        let status = fields
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("git diff --raw: no status in {header}"))?
+            .as_bytes()
+            .first()
+            .copied()
+            .unwrap_or(b'?');
+        if fields.next().is_some() {
+            anyhow::bail!("git diff --raw: unexpected header {header}");
+        }
+        let old_mode = u32::from_str_radix(old_mode, 8)
+            .with_context(|| format!("git diff --raw: bad old mode {old_mode} in {header}"))?;
+        let new_mode = u32::from_str_radix(new_mode, 8)
+            .with_context(|| format!("git diff --raw: bad new mode {new_mode} in {header}"))?;
+        let valid_utf8 = std::str::from_utf8(path).is_ok();
+        let key = String::from_utf8_lossy(path).into_owned();
+        let change = RawChange {
+            old_mode,
+            new_mode,
+            old_oid,
+            new_oid,
+            status,
+            valid_utf8,
         };
-        out.push((name, before, after));
+        // Two paths that differ only in bytes UTF-8 has no spelling for get the same lossy
+        // name; the valid UTF-8 path wins, whatever their order in git's answer.
+        match entries.entry(key) {
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert(change);
+            }
+            std::collections::btree_map::Entry::Occupied(mut slot) => {
+                if valid_utf8 && !slot.get().valid_utf8 {
+                    slot.insert(change);
+                }
+            }
+        }
     }
-    Ok(out)
+    Ok(entries)
+}
+
+/// The mode git's tree at `base` gives `name`, asked by name alone (no object read): `None`
+/// where the base has no such path. A path with a glob character is literal, not a pattern.
+fn base_mode(repo: &Path, base: &str, name: &str) -> Result<Option<u32>> {
+    let out = git(
+        repo,
+        &["--literal-pathspecs", "ls-tree", "-z", base, "--", name],
+    )?;
+    let Some(entry) = out.split(|&b| b == 0).find(|e| !e.is_empty()) else {
+        return Ok(None);
+    };
+    let meta = entry.split(|&b| b == b'\t').next().unwrap_or(entry);
+    let text = String::from_utf8_lossy(meta);
+    let mode = text
+        .split_whitespace()
+        .next()
+        .with_context(|| format!("git ls-tree {base}: no mode for {name}"))?;
+    Ok(Some(u32::from_str_radix(mode, 8).with_context(|| {
+        format!("git ls-tree {base}: bad mode {mode}")
+    })?))
+}
+
+/// Whether a changed path is one `change_measures` reads at the base: a packaging file at the
+/// repository's root, or a file without an extension.
+fn packaging_candidate(name: &str) -> bool {
+    matches!(name, "pyproject.toml" | "setup.py" | "setup.cfg")
+        || Path::new(name).extension().is_none()
+}
+
+/// The answers to git's questions about one change, asked once: the changed paths with their
+/// modes and object ids (`git diff --raw`), untracked files when reviewing the working tree,
+/// which of them can't be read, and the bytes of each changed code file's two sides from one
+/// `git cat-file --batch` (with the base bytes of packaging files when `need_packaging`).
+pub struct ChangeAnswers {
+    against: Against,
+    entries: BTreeMap<String, RawChange>,
+    names: Vec<String>,
+    untracked: Vec<String>,
+    unread: BTreeSet<String>,
+    code: Vec<Change>,
+    old_extra: BTreeMap<String, Option<Vec<u8>>>,
+    /// Changed paths whose base side is a blob git's tree knows, yet no bytes came back: a
+    /// lost object, not a path that isn't there.
+    lost_base: BTreeSet<String>,
+}
+
+impl ChangeAnswers {
+    /// Ask git and the file system once about `against` (a working tree base is resolved to its
+    /// merge base here, once).
+    pub fn gather(repo: &Path, against: &Against, need_packaging: bool) -> Result<Self> {
+        let against = match against {
+            Against::WorkingTree(base) => Against::WorkingTree(merge_base(repo, base)?),
+            Against::Staged => Against::Staged,
+        };
+        let mut args = vec!["diff"];
+        if matches!(&against, Against::Staged) {
+            args.push("--cached");
+        }
+        args.extend(["--raw", "--no-abbrev", "-z", "--no-renames"]);
+        let base = match &against {
+            Against::Staged => "HEAD".to_owned(),
+            Against::WorkingTree(base) => base.clone(),
+        };
+        args.push(&base);
+        let mut entries = parse_raw_changes(&git(repo, &args)?)?;
+        let untracked = match &against {
+            Against::Staged => Vec::new(),
+            Against::WorkingTree(_) => {
+                let out = git(repo, &["ls-files", "-z", "--others", "--exclude-standard"])?;
+                let names: Vec<String> = crate::gitpath::nul_paths(&out)
+                    .into_iter()
+                    .filter(|n| !n.is_empty())
+                    .collect();
+                for name in &names {
+                    let untracked = RawChange {
+                        old_mode: 0,
+                        new_mode: 0,
+                        old_oid: String::new(),
+                        new_oid: String::new(),
+                        status: b'A',
+                        valid_utf8: true,
+                    };
+                    match entries.entry(name.clone()) {
+                        std::collections::btree_map::Entry::Vacant(slot) => {
+                            slot.insert(untracked);
+                        }
+                        std::collections::btree_map::Entry::Occupied(mut slot) => {
+                            // An invalid tracked path sharing the lossy name must not hide a
+                            // valid untracked file that is the one this working tree has.
+                            if !slot.get().valid_utf8 {
+                                slot.insert(untracked);
+                            }
+                        }
+                    }
+                }
+                names
+            }
+        };
+        // An unmerged path's raw line need not carry the base's mode (a conflict's old side
+        // can be the index's stage, not the base); ask git for the base mode of those paths
+        // only, once each.
+        for (name, entry) in entries.iter_mut() {
+            if entry.status == b'U' {
+                entry.old_mode = base_mode(repo, &base, name)?.unwrap_or(0);
+            }
+        }
+        let names: Vec<String> = entries.keys().cloned().collect();
+        let unread = unreadable_in(repo, &against, &names);
+        let code_names: Vec<String> = names
+            .iter()
+            .filter(|n| {
+                entries
+                    .get(n.as_str())
+                    .is_some_and(|entry| entry.valid_utf8)
+                    && crate::lang::Language::of(Path::new(n.as_str())).is_some()
+                    && !under(&unread, n)
+            })
+            .cloned()
+            .collect();
+        let mut specs: Vec<String> = Vec::new();
+        let mut old_slots: Vec<Option<usize>> = Vec::with_capacity(code_names.len());
+        let mut new_slots: Vec<Option<usize>> = Vec::with_capacity(code_names.len());
+        let head = match &against {
+            Against::Staged => "HEAD".to_owned(),
+            Against::WorkingTree(base) => base.clone(),
+        };
+        for name in &code_names {
+            let entry = &entries[name];
+            // A working-tree conflict's raw old object is the index's stage 2, not the base:
+            // read the base by name there, as a staged unmerged entry's index has no file to
+            // read. Every other side can be fetched by the object id the raw answer named.
+            let old = match &against {
+                Against::Staged if entry.status == b'U' => Some(format!("{head}:{name}")),
+                Against::Staged if mode_is_blob(entry.old_mode) && !zero_oid(&entry.old_oid) => {
+                    Some(entry.old_oid.clone())
+                }
+                Against::Staged if mode_is_blob(entry.old_mode) => Some(format!("{head}:{name}")),
+                Against::Staged => None,
+                Against::WorkingTree(_) => Some(format!("{head}:{name}")),
+            }
+            .map(|spec| {
+                let i = specs.len();
+                specs.push(spec);
+                i
+            });
+            let new = (matches!(&against, Against::Staged)
+                && entry.status != b'U'
+                && mode_is_blob(entry.new_mode)
+                && !zero_oid(&entry.new_oid))
+            .then(|| {
+                let i = specs.len();
+                specs.push(entry.new_oid.clone());
+                i
+            });
+            old_slots.push(old);
+            new_slots.push(new);
+        }
+        let code_set: BTreeSet<&str> = code_names.iter().map(String::as_str).collect();
+        let mut extra_slots: Vec<(String, usize)> = Vec::new();
+        if need_packaging {
+            for name in &names {
+                if code_set.contains(name.as_str()) || under(&unread, name) {
+                    continue;
+                }
+                if packaging_candidate(name) {
+                    let i = specs.len();
+                    specs.push(format!("{head}:{name}"));
+                    extra_slots.push((name.clone(), i));
+                }
+            }
+        }
+        let fetched = blobs(repo, &specs);
+        let mut lost_base = BTreeSet::new();
+        let mut code = Vec::with_capacity(code_names.len());
+        for (i, name) in code_names.into_iter().enumerate() {
+            let before = old_slots[i].and_then(|j| fetched[j].clone());
+            let entry = entries
+                .get(name.as_str())
+                .expect("changed path has an entry");
+            if entry.valid_utf8 && mode_is_blob(entry.old_mode) && before.is_none() {
+                lost_base.insert(name.clone());
+            }
+            let after = match &against {
+                Against::Staged => new_slots[i].and_then(|j| fetched[j].clone()),
+                Against::WorkingTree(_) => std::fs::read(repo.join(&name)).ok(),
+            };
+            code.push((name, before, after));
+        }
+        let mut old_extra = BTreeMap::new();
+        for (name, j) in extra_slots {
+            let before = fetched[j].clone();
+            let entry = entries
+                .get(name.as_str())
+                .expect("changed path has an entry");
+            if entry.valid_utf8 && mode_is_blob(entry.old_mode) && before.is_none() {
+                lost_base.insert(name.clone());
+            }
+            old_extra.insert(name, before);
+        }
+        Ok(Self {
+            against,
+            entries,
+            names,
+            untracked,
+            unread,
+            code,
+            old_extra,
+            lost_base,
+        })
+    }
+
+    fn base(&self) -> &str {
+        match &self.against {
+            Against::Staged => "HEAD",
+            Against::WorkingTree(base) => base,
+        }
+    }
+
+    fn code_change(&self, name: &str) -> Option<&Change> {
+        let i = self
+            .code
+            .binary_search_by(|(n, _, _)| n.as_str().cmp(name))
+            .ok()?;
+        self.code.get(i)
+    }
+
+    /// The bytes of `name` at the base, as one side of the change: `None` where no file is
+    /// there (absent, a directory or a submodule), or where git's object is lost (see
+    /// [`ChangeAnswers::base_lost`]).
+    fn base_before(&self, name: &str) -> Option<Vec<u8>> {
+        if let Some((_, before, _)) = self.code_change(name) {
+            return before.clone();
+        }
+        self.old_extra.get(name).cloned().flatten()
+    }
+
+    /// Whether `name`'s base side is a blob whose bytes git could not give: missing data, not
+    /// "not there".
+    fn base_lost(&self, name: &str) -> bool {
+        self.lost_base.contains(name)
+    }
+
+    /// Every changed path, sorted and without repeats.
+    fn names(&self) -> &[String] {
+        &self.names
+    }
+
+    /// The changed paths packaging files are read from, minus those under a path that can't
+    /// be read.
+    fn packaging_names(&self) -> Vec<String> {
+        self.names
+            .iter()
+            .filter(|n| !under(&self.unread, n))
+            .cloned()
+            .collect()
+    }
 }
 
 /// What `git cat-file blob` would print for each of `specs` (`<rev>:<path>`, or `:<path>` for
@@ -338,43 +646,13 @@ fn answers(specs: &[String], stdout: &mut impl std::io::BufRead) -> Option<Vec<O
     Some(got)
 }
 
-/// Every changed path for guidance matching: all files, not only the languages fp reads, and
-/// untracked files when reviewing the working tree.
-fn changed_names(repo: &Path, against: &Against) -> Result<Vec<String>> {
-    let raw = match against {
-        Against::Staged => crate::gitpath::nul_paths(&git(
-            repo,
-            &[
-                "diff",
-                "--cached",
-                "--name-only",
-                "-z",
-                "--no-renames",
-                "HEAD",
-            ],
-        )?),
-        Against::WorkingTree(base) => {
-            let mut n = crate::gitpath::nul_paths(&git(
-                repo,
-                &["diff", "--name-only", "-z", "--no-renames", base],
-            )?);
-            n.extend(crate::gitpath::nul_paths(&git(
-                repo,
-                &["ls-files", "-z", "--others", "--exclude-standard"],
-            )?));
-            n
-        }
-    };
-    let names: BTreeSet<String> = raw.into_iter().filter(|l| !l.is_empty()).collect();
-    Ok(names.into_iter().collect())
-}
-
 /// The lines a change adds, for guidance diff triggers: git diff -U0 (staged against HEAD or
 /// the working tree against the base), plus every line of untracked files in the working tree.
 fn added_lines_for_guidance(
     repo: &Path,
     against: &Against,
     unread: &BTreeSet<String>,
+    untracked: &[String],
 ) -> Result<Vec<String>> {
     let leave = without(unread);
     let mut args = match against {
@@ -395,10 +673,6 @@ fn added_lines_for_guidance(
         }
     }
     if let Against::WorkingTree(_) = against {
-        let untracked = crate::gitpath::nul_paths(&git(
-            repo,
-            &["ls-files", "-z", "--others", "--exclude-standard"],
-        )?);
         for name in untracked.iter().filter(|l| !l.is_empty()) {
             if let Ok(bytes) = std::fs::read(repo.join(name)) {
                 let text = String::from_utf8_lossy(&bytes);
@@ -448,7 +722,7 @@ pub fn complex_threshold_of(mut v: Vec<u64>) -> u64 {
 
 /// What a changed file read to (`review` reads them in parallel).
 #[allow(clippy::large_enum_variant)] // one value per changed file, used once and dropped
-enum Read {
+enum Read<'a> {
     Deleted,
     Unmeasured(String),
     Test(String),
@@ -458,8 +732,8 @@ enum Read {
         was: Option<FileMetrics>,
         spots_was: Vec<Spot>,
         spots_now: Vec<Spot>,
-        before: Option<Vec<u8>>,
-        after: Vec<u8>,
+        before: Option<&'a [u8]>,
+        after: &'a [u8],
     },
 }
 
@@ -934,21 +1208,25 @@ pub fn review(
     against: &Against,
     show: &dyn Fn(&str) -> String,
 ) -> Result<Review> {
+    let answers = ChangeAnswers::gather(repo, against, false)?;
+    review_with_answers(project, repo, &answers, show)
+}
+
+/// Review the change with the answers git gave once ([`ChangeAnswers`]).
+pub fn review_with_answers(
+    project: &Project,
+    repo: &Path,
+    answers: &ChangeAnswers,
+    show: &dyn Fn(&str) -> String,
+) -> Result<Review> {
     // A branch is reviewed from where it forked, not from the base branch's moving tip.
-    let resolved;
-    let against = match against {
-        Against::WorkingTree(base) => {
-            resolved = Against::WorkingTree(merge_base(repo, base)?);
-            &resolved
-        }
-        Against::Staged => against,
-    };
+    let against = &answers.against;
     let config = &project.config;
     let tests = crate::testcode::TestRules::new(&config.tests)?
         .with_typing(&config.typing)?
         .with_clone_tokens(true);
-    let guidance_paths = changed_names(repo, against)?;
-    let unread = unreadable_in(repo, against, &guidance_paths);
+    let guidance_paths = answers.names();
+    let unread = &answers.unread;
     // To be named: those the walk's rules don't leave out anyway.
     let visible = crate::walk::Visible::new(repo, &project.exclude, project.left_out.clone())?;
     let unreadable: BTreeSet<String> = unreadable_in(
@@ -958,8 +1236,8 @@ pub fn review(
             .iter()
             .filter(|n| visible.keep(Path::new(n), Some(Vec::new())).is_some()),
     );
-    let guidance_lines = added_lines_for_guidance(repo, against, &unread)?;
-    let guidance = project.guidance.fired(&guidance_paths, &guidance_lines);
+    let guidance_lines = added_lines_for_guidance(repo, against, unread, &answers.untracked)?;
+    let guidance = project.guidance.fired(guidance_paths, &guidance_lines);
     let not_measured: Vec<String> = guidance_paths
         .iter()
         .filter(|n| crate::lang::Language::of(Path::new(n)).is_none())
@@ -973,36 +1251,37 @@ pub fn review(
     let (mut checked, mut unvouched) = (Vec::new(), Vec::new());
     // Each changed file's sides are read in parallel (the work of one file doesn't touch
     // another's); the results come back in the files' order and are used one after another.
-    let read: Vec<Read> = {
+    let read: Vec<Read<'_>> = {
         use rayon::prelude::*;
         let tests = &tests;
-        changes(repo, against)?
-            .into_par_iter()
+        answers
+            .code
+            .par_iter()
             .map(|(name, before, after)| {
-                let Some(after) = after else {
+                let Some(after) = after.as_deref() else {
                     return Read::Deleted;
                 };
-                let Some(now) = measured(repo, &name, &after, tests) else {
-                    return Read::Unmeasured(name);
+                let Some(now) = measured(repo, name, after, tests) else {
+                    return Read::Unmeasured(name.clone());
                 };
                 if now.is_test {
-                    return Read::Test(name);
+                    return Read::Test(name.clone());
                 }
                 let spots =
-                    |code: &[u8]| crate::plan::spots_in(Path::new(&name), code).unwrap_or_default();
+                    |code: &[u8]| crate::plan::spots_in(Path::new(name), code).unwrap_or_default();
                 let was = before
                     .as_deref()
-                    .and_then(|b| measured(repo, &name, b, tests));
+                    .and_then(|b| measured(repo, name, b, tests));
                 let spots_was = before.as_deref().map(spots).unwrap_or_default();
-                let spots_now = spots(&after);
+                let spots_now = spots(after);
                 Read::Code {
                     was,
                     spots_was,
                     spots_now,
                     now,
-                    before,
+                    before: before.as_deref(),
                     after,
-                    name,
+                    name: name.clone(),
                 }
             })
             .collect()
@@ -1045,12 +1324,12 @@ pub fn review(
             }
         };
         added_for(&c, complex, &mut added);
-        if let Some(before) = before.as_deref() {
-            names.add(&c, before, &after);
+        if let Some(before) = before {
+            names.add(&c, before, after);
         }
     }
     // Per changed line of the whole change, every file included, as the research measured it.
-    names.changed_lines = changed_lines(repo, against, &unread);
+    names.changed_lines = changed_lines(repo, against, unread);
     names.note(
         crate::calibrate::load(repo).and_then(|c| c.new_names_per_line_p75),
         &mut added,
@@ -1137,11 +1416,29 @@ pub fn change_measures(
     against: &Against,
     project: &crate::project::Project,
 ) -> Result<crate::change::Change> {
-    use crate::change::{self, Edit, Setup};
-    let against = match against {
-        Against::WorkingTree(base) => Against::WorkingTree(merge_base(repo, base)?),
-        Against::Staged => Against::Staged,
+    let answers = ChangeAnswers::gather(repo, against, true)?;
+    change_measures_with_answers(repo, &answers, project)
+}
+
+/// The error for a base object git's tree says is a blob but whose bytes git cannot give:
+/// the same wording as asking `git cat-file blob` for it one by one did.
+fn base_missing(repo: &Path, base: &str, name: &str) -> anyhow::Error {
+    let spec = format!("{base}:{name}");
+    let why = match git(repo, &["cat-file", "blob", &spec]) {
+        Err(e) => e,
+        Ok(_) => anyhow::anyhow!("git cat-file blob {spec}: object was missing from the batch"),
     };
+    why.context(format!("{name} at {base}"))
+}
+
+/// `change_measures`, with the answers git gave once ([`ChangeAnswers`]).
+pub fn change_measures_with_answers(
+    repo: &Path,
+    answers: &ChangeAnswers,
+    project: &crate::project::Project,
+) -> Result<crate::change::Change> {
+    use crate::change::{self, Edit, Setup};
+    let against = &answers.against;
     anyhow::ensure!(
         project.clone_tokens,
         "the project was measured without clone tokens (the change measures need them)"
@@ -1156,49 +1453,50 @@ pub fn change_measures(
         project.files.iter().map(|f| f.path.as_str()).collect();
     let mut fresh: Vec<crate::measure::FileMetrics> = Vec::new();
     let mut touched: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let base = match &against {
-        Against::Staged => "HEAD".to_owned(),
-        Against::WorkingTree(base) => base.clone(),
-    };
-    let at_base = |name: &str| blob_at(repo, &base, name);
     let mut edits = Vec::new();
-    for (name, before, after) in changes(repo, &against)? {
+    for (name, before, after) in &answers.code {
+        let entry = answers
+            .entries
+            .get(name.as_str())
+            .ok_or_else(|| anyhow::anyhow!("{name}: no raw diff entry for a changed code file"))?;
         // The walk skips symlinks: a link is no file here, on either side (its "bytes" would be
         // its target's, or its target path). Nor is a submodule's pointer one, though its path
         // may look like a file's: the working tree has a directory there.
-        let link_now = match &against {
-            Against::Staged => is_link(repo, &["ls-files", "-s", "--", &name])?,
-            Against::WorkingTree(_) => std::fs::symlink_metadata(repo.join(&name))
+        let link_now = match against {
+            Against::Staged => mode_is_link(entry.new_mode),
+            Against::WorkingTree(_) => std::fs::symlink_metadata(repo.join(name))
                 .is_ok_and(|m| m.file_type().is_symlink() || m.is_dir()),
         };
-        let link_was = is_link(repo, &["ls-tree", &base, "--", &name])?;
-        let (before, after) = (before.filter(|_| !link_was), after.filter(|_| !link_now));
+        let link_was = mode_is_link(entry.old_mode);
+        let (before, after) = (
+            before.clone().filter(|_| !link_was),
+            after.clone().filter(|_| !link_now),
+        );
         let gone = link_now
-            || match &against {
-                Against::Staged => !exists(repo, &format!(":{name}"))?,
-                Against::WorkingTree(_) => !repo.join(&name).exists(),
+            || match against {
+                Against::Staged => entry.status == b'U' || entry.new_mode == 0,
+                Against::WorkingTree(_) => !repo.join(name).exists(),
             };
         anyhow::ensure!(
             after.is_some() || gone,
             "{name}: its changed version can't be read"
         );
-        anyhow::ensure!(
-            before.is_some() || link_was || at_base(&name)?.is_none(),
-            "{name}: its version at {base} can't be read"
-        );
-        let rel = Path::new(&name);
+        if before.is_none() && !link_was && answers.base_lost(name) {
+            return Err(base_missing(repo, answers.base(), name));
+        }
+        let rel = Path::new(name);
         let before = visible.keep(rel, before);
         let after = visible.keep(rel, after);
-        let path = crate::walk::tidy(&repo.join(&name))
+        let path = crate::walk::tidy(&repo.join(name))
             .to_string_lossy()
             .into_owned();
         // The project measured these very bytes when the file is in the working tree as `after`
         // has it (always, but for a staged change the working tree has changed again).
         let measured = after.is_some()
             && project_paths.contains(path.as_str())
-            && match &against {
+            && match against {
                 Against::WorkingTree(_) => true,
-                Against::Staged => std::fs::read(repo.join(&name)).ok() == after,
+                Against::Staged => std::fs::read(repo.join(name)).ok() == after,
             };
         if !measured {
             touched.insert(path.clone());
@@ -1216,7 +1514,7 @@ pub fn change_measures(
         if before.is_some() || after.is_some() {
             edits.push(Edit {
                 path,
-                role: name,
+                role: name.clone(),
                 before,
                 after,
             });
@@ -1224,13 +1522,16 @@ pub fn change_measures(
     }
     // Packaging files and scripts that changed, with their bytes at the base.
     let mut packaging: Vec<(String, Option<Vec<u8>>)> = Vec::new();
-    for name in packaging_changes(repo, &against, &base)? {
+    for name in answers.packaging_names() {
         let metadata = matches!(name.as_str(), "pyproject.toml" | "setup.py" | "setup.cfg");
         let bare = Path::new(&name).extension().is_none();
         if !metadata && !bare {
             continue;
         }
-        let before = at_base(&name)?;
+        let before = answers.base_before(&name);
+        if before.is_none() && answers.base_lost(&name) {
+            return Err(base_missing(repo, answers.base(), &name));
+        }
         packaging.push((
             name.clone(),
             if metadata {
@@ -1272,94 +1573,6 @@ pub fn change_measures(
             read: Some(&read),
         },
     )
-}
-
-/// The bytes of the file `name` at `base`; `None` where it isn't there. A side that has the
-/// file but whose bytes can't be had is an error, not "not there". What is no file at the base
-/// (a submodule's pointer, a directory) is not there as one, whatever objects the repository
-/// has: a pointer's commit may be among them. `cat-file blob` takes only a blob, and a path
-/// with a glob character (`*`, `?`, `[`) that isn't there is an error for it: `git show
-/// BASE:no*pe` of that prints nothing and succeeds.
-fn blob_at(repo: &Path, base: &str, name: &str) -> Result<Option<Vec<u8>>> {
-    let spec = format!("{base}:{name}");
-    match git(repo, &["cat-file", "blob", &spec]) {
-        Ok(b) => Ok(Some(b)),
-        Err(_) if !exists(repo, &spec)? => Ok(None),
-        Err(_) if listed_as(repo, &["ls-tree", base, "--", name], &["160000", "040000"])? => {
-            Ok(None)
-        }
-        Err(e) => Err(e.context(format!("{name} at {base}"))),
-    }
-}
-
-/// Whether the listing a git command gives (`ls-files -s`, `ls-tree`) says its path is a
-/// symbolic link (mode 120000) or a submodule (160000): neither is a file with bytes to read.
-fn is_link(repo: &Path, args: &[&str]) -> Result<bool> {
-    listed_as(repo, args, &["120000", "160000"])
-}
-
-/// Whether the listing a git command gives (`ls-files -s`, `ls-tree`) starts with one of
-/// `modes`. The path is a name, not a pattern: a `*` or `[` in it matches itself only.
-fn listed_as(repo: &Path, args: &[&str], modes: &[&str]) -> Result<bool> {
-    let mut literal = vec!["--literal-pathspecs"];
-    literal.extend_from_slice(args);
-    let out = git(repo, &literal)?;
-    let out = String::from_utf8_lossy(&out);
-    Ok(modes.iter().any(|m| out.starts_with(m)))
-}
-
-/// Whether git has a path by this name (`rev:path`, `:path` for the index), whether or not its
-/// blob can be read: `rev-parse --verify` is 0 for a path that is there, 1 for none, and
-/// anything else is an error.
-fn exists(repo: &Path, spec: &str) -> Result<bool> {
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["rev-parse", "-q", "--verify", spec])
-        .output()
-        .context("running git rev-parse")?;
-    match out.status.code() {
-        Some(0) => Ok(true),
-        Some(1) => Ok(false),
-        _ => anyhow::bail!(
-            "git rev-parse {spec}: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ),
-    }
-}
-
-/// The changed paths: from them the packaging files at the root (`setup.py` among the code
-/// files) and the files without an extension are read.
-fn packaging_changes(repo: &Path, against: &Against, base: &str) -> Result<Vec<String>> {
-    let mut names = match against {
-        Against::Staged => crate::gitpath::nul_paths(&git(
-            repo,
-            &[
-                "diff",
-                "--cached",
-                "--name-only",
-                "-z",
-                "--no-renames",
-                "HEAD",
-            ],
-        )?),
-        Against::WorkingTree(_) => {
-            let mut n = crate::gitpath::nul_paths(&git(
-                repo,
-                &["diff", "--name-only", "-z", "--no-renames", base],
-            )?);
-            n.extend(crate::gitpath::nul_paths(&git(
-                repo,
-                &["ls-files", "-z", "--others", "--exclude-standard"],
-            )?));
-            n
-        }
-    };
-    names.sort();
-    names.dedup();
-    let unread = unreadable_in(repo, against, &names);
-    names.retain(|n| !under(&unread, n));
-    Ok(names)
 }
 
 /// How the review reads as text.
@@ -1794,7 +2007,9 @@ mod tests {
             std::fs::write(repo.join(name), "y = 2\n").unwrap();
         }
         run(&["add", "lib.py", "bar.py"]);
-        let mut got = changes(&repo, &Against::Staged).unwrap();
+        let mut got = ChangeAnswers::gather(&repo, &Against::Staged, false)
+            .unwrap()
+            .code;
         got.retain(|c| c.0 == "lib.py" || c.0 == "bar.py");
         let new = Some(b"y = 2\n".to_vec());
         assert_eq!(
@@ -2064,110 +2279,6 @@ mod tests {
     }
 
     #[test]
-    fn exists_tells_a_lost_blob_from_a_missing_path() {
-        let root = std::env::temp_dir().join(format!("review-exists-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        let git = |args: &[&str]| {
-            let o = Command::new("git")
-                .current_dir(&root)
-                .args([
-                    "-c",
-                    "user.name=t",
-                    "-c",
-                    "user.email=t@t",
-                    "-c",
-                    "commit.gpgsign=false",
-                ])
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(o.status.success(), "{args:?}");
-            String::from_utf8(o.stdout).unwrap()
-        };
-        git(&["init", "-q"]);
-        std::fs::write(root.join("a.py"), "x = 1\n").unwrap();
-        git(&["add", "."]);
-        git(&["commit", "-q", "-m", "m"]);
-        let sha = git(&["rev-parse", "HEAD:a.py"]);
-        let sha = sha.trim();
-        std::fs::remove_file(root.join(".git/objects").join(&sha[..2]).join(&sha[2..])).unwrap();
-        assert!(exists(&root, "HEAD:a.py").unwrap());
-        assert!(!exists(&root, "HEAD:b.py").unwrap());
-        // A path with a glob character that isn't there is none, as a path without one.
-        for spec in ["HEAD:b*.py", "HEAD:b?.py", "HEAD:b[1].py"] {
-            assert!(!exists(&root, spec).unwrap(), "{spec}");
-        }
-        assert!(exists(&root.join("nowhere"), "HEAD:a.py").is_err());
-    }
-
-    #[test]
-    fn a_path_at_the_base_is_its_bytes_or_not_there_or_an_error_when_git_cannot_read_it() {
-        let root = std::env::temp_dir().join(format!("review-blob-at-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let (sub, par) = (root.join("sub"), root.join("par"));
-        let git = |dir: &Path, args: &[&str]| {
-            let o = Command::new("git")
-                .current_dir(dir)
-                .args([
-                    "-c",
-                    "user.name=t",
-                    "-c",
-                    "user.email=t@t",
-                    "-c",
-                    "commit.gpgsign=false",
-                    "-c",
-                    "protocol.file.allow=always",
-                ])
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(o.status.success(), "{args:?}");
-            String::from_utf8(o.stdout).unwrap()
-        };
-        for d in [&sub, &par.join("dir")] {
-            std::fs::create_dir_all(d).unwrap();
-        }
-        git(&sub, &["init", "-q"]);
-        std::fs::write(sub.join("x"), "1\n").unwrap();
-        git(&sub, &["add", "."]);
-        git(&sub, &["commit", "-q", "-m", "s"]);
-        git(&par, &["init", "-q"]);
-        std::fs::write(par.join("a.py"), "x = 1\n").unwrap();
-        std::fs::write(par.join("star*.py"), "y = 2\n").unwrap();
-        std::fs::write(par.join("dir/in.py"), "z = 3\n").unwrap();
-        git(&par, &["add", "."]);
-        for pointer in ["sm", "lib*.py"] {
-            git(&par, &["submodule", "add", "-q", "../sub", pointer]);
-        }
-        git(&par, &["commit", "-q", "-m", "m"]);
-        let at = |name: &str| blob_at(&par, "HEAD", name);
-        assert_eq!(at("a.py").unwrap(), Some(b"x = 1\n".to_vec()));
-        assert_eq!(at("star*.py").unwrap(), Some(b"y = 2\n".to_vec()));
-        for none in ["b.py", "b*.py", "b?.py", "b[1].py", "dir", "sm", "lib*.py"] {
-            assert_eq!(at(none).unwrap(), None, "{none}");
-        }
-        // Answered one by one (a name with a line break goes to `git cat-file blob` so): a path
-        // with a glob character that isn't there is none (`git show REV:no*` alone prints nothing
-        // and succeeds), and one that is there is read.
-        let one_by_one = blobs(&par, &["HEAD:no*\nx".to_owned(), "HEAD:a.py".to_owned()]);
-        assert_eq!(one_by_one, vec![None, Some(b"x = 1\n".to_vec())]);
-        // The pointer's commit is among the parent's objects too: `git show HEAD:sm` prints it.
-        git(&par, &["fetch", "-q", "../sub"]);
-        let shown = git(&par, &["show", "HEAD:sm"]);
-        assert!(shown.starts_with("commit "), "{shown}");
-        for none in ["sm", "lib*.py"] {
-            assert_eq!(at(none).unwrap(), None, "{none}: its commit is no file");
-        }
-        // A blob git has lost is an error that names the path, not "not there".
-        let sha = git(&par, &["rev-parse", "HEAD:a.py"]);
-        let sha = sha.trim();
-        std::fs::remove_file(par.join(".git/objects").join(&sha[..2]).join(&sha[2..])).unwrap();
-        let lost = format!("{:#}", at("a.py").unwrap_err());
-        assert!(lost.contains("a.py at HEAD"), "{lost}");
-    }
-
-    #[test]
     fn an_unmeasured_file_is_labelled_unless_it_is_a_test_and_still_counts_as_changed() {
         let tests = TestRules::default();
         let mut code_files = 0;
@@ -2279,7 +2390,18 @@ mod tests {
         let repo = crate::diff_text::scratch::Repo::new("review");
         repo.unusual_settings();
         let against = Against::WorkingTree("HEAD~".into());
-        let got = added_lines_for_guidance(repo.path(), &against, &BTreeSet::new()).unwrap();
+        let untracked = crate::gitpath::nul_paths(
+            &git(
+                repo.path(),
+                &["ls-files", "-z", "--others", "--exclude-standard"],
+            )
+            .unwrap(),
+        )
+        .into_iter()
+        .filter(|n| !n.is_empty())
+        .collect::<Vec<_>>();
+        let got =
+            added_lines_for_guidance(repo.path(), &against, &BTreeSet::new(), &untracked).unwrap();
         assert_eq!(got, ["++ new plus", "# note", "x8 = 80", "m = 3"]);
     }
 
@@ -2315,5 +2437,182 @@ mod tests {
         assert_eq!(unread.into_iter().collect::<Vec<_>>(), ["locked"]);
         assert_eq!(lines, 2);
         assert!(staged.is_empty(), "the index is read from git's objects");
+    }
+    /// A repository with `a.py`, a glob-named file, a directory and a submodule pointer
+    /// (whose commit is among the parent's objects, so `git show HEAD:sm` prints it), used to
+    /// check the questions the old `exists`, `blob_at` and `blobs` tests asked.
+    fn base_shape_repo(name: &str) -> PathBuf {
+        let root =
+            std::env::temp_dir().join(format!("fp-base-shape-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (sub, par) = (root.join("sub"), root.join("par"));
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::create_dir_all(par.join("dir")).unwrap();
+        let run = |dir: &Path, args: &[&str]| {
+            let o = Command::new("git")
+                .current_dir(dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args([
+                    "-c",
+                    "commit.gpgsign=false",
+                    "-c",
+                    "protocol.file.allow=always",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                o.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&o.stderr)
+            );
+            String::from_utf8_lossy(&o.stdout).trim().to_owned()
+        };
+        run(&sub, &["init", "-q"]);
+        std::fs::write(sub.join("x"), "1\n").unwrap();
+        run(&sub, &["add", "."]);
+        run(&sub, &["commit", "-q", "-m", "s"]);
+        run(&par, &["init", "-q"]);
+        std::fs::write(par.join("a.py"), "x = 1\n").unwrap();
+        std::fs::write(par.join("star*.py"), "y = 2\n").unwrap();
+        std::fs::write(par.join("dir/in.py"), "z = 3\n").unwrap();
+        run(&par, &["add", "."]);
+        let sub_arg = sub.to_string_lossy().into_owned();
+        for pointer in ["sm", "lib*.py"] {
+            run(&par, &["submodule", "add", "-q", &sub_arg, pointer]);
+        }
+        run(&par, &["commit", "-q", "-m", "m"]);
+        run(&par, &["fetch", "-q", &sub_arg]);
+        par
+    }
+
+    #[test]
+    fn base_modes_and_blobs_answer_globs_directories_lost_blobs_and_line_breaks() {
+        let par = base_shape_repo("modes");
+        let mode = |name: &str| base_mode(&par, "HEAD", name).unwrap();
+        assert_eq!(mode("a.py"), Some(0o100644));
+        assert_eq!(mode("star*.py"), Some(0o100644));
+        assert_eq!(mode("dir"), Some(0o040000));
+        assert_eq!(mode("sm"), Some(0o160000));
+        assert_eq!(mode("lib*.py"), Some(0o160000));
+        for none in ["b.py", "b*.py", "b?.py", "b[1].py"] {
+            assert_eq!(mode(none), None, "{none}");
+        }
+        assert!(base_mode(&par.join("nowhere"), "HEAD", "a.py").is_err());
+        // A pointer's commit is among the parent's objects: `git show` prints it, but it is
+        // no blob, as a directory isn't.
+        let shown = git(&par, &["show", "HEAD:sm"]).unwrap();
+        assert!(shown.starts_with(b"commit "), "{shown:?}");
+        let wanted = specs(&[
+            "HEAD:a.py",
+            "HEAD:star*.py",
+            "HEAD:dir",
+            "HEAD:sm",
+            "HEAD:lib*.py",
+            "HEAD:b*.py",
+            "HEAD:b?.py",
+            "HEAD:b[1].py",
+        ]);
+        let got = blobs(&par, &wanted);
+        assert_eq!(got[0].as_deref(), Some(&b"x = 1\n"[..]));
+        assert_eq!(got[1].as_deref(), Some(&b"y = 2\n"[..]));
+        for (i, none) in [2, 3, 4, 5, 6, 7].into_iter().enumerate() {
+            assert_eq!(got[none], None, "{}", wanted[i + 2]);
+        }
+        // Answered one by one (a name with a line break goes to `git cat-file blob` so): a
+        // path with a glob character that isn't there is none, and one that is there is read.
+        let one = blobs(&par, &specs(&["HEAD:no*\nx", "HEAD:a.py"]));
+        assert_eq!(one, vec![None, Some(b"x = 1\n".to_vec())]);
+        // A blob git has lost is not "not there": the tree still gives its mode, and the
+        // batch has no bytes; ChangeAnswers marks it lost.
+        let sha = String::from_utf8(git(&par, &["rev-parse", "HEAD:a.py"]).unwrap())
+            .unwrap()
+            .trim()
+            .to_owned();
+        std::fs::remove_file(par.join(".git/objects").join(&sha[..2]).join(&sha[2..])).unwrap();
+        assert_eq!(mode("a.py"), Some(0o100644));
+        assert_eq!(blobs(&par, &specs(&["HEAD:a.py"])), vec![None]);
+        std::fs::write(par.join("a.py"), "x = 2\n").unwrap();
+        git(&par, &["add", "a.py"]).unwrap();
+        let answers = ChangeAnswers::gather(&par, &Against::Staged, true).unwrap();
+        assert!(answers.base_lost("a.py"));
+        assert!(answers.base_before("a.py").is_none());
+    }
+
+    #[test]
+    fn a_raw_path_that_is_not_utf8_is_kept_lossy_and_marked() {
+        let (old, new) = ("a".repeat(40), "b".repeat(40));
+        let mut raw = format!(":100644 100644 {old} {new} M").into_bytes();
+        raw.push(0);
+        raw.extend_from_slice(b"bad\xff.py");
+        raw.push(0);
+        let got = parse_raw_changes(&raw).unwrap();
+        let key = String::from_utf8_lossy(b"bad\xff.py").into_owned();
+        assert_eq!(got.keys().collect::<Vec<_>>(), [&key]);
+        assert!(!got[&key].valid_utf8);
+    }
+
+    #[test]
+    fn a_valid_utf8_path_wins_over_an_invalid_one_with_the_same_lossy_name() {
+        let (old, new) = ("a".repeat(40), "b".repeat(40));
+        let (invalid_old, invalid_new) = ("c".repeat(40), "d".repeat(40));
+        let mut valid = format!(":100644 100644 {old} {new} M").into_bytes();
+        valid.push(0);
+        valid.extend_from_slice(b"bad\xef\xbf\xbd.py");
+        valid.push(0);
+        let mut invalid = format!(":100755 100755 {invalid_old} {invalid_new} M").into_bytes();
+        invalid.push(0);
+        invalid.extend_from_slice(b"bad\xff.py");
+        invalid.push(0);
+        let key = String::from_utf8_lossy(b"bad\xef\xbf\xbd.py").into_owned();
+        for order in [[&valid, &invalid], [&invalid, &valid]] {
+            let mut raw = Vec::new();
+            for part in order {
+                raw.extend_from_slice(part);
+            }
+            let got = parse_raw_changes(&raw).unwrap();
+            assert_eq!(got.len(), 1);
+            let entry = &got[&key];
+            assert!(entry.valid_utf8);
+            assert_eq!(entry.old_mode, 0o100644);
+            assert_eq!(entry.new_mode, 0o100644);
+            assert_eq!(entry.old_oid, old);
+            assert_eq!(entry.new_oid, new);
+        }
+    }
+
+    #[test]
+    fn a_raw_diff_answer_gives_each_changed_path_its_modes_ids_and_status() {
+        let (old, new) = ("a".repeat(40), "b".repeat(40));
+        let zero = "0".repeat(40);
+        let mut raw = Vec::new();
+        for (header, path) in [
+            (format!(":100644 100644 {old} {new} M"), "a b.py"),
+            (format!(":000000 100644 {zero} {new} A"), "new\nfile"),
+            (format!(":100644 000000 {old} {zero} D"), "gone"),
+        ] {
+            raw.extend_from_slice(header.as_bytes());
+            raw.push(0);
+            raw.extend_from_slice(path.as_bytes());
+            raw.push(0);
+        }
+        let got = parse_raw_changes(&raw).unwrap();
+        assert_eq!(
+            got.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["a b.py", "gone", "new\nfile"]
+        );
+        let changed = &got["a b.py"];
+        assert_eq!(
+            (changed.old_mode, changed.new_mode, changed.status),
+            (0o100644, 0o100644, b'M')
+        );
+        assert_eq!(
+            (changed.old_oid.as_str(), changed.new_oid.as_str()),
+            (old.as_str(), new.as_str())
+        );
+        assert!(zero_oid(&got["new\nfile"].old_oid));
+        assert!(!zero_oid(&got["new\nfile"].new_oid));
+        assert_eq!(got["gone"].status, b'D');
+        assert_eq!(got["gone"].new_mode, 0);
     }
 }

@@ -61,7 +61,12 @@ fn review(args: &ReviewArgs, out: &mut impl Write) -> anyhow::Result<()> {
     options.clone_tokens = args.json;
     // The commit hook's one line stays one.
     options.quiet_unreadable = args.hint;
-    let project = Project::load(std::slice::from_ref(&repo), &options)?;
+    let project = Project::load_in_with_root(
+        std::slice::from_ref(&repo),
+        None,
+        Some(repo.as_path()),
+        &options,
+    )?;
     let against = if args.staged {
         Against::Staged
     } else {
@@ -74,7 +79,9 @@ fn review(args: &ReviewArgs, out: &mut impl Write) -> anyhow::Result<()> {
             .map(|r| r.to_string_lossy().into_owned())
             .unwrap_or_else(|_| p.to_owned())
     };
-    let mut r = review::review(&project, &repo, &against, &shown)?;
+    // The same answers serve the review and its change measures (`--json`).
+    let answers = review::ChangeAnswers::gather(&repo, &against, args.json)?;
+    let mut r = review::review_with_answers(&project, &repo, &answers, &shown)?;
     // A changed file that can't be read and that loading didn't name (no code, say).
     let left: Vec<String> = r
         .unreadable
@@ -89,7 +96,7 @@ fn review(args: &ReviewArgs, out: &mut impl Write) -> anyhow::Result<()> {
     }
     if args.json {
         // Only here: the text output doesn't pay for it.
-        match review::change_measures(&repo, &against, &project) {
+        match review::change_measures_with_answers(&repo, &answers, &project) {
             Ok(m) => r.change_measures = Some(m),
             // `--hint` promises no errors.
             Err(e) if !args.hint => {

@@ -235,6 +235,17 @@ impl Project {
         repository: Option<&Path>,
         options: &Options,
     ) -> Result<Project> {
+        Self::load_in_with_root(paths, repository, None, options)
+    }
+
+    /// `load_in`, with the work tree's root already known (`root`): history does not ask git
+    /// for the root a second time.
+    pub fn load_in_with_root(
+        paths: &[PathBuf],
+        repository: Option<&Path>,
+        root: Option<&Path>,
+        options: &Options,
+    ) -> Result<Project> {
         let roots: Vec<PathBuf> = if paths.is_empty() {
             vec![PathBuf::from(".")]
         } else {
@@ -339,8 +350,9 @@ impl Project {
             .unwrap_or_default();
         let (history, commits) = match &repo {
             Some(repo) if options.history => {
-                let commits = git::mine_cached(
+                let commits = git::mine_cached_in(
                     repo,
+                    root,
                     &git::Options {
                         max_files: MAX_FILES_PER_CHANGE,
                         exclude: Vec::new(),

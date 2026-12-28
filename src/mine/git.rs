@@ -510,11 +510,25 @@ pub fn mine_cached(
     options: &Options,
     cache: Option<&Path>,
 ) -> Result<Vec<CommitRecord>> {
+    mine_cached_in(repo, None, options, cache)
+}
+
+/// `mine_cached`, with the work tree's root already known (`root`): git is asked for it only
+/// when `None` (the caller has just asked `git rev-parse --show-toplevel` itself).
+pub fn mine_cached_in(
+    repo: &Path,
+    root: Option<&Path>,
+    options: &Options,
+    cache: Option<&Path>,
+) -> Result<Vec<CommitRecord>> {
     let raws = raw_commits(repo, &options.log_args, cache)?;
     let ignored = generated_paths()?;
     let excluded = crate::globs::compile(&options.exclude, "--exclude")?;
     // The paths git reports are from the repository's root, whatever directory `repo` is.
-    let mut modules = Modules::new(&crate::history::whole_repo(repo));
+    let root = root
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| crate::history::whole_repo(repo));
+    let mut modules = Modules::new(&root);
 
     let mut out = Vec::new();
     for raw in raws {
