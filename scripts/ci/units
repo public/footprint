@@ -1,0 +1,29 @@
+#!/bin/sh
+# Names the units our CI builds use to microforge: $MF_UNITS_SH reads cargo's JSON on stdin and
+# writes the list, and microforge then keeps only those units' files in the target folder it saves
+# after the run. The commands are the ones scripts/ci/checks runs for build, clippy and tests, plus
+# --message-format=json (a test --no-run stands for the test step: the same units), under the
+# job's own environment (the debug settings in .mf/workflows/ci.yml): other arguments or another
+# environment give other hashes. Each call adds to the list; a call that fails removes it, and a
+# later one would start a new one with only its own units, so the first call that leaves no list
+# ends it. The JSON goes through a file, not a pipe: on a branch run, which has no warm folder to
+# publish, microforge's script is a stub that writes nothing and closes stdin at once. Never fails
+# the job: without a list only the size cap of the folder is left. Where MF_UNITS_SH or MF_BOX is
+# unset (GitHub, a contributor) it does nothing. The list lacks the unit of the ordinary fp binary
+# (cargo names its executable outside deps/), so that one is rebuilt in every run.
+[ -n "${MF_UNITS_SH:-}" ] && [ -n "${MF_BOX:-}" ] || exit 0
+list="$MF_BOX/.mf-units"
+rm -f "$list"
+tmp=$(mktemp "${TMPDIR:-/tmp}/fp-units.XXXXXX") || exit 0
+trap 'rm -f "$tmp"' EXIT
+# One cargo call: its JSON to the file, then the file to the script. A failed call removes the
+# list, and so does the script when the build did not finish; either way we stop here.
+units() {
+  "$@" >"$tmp" || { rm -f "$list"; exit 0; }
+  sh "$MF_UNITS_SH" - <"$tmp"
+  [ -e "$list" ] || exit 0
+}
+units cargo build --offline --locked --message-format=json
+units cargo clippy --offline --locked --all-targets --message-format=json -- -D warnings
+units cargo test --offline --locked --no-run --message-format=json
+exit 0

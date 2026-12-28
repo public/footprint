@@ -1,0 +1,2 @@
+# Merge notices don't wake developers who are hibernated.
+quiet_merged_hibernated = true

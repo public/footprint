@@ -7,8 +7,16 @@ jobs:
   test:
     runs-on: rust
     # The limit is there to stop a hang, not to judge speed. Passing runs took 293 to 737 s on
-    # home1, 1159 to 1241 s on ovh and 1061 s on wicket-n2 (27 Dec 2026).
+    # home1, 1159 to 1364 s on ovh and 1061 to 1986 s on wicket-n2 (27 Dec 2026).
     timeout-minutes: 40
+    # Debug builds with line tables only (no variable debug info): the target folder was 8819 MiB
+    # with full debug info and is 4015 MiB now (the 67 test programs are 7845 and 3253 MiB of it),
+    # and a run that changes src/ writes 3591 MiB instead of 8549 MiB, which the box copies back
+    # and forth. Test times don't change. Contributors' own builds keep full debug info. Set for
+    # the whole job, so that the last step names the same units as the steps that build them.
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     steps:
       - name: format
         run: |
@@ -38,3 +46,9 @@ jobs:
       - name: research scripts
         run: |
           sh scripts/ci/in-checkout-layout sh scripts/ci/checks research
+      # Last: tell microforge which units these steps built, so that it keeps only those files of
+      # the target folder after the run (old files of other profiles or sources would pile up).
+      # It never fails the job and does nothing where microforge's script is absent.
+      - name: units to keep
+        run: |
+          sh scripts/ci/in-checkout-layout sh scripts/ci/units
