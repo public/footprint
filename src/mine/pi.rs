@@ -7,6 +7,10 @@
 //!   subagent or a switch), and its `usage` counts once per response, however many tool calls
 //!   it holds. A model is recorded provider-qualified (`opencode-go/deepseek-v4.1-flash`),
 //!   and a positive `usage.cost.total` with whether the provider reported it.
+//! - A `compaction` entry with a `usage` is one `tokens` record with `purpose: "compaction"`,
+//!   counted once per entry id. Its model is the one in force (pi's own compaction summarises
+//!   with it) unless an extension provided the compaction (`fromHook: true`), where the entry
+//!   names no model and none is recorded.
 //! - Tool calls map as Claude Code's do: `read`, `write`, `edit` and `bash` directly; `grep`,
 //!   `find` and `ls` are searches; `bash` goes through `shell::classify`. A result's text is the
 //!   bytes that came back into context.
@@ -174,6 +178,11 @@ pub fn mine_mapped_into(
                     sink.send(event)?;
                 }
             }
+            Some("compaction") => {
+                if let Some(event) = walker.compaction(&e) {
+                    sink.send(event)?;
+                }
+            }
             _ => {}
         }
         Ok(true)
@@ -291,6 +300,8 @@ struct Walker<'a> {
     provider: Option<String>,
     /// The model the last `model_change` set.
     model: Option<String>,
+    /// The latest successful assistant message's own provider and model.
+    answered: Option<(Option<String>, String)>,
     pending: HashMap<String, Pending>,
     /// Responses whose usage has been counted.
     counted: HashSet<String>,
@@ -306,9 +317,69 @@ impl<'a> Walker<'a> {
             started: false,
             provider: None,
             model: None,
+            answered: None,
             pending: HashMap::new(),
             counted: HashSet::new(),
         }
+    }
+
+    /// A compaction entry's summarising call, when its usage has all four counts and it
+    /// wasn't counted already. Its model is recorded only when confirmed: the compaction
+    /// wasn't provided by an extension, and the latest `model_change` and the latest
+    /// successful assistant message name the same provider and model (a selection can be a
+    /// virtual model that pi routes to another one, which the entry doesn't name).
+    fn compaction(&mut self, e: &Value) -> Option<Event> {
+        let usage = e.get("usage").filter(|u| u.is_object())?;
+        let count = |k: &str| usage.get(k).and_then(Value::as_u64);
+        let (Some(input), Some(cache_read), Some(cache_write), Some(output)) = (
+            count("input"),
+            count("cacheRead"),
+            count("cacheWrite"),
+            count("output"),
+        ) else {
+            return None;
+        };
+        let id = e.get("id").and_then(Value::as_str);
+        if id.is_some_and(|id| !self.counted.insert(id.to_owned())) {
+            return None;
+        }
+        let from_extension = e.get("fromHook").and_then(Value::as_bool) == Some(true);
+        let model = if from_extension {
+            None
+        } else {
+            match (&self.provider, &self.model, &self.answered) {
+                (provider, Some(model), Some((answered_provider, answered_model)))
+                    if answered_provider == provider && answered_model == model =>
+                {
+                    qualified(provider.as_deref(), Some(model.as_str()))
+                }
+                _ => None,
+            }
+        };
+        let cost = usage
+            .pointer("/cost/total")
+            .and_then(Value::as_f64)
+            .filter(|c| *c > 0.0);
+        let cost_from_provider = cost.map(|_| {
+            usage
+                .pointer("/cost/totalFromProvider")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        });
+        Some(Event::Tokens {
+            at: None,
+            agent: None,
+            model,
+            session: self.session.to_owned(),
+            task: self.task,
+            input,
+            cache_read,
+            cache_write,
+            output,
+            cost,
+            cost_from_provider,
+            purpose: Some("compaction".into()),
+        })
     }
 
     fn message(&mut self, e: &Value, out: &mut Vec<Event>) {
@@ -322,6 +393,21 @@ impl<'a> Walker<'a> {
             .unwrap_or_else(|| self.repo.to_path_buf());
         match message.get("role").and_then(Value::as_str) {
             Some("assistant") => {
+                // A failed or aborted request isn't an answer: virtual routing leaves the
+                // selected (virtual) name on it.
+                let successful = message
+                    .get("stopReason")
+                    .and_then(Value::as_str)
+                    .is_none_or(|r| r != "error" && r != "aborted");
+                if successful && let Some(model) = message.get("model").and_then(Value::as_str) {
+                    self.answered = Some((
+                        message
+                            .get("provider")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned),
+                        model.to_owned(),
+                    ));
+                }
                 let provider = message
                     .get("provider")
                     .and_then(Value::as_str)
@@ -367,6 +453,7 @@ impl<'a> Walker<'a> {
                         output: n("output"),
                         cost,
                         cost_from_provider,
+                        purpose: None,
                     });
                 }
                 for block in claude::content(message) {
@@ -935,6 +1022,283 @@ mod tests {
                 (false, None, "src/a.rs"),
                 (true, Some("old_string not found"), "src/b.rs"),
             ]
+        );
+    }
+
+    #[test]
+    fn a_compaction_is_one_tokens_record_with_its_usage_and_the_model_confirmed() {
+        let dir = temp("compaction");
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let cwd = repo.to_string_lossy();
+        let usage = |input: u64, output: u64, cost: f64, from: bool| {
+            json!({"input": input, "cacheRead": 3, "cacheWrite": 4, "output": output,
+                   "cost": {"total": cost, "totalFromProvider": from}})
+        };
+        let compaction = |id: &str, from_hook: bool, usage: Value| {
+            json!({"type": "compaction", "id": id, "timestamp": "2026-12-09T12:00:09.000Z",
+                   "summary": "s", "firstKeptEntryId": "x", "tokensBefore": 100,
+                   "usage": usage, "fromHook": from_hook,
+                   "systemMessage": {"role": "system", "content": "sys"}})
+        };
+        let lines = [
+            json!({"type":"session","version":3,"id":"s","timestamp":"2026-12-09T12:00:00.000Z","cwd":cwd}),
+            json!({"type":"model_change","id":"m0","timestamp":"2026-12-09T12:00:01.000Z","provider":"p","modelId":"first"}),
+            // Before the first prompt: task 0, but no answer yet, so no model.
+            compaction("c0", false, usage(1, 2, 0.0, false)),
+            json!({"type":"message","id":"u1","timestamp":"2026-12-09T12:00:02.000Z","message":{"role":"user","content":[{"type":"text","text":"go"}]}}),
+            json!({"type":"message","id":"a1","timestamp":"2026-12-09T12:00:03.000Z","message":{"role":"assistant","provider":"p","model":"first","stopReason":"stop","content":[{"type":"text","text":"ok"}]}}),
+            // Confirmed by the answer: the model is named. A positive cost with its reporter.
+            compaction("c1", false, usage(10, 20, 0.5, true)),
+            // The same entry id again counts once.
+            compaction("c1", false, usage(10, 20, 0.5, true)),
+            // Extension-provided: the entry names no model, so none is recorded.
+            compaction("c2", true, usage(30, 40, 0.0, false)),
+            // Missing, null, non-numeric, empty, all-null or partial usage: no record, never zeros.
+            json!({"type":"compaction","id":"c3","timestamp":"2026-12-09T12:00:10.000Z","summary":"s","firstKeptEntryId":"x","tokensBefore":100}),
+            json!({"type":"compaction","id":"c3n","timestamp":"2026-12-09T12:00:10.000Z","summary":"s","firstKeptEntryId":"x","tokensBefore":100,"usage":null}),
+            json!({"type":"compaction","id":"c3s","timestamp":"2026-12-09T12:00:10.000Z","summary":"s","firstKeptEntryId":"x","tokensBefore":100,"usage":"100 tokens"}),
+            json!({"type":"compaction","id":"c3e","timestamp":"2026-12-09T12:00:10.000Z","summary":"s","firstKeptEntryId":"x","tokensBefore":100,"usage":{}}),
+            json!({"type":"compaction","id":"c3a","timestamp":"2026-12-09T12:00:10.000Z","summary":"s","firstKeptEntryId":"x","tokensBefore":100,"usage":{"input":null,"cacheRead":null,"cacheWrite":null,"output":null}}),
+            json!({"type":"compaction","id":"c3t","timestamp":"2026-12-09T12:00:10.000Z","summary":"s","firstKeptEntryId":"x","tokensBefore":100,"usage":{"input":"5","output":"7","cacheRead":true,"cacheWrite":4}}),
+            json!({"type":"compaction","id":"c3p","timestamp":"2026-12-09T12:00:10.000Z","summary":"s","firstKeptEntryId":"x","tokensBefore":100,"usage":{"input":5,"cacheRead":3,"output":4}}),
+            json!({"type":"message","id":"u2","timestamp":"2026-12-09T12:00:11.000Z","message":{"role":"user","content":[{"type":"text","text":"again"}]}}),
+            json!({"type":"model_change","id":"m1","timestamp":"2026-12-09T12:00:12.000Z","provider":"p","modelId":"second"}),
+            // Right after a switch, no answer confirms the new selection yet.
+            compaction("c4", false, usage(50, 60, 0.25, false)),
+            json!({"type":"message","id":"a2","timestamp":"2026-12-09T12:00:13.000Z","message":{"role":"assistant","provider":"p","model":"second","stopReason":"toolUse","content":[{"type":"text","text":"ok"}]}}),
+            // Confirmed again; zeros pi wrote stay zeros.
+            compaction(
+                "c5",
+                false,
+                json!({"input":0,"cacheRead":0,"cacheWrite":0,"output":0}),
+            ),
+        ];
+        let transcript = write(&dir, "s.jsonl", &lines);
+        let events = mine(&transcript).unwrap().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        type Row<'a> = (
+            usize,
+            Option<&'a str>,
+            Option<&'a str>,
+            [u64; 4],
+            Option<f64>,
+            Option<bool>,
+            Option<&'a str>,
+            Option<&'a str>,
+        );
+        let tokens: Vec<Row> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Tokens {
+                    task,
+                    model,
+                    purpose,
+                    input,
+                    cache_read,
+                    cache_write,
+                    output,
+                    cost,
+                    cost_from_provider,
+                    at,
+                    agent,
+                    ..
+                } => Some((
+                    *task,
+                    model.as_deref(),
+                    purpose.as_deref(),
+                    [*input, *cache_read, *cache_write, *output],
+                    *cost,
+                    *cost_from_provider,
+                    at.as_deref(),
+                    agent.as_deref(),
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            tokens,
+            [
+                (
+                    0,
+                    None,
+                    Some("compaction"),
+                    [1, 3, 4, 2],
+                    None,
+                    None,
+                    None,
+                    None
+                ),
+                (
+                    0,
+                    Some("p/first"),
+                    Some("compaction"),
+                    [10, 3, 4, 20],
+                    Some(0.5),
+                    Some(true),
+                    None,
+                    None
+                ),
+                (
+                    0,
+                    None,
+                    Some("compaction"),
+                    [30, 3, 4, 40],
+                    None,
+                    None,
+                    None,
+                    None
+                ),
+                (
+                    1,
+                    None,
+                    Some("compaction"),
+                    [50, 3, 4, 60],
+                    Some(0.25),
+                    Some(false),
+                    None,
+                    None
+                ),
+                (
+                    1,
+                    Some("p/second"),
+                    Some("compaction"),
+                    [0, 0, 0, 0],
+                    None,
+                    None,
+                    None,
+                    None
+                ),
+            ]
+        );
+        // A record with a purpose is never written without one, and ordinary calls have none.
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(
+                    e,
+                    Event::Tokens {
+                        purpose: Some(_),
+                        ..
+                    }
+                ))
+                .count(),
+            5
+        );
+    }
+
+    #[test]
+    fn a_compaction_names_a_model_only_when_the_change_and_latest_answer_agree() {
+        let dir = temp("compaction-model");
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let cwd = repo.to_string_lossy();
+        let change = |id: &str, provider: &str, model: &str| json!({"type":"model_change","id":id,"timestamp":"2026-12-09T12:00:01.000Z","provider":provider,"modelId":model});
+        let answer = |id: &str,
+                      provider: &str,
+                      model: &str,
+                      stop: Option<&str>,
+                      response: Option<&str>| {
+            let mut message = json!({"role":"assistant","provider":provider,"model":model,
+                                     "content":[{"type":"text","text":"ok"}]});
+            if let Some(stop) = stop {
+                message["stopReason"] = json!(stop);
+            }
+            if let Some(response) = response {
+                message["responseModel"] = json!(response);
+            }
+            json!({"type":"message","id":id,"timestamp":"2026-12-09T12:00:02.000Z","message":message})
+        };
+        let compaction = |id: &str| {
+            json!({"type":"compaction","id":id,"timestamp":"2026-12-09T12:00:09.000Z",
+                   "summary":"s","firstKeptEntryId":"x","tokensBefore":100,
+                   "usage":{"input":1,"cacheRead":3,"cacheWrite":4,"output":2},"fromHook":false})
+        };
+        let lines = [
+            json!({"type":"session","version":3,"id":"s","timestamp":"2026-12-09T12:00:00.000Z","cwd":cwd}),
+            json!({"type":"message","id":"u1","timestamp":"2026-12-09T12:00:00.500Z","message":{"role":"user","content":[{"type":"text","text":"go"}]}}),
+            // A virtual selection routed to a physical model: the answer names another model.
+            change("m0", "router", "auto"),
+            answer("a0", "openai", "gpt-5.6-luna", Some("stop"), None),
+            compaction("c1"),
+            // A failed request leaves the virtual name on its message; it isn't an answer.
+            change("m1", "router", "auto2"),
+            answer("a1", "router", "auto2", Some("error"), None),
+            compaction("c2"),
+            // The change and the latest answer agree; responseModel doesn't decide.
+            change("m2", "p", "good"),
+            answer("a2", "p", "good", Some("toolUse"), Some("alias")),
+            compaction("c3"),
+            // Right after a switch, no answer confirms the new selection.
+            change("m3", "p", "new"),
+            compaction("c4"),
+            // An answer by another model doesn't confirm it.
+            answer("a3", "q", "other", Some("stop"), None),
+            compaction("c5"),
+            // An aborted answer doesn't either; the latest successful one still differs.
+            answer("a4", "p", "new", Some("aborted"), None),
+            compaction("c6"),
+            // A successful answer naming the selected model does.
+            answer("a5", "p", "new", Some("stop"), None),
+            compaction("c7"),
+        ];
+        let transcript = write(&dir, "s.jsonl", &lines);
+        let events = mine(&transcript).unwrap().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let models: Vec<Option<&str>> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Tokens {
+                    purpose: Some(p),
+                    model,
+                    ..
+                } if p == "compaction" => Some(model.as_deref()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            models,
+            [None, None, Some("p/good"), None, None, None, Some("p/new")]
+        );
+    }
+
+    #[test]
+    fn a_session_without_a_compaction_writes_the_same_records() {
+        let dir = temp("no-compaction");
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let cwd = repo.to_string_lossy();
+        let lines = [
+            json!({"type":"session","version":3,"id":"s","timestamp":"2026-12-09T12:00:00.000Z","cwd":cwd}),
+            json!({"type":"model_change","id":"m0","timestamp":"2026-12-09T12:00:01.000Z","provider":"p","modelId":"first"}),
+            json!({"type":"message","id":"u1","timestamp":"2026-12-09T12:00:02.000Z","message":{"role":"user","content":[{"type":"text","text":"go"}]}}),
+            json!({"type":"message","id":"a1","timestamp":"2026-12-09T12:00:03.000Z","message":{"role":"assistant","model":"first","usage":{"input":10,"cacheRead":20,"cacheWrite":3,"output":4},"content":[{"type":"text","text":"ok"}]}}),
+        ];
+        let mut with = lines.to_vec();
+        with.push(json!({"type":"compaction","id":"c1","timestamp":"2026-12-09T12:00:04.000Z","summary":"s","firstKeptEntryId":"x","tokensBefore":100,"usage":{"input":1,"cacheRead":0,"cacheWrite":0,"output":2},"fromHook":true}));
+        std::fs::create_dir_all(dir.join("a")).unwrap();
+        std::fs::create_dir_all(dir.join("b")).unwrap();
+        // Same file name (which names the session), in two directories.
+        let plain = mine(&write(&dir, "a/s.jsonl", &lines)).unwrap().unwrap();
+        let compacted = mine(&write(&dir, "b/s.jsonl", &with)).unwrap().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let kept: Vec<&Event> = compacted
+            .iter()
+            .filter(|e| {
+                !matches!(
+                    e,
+                    Event::Tokens {
+                        purpose: Some(_),
+                        ..
+                    }
+                )
+            })
+            .collect();
+        assert_eq!(kept, plain.iter().collect::<Vec<_>>());
+        assert!(
+            compacted
+                .iter()
+                .any(|e| matches!(e, Event::Tokens { purpose: Some(p), .. } if p == "compaction"))
         );
     }
 

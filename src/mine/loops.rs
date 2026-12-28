@@ -66,6 +66,7 @@ fn tasks(conn: &Connection, repo: &str) -> Result<Vec<(String, i64, Vec<Step>)>>
         FROM events e JOIN s USING (session, source)
         WHERE (COALESCE(e.repo, s.repo) = ?1 OR e.kind IN ('check', 'tokens') AND s.repo = ?1)
           AND e.kind IN ('read', 'search', 'edit', 'check', 'tokens')
+          AND (e.kind <> 'tokens' OR e.purpose IS NOT 'compaction')
           AND (e.kind <> 'edit' OR COALESCE(e.failed, 0) = 0)
         ORDER BY e.session, e.task, e.at IS NULL, e.at, e.id",
     )?;
@@ -526,5 +527,42 @@ mod tests {
         let t = phases(session, *task, steps);
         // Read a.rs, then the subagent's edit, then read b.rs: that read is after the edit.
         assert_eq!((t.edits, t.post_edit_reads), (1, 1), "{steps:?}");
+    }
+
+    #[test]
+    fn a_compaction_is_no_turn() {
+        let dir = std::env::temp_dir().join(format!("fp-loops-compact-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let conn =
+            crate::db::open(&dir.join("fp.db"), std::time::Duration::from_millis(200)).unwrap();
+        let row = |kind: &str, path: Option<&str>, purpose: Option<&str>| {
+            conn.execute(
+                "INSERT INTO events (source, session, kind, task, repo, harness, path, purpose)
+                 VALUES ('transcript', 's', ?1, 0, '/r', 'pi', ?2, ?3)",
+                rusqlite::params![kind, path, purpose],
+            )
+            .unwrap();
+        };
+        conn.execute(
+            "INSERT INTO events (source, session, kind, repo, harness)
+             VALUES ('transcript', 's', 'session', '/r', 'pi')",
+            [],
+        )
+        .unwrap();
+        row("edit", Some("a.rs"), None);
+        row("tokens", None, None);
+        row("tokens", None, Some("compaction"));
+        row("tokens", None, None);
+        let found = tasks(&conn, "/r").unwrap();
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(found.len(), 1);
+        let turns = found[0]
+            .2
+            .iter()
+            .filter(|s| matches!(s, Step::Turn))
+            .count();
+        assert_eq!(turns, 2, "{:?}", found[0].2);
     }
 }

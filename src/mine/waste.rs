@@ -1469,6 +1469,7 @@ mod tests {
             cost: None,
             cost_from_provider: None,
             agent: None,
+            purpose: None,
         };
         let checkout = |b: &str| Event::Checkout {
             agent: None,

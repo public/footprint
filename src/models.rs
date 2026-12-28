@@ -54,7 +54,7 @@ pub fn model_activity(conn: &Connection) -> Result<Vec<ModelActivity>> {
     let mut stmt = conn.prepare(
         "SELECT source || '/' || session, kind, agent, model, session,
                 COALESCE(input, 0) + COALESCE(cache_read, 0) + COALESCE(cache_write, 0)
-                    + COALESCE(output, 0)
+                    + COALESCE(output, 0), purpose
          FROM events WHERE kind IN ('tokens', 'read', 'edit')
                       AND NOT (kind = 'edit' AND COALESCE(failed, 0) = 1)
          ORDER BY source, session, at IS NULL, at, id",
@@ -66,7 +66,7 @@ pub fn model_activity(conn: &Connection) -> Result<Vec<ModelActivity>> {
     {
         let mut q = conn.prepare(
             "SELECT session, agent, model FROM events
-             WHERE kind = 'tokens' AND model IS NOT NULL
+             WHERE kind = 'tokens' AND model IS NOT NULL AND purpose IS NOT 'compaction'
              GROUP BY session, agent, model ORDER BY COUNT(*)",
         )?;
         let mut r = q.query([])?;
@@ -108,10 +108,17 @@ pub fn model_activity(conn: &Connection) -> Result<Vec<ModelActivity>> {
             let model = r
                 .get::<_, Option<String>>(3)?
                 .unwrap_or_else(|| "unknown".into());
+            let tokens = r.get::<_, i64>(5)?.max(0) as u64;
+            // A compaction is a model call for the sums and the count, but not the agent's
+            // own call: it doesn't take the reads and edits waiting for the agent's first
+            // call, nor stand as the model that served its latest call.
+            if r.get::<_, Option<String>>(6)?.as_deref() == Some("compaction") {
+                tally.add(&session, &model, sub, [tokens, 1, 0, 0]);
+                continue;
+            }
             if let Some(n) = waiting.remove(&agent) {
                 tally.add(&session, &model, sub, n);
             }
-            let tokens = r.get::<_, i64>(5)?.max(0) as u64;
             tally.add(&session, &model, sub, [tokens, 1, 0, 0]);
             latest.insert(agent, model);
             continue;
@@ -151,4 +158,72 @@ pub fn model_activity(conn: &Connection) -> Result<Vec<ModelActivity>> {
             .then_with(|| a.subagent.cmp(&b.subagent))
     });
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A compaction is a model call under its own model (or `unknown`), but it doesn't take
+    /// the reads waiting for the agent's first call, nor set the model their agent is on.
+    #[test]
+    fn a_compaction_does_not_take_waiting_reads_nor_set_the_agents_model() {
+        let dir = std::env::temp_dir().join(format!("fp-models-compact-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let conn =
+            crate::db::open(&dir.join("fp.db"), std::time::Duration::from_millis(200)).unwrap();
+        let row = |kind: &str,
+                   model: Option<&str>,
+                   path: Option<&str>,
+                   input: i64,
+                   purpose: Option<&str>| {
+            conn.execute(
+                "INSERT INTO events (source, session, kind, task, model, path, input, purpose)
+                 VALUES ('transcript', 's', ?1, 0, ?2, ?3, ?4, ?5)",
+                rusqlite::params![kind, model, path, input, purpose],
+            )
+            .unwrap();
+        };
+        // A read in another source (the hook's) with no calls there takes the agent's model
+        // from the transcript through the fallback, which ordinary calls must still feed.
+        conn.execute(
+            "INSERT INTO events (source, session, kind, task, path)
+             VALUES ('hook', 's', 'read', 0, 'hook.rs')",
+            [],
+        )
+        .unwrap();
+        row("read", None, Some("a.rs"), 0, None);
+        row("tokens", None, None, 5, Some("compaction"));
+        row("tokens", Some("p/m"), None, 10, None);
+        row("read", None, Some("b.rs"), 0, None);
+        // A later compaction on another model doesn't become the agent's model.
+        row("tokens", Some("p/q"), None, 7, Some("compaction"));
+        row("read", None, Some("c.rs"), 0, None);
+        row("edit", None, Some("d.rs"), 0, None);
+        let out = model_activity(&conn).unwrap();
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+        let row = |m: &str| {
+            out.iter()
+                .find(|a| a.model == m)
+                .cloned()
+                .unwrap_or_default()
+        };
+        let known = row("p/m");
+        assert_eq!(
+            (known.tokens, known.calls, known.reads, known.edits),
+            (10, 1, 4, 1)
+        );
+        let unknown = row("unknown");
+        assert_eq!(
+            (unknown.tokens, unknown.calls, unknown.reads, unknown.edits),
+            (5, 1, 0, 0)
+        );
+        let other = row("p/q");
+        assert_eq!(
+            (other.tokens, other.calls, other.reads, other.edits),
+            (7, 1, 0, 0)
+        );
+    }
 }

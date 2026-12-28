@@ -492,6 +492,7 @@ impl<'a> Walker<'a> {
                         output: n("output_tokens"),
                         cost: None,
                         cost_from_provider: None,
+                        purpose: None,
                     });
                 }
                 for block in content(message) {

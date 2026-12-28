@@ -19,7 +19,7 @@ use rusqlite::{Connection, params};
 use crate::events::Event;
 
 /// Version of the table layout, kept in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i64 = 9;
+pub const SCHEMA_VERSION: i64 = 10;
 
 /// The oldest layout whose fp can still write to a database at this fp's layout (recorded in
 /// the database as `min_writer`). A change that only adds columns leaves it alone; raise it to
@@ -95,7 +95,8 @@ CREATE TABLE IF NOT EXISTS events (
     error TEXT,
     cost REAL,
     cost_from_provider INTEGER,
-    omitted INTEGER
+    omitted INTEGER,
+    purpose TEXT
 );
 CREATE INDEX IF NOT EXISTS events_session ON events (session, source, task);
 CREATE INDEX IF NOT EXISTS events_path ON events (path) WHERE path IS NOT NULL;
@@ -129,7 +130,8 @@ CREATE VIEW IF NOT EXISTS checks AS
 CREATE VIEW IF NOT EXISTS runs AS
     SELECT id, source, session, task, program, bytes FROM events WHERE kind = 'run';
 CREATE VIEW IF NOT EXISTS tokens AS
-    SELECT id, source, session, task, input, cache_read, cache_write, output, cost, cost_from_provider
+    SELECT id, source, session, task, input, cache_read, cache_write, output, cost, cost_from_provider,
+           purpose
     FROM events WHERE kind = 'tokens';
 CREATE VIEW IF NOT EXISTS checkouts AS
     SELECT id, source, session, task, repo, path AS root, branch, commit_sha FROM events WHERE kind = 'checkout';
@@ -163,7 +165,8 @@ pub fn open(path: &Path, busy: Duration) -> Result<Connection> {
         // `agent` (the subagent that made a record), version 7 `failed` and `error` on an
         // edit (a failed edit attempt and its error's kind), version 8 `cost` and
         // `cost_from_provider` on a token record, version 9 `omitted` on a task end (changed
-        // files past its cap) and the index by repo.
+        // files past its cap) and the index by repo, version 10 `purpose` on a token record
+        // (a compaction).
         let mut add = String::new();
         for (column, kind) in [
             ("lines", "TEXT"),
@@ -175,6 +178,7 @@ pub fn open(path: &Path, busy: Duration) -> Result<Connection> {
             ("cost", "REAL"),
             ("cost_from_provider", "INTEGER"),
             ("omitted", "INTEGER"),
+            ("purpose", "TEXT"),
         ] {
             if version > 0 && !has_column(&conn, column)? {
                 add.push_str(&format!("ALTER TABLE events ADD COLUMN {column} {kind};"));
@@ -293,9 +297,9 @@ const INSERT_EVENT: &str =
     "INSERT INTO events (source, session, kind, task, at, path, start_line, end_line, bytes,
     via, pattern, program, input, cache_read, cache_write, output, commit_sha, dirty,
     harness, repo, model, version, changed, lines, passed, branch, agent, failed, error,
-    cost, cost_from_provider, omitted)
+    cost, cost_from_provider, omitted, purpose)
  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-    ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32)";
+    ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33)";
 
 fn insert_event(insert: &mut rusqlite::Statement<'_>, source: &str, e: &Event) -> Result<()> {
     let r = Row::from(e);
@@ -332,6 +336,7 @@ fn insert_event(insert: &mut rusqlite::Statement<'_>, source: &str, e: &Event) -
         r.cost,
         r.cost_from_provider,
         r.omitted,
+        r.purpose,
     ])?;
     Ok(())
 }
@@ -447,7 +452,7 @@ pub fn export_model(
         "SELECT session, kind, task, at, path, start_line, end_line, bytes, via, pattern, program,
             input, cache_read, cache_write, output, commit_sha, dirty, harness, repo, model,
             version, changed, lines, passed, branch, agent, failed, error, cost, cost_from_provider,
-            omitted
+            omitted, purpose
          FROM events
          WHERE (?1 IS NULL OR session = ?1) AND (?2 IS NULL OR source = ?2)
            AND (?3 IS NULL OR (session, source) IN (
@@ -488,6 +493,7 @@ pub fn export_model(
             cost: r.get(28)?,
             cost_from_provider: r.get(29)?,
             omitted: r.get(30)?,
+            purpose: r.get(31)?,
         })
     })?;
     let mut out = Vec::new();
@@ -728,7 +734,8 @@ pub struct TaskActivity {
     pub edited: Vec<String>,
     /// Files read, with their bytes summed over the task's reads.
     pub read: Vec<(String, u64)>,
-    /// The agent's turns in the task: its replies, one per token-usage record.
+    /// The agent's turns in the task: its replies, one per token-usage record (compactions
+    /// aren't replies).
     pub turns: u64,
 }
 
@@ -788,7 +795,8 @@ pub fn task_activity(conn: &Connection, repo: &str) -> Result<Vec<TaskActivity>>
         }
     }
     let mut turns = conn.prepare(
-        "SELECT session, task, COUNT(*) FROM events WHERE kind = 'tokens' GROUP BY session, task",
+        "SELECT session, task, COUNT(*) FROM events WHERE kind = 'tokens'
+           AND purpose IS NOT 'compaction' GROUP BY session, task",
     )?;
     let counts = turns.query_map([], |r| {
         Ok((
@@ -990,6 +998,7 @@ struct Row {
     cost: Option<f64>,
     cost_from_provider: Option<bool>,
     omitted: Option<i64>,
+    purpose: Option<String>,
 }
 
 fn n(v: usize) -> Option<i64> {
@@ -1045,6 +1054,7 @@ impl From<&Event> for Row {
                 model,
                 cost,
                 cost_from_provider,
+                purpose,
                 ..
             } => {
                 r.kind = "tokens".into();
@@ -1056,6 +1066,7 @@ impl From<&Event> for Row {
                 r.output = u(*output);
                 r.cost = *cost;
                 r.cost_from_provider = *cost_from_provider;
+                r.purpose = purpose.clone();
             }
             Event::Read {
                 task,
@@ -1228,6 +1239,7 @@ impl Row {
                 output: un(self.output).unwrap_or(0),
                 cost: self.cost,
                 cost_from_provider: self.cost_from_provider,
+                purpose: self.purpose.clone(),
             },
             "read" => Event::Read {
                 at: self.at.clone(),
@@ -1574,6 +1586,7 @@ mod tests {
                 cost: Some(0.0123),
                 cost_from_provider: Some(true),
                 agent: None,
+                purpose: None,
             },
             Event::Tokens {
                 at: None,
@@ -1587,6 +1600,7 @@ mod tests {
                 cost: Some(0.5),
                 cost_from_provider: Some(false),
                 agent: None,
+                purpose: None,
             },
             Event::Tokens {
                 at: None,
@@ -1600,6 +1614,7 @@ mod tests {
                 cost: None,
                 cost_from_provider: None,
                 agent: None,
+                purpose: None,
             },
         ];
         append(&mut conn, "transcript", &tokens).unwrap();
@@ -1619,6 +1634,83 @@ mod tests {
                 (None, None)
             ]
         );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn compaction_tokens_round_trip_version_9_migrates_and_turns_skip_them() {
+        let path = temp_db("purpose");
+        {
+            let conn = Connection::open(&path).unwrap();
+            // A version 9 table: no purpose column.
+            conn.execute_batch(&SCHEMA.replace(",\n    purpose TEXT", ""))
+                .unwrap();
+            conn.pragma_update(None, "user_version", 9).unwrap();
+        }
+        let mut conn = open(&path, Duration::from_millis(200)).unwrap();
+        let token = |purpose: Option<&str>, output: u64| Event::Tokens {
+            at: None,
+            session: "s".into(),
+            task: 0,
+            input: 1,
+            cache_read: 2,
+            cache_write: 3,
+            output,
+            model: Some("p/m".into()),
+            cost: None,
+            cost_from_provider: None,
+            agent: None,
+            purpose: purpose.map(str::to_owned),
+        };
+        let events = vec![
+            Event::Session {
+                version: crate::events::EVENTS_VERSION,
+                session: "s".into(),
+                harness: "pi".into(),
+                repo: Some("/r".into()),
+                commit: None,
+                dirty: None,
+                model: Some("p/m".into()),
+                at: None,
+            },
+            Event::Task {
+                session: "s".into(),
+                task: 0,
+                at: None,
+                commit: None,
+            },
+            Event::Edit {
+                at: None,
+                agent: None,
+                session: "s".into(),
+                task: 0,
+                repo: None,
+                path: "a.rs".into(),
+                via: "Edit".into(),
+                start_line: None,
+                end_line: None,
+                failed: false,
+                error: None,
+            },
+            token(None, 10),
+            token(Some("compaction"), 20),
+        ];
+        append(&mut conn, "transcript", &events).unwrap();
+        assert_eq!(export(&conn, None, None).unwrap(), events);
+        let seen: Vec<(Option<String>, Option<i64>)> = conn
+            .prepare("SELECT purpose, output FROM tokens ORDER BY id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            seen,
+            [(None, Some(10)), (Some("compaction".into()), Some(20))]
+        );
+        // A task's turns are its replies: the compaction isn't one.
+        let tasks = task_activity(&conn, "/r").unwrap();
+        assert_eq!(tasks[0].turns, 1);
         let _ = std::fs::remove_file(&path);
     }
 
@@ -1978,13 +2070,13 @@ mod tests {
         let path = temp_db("readonly");
         {
             let conn = open(&path, Duration::from_millis(200)).unwrap();
-            conn.pragma_update(None, "user_version", 9).unwrap();
+            conn.pragma_update(None, "user_version", 10).unwrap();
         }
         let conn = open_read(&path, Duration::from_millis(200)).unwrap();
         let v: i64 = conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 9);
+        assert_eq!(v, 10);
         drop(conn);
         // An older layout is refused, not upgraded.
         {

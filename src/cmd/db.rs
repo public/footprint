@@ -16,10 +16,12 @@ pub enum DbCommand {
     /// How many records of each kind each source has.
     Stats(DbPath),
     /// What agents spent on each branch, or each issue a branch is for: model calls, tokens and
-    /// edits, each charged to the branch its task was editing then.
+    /// edits, each charged to the branch its task was editing then. Compactions count as model
+    /// calls.
     Branches(BranchesArgs),
     /// What each model did, as main agents and as subagents: model calls and tokens it served,
-    /// and the reads and edits its agents made.
+    /// and the reads and edits its agents made. Compactions count as model calls, under
+    /// "unknown" when their model can't be confirmed.
     Models(ModelsArgs),
 }
 

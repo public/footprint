@@ -12,7 +12,7 @@ prompt's number in the session from 0.
 |---|---|
 | `session` | The session began: harness, repository root, commit and dirty state if known, model, time. Carries `version` (currently 3). |
 | `task` | The user gave a prompt; optionally the commit at that moment (a hook's checkout, a benchmark's base commit), which `fp mine reads` measures the repository at. |
-| `tokens` | One model call: uncached input, cache reads, cache writes, output; the `model` that served it (it can differ from the session's: a subagent on another model, a switch mid-session; pi qualifies it with the provider, `opencode-go/deepseek-v4.1-flash`), and the `agent` that made it. `cost` is what the call cost in USD when the harness reports a positive amount (pi's `usage.cost.total`), and `cost_from_provider` says whether the provider reported that amount itself rather than the harness estimating it (pi's `cost.totalFromProvider`); both are absent otherwise. Messages the harness made up (`<synthetic>`) aren't calls and aren't recorded. |
+| `tokens` | One model call: uncached input, cache reads, cache writes, output; the `model` that served it (it can differ from the session's: a subagent on another model, a switch mid-session; pi qualifies it with the provider, `opencode-go/deepseek-v4.1-flash`), and the `agent` that made it. `cost` is what the call cost in USD when the harness reports a positive amount (pi's `usage.cost.total`), and `cost_from_provider` says whether the provider reported that amount itself rather than the harness estimating it (pi's `cost.totalFromProvider`); both are absent otherwise. Messages the harness made up (`<synthetic>`) aren't calls and aren't recorded. `purpose` is absent on the agent's replies; it is `compaction` for pi's summary of its conversation. Token and cost sums include compactions, and so do counts of model calls (`fp db branches`, `fp db models`, `fp mine outcomes`' spend, `fp mine waste --costs`); counts of the agent's steps exclude them (`fp mine loops`' turns, the `turns` of a task in `fp mine reads`, `fp db models`' attribution of reads and edits to the model of the agent's latest call, and the fallback model it takes for an agent's reads and edits before its first call). |
 | `read` | A file or part of one was read: path, line range, bytes returned, and how (`Read`, `cat`, `sed`). |
 | `search` | A search: tool or program, pattern, where, bytes returned. |
 | `edit` | A file was changed, or an edit attempt failed: path, and how (`Edit`, `sed -i`, `cat >`). A failed attempt has `failed: true` and `error`, the kind of error (`not unique`, `old_string not found`, `overlapping edits`, `file not read`, `empty old_string`, `no change`, or `other`), never its text; it changed nothing and isn't counted as an edit in changed-file and edited-file counts, branch and model activity, or mining analyses (`fp db stats` counts records by kind, so it lists failed edit records under `edit`; the `edits` view has `failed` and `error`). Claude Code transcripts record it from an `Edit`/`MultiEdit`/`Write`/`NotebookEdit` result with `is_error`, pi sessions from an `edit` tool result with `isError`, and the hook from `PostToolUseFailure`. |
@@ -25,6 +25,9 @@ prompt's number in the session from 0.
 `tokens`, `read`, `search` and `edit` records name the subagent that made them in `agent` (its id: the hook's `agent_id`, a subagent transcript's `agentId`), absent for the session's main agent. `fp db models` says what each model did as main agent and as subagents: calls and tokens it served, and its agents' reads and edits (a hook's records take the agent's model from the session's transcript).
 
 `tokens`, `read`, `search`, `edit`, `run`, `check` and `checkout` records carry `at`, when they happened (RFC 3339, compared as text, so one precision and offset, as Claude Code writes them; a transcript line without a time takes the one before it), and `checkout` records name the `agent` too. A subagent's transcript is read after its session's, so analyses order a task's records by `at`, then by id; records without an `at` (an older fp's, or a source that has none) come after those with one, in the order written. A subagent's calls and edits are charged to its own latest checkout (the main agent's, until it has one).
+
+A Claude Code transcript's compaction entry (`compact_boundary`) carries the session's token count
+before it and may carry the one after, but no `usage`, so its cost isn't in the sums.
 
 A shell command that runs an inline Python script (`python3 - <<'EOF'`, `python3 -c '…'`) is
 a `run`, and also a `read` or `edit` with via `python` for each file the script plainly opens
@@ -49,8 +52,23 @@ a user one. Each assistant message is one model call: its `usage.input`, `usage.
 `model_change`) is the call's model, qualified by its provider (`opencode-go/deepseek-v4.1-flash`
 from `model_change.provider` and `modelId`, or the message's `provider` and `model`). Its
 `usage.cost.total`, when above zero, is recorded as `cost` with `usage.cost.totalFromProvider` as
-`cost_from_provider` (whether the provider reported it rather than pi estimating it). `read`,
-`write`, `edit` and `bash` map as Claude Code's tools do;
+`cost_from_provider` (whether the provider reported it rather than pi estimating it).
+
+A `compaction` entry with all four usage counts (`input`, `cacheRead`, `cacheWrite`, `output`,
+whole numbers) is a `tokens` record of its own with `purpose` `compaction`, under the task it
+happened in and counted once per entry id; an entry whose usage is missing, null or partial
+gives no record. Its model is recorded only when it is confirmed: the compaction wasn't
+provided by an extension (`fromHook: true`), and the latest `model_change` and the latest
+successful assistant message (one whose `stopReason` isn't `error` or `aborted`) name the same
+provider and model (the message's own, not `responseModel`). Otherwise no model is recorded: a selection can be a virtual model that pi
+routes to another one, and a compaction before the first answer or right after a model switch
+has no answer to confirm it. A session mined before fp read compactions keeps its sums without
+them until it is mined again (with `--source NAME`, `--remine` mines a session again whatever
+was mined before). pi also writes `branch_summary` entries (a summary of a branch it left) and
+`usage` entries (model-attributed calls outside the conversation, such as cache warming); both
+can carry a `usage`, which fp does not read yet.
+
+`read`, `write`, `edit` and `bash` map as Claude Code's tools do;
 `grep`, `find` and `ls` are searches; `bash` goes through the same shell reading, checks included.
 Paths and checkouts are read as for Claude Code, and a directory given to `--harness pi` is searched
 recursively because pi keeps each working directory's sessions under its own directory.

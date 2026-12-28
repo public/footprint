@@ -83,6 +83,10 @@ pub enum Event {
         /// The subagent that did it (its id), absent for the session's main agent.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent: Option<String>,
+        /// What the call was for, when it wasn't a reply of the agent: `compaction` (pi's
+        /// summary of its conversation). Absent on every other record.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        purpose: Option<String>,
     },
     /// The agent read a file, or part of one.
     Read {

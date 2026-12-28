@@ -258,6 +258,7 @@ mod tests {
             model: None,
             cost: None,
             cost_from_provider: None,
+            purpose: None,
         };
         let events = [
             checkout(None, "a", 1),
@@ -306,6 +307,72 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(out.len(), 1);
         assert_eq!((out[0].branch.as_str(), out[0].tokens), ("x", 10));
+    }
+
+    /// A compaction has no time (as pi's other records don't): it stays in the order written,
+    /// so a compaction after a switch to branch `b` is charged to `b`. Were it timed by its
+    /// entry, it would sort before the untimed checkouts and be charged to `a`.
+    #[test]
+    fn a_compaction_is_charged_to_the_branch_in_force_where_it_happened() {
+        use serde_json::json;
+        let dir = std::env::temp_dir().join(format!("fp-branches-compact-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(dir.join("wa")).unwrap();
+        std::fs::create_dir_all(dir.join("wb")).unwrap();
+        let cwd = repo.to_string_lossy().into_owned();
+        let assistant = |id: &str, call: &str, name: &str, args: serde_json::Value| {
+            json!({"type":"message","id":id,"parentId":null,"timestamp":"2026-12-10T10:00:05.000Z",
+                   "message":{"role":"assistant","provider":"p","model":"m","content":[
+                       {"type":"toolCall","id":call,"name":name,"arguments":args}]}})
+        };
+        let result = |id: &str, call: &str, name: &str| {
+            json!({"type":"message","id":id,"parentId":null,"timestamp":"2026-12-10T10:00:06.000Z",
+                   "message":{"role":"toolResult","toolCallId":call,"toolName":name,
+                              "content":[{"type":"text","text":"ok"}],"isError":false}})
+        };
+        let lines = [
+            json!({"type":"session","version":3,"id":"s","timestamp":"2026-12-10T10:00:00.000Z","cwd":cwd}),
+            json!({"type":"model_change","id":"m0","timestamp":"2026-12-10T10:00:01.000Z","provider":"p","modelId":"m"}),
+            json!({"type":"message","id":"u1","timestamp":"2026-12-10T10:00:02.000Z","message":{"role":"user","content":[{"type":"text","text":"go"}]}}),
+            assistant(
+                "a0",
+                "c0",
+                "bash",
+                json!({"command":"git worktree add ../wa -b a"}),
+            ),
+            result("r0", "c0", "bash"),
+            assistant("a1", "c1", "edit", json!({"path":"../wa/a.rs"})),
+            result("r1", "c1", "edit"),
+            assistant(
+                "a2",
+                "c2",
+                "bash",
+                json!({"command":"git worktree add ../wb -b b"}),
+            ),
+            result("r2", "c2", "bash"),
+            assistant("a3", "c3", "edit", json!({"path":"../wb/b.rs"})),
+            result("r3", "c3", "edit"),
+            json!({"type":"compaction","id":"cp1","parentId":"a3","timestamp":"2026-12-10T10:00:07.000Z",
+                   "summary":"s","firstKeptEntryId":"x","tokensBefore":100,
+                   "usage":{"input":0,"cacheRead":0,"cacheWrite":0,"output":7},"fromHook":false}),
+        ];
+        let text: Vec<String> = lines.iter().map(serde_json::Value::to_string).collect();
+        let transcript = dir.join("s.jsonl");
+        std::fs::write(&transcript, text.join("\n") + "\n").unwrap();
+        let events = crate::mine::pi::mine(&transcript).unwrap().unwrap();
+        let mut conn =
+            crate::db::open(&dir.join("fp.db"), std::time::Duration::from_millis(200)).unwrap();
+        crate::db::append(&mut conn, "transcript", &events).unwrap();
+        let out = branch_activity(&conn).unwrap();
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+        let a = out.iter().find(|a| a.branch == "a").unwrap();
+        let b = out.iter().find(|a| a.branch == "b").unwrap();
+        assert_eq!((a.tokens, a.calls, a.edits), (0, 0, 1));
+        assert_eq!((b.tokens, b.calls, b.edits), (7, 1, 1));
+        assert_eq!(b.models[0].model, "p/m");
     }
 
     /// Rows an older fp wrote have no time: they stay in the order they were written, and
