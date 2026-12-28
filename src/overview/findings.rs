@@ -437,7 +437,7 @@ pub(super) fn split_point(f: &FileMetrics, s: &crate::splits::Split, out: &mut V
         Source::History,
         serde_json::json!({"commits": s.commits, "groups": s.groups}),
         format!(
-            "Its functions change in {} separate groups that never changed in the same commit (of {} read): {}",
+            "Its functions change in {} separate groups that never changed in the same commit (of {} commits read): {}",
             s.groups.len(),
             s.commits,
             groups.join(" and ")

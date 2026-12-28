@@ -10,7 +10,12 @@ mod cmd;
 /// With no command, gives an overview of the given paths: the files that need attention, with
 /// evidence from the code, its tests, git history and what agents did, and what to do.
 #[derive(Parser)]
-#[command(name = "fp", version, args_conflicts_with_subcommands = true)]
+#[command(
+    name = "fp",
+    version,
+    args_conflicts_with_subcommands = true,
+    after_long_help = "Words in the output: https://github.com/public/footprint/blob/main/docs/findings.md\nWords in the overview: https://github.com/public/footprint/blob/main/docs/metrics.md#words-on-the-overviews-first-screen"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
@@ -22,10 +27,16 @@ struct Cli {
 enum Command {
     /// Before changing files: whether to consider refactoring them first, what else the change
     /// will likely need, and where to test it. Short; --where and --why drill down.
+    #[command(
+        after_long_help = "Words in the output: https://github.com/public/footprint/blob/main/docs/findings.md"
+    )]
     Plan(cmd::plan::PlanArgs),
     /// Before committing: whether the change wants refactoring first, from what it added
     /// (discarded errors, functions grown complex, paired operations) and what it spans.
     /// Advice only: always exits 0.
+    #[command(
+        after_long_help = "Words in the output: https://github.com/public/footprint/blob/main/docs/findings.md"
+    )]
     Review(cmd::review::ReviewArgs),
     /// Add fp's advice to this repository's git hooks: a hint to run fp plan when a branch for
     /// an issue starts, and fp review's advice before each commit. Never changes git's result.

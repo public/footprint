@@ -467,4 +467,36 @@ mod tests {
         // Not confident, pooled near zero: not shown.
         assert_eq!(support("hub"), Support::NotShown);
     }
+
+    /// Every kind `fp plan` and `fp review` can print is named in `docs/findings.md`.
+    #[test]
+    fn every_name_plan_and_review_can_print_is_in_the_reference() {
+        let doc = include_str!("../../docs/findings.md");
+        let mut printed: Vec<&str> = KINDS.to_vec();
+        for (name, source) in [
+            ("src/plan.rs", include_str!("../plan.rs")),
+            ("src/review.rs", include_str!("../review.rs")),
+            ("src/hazards.rs", include_str!("../hazards.rs")),
+        ] {
+            let mut found = 0;
+            for piece in source.split("kind: \"").skip(1) {
+                if let Some(end) = piece.find('"') {
+                    found += 1;
+                    let kind = &piece[..end];
+                    if !printed.contains(&kind) {
+                        printed.push(kind);
+                    }
+                }
+            }
+            assert!(found > 0, "{name} has no `kind: \"…\"` literal");
+        }
+        let missing: Vec<&str> = printed
+            .into_iter()
+            .filter(|kind| !doc.contains(&format!("`{kind}`")))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "docs/findings.md does not name: {missing:?}"
+        );
+    }
 }
