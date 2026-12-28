@@ -585,9 +585,9 @@ column names the one fp takes.
 | `ruzstd` | 0.8.3 | `MIT` |
 | `ryu` | 1.0.23 | `Apache-2.0` |
 | `same-file` | 1.0.6 | `MIT` |
-| `serde` | 1.0.229 | `MIT` |
-| `serde_core` | 1.0.229 | `MIT` |
-| `serde_derive` | 1.0.229 | `MIT` |
+| `serde` | 1.0.230 | `MIT` |
+| `serde_core` | 1.0.230 | `MIT` |
+| `serde_derive` | 1.0.230 | `MIT` |
 | `serde_json` | 1.0.154 | `MIT` |
 | `serde_spanned` | 1.1.3 | `MIT` |
 | `sha2` | 0.11.1 | `MIT` |
@@ -722,9 +722,9 @@ SOFTWARE.
 - `itoa` 1.0.19 (`LICENSE-MIT`)
 - `proc-macro2` 1.0.107 (`LICENSE-MIT`)
 - `quote` 1.0.47 (`LICENSE-MIT`)
-- `serde` 1.0.229 (`LICENSE-MIT`)
-- `serde_core` 1.0.229 (`LICENSE-MIT`)
-- `serde_derive` 1.0.229 (`LICENSE-MIT`)
+- `serde` 1.0.230 (`LICENSE-MIT`)
+- `serde_core` 1.0.230 (`LICENSE-MIT`)
+- `serde_derive` 1.0.230 (`LICENSE-MIT`)
 - `serde_json` 1.0.154 (`LICENSE-MIT`)
 - `syn` 3.0.10 (`LICENSE-MIT`)
 - `unicode-ident` 1.0.27 (`LICENSE-MIT`)
