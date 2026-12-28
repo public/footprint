@@ -374,22 +374,28 @@ repository. (4) `calibrate --dump` writes its scratch tree of snapshots under th
 directory and removes it at the end and on an error; killed by a signal (Ctrl-C) it leaves it
 there, as `fp mine tokens` does.
 
-A change needs time to be fixed, so each gets the same window of it: `--window` (default
-`auto`) is the 75th percentile of the history's own fix delays in days (the median would drop
-half of all fixes as too late), or 60 days with fewer than 20 fix pairs (and it says so).
-A change younger than the window is left out of the outcome rather than counted as unfixed; a
-change with no code file left to measure (only tests or files fp leaves out, or code moved to
-one of those) is left out as well; and a fix counts only if it came within the window of the
-change it blamed. The window
-replaces the date control, which stays behind `--date-control` (on by default with `--window
-none`). `fp calibrate` reports how many changes it measured and used and what it left out: on
-psf/requests (1,000 changes measured in 6m38s) it used 855 from 2012-09-21 to 2025-08-18 (71
-fixed later), leaving out 104 with no code file left to measure and 41 younger than the 364.9-day
-window. Fewer than 100 changes left after the window and fp says so, in `fp calibrate` and in
-`fp plan --why`; the precision weighting already leans on the research then. The calibration
-file records `window_days`, how it was chosen (`auto`, `given` or `fallback`), the fix delays
-(count, median, 75th and 90th percentile in days), how many changes the window left out
-(`unobserved`) and how many had no measured code file left (`without_code`).
+A change needs time to be fixed, so each gets the same window of it: `--window` (default `auto`) is
+the 75th percentile of the history's own fix delays in days (the median would drop half of all fixes
+as too late), or 60 days with fewer than 20 fix pairs (and it says so). A change younger than the
+window is left out of the outcome rather than counted as unfixed; a change with no code file left to
+measure (only tests or files fp leaves out, or code moved to one of those) is left out as well; and
+a fix counts only if it came within the window of the change it blamed. The window replaces the date
+control, which stays behind `--date-control` (on by default with `--window none`). `fp calibrate`
+reports how many changes it measured and used and what it left out: on psf/requests (1,000 changes
+measured in 6m38s) it used 855 from 2012-09-21 to 2025-08-18 (71 fixed later), leaving out 104 with
+no code file left to measure and 41 younger than the 364.9-day window. Changes fp could not measure
+(for example a commit whose tree has a malformed `footprint.toml` or whose snapshot could not be
+exported) are left out too, on top of the measured ones: when there are any, calibrate and validate
+print `left out: N more changes fp couldn't measure (the reasons are printed above)` (singular
+`1 more change`), with the reasons on stderr, and a too-few error names the count as well. A reason
+names the commit fp couldn't read: the change's own, or the one before it when the change leaves no
+code file to measure, because fp then measures the version before. Several changes can share one
+reason. Fewer than 100 changes left after the window and fp says so, in `fp calibrate` and in
+`fp plan --why`; the precision weighting already leans on the research then. The calibration file
+records `window_days`, how it was chosen (`auto`, `given` or `fallback`), the fix delays (count,
+median, 75th and 90th percentile in days), how many changes the window left out (`unobserved`) and
+how many had no measured code file left (`without_code`); changes fp could not measure are not a
+field there.
 
 For the findings measured per file (swallowed errors, configuration gates, I/O, paired state),
 `fp calibrate` also moves the flag threshold off the top 5% when a percentile band of the metric
@@ -428,7 +434,9 @@ gets the verdict `fp review --base <parent>` would give it with that calibration
 `[decide]` purposes; and its outcome is whether a fix within the period's window blamed one of
 its commits, judged with the whole history (the fixes after the period are the label, never an
 input). A change younger than the window is left out, as in `fp calibrate`. The report gives the
-span's dates, how many changes it had and how many were measured, and a skipped period says
+span's dates, how many changes it had and how many were measured, whether any could not be
+measured (the same `left out: N more changes fp couldn't measure` line when there are any, and
+`changes_not_measured` in JSON, always written and 0 when none), and a skipped period says
 which flag would help (for example `history covers 21 days, window 191: use --since 2026-01-01`).
 Each period runs
 three ways: the research priors alone, the calibration alone, and the two combined (the verdict
@@ -440,7 +448,8 @@ its strength as a score (a change scores that period's strength where the findin
 where it didn't). Periods with fewer than 20 changes are pooled into the total and flagged.
 `--json FILE` writes the span, every validated change (its period, its verdict in each mode, the
 findings that fired with their strengths, whether it was fixed later) and every period's
-statistics under each mode.
+statistics under each mode, and `changes_not_measured` (the changes fp could not measure and
+left out, distinct from the periods in `skipped`).
 
 Dates are when a change *landed*, not when it was written: a change's time is its first-parent
 commit's committer time (the merge's, for a merged branch), and a fix's is the time of the

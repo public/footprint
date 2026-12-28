@@ -70,15 +70,20 @@ pub fn run(args: ValidateArgs, out: &mut impl Write) -> Result<()> {
         exclude_sources: args.exclude_source.clone(),
     };
     let mut last = 0;
-    let report = validate::validate(&repo, &options, |what, done, of| {
+    let mut drawn = false;
+    let result = validate::validate(&repo, &options, |what, done, of| {
+        drawn = true;
         let text = if of > 0 {
             format!("fp: {what} {done}/{of}")
         } else {
             format!("fp: {what}")
         };
         eprint!("{}", super::progress::line(&mut last, &text));
-    })?;
-    eprintln!();
+    });
+    if drawn {
+        eprintln!();
+    }
+    let report = result?;
     write!(out, "{}", validate::text(&report))?;
     if let Some(file) = &args.json {
         let json = serde_json::to_string_pretty(&report)?;

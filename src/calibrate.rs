@@ -276,6 +276,9 @@ pub struct Calibration {
     /// moved to one of those): left out.
     #[serde(default)]
     pub without_code: usize,
+    /// Changes fp could not measure and left out; never written to footprint.calibration.json.
+    #[serde(skip)]
+    pub not_measured: usize,
     /// Whether the change's date was held as a control.
     #[serde(default)]
     pub date_control: bool,
@@ -945,6 +948,13 @@ pub const MIN_CHANGES: usize = 30;
 /// How many changes a calendar week may measure when `fp validate` samples a span.
 pub const DEFAULT_PER_WEEK: usize = 25;
 
+/// The line calibrate and validate print, and too-few errors append, for changes fp could not
+/// measure and left out.
+pub fn not_measured_line(n: usize) -> String {
+    let change = if n == 1 { "change" } else { "changes" };
+    format!("left out: {n} more {change} fp couldn't measure (the reasons are printed above)")
+}
+
 /// One first-parent change, measuring at its parent (see `Measured`).
 #[derive(Clone, Debug)]
 pub struct MeasuredChange {
@@ -972,6 +982,8 @@ pub struct Measured {
     pub span_from: i64,
     /// First-parent changes touching code in the span, before sampling (a week's cap).
     pub span_changes: usize,
+    /// Changes fp could not measure (a bad config or failed snapshot) and left out.
+    pub not_measured: usize,
     /// Oldest first; only changes touching code that fp reads.
     pub changes: Vec<MeasuredChange>,
     pub pairs: Vec<FixPair>,
@@ -1084,12 +1096,12 @@ fn reads_cached(
 }
 
 /// Measure `tasks` at their own commits (at their parents when none of a change's code files
-/// exist there), returning the changes oldest first.
+/// exist there), returning the changes oldest first and how many tasks could not be measured.
 fn measure_tasks(
     repo: &Path,
     tasks: &[(Task, Vec<String>, i64)],
     progress: &mut impl FnMut(&str, usize, usize),
-) -> Result<Vec<MeasuredChange>> {
+) -> Result<(Vec<MeasuredChange>, usize)> {
     let mut by_commit: BTreeMap<&str, (&[String], i64, &str)> = BTreeMap::new();
     let mut by_snapshot: BTreeMap<(String, String), Vec<&Task>> = BTreeMap::new();
     for (task, own, time) in tasks {
@@ -1103,7 +1115,7 @@ fn measure_tasks(
             .push(task);
     }
     let here = repo.to_path_buf();
-    let (measured, _) = tokens::measure_snapshots(
+    let (measured, not_measured) = tokens::measure_snapshots(
         &by_snapshot,
         |_| Ok::<PathBuf, anyhow::Error>(here.clone()),
         &mut |what, d, of| progress(what, d, of),
@@ -1122,7 +1134,7 @@ fn measure_tasks(
         })
         .collect();
     changes.sort_by(|a, b| a.time.cmp(&b.time).then(a.commit.cmp(&b.commit)));
-    Ok(changes)
+    Ok((changes, not_measured))
 }
 
 impl Measured {
@@ -1156,7 +1168,7 @@ impl Measured {
         }
         loader.finish()?;
         let span_changes = tasks.len();
-        let changes = measure_tasks(repo, &tasks, progress)?;
+        let (changes, not_measured) = measure_tasks(repo, &tasks, progress)?;
         Ok(Measured {
             head,
             head_time,
@@ -1167,6 +1179,7 @@ impl Measured {
                 head_time
             },
             span_changes,
+            not_measured,
             changes,
             pairs,
         })
@@ -1250,13 +1263,14 @@ impl Measured {
             tasks.push(loader.task_for_code(c)?);
         }
         loader.finish()?;
-        let changes = measure_tasks(repo, &tasks, progress)?;
+        let (changes, not_measured) = measure_tasks(repo, &tasks, progress)?;
         Ok(Measured {
             head,
             head_time,
             history_from,
             span_from: since,
             span_changes,
+            not_measured,
             changes,
             pairs,
         })
@@ -1337,6 +1351,7 @@ impl Measured {
                 fix_delays: Some(fix_delays),
                 unobserved,
                 without_code,
+                not_measured: self.not_measured,
                 date_control,
                 costs: outcome_costs(rows.len(), y.iter().filter(|&&v| v > 0.0).count()),
                 guidance: Vec::new(),
@@ -1438,12 +1453,25 @@ pub fn calibrate(
                     measured.changes.len()
                 ),
             };
-            bail!("dump {} has zero judged changes: {why}", path.display());
+            let suffix = if measured.not_measured > 0 {
+                format!("; {}", not_measured_line(measured.not_measured))
+            } else {
+                String::new()
+            };
+            bail!(
+                "dump {} has zero judged changes: {why}{suffix}",
+                path.display()
+            );
         }
     }
     if as_of.rows.len() < MIN_CHANGES {
+        let suffix = if measured.not_measured > 0 {
+            format!("; {}", not_measured_line(measured.not_measured))
+        } else {
+            String::new()
+        };
         bail!(
-            "only {} changes with code to calibrate from: too few",
+            "only {} changes with code to calibrate from: too few{suffix}",
             as_of.rows.len()
         );
     }
@@ -2016,6 +2044,7 @@ mod tests {
             history_from: 0,
             span_from: 0,
             span_changes: 1,
+            not_measured: 0,
             changes: vec![change("bad", 0)],
             pairs: vec![FixPair {
                 inducing: "bad".into(),
@@ -2074,8 +2103,9 @@ mod tests {
             .map(|c| loader.task_for_code(c).unwrap())
             .collect();
         loader.finish().unwrap();
-        let changes = measure_tasks(&dir, &tasks, &mut |_, _, _| {}).unwrap();
+        let (changes, not_measured) = measure_tasks(&dir, &tasks, &mut |_, _, _| {}).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(not_measured, 0);
         assert_eq!(changes.len(), 2, "both changes are measured");
         let get = |i: usize, k: &str| changes[i].values.values.get(k).copied();
         // The new file's own code: one function, at the commit that adds it.
@@ -2091,6 +2121,39 @@ mod tests {
                 .iter()
                 .all(|c| c.values.values["code_files_changed"] > 0.0)
         );
+    }
+
+    #[test]
+    fn measured_load_counts_changes_it_could_not_measure() {
+        let dir = std::env::temp_dir().join(format!("fp-not-measured-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = |args: &[&str]| {
+            git(
+                &dir,
+                &[&["-c", "user.name=t", "-c", "user.email=t@t"], args].concat(),
+            )
+            .unwrap()
+        };
+        run(&["init", "-q"]);
+        std::fs::write(dir.join("a.py"), "def a():\n    return 0\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-q", "-m", "root"]);
+        std::fs::write(dir.join("a.py"), "def a():\n    return 1\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-q", "-m", "good one"]);
+        std::fs::write(dir.join("a.py"), "def a():\n    return 2\n").unwrap();
+        std::fs::write(dir.join("footprint.toml"), "[tests]\nmax_step = 2\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-q", "-m", "bad config"]);
+        std::fs::write(dir.join("a.py"), "def a():\n    return 3\n").unwrap();
+        std::fs::remove_file(dir.join("footprint.toml")).unwrap();
+        run(&["add", "-A"]);
+        run(&["commit", "-q", "-m", "good two"]);
+        let measured = Measured::load(&dir, 100, 50, &mut |_, _, _| {}).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(measured.not_measured, 1);
+        assert_eq!(measured.changes.len(), 2);
     }
 
     #[test]
@@ -2129,8 +2192,9 @@ mod tests {
             .map(|c| loader.task_for_code(c).unwrap())
             .collect();
         loader.finish().unwrap();
-        let changes = measure_tasks(&dir, &tasks, &mut |_, _, _| {}).unwrap();
+        let (changes, not_measured) = measure_tasks(&dir, &tasks, &mut |_, _, _| {}).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(not_measured, 0);
         assert_eq!(changes.len(), 1);
         let change = &changes[0];
         assert_eq!(change.values.values.get("code_files_changed"), Some(&2.0));
@@ -2352,12 +2416,15 @@ mod tests {
             }),
             unobserved: 12,
             without_code: 3,
+            not_measured: 7,
             date_control: false,
             costs: outcome_costs(80, 10),
             guidance: Vec::new(),
         };
         let text = serde_json::to_string(&c).unwrap();
+        assert!(!text.contains("not_measured"), "{text}");
         let back: Calibration = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.not_measured, 0);
         assert_eq!(back.window_days, Some(16.0));
         assert_eq!(back.window, Some(WindowChoice::Auto));
         let d = back.fix_delays.unwrap();

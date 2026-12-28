@@ -74,15 +74,20 @@ pub fn run(args: CalibrateArgs, out: &mut impl Write) -> Result<()> {
         ..Options::default()
     };
     let mut last = 0;
-    let c = calibrate::calibrate(&repo, &options, |what, done, of| {
+    let mut drawn = false;
+    let result = calibrate::calibrate(&repo, &options, |what, done, of| {
+        drawn = true;
         let text = if of > 0 {
             format!("fp: {what} {done}/{of}")
         } else {
             format!("fp: {what}")
         };
         eprint!("{}", super::progress::line(&mut last, &text));
-    })?;
-    eprintln!();
+    });
+    if drawn {
+        eprintln!();
+    }
+    let c = result?;
     if c.without_code == 0 && c.unobserved == 0 {
         writeln!(
             out,
@@ -137,6 +142,9 @@ pub fn run(args: CalibrateArgs, out: &mut impl Write) -> Result<()> {
             "left out: {} younger than the window (too early to say whether they needed a fix)",
             c.unobserved
         )?;
+    }
+    if c.not_measured > 0 {
+        writeln!(out, "{}", calibrate::not_measured_line(c.not_measured))?;
     }
     if c.date_control {
         writeln!(out, "date held as a control")?;

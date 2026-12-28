@@ -840,14 +840,14 @@ fn measure_at<'a>(
     let dir = match dir_of(repo) {
         Ok(d) => d,
         Err(e) => {
-            crate::sanitize::eprintln(format_args!("fp: {repo}: {e:#}"));
+            crate::sanitize::eprintln(format_args!("\nfp: {repo}: {e:#}"));
             return ts.len();
         }
     };
     let tree = match state.tree.prepare(scratch, repo, &dir, commit) {
         Ok(tree) => tree,
         Err(e) => {
-            crate::sanitize::eprintln(format_args!("fp: {repo} {commit}: {e:#}"));
+            crate::sanitize::eprintln(format_args!("\nfp: {repo} {commit}: {e:#}"));
             return ts.len();
         }
     };
@@ -871,7 +871,7 @@ fn measure_at<'a>(
     let p = match loaded {
         Ok(p) => p,
         Err(e) => {
-            crate::sanitize::eprintln(format_args!("fp: {repo} {commit}: {e:#}"));
+            crate::sanitize::eprintln(format_args!("\nfp: {repo} {commit}: {e:#}"));
             state.tree.discard();
             return ts.len();
         }

@@ -12,6 +12,7 @@ mod loop_out;
 mod mine_subdir;
 mod model_findings;
 mod non_ascii;
+mod not_measured;
 mod one_walk;
 mod prior_failures;
 mod python_graph;

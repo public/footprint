@@ -370,6 +370,9 @@ pub struct Report {
     pub span: Span,
     pub periods: Vec<PeriodRow>,
     pub skipped: Vec<Skipped>,
+    /// Changes fp could not measure and left out (not the periods in `skipped`).
+    #[serde(default)]
+    pub changes_not_measured: usize,
     pub total: Total,
     /// Every validated change, for redoing the statistics.
     pub changes: Vec<ChangeRow>,
@@ -542,6 +545,7 @@ pub fn validate(
         },
         periods,
         skipped,
+        changes_not_measured: measured.not_measured,
         total,
         changes,
     })
@@ -904,6 +908,13 @@ pub fn text(r: &Report) -> String {
         "span {} to {}: {} changes, {} measured",
         r.span.from, r.span.to, r.span.changes, r.span.measured
     );
+    if r.changes_not_measured > 0 {
+        let _ = writeln!(
+            out,
+            "{}",
+            crate::calibrate::not_measured_line(r.changes_not_measured)
+        );
+    }
     if !r.excluded_sources.is_empty() {
         let _ = writeln!(
             out,
