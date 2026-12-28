@@ -116,7 +116,7 @@ past the limit or has a finding you named.
 
 `COMMIT AS IS` means the change adds nothing fp would ask you to fix first. It can still come
 with `not vouched for` (in `fp plan`, `unvouched`): fp can't stand behind a clean result for a
-file whose parser found a syntax error (findings past it may be missing), or, until
+file with a line fp's parser couldn't make sense of (findings past it may be missing), or, until
 `fp calibrate` has measured your repository, for Python and TypeScript files, because the
 research behind the deciding findings is of Rust and Go. fp then says so: the repository isn't
 calibrated, and to "run fp calibrate before trusting a clean result here"; when this clone's

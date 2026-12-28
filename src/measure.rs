@@ -125,8 +125,9 @@ pub struct FileMetrics {
     /// Whether the sweep ran over the project this file is in. Not part of the output.
     #[serde(skip)]
     pub dead_run: bool,
-    /// The first line where its parser found a syntax error, if it found one: what fp measured
-    /// past it may be partial, so a clean result for the file isn't one fp can vouch for.
+    /// The first line where fp's parser couldn't make sense of its code, if it found one: what
+    /// fp measured past it may be partial, so a clean result for the file isn't one fp can
+    /// vouch for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parse_error: Option<usize>,
     /// Imports and declarations, for the dependency graph. Not part of the output.
@@ -134,24 +135,197 @@ pub struct FileMetrics {
     pub facts: FileFacts,
 }
 
-/// The first line (1-based) of a syntax error or a missing token in `tree`, if it has one.
-pub fn first_error_line(tree: &big_code_analysis::tree_sitter::Tree) -> Option<usize> {
-    let mut node = tree.root_node();
-    if !node.has_error() {
+/// The first line (1-based) where fp's parser couldn't make sense of `tree` (a syntax error or
+/// a missing token), if any.
+///
+/// Only TypeScript's `in`/`out` variance modifiers are passed over (ts and tsx, not JavaScript
+/// read with the TSX grammar): the grammar reads the first modifier word as the parameter's
+/// `type_identifier` and flags the real name after it as an ERROR (or, after a simple `<in T>`
+/// or `<out T>`, flags the name as a sibling of that parameter). Those errors are not faults:
+/// ```text
+/// type_parameters "<out O = unknown>"
+///   <
+///   type_parameter "out O = unknown"
+///     type_identifier "out"
+///     ERROR "O"
+///       identifier "O"
+///     default_type "= unknown"
+///   >
+/// ```
+pub fn first_error_line(
+    tree: &big_code_analysis::tree_sitter::Tree,
+    language: Language,
+    code: &[u8],
+) -> Option<usize> {
+    first_unpassed_error(tree.root_node(), language, code).map(|node| node.start_position().row + 1)
+}
+
+/// The first error or missing node in document order that is not a passed-over TypeScript
+/// variance modifier. Walks with one cursor, so a deep tree can't overflow the stack and a
+/// wide one costs its nodes, not their square.
+fn first_unpassed_error<'t>(
+    root: big_code_analysis::tree_sitter::Node<'t>,
+    language: Language,
+    code: &[u8],
+) -> Option<big_code_analysis::tree_sitter::Node<'t>> {
+    if !root.has_error() {
         return None;
     }
-    // Down the first child that holds an error, to the error itself.
+    let variance = language == Language::TypeScript;
+    let mut cursor = root.walk();
     loop {
-        if node.is_error() || node.is_missing() {
-            break;
+        let node = cursor.node();
+        if node.is_missing() {
+            return Some(node);
         }
-        let mut cursor = node.walk();
-        let Some(next) = node.children(&mut cursor).find(|c| c.has_error()) else {
-            break;
-        };
-        node = next;
+        if node.is_error() {
+            if !(variance && is_variance_modifier_error(node, code)) {
+                return Some(node);
+            }
+        } else if node.has_error() {
+            // A normal node carrying an error: descend to its first child that does.
+            let mut found = false;
+            if cursor.goto_first_child() {
+                loop {
+                    if cursor.node().has_error() {
+                        found = true;
+                        break;
+                    }
+                    if !cursor.goto_next_sibling() {
+                        break;
+                    }
+                }
+                if found {
+                    continue;
+                }
+                cursor.goto_parent();
+            }
+            // The old walk reported a node that says it has an error though none of its
+            // children does.
+            return Some(node);
+        }
+        // A passed-over error (or a node without error): next error-bearing sibling, else
+        // climb to the next ancestor with one.
+        let mut moved = false;
+        loop {
+            while cursor.goto_next_sibling() {
+                if cursor.node().has_error() {
+                    moved = true;
+                    break;
+                }
+            }
+            if moved {
+                break;
+            }
+            if !cursor.goto_parent() {
+                return None;
+            }
+        }
     }
-    Some(node.start_position().row + 1)
+}
+
+/// Whether `node` is the ERROR tree-sitter-typescript makes from a variance modifier:
+/// either a child of `type_parameter` directly after its `in`/`out` `type_identifier`, or a
+/// child of `type_parameters` directly after a `type_parameter` that ends with that
+/// `type_identifier`. Its children are one identifier (the real name), or, after `in`, two
+/// identifiers whose first is `out` (`<in out NAME>`).
+fn is_variance_modifier_error(node: big_code_analysis::tree_sitter::Node, code: &[u8]) -> bool {
+    let Some(parent) = node.parent() else {
+        return false;
+    };
+    let modifier = match parent.kind() {
+        "type_parameter" => {
+            if !parent
+                .parent()
+                .is_some_and(|p| p.kind() == "type_parameters")
+            {
+                return false;
+            }
+            let Some(previous) = node.prev_sibling() else {
+                return false;
+            };
+            if previous.kind() != "type_identifier" {
+                return false;
+            }
+            variance_modifier(previous, code)
+        }
+        "type_parameters" => {
+            let Some(previous) = node.prev_sibling() else {
+                return false;
+            };
+            if previous.kind() != "type_parameter" {
+                return false;
+            }
+            let Some(index) = previous.child_count().checked_sub(1) else {
+                return false;
+            };
+            let Some(last) = previous.child(index as u32) else {
+                return false;
+            };
+            if last.kind() != "type_identifier" {
+                return false;
+            }
+            variance_modifier(last, code)
+        }
+        _ => return false,
+    };
+    let Some(modifier) = modifier else {
+        return false;
+    };
+    match node.child_count() {
+        1 => node
+            .child(0)
+            .is_some_and(|child| is_error_identifier(child, code)),
+        2 => {
+            if modifier != b"in" {
+                return false;
+            }
+            let Some(first) = node.child(0) else {
+                return false;
+            };
+            let Some(second) = node.child(1) else {
+                return false;
+            };
+            is_error_identifier(first, code)
+                && code
+                    .get(first.byte_range())
+                    .is_some_and(|text| text == b"out")
+                && is_error_identifier(second, code)
+        }
+        _ => false,
+    }
+}
+
+/// The variance modifier `node` spells, if it is `in` or `out`.
+fn variance_modifier<'a>(
+    node: big_code_analysis::tree_sitter::Node,
+    code: &'a [u8],
+) -> Option<&'a [u8]> {
+    let text = code.get(node.byte_range())?;
+    (text == b"in" || text == b"out").then_some(text)
+}
+
+/// A plain identifier child of an ERROR that can name a type parameter, with no error or
+/// missing node of its own.
+fn is_error_identifier(node: big_code_analysis::tree_sitter::Node, code: &[u8]) -> bool {
+    node.kind() == "identifier"
+        && !node.is_error()
+        && !node.is_missing()
+        && !node.has_error()
+        && code
+            .get(node.byte_range())
+            .is_some_and(|name| !is_reserved_word(name))
+}
+
+/// Words ECMAScript reserves, those of strict mode and modules included: none can name a type parameter there.
+fn is_reserved_word(name: &[u8]) -> bool {
+    const RESERVED: &str = concat!(
+        "await break case catch class const continue debugger default delete do else enum ",
+        "export extends false finally for function if implements import in instanceof ",
+        "interface let new null package private protected public return static super ",
+        "switch this throw true try typeof var void while with yield"
+    );
+    std::str::from_utf8(name).is_ok_and(|name| RESERVED.split(' ').any(|word| word == name))
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -511,7 +685,7 @@ pub fn measure_file(
         .collect::<std::collections::HashSet<_>>()
         .len();
     Ok(FileMetrics {
-        parse_error: first_error_line(ast.as_tree_sitter()),
+        parse_error: first_error_line(ast.as_tree_sitter(), language, code),
         hazards,
         path: display,
         language,
@@ -763,6 +937,345 @@ mod tests {
         assert_eq!(measure("ok.rs", "fn a() {}\n").parse_error, None);
         let broken = measure("bad.rs", "fn a() {}\n\nfn b( {\n    let x = ;\n}\n");
         assert_eq!(broken.parse_error, Some(3));
+    }
+
+    fn variance_source(ext: &str, decl: &str) -> String {
+        let template = r#"export function before(a: number): number {
+  if (a > 0) { return a + 1; }
+  return 0;
+}
+
+export class Before {
+  methodOne(a: number): number {
+    try { return a + 1; } catch (e) {}
+    return a;
+  }
+}
+
+DECL
+
+export function after(a: number): number {
+  if (a === 1) return 1;
+  if (a === 2) return 2;
+  if (a === 3) return 3;
+  if (a === 4) return 4;
+  if (a === 5) return 5;
+  if (a === 6) return 6;
+  if (a === 7) return 7;
+  if (a === 8) return 8;
+  if (a === 9) return 9;
+  if (a === 10) return 10;
+  if (a === 11) return 11;
+  return 0;
+}
+
+export function drops(a: number): number {
+  try { a += 1; } catch (e) {}
+  try { a += 2; } catch (e) {}
+  try { a += 3; } catch (e) {}
+  return a;
+}
+
+export class After {
+  methodThree(y: number): number { if (y > 1) { return y; } return 0; }
+  methodFour(y: number): number { try { return y + 1; } catch (e) {} return y; }
+}
+"#;
+        let mut source = template.replace("DECL", decl);
+        if ext == "tsx" {
+            source.push_str("export function View() { return <div />; }\n");
+        }
+        source
+    }
+
+    #[test]
+    fn typescript_variance_modifiers_are_passed_over() {
+        let accepted = [
+            (
+                "ts",
+                "export interface Foo<out O = unknown> { x: O; }",
+                "export interface Foo<O = unknown> { x: O; }",
+            ),
+            (
+                "ts",
+                "export interface Foo<in O = unknown> { x: O; }",
+                "export interface Foo<O = unknown> { x: O; }",
+            ),
+            (
+                "ts",
+                "export interface Foo<in out O = unknown> { x: O; }",
+                "export interface Foo<O = unknown> { x: O; }",
+            ),
+            (
+                "ts",
+                "export interface Foo<in    out    O = unknown> { x: O; }",
+                "export interface Foo<O = unknown> { x: O; }",
+            ),
+            (
+                "ts",
+                "export interface Foo<out T extends U> { x: T; }",
+                "export interface Foo<T extends U> { x: T; }",
+            ),
+            (
+                "ts",
+                "export interface Foo<in A, out B = X> { a: A; b: B; }",
+                "export interface Foo<A, B = X> { a: A; b: B; }",
+            ),
+            (
+                "ts",
+                "export type Box<out T> = { value: T };",
+                "export type Box<T> = { value: T };",
+            ),
+            (
+                "ts",
+                "export class Box<out T> { value?: T; get(): T | undefined { return this.value; } }",
+                "export class Box<T> { value?: T; get(): T | undefined { return this.value; } }",
+            ),
+            (
+                "ts",
+                "export class Pair<in out T> { value?: T; }",
+                "export class Pair<T> { value?: T; }",
+            ),
+            (
+                "ts",
+                "export abstract class Base<in T> { abstract get(): T; }",
+                "export abstract class Base<T> { abstract get(): T; }",
+            ),
+            (
+                "ts",
+                "export type Fn = <out T>(x: T) => T;",
+                "export type Fn = <T>(x: T) => T;",
+            ),
+            (
+                "ts",
+                "export interface Foo<const out T> { x: T; }",
+                "export interface Foo<const T> { x: T; }",
+            ),
+            (
+                "ts",
+                "export interface Foo<\n  out\n  T = unknown\n> {\n  x: T;\n}",
+                "export interface Foo<\n     \n  T = unknown\n> {\n  x: T;\n}",
+            ),
+            (
+                "ts",
+                "export interface Foo<\n  in\n  out\n  T = unknown\n> {\n  x: T;\n}",
+                "export interface Foo<\n    \n     \n  T = unknown\n> {\n  x: T;\n}",
+            ),
+            (
+                "ts",
+                "export interface Zod<out O = unknown, out I = unknown> extends Base { value: O; }",
+                "export interface Zod<O = unknown, I = unknown> extends Base { value: O; }",
+            ),
+            (
+                "tsx",
+                "export interface Props<out T> { value: T }",
+                "export interface Props<T> { value: T }",
+            ),
+        ];
+        for (i, (ext, with, without)) in accepted.into_iter().enumerate() {
+            let with_file = variance_source(ext, with);
+            let without_file = variance_source(ext, without);
+            let path = format!("case{i}.{ext}");
+            let got = measure(&path, &with_file);
+            let control = measure(&path, &without_file);
+            assert_eq!(got.parse_error, None, "accepted form: {with}");
+            assert_eq!(got.functions, control.functions, "functions for: {with}");
+            assert_eq!(got.types, control.types, "types for: {with}");
+            assert!(
+                got.functions.iter().any(|f| f.name == "after"),
+                "following function missing for: {with}"
+            );
+        }
+    }
+
+    #[test]
+    fn typescript_variance_errors_that_do_not_fit_stay_reported() {
+        let reported = [
+            ("export interface Foo<in in T> { x: T; }", 1),
+            ("export interface Foo<out in T> { x: T; }", 1),
+            ("export interface Foo<foo T> { x: T; }", 1),
+            ("export interface Foo<out T U> { x: T; }", 1),
+            ("export interface Foo<out const T> { x: T; }", 1),
+            ("const x = foo(<out\n", 1),
+            ("export interface Foo<out /*c*/ O = unknown> { x: O; }", 1),
+            ("export interface Foo<out // c\n  O = unknown> { x: O; }", 2),
+            (
+                "export interface Foo<in /*c*/ out O = unknown> { x: O; }",
+                1,
+            ),
+            (
+                "export interface Foo<in out /*c*/ O = unknown> { x: O; }",
+                1,
+            ),
+        ];
+        for (source, line) in reported {
+            let got = measure("bad.ts", source);
+            assert_eq!(got.parse_error, Some(line), "must stay reported: {source}");
+        }
+    }
+
+    #[test]
+    fn variance_modifier_names_that_are_reserved_words_stay_reported() {
+        let params = [
+            "<out const>",
+            "<in const>",
+            "<out in>",
+            "<in in>",
+            "<out const extends X>",
+            "<out const = number>",
+            "<out const, T>",
+            "<out class>",
+            "<in out const>",
+        ];
+        let templates = [
+            ("interface", "export interface Foo{P} {}"),
+            ("class", "export class Foo{P} {}"),
+            ("type alias", "export type Foo{P} = {};"),
+            ("function", "export function foo{P}(): void {}"),
+            ("method", "export class Box { foo{P}(): void {} }"),
+        ];
+        for (construct, template) in templates {
+            for params in params {
+                let source = template.replace("{P}", params);
+                assert_eq!(
+                    measure("bad.ts", &source).parse_error,
+                    Some(1),
+                    "{construct}: {source}"
+                );
+            }
+        }
+        for word in [
+            "await",
+            "implements",
+            "interface",
+            "let",
+            "package",
+            "private",
+            "protected",
+            "public",
+            "static",
+            "yield",
+        ] {
+            for modifier in ["out", "in"] {
+                let params = format!("<{modifier} {word}>");
+                for (construct, template) in templates {
+                    let source = template.replace("{P}", &params);
+                    assert_eq!(
+                        measure("bad.ts", &source).parse_error,
+                        Some(1),
+                        "{construct}: {source}"
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            measure("out_out.ts", "export interface Foo<out out> { x: out; }").parse_error,
+            None
+        );
+        // Base reports `<in out>` too (the parser's ERROR is on `in`, before the parameter),
+        // so the reserved-word rule must not newly report it.
+        assert_eq!(
+            measure("in_out.ts", "export interface Foo<in out> { x: out; }").parse_error,
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn deeply_nested_broken_file_does_not_overflow_the_stack() {
+        let n = 50_000;
+        let source = format!("x = {}1 + {}\n", "(".repeat(n), ")".repeat(n));
+        let (language, grammar) = Language::of(Path::new("deep.py")).unwrap();
+        let ast =
+            Ast::parse(Source::new(grammar, source.as_bytes()).with_name(Some("deep.py".into())))
+                .unwrap();
+        let mut cursor = ast.as_tree_sitter().root_node().walk();
+        let (mut depth, mut max) = (1usize, 1usize);
+        loop {
+            if cursor.goto_first_child() {
+                depth += 1;
+                max = max.max(depth);
+                continue;
+            }
+            loop {
+                if cursor.goto_next_sibling() {
+                    break;
+                }
+                if !cursor.goto_parent() {
+                    assert!(max > n, "parser gave depth {max}, not a deep tree");
+                    return assert_eq!(
+                        first_error_line(ast.as_tree_sitter(), language, source.as_bytes()),
+                        Some(1)
+                    );
+                }
+                depth -= 1;
+            }
+        }
+    }
+
+    #[test]
+    fn wide_file_with_a_late_error_reports_its_line() {
+        let mut source = String::new();
+        for i in 0..50_000 {
+            source.push_str(&format!("fn f{i}() {{}}\n"));
+        }
+        source.push_str("fn bad( {\n");
+        let got = measure("wide.rs", &source);
+        assert_eq!(got.parse_error, Some(50_001));
+    }
+
+    #[test]
+    fn variance_modifiers_are_only_passed_over_in_typescript() {
+        let rust = measure("bad.rs", "struct Foo<out T> {\n    x: T,\n}\n");
+        assert_eq!(rust.parse_error, Some(1), "Rust variance error");
+        let js = measure("bad.js", "export interface Foo<out T> {\n  x: T;\n}\n");
+        assert_eq!(js.parse_error, Some(1), "JavaScript variance error");
+        let tsx = measure("ok.tsx", "export interface Foo<out T> { x: T }\n");
+        assert_eq!(
+            tsx.parse_error, None,
+            "TSX variance modifier is passed over"
+        );
+    }
+
+    #[test]
+    fn first_error_after_a_variance_modifier_is_still_reported() {
+        let after = measure(
+            "after.ts",
+            "export interface Foo<out O = unknown> { x: O; }\nexport function bad( { return 1; }\n",
+        );
+        assert_eq!(after.parse_error, Some(2));
+        let before = measure(
+            "before.ts",
+            "export function bad( { return 1; }\nexport interface Foo<out O = unknown> { x: O; }\n",
+        );
+        assert_eq!(before.parse_error, Some(1));
+        let default = measure(
+            "default.ts",
+            "export interface Foo<\n  out\n  O =\n    { x: = 1 }\n> { x: O; }\n",
+        );
+        assert_eq!(default.parse_error, Some(4));
+        let missing = measure(
+            "missing.ts",
+            "export interface Foo<\n  out\n  O = Foo<>\n> { x: O; }\n",
+        );
+        assert_eq!(missing.parse_error, Some(3));
+        for source in [
+            "export interface Foo<out> { x: out; }",
+            "export interface Foo<in> { x: in; }",
+            "export interface Foo<inside, output> { x: inside; y: output; }",
+        ] {
+            assert_eq!(measure("named.ts", source).parse_error, None, "{source}");
+        }
+        for (path, source) in [
+            ("bad.py", "def f(:\n    pass\n"),
+            ("bad.rs", "fn f( {\n}\n"),
+            ("bad.go", "func f( {\n}\n"),
+        ] {
+            assert_eq!(
+                measure(path, source).parse_error,
+                Some(1),
+                "{path} real error"
+            );
+        }
     }
 
     fn names(f: &FileMetrics) -> Vec<&str> {

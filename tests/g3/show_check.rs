@@ -574,7 +574,7 @@ fn fp_review_reports_what_a_staged_change_added_and_never_fails() {
         assert!(broken.contains("COMMIT AS IS"), "{broken}");
         assert!(
             broken.contains(
-                "not vouched for\n  b.py  a syntax error at line 4: fp's checks may miss what the change adds past it\n"
+                "not vouched for\n  b.py  fp's parser couldn't make sense of the code at line 4: fp's checks may miss what the change adds past it\n"
             ),
             "{broken}"
         );
@@ -1879,4 +1879,241 @@ fn stored_calibration_silences_both_unstudied_texts() {
             "{said}"
         );
     }
+}
+
+fn variance_source(ext: &str, decl: &str) -> String {
+    let template = r#"export function before(a: number): number {
+  if (a > 0) { return a + 1; }
+  return 0;
+}
+
+export class Before {
+  methodOne(a: number): number {
+    try { return a + 1; } catch (e) {}
+    return a;
+  }
+}
+
+DECL
+
+export function after(a: number): number {
+  if (a === 1) return 1;
+  if (a === 2) return 2;
+  if (a === 3) return 3;
+  if (a === 4) return 4;
+  if (a === 5) return 5;
+  if (a === 6) return 6;
+  if (a === 7) return 7;
+  if (a === 8) return 8;
+  if (a === 9) return 9;
+  if (a === 10) return 10;
+  if (a === 11) return 11;
+  return 0;
+}
+
+export function drops(a: number): number {
+  try { a += 1; } catch (e) {}
+  try { a += 2; } catch (e) {}
+  try { a += 3; } catch (e) {}
+  return a;
+}
+
+export class After {
+  methodThree(y: number): number { if (y > 1) { return y; } return 0; }
+  methodFour(y: number): number { try { return y + 1; } catch (e) {} return y; }
+}
+"#;
+    let mut source = template.replace("DECL", decl);
+    if ext == "tsx" {
+        source.push_str("export function View() { return <div />; }\n");
+    }
+    source
+}
+
+#[test]
+fn typescript_variance_modifiers_keep_functions_methods_and_findings() {
+    let root = temp("variance");
+    let fp = env!("CARGO_BIN_EXE_fp");
+    let run = |file: &str| -> serde_json::Value {
+        let out = Command::new(fp)
+            .env("XDG_DATA_HOME", env!("CARGO_TARGET_TMPDIR"))
+            .current_dir(&root)
+            .args(["--json", "--no-history", "--no-agents", file])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "fp --json {file}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let accepted = [
+        (
+            "ts",
+            "export interface Foo<out O = unknown> { x: O; }",
+            "export interface Foo<O = unknown> { x: O; }",
+        ),
+        (
+            "ts",
+            "export interface Foo<in O = unknown> { x: O; }",
+            "export interface Foo<O = unknown> { x: O; }",
+        ),
+        (
+            "ts",
+            "export interface Foo<in out O = unknown> { x: O; }",
+            "export interface Foo<O = unknown> { x: O; }",
+        ),
+        (
+            "ts",
+            "export interface Foo<in    out    O = unknown> { x: O; }",
+            "export interface Foo<O = unknown> { x: O; }",
+        ),
+        (
+            "ts",
+            "export interface Foo<out T extends U> { x: T; }",
+            "export interface Foo<T extends U> { x: T; }",
+        ),
+        (
+            "ts",
+            "export interface Foo<in A, out B = X> { a: A; b: B; }",
+            "export interface Foo<A, B = X> { a: A; b: B; }",
+        ),
+        (
+            "ts",
+            "export type Box<out T> = { value: T };",
+            "export type Box<T> = { value: T };",
+        ),
+        (
+            "ts",
+            "export class Box<out T> { value?: T; get(): T | undefined { return this.value; } }",
+            "export class Box<T> { value?: T; get(): T | undefined { return this.value; } }",
+        ),
+        (
+            "ts",
+            "export class Pair<in out T> { value?: T; }",
+            "export class Pair<T> { value?: T; }",
+        ),
+        (
+            "ts",
+            "export abstract class Base<in T> { abstract get(): T; }",
+            "export abstract class Base<T> { abstract get(): T; }",
+        ),
+        (
+            "ts",
+            "export type Fn = <out T>(x: T) => T;",
+            "export type Fn = <T>(x: T) => T;",
+        ),
+        (
+            "ts",
+            "export interface Foo<const out T> { x: T; }",
+            "export interface Foo<const T> { x: T; }",
+        ),
+        (
+            "ts",
+            "export interface Foo<\n  out\n  T = unknown\n> {\n  x: T;\n}",
+            "export interface Foo<\n     \n  T = unknown\n> {\n  x: T;\n}",
+        ),
+        (
+            "ts",
+            "export interface Foo<\n  in\n  out\n  T = unknown\n> {\n  x: T;\n}",
+            "export interface Foo<\n    \n     \n  T = unknown\n> {\n  x: T;\n}",
+        ),
+        (
+            "ts",
+            "export interface Zod<out O = unknown, out I = unknown> extends Base { value: O; }",
+            "export interface Zod<O = unknown, I = unknown> extends Base { value: O; }",
+        ),
+        (
+            "tsx",
+            "export interface Props<out T> { value: T }",
+            "export interface Props<T> { value: T }",
+        ),
+    ];
+    for (i, (ext, with, without)) in accepted.into_iter().enumerate() {
+        let file = format!("case{i}.{ext}");
+        std::fs::write(root.join(&file), variance_source(ext, with)).unwrap();
+        let got = run(&file);
+        std::fs::write(root.join(&file), variance_source(ext, without)).unwrap();
+        let control = run(&file);
+        assert!(
+            got["files"][0].get("parse_error").is_none(),
+            "parse_error for {with}: {}",
+            got["files"][0]
+        );
+        assert_eq!(
+            got["files"][0]["functions"], control["files"][0]["functions"],
+            "functions for {with}"
+        );
+        assert_eq!(
+            got["files"][0].get("types"),
+            control["files"][0].get("types"),
+            "types for {with}"
+        );
+        assert_eq!(got["findings"], control["findings"], "findings for {with}");
+        assert!(
+            got["files"][0]["functions"]
+                .as_array()
+                .is_some_and(|fs| fs.iter().any(|f| f["name"] == "after")),
+            "following function for {with}: {}",
+            got["files"][0]["functions"]
+        );
+    }
+}
+
+#[test]
+fn unvouched_sentence_says_the_parser_could_not_make_sense_in_every_language() {
+    let root = temp("parser-wording");
+    let cases = [
+        ("bad.py", "def f():\n    return 1\n", "def f(:\n    pass\n"),
+        ("bad.rs", "fn f() {}\n", "fn f( {\n}\n"),
+        ("bad.go", "package p\n", "func f( {\n}\n"),
+        (
+            "bad.js",
+            "export function f() { return 1; }\n",
+            "export function f( {\n}\n",
+        ),
+        (
+            "bad.tsx",
+            "export function f(): number { return 1; }\n",
+            "export function f( {\n}\n",
+        ),
+        (
+            "bad.ts",
+            "export function f(): number { return 1; }\n",
+            "export function f( {\n}\n",
+        ),
+    ];
+    for (file, _, broken) in cases {
+        std::fs::write(root.join(file), broken).unwrap();
+        let said = fp_says(&root, &["plan", "--root", ".", "--no-history", file]);
+        assert!(
+            said.contains(
+                "  unvouched fp's parser couldn't make sense of the code at line 1: findings past it may be missing"
+            ),
+            "{file}: {said}"
+        );
+        assert!(!said.contains("a syntax error at line"), "{file}: {said}");
+    }
+    let review_root = temp("parser-wording-review");
+    advice_git(&review_root, &["init", "-q"]);
+    for (file, valid, _) in cases {
+        std::fs::write(review_root.join(file), valid).unwrap();
+    }
+    advice_git(&review_root, &["add", "."]);
+    advice_git(&review_root, &["commit", "-q", "-m", "base"]);
+    for (file, _, broken) in cases {
+        std::fs::write(review_root.join(file), broken).unwrap();
+    }
+    advice_git(&review_root, &["add", "."]);
+    let review = fp_says(&review_root, &["review", "--staged", "--no-history"]);
+    for (file, _, _) in cases {
+        assert!(
+            review.contains(&format!(
+                "  {file}  fp's parser couldn't make sense of the code at line 1: fp's checks may miss what the change adds past it"
+            )),
+            "{file}: {review}"
+        );
+    }
+    assert!(!review.contains("a syntax error at line"), "{review}");
 }

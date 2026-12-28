@@ -183,7 +183,7 @@ The text comes in two tiers (research note 25): *act on* names the reasons that 
 verdict, beside the cost line;
 the notes are *for reference*, one count per file (`reference 2 notes: external_io,
 config_gates`), and `--all` lists them. A file fp can't vouch for says so (`unvouched`): one
-whose parser found a syntax error (findings past it may be missing), and one in a language no
+with a line fp's parser couldn't make sense of (findings past it may be missing), and one in a language no
 later-fix study of a deciding finding measured (Python and TypeScript, for now: the studies
 are of Rust and Go, `language` in `priors.toml`) when `fp calibrate` hasn't measured it here.
 Paths fp doesn't read (docs, scripts, data) are named once on a `not measured` line instead of
@@ -261,10 +261,11 @@ would record; otherwise the working tree, new files included, against its merge 
 `--base` (default `HEAD`; `origin/main` for a whole branch). Its text comes in two tiers, as `fp plan`'s: *act on
 this*, what decides the verdict and the cost lines; *for reference*, the notes as counts per
 file and the change's code files in one line, with the command that lists them in full
-(`--all`, which also names the partners it left out). Then *not vouched for*: a changed file fp couldn't parse (a
-syntax error: its checks may miss what the change adds past it) or measure, and changed files
-in a language no later-fix study of a deciding check measured, in a repository not calibrated
-for it, where finding nothing rests on other languages' research. A clean change — *commit as
+(`--all`, which also names the partners it left out). Then *not vouched for*: a changed file fp
+couldn't parse (a line fp's parser couldn't make sense of; its checks may miss what the change
+adds past it) or measure, and changed files in a language no later-fix study of a deciding check
+measured, in a repository not calibrated for it, where finding nothing rests on other languages'
+research. A clean change — *commit as
 is* with no findings, notes, guidance, unvouched or not-measured files —
 prints one line (`fp review: COMMIT AS IS  (1 code file changed)`); anything to act on or for
 reference prints the tiers below in full. `--json` has the same as
@@ -359,10 +360,11 @@ when the change could not be measured. These are numbers for research, not advic
 reading so far (one reader, wicket and thefuck, [note 36](research/36-change-measures.md)) 7 of the 9
 `copies_missed` places and all 4 `dead.added` places were wrong.
 
-Limits of `change_measures`, as the review of the first version found them: (1) A file with a syntax
-error is still measured (the parser recovers around it), and the numbers can then be wrong with no
-sign in `change_measures`. In `fp review --json` the changed file with a syntax error on the result
-side is named in `unvouched` (`parse_error`, the first line); a dump row shows nothing at all. (2) A file renamed and edited at once is
+Limits of `change_measures`, as the review of the first version found them: (1) A file with a line
+fp's parser couldn't make sense of is still measured (the parser recovers around it), and the
+numbers can then be wrong with no sign in `change_measures`. In `fp review --json` the changed
+file with such a line on the result side is named in `unvouched` (`parse_error`, the first line); a
+dump row shows nothing at all. (2) A file renamed and edited at once is
 a deleted file and a new one, whose definitions are matched only when their text is identical: a
 dead function in it counts as `dead.added` although it was dead before. (3) Lines and paths: `copies_left_out` has the line the copy has at the
 parent; `pairs_added` and the `dead` lists have the line of the result. Paths in `fp review

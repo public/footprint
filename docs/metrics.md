@@ -27,6 +27,11 @@ fields were dropped: line breakdowns, summed complexity, instability (see
 docs/research/01-agent-cost-of-code.md); bytes and lexical tokens both stay
 until mined agent data decides which tracks reading cost better.
 
+`parse_error` (the `unvouched` line in `fp plan` and `fp review`, and the JSON field) is the first
+line fp's parser couldn't make sense of, not a verdict on the code: newer syntax than fp's grammar
+can cause it, and TypeScript `in`/`out` variance modifiers on type parameters are known and passed
+over.
+
 Tests are code with their own job, measured alongside it rather than mixed in.
 Every file and function is code or test: test files by their language's
 conventions (with [`[tests] dirs`](configuration.md#test-directories), which says what a test

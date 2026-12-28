@@ -191,7 +191,7 @@ pub struct Planned {
     /// Its other partners, below `PARTNER_MIN_SHARE`: named only with `--all`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub weak_partners: Vec<(String, f64)>,
-    /// The first line its parser found a syntax error at: past it, findings may be missing, so
+    /// The first line fp's parser couldn't make sense of: past it, findings may be missing, so
     /// a clean result isn't one fp can vouch for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parse_error: Option<usize>,
@@ -950,7 +950,7 @@ fn unvouched_text(out: &mut String, f: &Planned, too_few: Option<usize>) {
     if let Some(line) = f.parse_error {
         let _ = writeln!(
             out,
-            "  unvouched a syntax error at line {line}: findings past it may be missing"
+            "  unvouched fp's parser couldn't make sense of the code at line {line}: findings past it may be missing"
         );
     }
     if !f.unstudied.is_empty() {
@@ -1529,7 +1529,9 @@ mod tests {
         );
         assert!(!said.contains("6 I/O calls"), "{said}");
         assert!(
-            said.contains("  unvouched a syntax error at line 12: findings past it may be missing"),
+            said.contains(
+                "  unvouched fp's parser couldn't make sense of the code at line 12: findings past it may be missing"
+            ),
             "{said}"
         );
         assert!(

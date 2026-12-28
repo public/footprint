@@ -89,7 +89,7 @@ pub struct Unvouched {
     /// fp couldn't measure it at all.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub unmeasured: bool,
-    /// The first line its parser found a syntax error at: past it, checks may miss things.
+    /// The first line fp's parser couldn't make sense of: past it, checks may miss things.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parse_error: Option<usize>,
     /// Findings fp review's checks decide on here that no later-fix study measured in its
@@ -1841,7 +1841,7 @@ fn unvouched_text(unvouched: &[Unvouched], out: &mut String, too_few: Option<usi
         } else if let Some(line) = u.parse_error {
             let _ = writeln!(
                 out,
-                "  {}  a syntax error at line {line}: fp's checks may miss what the change adds past it",
+                "  {}  fp's parser couldn't make sense of the code at line {line}: fp's checks may miss what the change adds past it",
                 u.file
             );
         }
