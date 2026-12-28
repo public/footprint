@@ -33,7 +33,7 @@ cargo install --path . --locked      # puts `fp` in ~/.cargo/bin: put it on your
 fp --help
 ```
 
-(Or `cargo install --git https://github.com/public/footprint --locked`.) Prebuilt, signed
+(Or `cargo install --git https://github.com/public/footprint --locked footprint`.) Prebuilt, signed
 builds exist only on footprint's own forge: see [docs/our-setup.md](docs/our-setup.md).
 
 ## Quick start
