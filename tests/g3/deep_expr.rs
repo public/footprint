@@ -1,6 +1,6 @@
 //! A deeply nested test expression is measured without overflowing the stack.
 
-mod common;
+use crate::common;
 
 use common::Fixture;
 

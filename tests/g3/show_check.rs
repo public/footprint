@@ -1,9 +1,8 @@
 //! `fp show` and `fp check` on the Rust fixture.
 
-#[path = "common/runnable.rs"]
-mod runnable;
+use crate::runnable_helper as runnable;
 
-mod common;
+use crate::common;
 
 use std::process::Command;
 

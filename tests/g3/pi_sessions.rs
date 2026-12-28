@@ -5,7 +5,7 @@ use std::process::Command;
 
 use serde_json::Value;
 
-const SESSION: &str = include_str!("fixtures/pi/session.jsonl");
+const SESSION: &str = include_str!("../fixtures/pi/session.jsonl");
 
 fn git(dir: &Path) {
     let ok = Command::new("git")
@@ -134,7 +134,7 @@ fn mine_harness_pi_prints_provider_qualified_model_and_cost() {
     std::fs::create_dir_all(repo.join("src")).unwrap();
     std::fs::write(repo.join("src/a.rs"), "fn a() {}\n").unwrap();
     let fixture = dir.join("session.jsonl");
-    let text = include_str!("fixtures/pi/opencode-go-cost.jsonl")
+    let text = include_str!("../fixtures/pi/opencode-go-cost.jsonl")
         .replace("/work/repo", &repo.to_string_lossy());
     std::fs::write(&fixture, format!("{text}\n")).unwrap();
     let fp = env!("CARGO_BIN_EXE_fp");
@@ -186,7 +186,7 @@ fn mine_harness_pi_stores_cost_in_the_db_and_exports_it() {
     std::fs::create_dir_all(repo.join("src")).unwrap();
     std::fs::write(repo.join("src/a.rs"), "fn a() {}\n").unwrap();
     let fixture = dir.join("session.jsonl");
-    let text = include_str!("fixtures/pi/opencode-go-cost.jsonl")
+    let text = include_str!("../fixtures/pi/opencode-go-cost.jsonl")
         .replace("/work/repo", &repo.to_string_lossy());
     std::fs::write(&fixture, format!("{text}\n")).unwrap();
     let db = dir.join("activity.db");

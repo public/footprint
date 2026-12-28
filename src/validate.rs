@@ -565,9 +565,14 @@ struct Thresholds {
 
 impl Thresholds {
     fn new() -> Thresholds {
+        static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         Thresholds {
             cache: std::sync::Arc::default(),
-            scratch: std::env::temp_dir().join(format!("fp-validate-{}", std::process::id())),
+            scratch: std::env::temp_dir().join(format!(
+                "fp-validate-{}-{}",
+                std::process::id(),
+                CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            )),
             done: BTreeMap::new(),
         }
     }

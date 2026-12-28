@@ -1,7 +1,7 @@
 //! Tests as code with their own role: which functions and files are tests, how big each part
 //! is, and which tests test which code (tests/fixtures/testlinks).
 
-mod common;
+use crate::common;
 
 use common::Fixture;
 

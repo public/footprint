@@ -1,7 +1,6 @@
 //! Split points: groups of a file's functions that never change in the same commit.
 
-#[path = "common/runnable.rs"]
-mod runnable;
+use crate::runnable_helper as runnable;
 
 use std::path::Path;
 use std::process::Command;

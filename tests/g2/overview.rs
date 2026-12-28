@@ -1,7 +1,7 @@
 //! The overview's findings from each source, on the Rust fixture with made-up history and
 //! agent activity.
 
-mod common;
+use crate::common;
 
 use common::Fixture;
 use footprint::db::{FileActivity, RepoActivity};

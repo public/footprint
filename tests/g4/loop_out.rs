@@ -2,8 +2,7 @@
 //! store, a rerun keeps the first, a failure of one repository doesn't stop the other, and only
 //! the newest unpinned versions stay.
 
-#[path = "common/runnable.rs"]
-mod runnable;
+use crate::runnable_helper as runnable;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

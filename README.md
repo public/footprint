@@ -191,6 +191,10 @@ cargo build --release   # binary at target/release/fp
 cargo test
 ```
 
+Integration tests are four programs, `tests/g1` to `tests/g4`, with one module per file:
+`cargo test --test g1 attributes::` runs one file. Add a new test file to one of the groups and name
+it in that group's `main.rs`.
+
 MIT licensed ([LICENSE](LICENSE)). big-code-analysis, a dependency, is MPL-2.0. The code and tests
 that follow other projects, and the licences of every crate in the binary, are in
 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md); `fp license` prints them.

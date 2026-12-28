@@ -159,7 +159,14 @@ pub fn join(
     let repo = &crate::history::whole_repo(repo);
     let pool = eligible(commits, options.include_bots);
     let sample = spread(&pool, options.sample);
-    let scratch = std::env::temp_dir().join(format!("fp-join-{}", std::process::id()));
+    // One scratch directory per call: two measurements in one process must not export and
+    // remove each other's trees.
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let scratch = std::env::temp_dir().join(format!(
+        "fp-join-{}-{}",
+        std::process::id(),
+        CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     let mut rows = Vec::new();
     for (i, commit) in sample.iter().enumerate() {
         if !super::git::is_object_id(&commit.parent) {
@@ -356,6 +363,83 @@ mod tests {
                     .is_ok()
             );
         }
+    }
+
+    #[test]
+    fn concurrent_joins_do_not_remove_each_others_trees() {
+        fn repo(name: &str) -> (std::path::PathBuf, crate::mine::git::CommitRecord) {
+            let dir = std::env::temp_dir()
+                .join(format!("fp-join-concurrent-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let git = |args: &[&str]| -> String {
+                let out = std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(&dir)
+                    .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                    .args(["-c", "commit.gpgsign=false"])
+                    .args(args)
+                    .output()
+                    .unwrap();
+                assert!(out.status.success(), "git {args:?}");
+                String::from_utf8_lossy(&out.stdout).into_owned()
+            };
+            git(&["init", "-q", "-b", "main"]);
+            std::fs::write(dir.join("a.rs"), "fn f() -> u8 { 1 }\n").unwrap();
+            git(&["add", "-A"]);
+            git(&["commit", "-q", "-m", "one"]);
+            let head = git(&["rev-parse", "HEAD"]).trim().to_owned();
+            let commit = crate::mine::git::CommitRecord {
+                kind: "commit",
+                commit: head.clone(),
+                parent: head,
+                time: 0,
+                author: String::new(),
+                skipped: None,
+                bot: false,
+                message: Default::default(),
+                files: vec![crate::mine::git::FileChange {
+                    path: "a.rs".into(),
+                    renamed_from: None,
+                    added: Some(1),
+                    deleted: Some(0),
+                    module: ".".into(),
+                    language: Some(crate::lang::Language::Rust),
+                }],
+            };
+            (dir, commit)
+        }
+        let (ra, ca) = repo("a");
+        let (rb, cb) = repo("b");
+        for _ in 0..8 {
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(6));
+            let mut threads = Vec::new();
+            for i in 0..6 {
+                let (dir, commit) = if i % 2 == 0 {
+                    (ra.clone(), ca.clone())
+                } else {
+                    (rb.clone(), cb.clone())
+                };
+                let barrier = barrier.clone();
+                threads.push(std::thread::spawn(move || {
+                    let options = Options {
+                        sample: 1,
+                        exclude: Vec::new(),
+                        hops: 2,
+                        include_bots: false,
+                    };
+                    barrier.wait();
+                    let rows = join(&dir, &[commit], &options, |_, _| {});
+                    assert!(rows.is_ok(), "{rows:?}");
+                    assert!(!rows.unwrap().is_empty());
+                }));
+            }
+            for t in threads {
+                t.join().unwrap();
+            }
+        }
+        let _ = std::fs::remove_dir_all(&ra);
+        let _ = std::fs::remove_dir_all(&rb);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! The Python dependency graph of a small project (tests/fixtures/python), edge by edge.
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeSet;
 

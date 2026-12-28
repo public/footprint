@@ -1,8 +1,7 @@
 //! The CI test step's prior-failures runner (scripts/ci/prior-failures-test.sh), driven with a
 //! fake cargo that logs its arguments and fails any run that names `cmd::fails_now`.
 
-#[path = "common/runnable.rs"]
-mod runnable;
+use crate::runnable_helper as runnable;
 
 use std::fs;
 use std::path::PathBuf;

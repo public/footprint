@@ -395,7 +395,12 @@ fn save_store(dir: &Path, commits: &[&StoredCommit]) {
     let write = || -> std::io::Result<()> {
         use std::io::Write;
         std::fs::create_dir_all(dir)?;
-        let tmp = dir.join(format!("commits.{}.tmp", std::process::id()));
+        static SAVES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let tmp = dir.join(format!(
+            "commits.{}.{}.tmp",
+            std::process::id(),
+            SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
         let mut out = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
         for c in commits {
             serde_json::to_writer(&mut out, c)?;

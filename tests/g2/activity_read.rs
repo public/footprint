@@ -1,8 +1,7 @@
 //! fp in a box with no database: the repository's published activity summary gives the agent
 //! findings, with its age; without one fp's output is what it was (docs/data-loop.md, section 5).
 
-#[path = "common/runnable.rs"]
-mod runnable;
+use crate::runnable_helper as runnable;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};

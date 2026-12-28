@@ -1,8 +1,7 @@
 //! The `[copies]` table sets who is advised (src/clones/advice.rs); in this change no command
 //! reads it: output is the same whatever it says, and `--json` lists every pair.
 
-#[path = "common/fence.rs"]
-mod fence;
+use crate::fence;
 
 use std::path::Path;
 use std::process::Command;

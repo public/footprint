@@ -69,7 +69,7 @@ fn compare(name: &str, transcript: &str, harness: Option<&str>) {
 
     let events = base.join("events");
     let fp = env!("CARGO_BIN_EXE_fp");
-    for line in include_str!("fixtures/hook/failed-tools.jsonl").lines() {
+    for line in include_str!("../fixtures/hook/failed-tools.jsonl").lines() {
         let payload = line.replace("/work/repo", &repo.to_string_lossy());
         let mut child = Command::new(fp)
             .args(["hook", "--dir", events.to_str().unwrap()])
@@ -137,7 +137,7 @@ fn compare(name: &str, transcript: &str, harness: Option<&str>) {
 fn claude_failed_reads_and_edits_match_the_hook() {
     compare(
         "claude",
-        include_str!("fixtures/claude/failed-tools.jsonl"),
+        include_str!("../fixtures/claude/failed-tools.jsonl"),
         None,
     );
 }
@@ -146,7 +146,7 @@ fn claude_failed_reads_and_edits_match_the_hook() {
 fn pi_failed_reads_and_edits_match_the_hook() {
     compare(
         "pi",
-        include_str!("fixtures/pi/failed-tools.jsonl"),
+        include_str!("../fixtures/pi/failed-tools.jsonl"),
         Some("pi"),
     );
 }

@@ -1,8 +1,7 @@
 //! `fp plan` names the near copies of what is about to change (fp-4it), only with
 //! `[copies] advice = true`.
 
-#[path = "common/fence.rs"]
-mod fence;
+use crate::fence;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

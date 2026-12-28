@@ -148,7 +148,12 @@ pub fn analyse(
             None => skipped += 1,
         }
     }
-    let scratch = std::env::temp_dir().join(format!("fp-reads-{}", std::process::id()));
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let scratch = std::env::temp_dir().join(format!(
+        "fp-reads-{}-{}",
+        std::process::id(),
+        CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     let mut results = Vec::new();
     let mut cost_rows_metrics: Vec<MetricResult> = Vec::new();
     // Rows for the cost correlations: kept per snapshot, since files borrow from it.

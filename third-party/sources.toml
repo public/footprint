@@ -96,7 +96,7 @@ class = "idea"
 note = "the bare-specifier case of internal/engine/typescript/deps/resolver_test.go; the text is fp's own"
 
 [[project.path]]
-path = "tests/typescript_graph.rs"
+path = "tests/g3/typescript_graph.rs"
 class = "idea"
 note = "extension-substitution cases follow internal/engine/typescript/deps/resolver_test.go; the text is fp's own"
 
@@ -338,7 +338,7 @@ class = "idea"
 note = "the determinator's rules-file format (path-rule tables with globs, mark-changed, post-rule) and its dependency rules; no text"
 
 [[project.path]]
-path = "tests/selection.rs"
+path = "tests/g3/selection.rs"
 class = "idea"
 note = "rules files written as inline strings in the determinator's format; no text"
 

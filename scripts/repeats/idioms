@@ -17,7 +17,7 @@ functions; a pattern counts once per project. A table keeps the patterns found i
 The fetched code is untrusted data: fp only parses it.
 
 A table is only as good as its sources, which are written in idiom-sources.json (they are not
-the projects fp is judged on). tests/repeats.rs checks each table's version against
+the projects fp is judged on). tests/g2/repeats.rs checks each table's version against
 `HASH_VERSION` in src/repeats/subtrees.rs, so a change of what a hash means makes it fail until
 the tables are built again.
 """

@@ -304,3 +304,40 @@ fn measured_tests(cwd: &Path, paths: &[&str]) -> Vec<bool> {
         .map(|f| f["is_test"].as_bool().unwrap())
         .collect()
 }
+
+#[test]
+fn every_test_file_is_in_a_group_and_named_in_its_main() {
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    for entry in std::fs::read_dir(&tests).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+            panic!(
+                "{} is a top-level test program; move it into tests/g1..tests/g4 and add `mod {};` to that group's main.rs",
+                path.display(),
+                path.file_stem().unwrap().to_string_lossy()
+            );
+        }
+    }
+    for group in ["g1", "g2", "g3", "g4"] {
+        let dir = tests.join(group);
+        let main = std::fs::read_to_string(dir.join("main.rs")).unwrap();
+        let declared: Vec<&str> = main
+            .lines()
+            .filter_map(|l| l.strip_prefix("mod "))
+            .filter_map(|l| l.strip_suffix(';'))
+            .collect();
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|e| e.to_str()) != Some("rs")
+                || path.file_name().unwrap() == "main.rs"
+            {
+                continue;
+            }
+            let name = path.file_stem().unwrap().to_str().unwrap();
+            assert!(
+                declared.contains(&name),
+                "tests/{group}/{name}.rs is not compiled because tests/{group}/main.rs has no `mod {name};`; add `mod {name};` to tests/{group}/main.rs"
+            );
+        }
+    }
+}

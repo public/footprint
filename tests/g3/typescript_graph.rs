@@ -12,7 +12,7 @@
 //! - knip: ISC, Copyright 2022-2026 Lars Kappert;
 //! - ast-metrics: MIT, Copyright (c) 2023 Jean-François Lépine.
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeSet;
 

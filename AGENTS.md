@@ -45,6 +45,10 @@ workflow does, then everything works offline. A new check goes into `scripts/ci/
 line in each workflow; `scripts/ci/test-checks` fails when a workflow misses a step or a failing
 command does not fail its step.
 
+The integration tests are four programs, `tests/g1` to `tests/g4`, with one module per file:
+`cargo test --test g1 attributes::` runs one file; add a new test file to one of the groups and
+name it in that group's `main.rs`.
+
 The `tests` step runs `scripts/ci/prior-failures-test.sh`: with `MF_PRIOR_FAILURES` (a JSON Lines
 file of this job's earlier failed tests) it runs those first, then the rest; with `MF_BISECT=1` it
 stops after them if any still failed, else runs the rest. Unset or empty, it is plain

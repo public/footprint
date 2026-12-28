@@ -1,6 +1,6 @@
 //! The Go dependency graph of a small module (tests/fixtures/go), edge by edge.
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeSet;
 

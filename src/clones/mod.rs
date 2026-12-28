@@ -54,7 +54,7 @@ pub struct Params {
     ///
     /// Limit: copies each edited a little, in more than `rare` (8) places, are partly missed,
     /// more so the shorter they are (one changed token breaks up to 5 n-grams). Planted copies
-    /// with edits of their own (tests/clones.rs): a 130-token function, 12 or 20 copies with 1
+    /// with edits of their own (tests/g2/clones.rs): a 130-token function, 12 or 20 copies with 1
     /// edit each, all found; with 2 edits each 85% of the pairs for 12 copies and 1% for 20; a
     /// 57-token function, 12 copies with 1 edit each, 76%. `rare` 16 finds all of them but adds
     /// pairs (footprint 93 to 108, microforge 229 to 352, wicket 2,203 to 2,529); 20 read of each

@@ -60,8 +60,8 @@ fn help_lists_the_command_and_other_output_stays() {
 fn prints_exactly_the_committed_files() {
     let want = format!(
         "{}\n{}",
-        include_str!("../LICENSE"),
-        include_str!("../THIRD-PARTY-NOTICES.md")
+        include_str!("../../LICENSE"),
+        include_str!("../../THIRD-PARTY-NOTICES.md")
     );
     assert_eq!(license(), want);
 }

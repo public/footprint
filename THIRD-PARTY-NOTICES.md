@@ -38,7 +38,7 @@ with bodies written afresh; `idea`: the case or approach only, none of the proje
 - `src/graph.rs` (idea): follows FileDependencyAnalyzer (internal/analyzer/file_dependency_analyzer.go)
 - `tests/fixtures/rust_uses/demo` (rewritten): internal/engine/conformance/dependency_conformance_test.go, the Rust scenarios (re-exported twice, mutual re-export, grouped and nested use, aliased import beside a declaration, pub(crate) and pub(super) use): the same file layout and fifteen identical lines (for example `use crate::model::{self, inner::{Deep}, User as U};`, `pub(super) use super::b::Thing;`); the project is rust_uses' own workspace
 - `tests/fixtures/ts_cases/no_root_fallback` (idea): the bare-specifier case of internal/engine/typescript/deps/resolver_test.go; the text is fp's own
-- `tests/typescript_graph.rs` (idea): extension-substitution cases follow internal/engine/typescript/deps/resolver_test.go; the text is fp's own
+- `tests/g3/typescript_graph.rs` (idea): extension-substitution cases follow internal/engine/typescript/deps/resolver_test.go; the text is fp's own
 
 Translated line by line from ast-metrics' Go into Rust: Index (src/resolve/mod.rs), path_suffixes (src/resolve/go.rs), dotted_suffixes and Dirs::module_of (src/resolve/python.rs), substitutes, is_relative and EXTENSIONS (src/resolve/typescript.rs), join, walk_use, inline_modules, from_file_module and split_leaf (src/imports/rust.rs). The rest of fp's import extraction, file resolution and file dependency graph follows ast-metrics' design (names, steps, what is resolved first) in code written afresh.
 
@@ -380,7 +380,7 @@ The git history before this file was added holds tests/fixtures/rust_scope and t
 - Licence: MIT OR Apache-2.0
 - Copyright (c) The cargo-guppy Contributors
 - `src/selection.rs` (idea): the determinator's rules-file format (path-rule tables with globs, mark-changed, post-rule) and its dependency rules; no text
-- `tests/selection.rs` (idea): rules files written as inline strings in the determinator's format; no text
+- `tests/g3/selection.rs` (idea): rules files written as inline strings in the determinator's format; no text
 
 #### import-linter
 

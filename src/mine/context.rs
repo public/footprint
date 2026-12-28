@@ -198,7 +198,12 @@ pub fn analyse(
     for t in &all {
         by_commit.entry(t.commit.clone()).or_default().push(t);
     }
-    let scratch = std::env::temp_dir().join(format!("fp-context-{}", std::process::id()));
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let scratch = std::env::temp_dir().join(format!(
+        "fp-context-{}-{}",
+        std::process::id(),
+        CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     let mut results = Vec::new();
     let mut skipped = 0;
     let total = by_commit.len();

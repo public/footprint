@@ -442,5 +442,5 @@ newest, and fp says how old it is.
 `fp activity export` (src/activity.rs) reads `footprint.db` read-only and writes section 4's
 file: the tasks that began in the window, counts per file of the repository's current tree
 (`git ls-tree HEAD`), the files with most tasks first, cut to 500 files and 128 KiB. The test
-`tests/activity_export.rs` checks that the file has exactly the allowlisted keys and none of the
+`tests/g3/activity_export.rs` checks that the file has exactly the allowlisted keys and none of the
 session's contents, arguments, patterns, errors or ids, and that it covers the stated period.

@@ -1,8 +1,7 @@
 //! The research scripts keep a result only when its run ended cleanly (fp-sql): a killed or
 //! failed run leaves no file a reader would take as complete.
 
-#[path = "common/runnable.rs"]
-mod runnable;
+use crate::runnable_helper as runnable;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

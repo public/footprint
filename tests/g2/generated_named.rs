@@ -7,8 +7,7 @@ use std::sync::Arc;
 use footprint::project::{Options, Project};
 use footprint::walk::{Cache, LeftOut, Visible};
 
-#[path = "common/fence.rs"]
-mod fence;
+use crate::fence;
 
 const GENERATED: &str = "# This file is generated.\ndef f():\n    return 1\n";
 

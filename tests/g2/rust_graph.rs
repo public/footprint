@@ -1,6 +1,6 @@
 //! The Rust dependency graph of a small workspace (tests/fixtures/rust), edge by edge.
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeSet;
 

@@ -1,8 +1,7 @@
 //! The helper for files that tests run (common/runnable.rs). Whether a kernel refuses a busy file
 //! is not tested: not all do. What is, is that the file at the path is a new one.
 
-#[path = "common/runnable.rs"]
-mod runnable;
+use crate::runnable_helper as runnable;
 
 use std::io::Write;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
