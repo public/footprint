@@ -2,8 +2,8 @@
 
 footprint turns what a coding agent did into one record format, whatever the agent: Claude
 Code and pi transcripts, live hooks and published trajectories all write it. The records are
-JSON lines; the Rust types are in `src/events.rs`, and `tests/fixtures/events/sample.jsonl` is
-an example session.
+JSON lines; [tests/fixtures/events/sample.jsonl](../tests/fixtures/events/sample.jsonl) is an
+example session.
 
 Each record has a `kind` and a `session`. Records about one prompt also carry `task`, the
 prompt's number in the session from 0.
@@ -41,10 +41,10 @@ line holds one search, and only when it numbered lines (`-n`) or listed files (`
 
 ## pi sessions
 
-`fp mine sessions --harness pi` reads pi's version 3 session files (`~/.pi/agent/sessions/<cwd>/<session>.jsonl`,
-or a wicket run's `runs/<run>/state/pi/sessions/`), recursively when given a directory. A `user`
-message is a prompt, so it starts a task; pi writes a tool's result as a `toolResult` message, not a
-user one. Each assistant message is one model call: its `usage.input`, `usage.cacheRead`,
+`fp mine sessions --harness pi` reads pi's version 3 session files
+(`~/.pi/agent/sessions/<cwd>/<session>.jsonl`), recursively when given a directory. A `user`
+message is a prompt, so it starts a task; pi writes a tool's result as a `toolResult` message, not
+a user one. Each assistant message is one model call: its `usage.input`, `usage.cacheRead`,
 `usage.cacheWrite` and `usage.output` are counted once, and its model (else the latest
 `model_change`) is the call's model, qualified by its provider (`opencode-go/deepseek-v4.1-flash`
 from `model_change.provider` and `modelId`, or the message's `provider` and `model`). Its
@@ -136,9 +136,8 @@ directory, and large files come first; files only two edges away are left
 out, since agents seldom read them. In those sessions the order put about 40%
 of the files agents went on to read in the top five, against 12% for plain
 dependency order: top-5 precision on wicket's sessions, as `fp mine reads` prints
-it in its comparison of orderings (the rule is `reading::rule`); the same
-comparison on footprint's and microforge's sessions gave a larger gain, whose
-numbers the fp-k19 study did not record. For each file,
+it in its comparison of orderings; the same comparison on footprint's and
+microforge's sessions gave a larger gain, whose numbers were not recorded. For each file,
 "depends on" is what its code calls into, "used by" is what a change can break,
 and the reach is the upper bound. Its functions table points
 at the ones most entangled with other files (high imported/local) or hardest

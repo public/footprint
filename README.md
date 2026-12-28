@@ -33,8 +33,8 @@ cargo install --path . --locked      # puts `fp` in ~/.cargo/bin: put it on your
 fp --help
 ```
 
-(Or `cargo install --git https://github.com/public/footprint --locked footprint`.) Prebuilt, signed
-builds exist only on footprint's own forge: see [docs/our-setup.md](docs/our-setup.md).
+(Or `cargo install --git https://github.com/public/footprint --locked footprint`.) There are no
+public prebuilt builds: build it from source as above.
 
 ## Quick start
 
@@ -121,8 +121,8 @@ file with a line fp's parser couldn't make sense of (findings past it may be mis
 research behind the deciding findings is of Rust and Go. fp then says so: the repository isn't
 calibrated, and to "run fp calibrate before trusting a clean result here"; when this clone's
 first-parent history has fewer changes than the 30 `fp calibrate` needs, it says the repository
-"can't be calibrated for it yet", that its history has at most that many changes (or none), and
-"don't take a clean result here as an all-clear".
+"can't be calibrated for it yet", how many changes its history has at most (which may be none),
+and "don't take a clean result here as an all-clear".
 
 `fp calibrate` tunes the research's numbers to your repository from its own history. It needs
 at least 30 changes with code that are old enough to have been fixed later (`--window`, `--window none`
@@ -183,10 +183,10 @@ measured all the same.
 - [How verdicts come about](docs/decision-model.md)
 - [What fp measures](docs/metrics.md), and its limits
 - [Agents and hooks](docs/events.md): the record format, `fp hook`, `fp mine`
-- [Research commands and datasets](docs/research-commands.md): `fp mine` and `fp report` read any
-  repository and transcripts; the pinned datasets and the mf and Beads parts hold only here
-- [Our own setup](docs/our-setup.md): mf, wicket and signed builds hold only on footprint's own
-  setup
+- [Research commands](docs/research-commands.md): `fp mine` and `fp report` read any
+  repository and transcripts
+- [Our own setup](docs/our-setup.md): for the people who run footprint's own forge; nobody needs
+  it to use fp
 
 ## Build, test, licence
 

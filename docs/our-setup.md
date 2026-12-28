@@ -2,6 +2,9 @@
 
 Only holds on footprint's own setup (mf, wicket, signed builds).
 
+Our server and agents' records: [the data loop](data-loop.md).
+The datasets we keep: [research datasets](datasets.md).
+
 ## Install
 
 Each commit on main is built by CI (`.mf/workflows/build.yml`) and published on mf as version

@@ -65,16 +65,16 @@ home1 (2026-12-22):
 * **Wakes keep the session id and file name** in each run's state: one session appeared under 27
   runs. 13 copies of one session were byte-identical (failed wakes, wk-lpwpd). A copy that grows
   after a real wake has not been observed yet; section 2 handles it without assuming it.
-* **Other nodes.** Boxes on wicket-n2 and ovh keep their run files on their own node, not on
-  home1. `sudo wicket agents files` restores a hibernated agent's saved state on home1, which
-  covers agents that are asleep, not finished runs on those nodes.
+* **Other nodes.** Boxes on other nodes keep their run files there, not on home1. `sudo wicket
+  agents files` restores a hibernated agent's saved state on home1, which covers agents that are
+  asleep, not finished runs on those nodes.
 
 ### Options
 
 | | A: home1 reads run directories | B: wicket archives pi's session files | C: fp in the box writes its own records |
 |---|---|---|---|
 | covers home1 boxes | yes, 3 days | yes, for ever (archive retention unset) | yes |
-| covers wicket-n2, ovh | no, unless a nightly job runs there too | yes | yes |
+| covers other nodes | no, unless a nightly job runs there too | yes | yes |
 | what is mined | the whole JSONL, by the tested miner | the same | names and counts the box chose |
 | privacy | raw JSONL is read on home1 (as root, or user `wicket`); the DB keeps names and counts | raw JSONL sits in the archive: more kept than needed | nothing but names and counts leaves the box |
 | needs from others | a user able to read `/var/lib/wicket/runs` | wicket adds a generic archive path (a path the image names; wicket takes nothing specific to pi) | fp hooks pi (no hook API for pi is known) or a session-end step, and a run output wicket collects |
@@ -89,7 +89,7 @@ home1 (2026-12-22):
    If sessions go missing, or other nodes matter, ask wicket for **B** (a generic archive path
    named by the image, here `state/pi/sessions`): the mining job doesn't change except for its
    input directory.
-2. Other nodes: run the same job on wicket-n2 and ovh against their own run directories and
+2. Other nodes: run the same job on the other nodes against their own run directories and
    ship the **mined records** (`fp mine sessions` JSONL, names and counts only; it has no text)
    to home1's `fp db import --source box`, not the raw JSONL. Out of scope for fp-xej.2 and
    decided by the operator (it needs a timer and a path on each node).
@@ -330,7 +330,7 @@ systemctl list-timers 'fp-loop-*'
 # OUT (fp-xej.3): the owner token, the unit's environment, the script and its units
 getent passwd fp-loop >/dev/null || useradd --system -g fp-loop -M -s /usr/sbin/nologin fp-loop
 install -m 0600 -o fp-loop -g fp-loop /path/to/owner-token /etc/fp-loop/token
-printf 'MF_TOKEN_FILE=/etc/fp-loop/token\nMF_URL=https://home1.local:20000\n' > /etc/fp-loop/env
+printf 'MF_TOKEN_FILE=/etc/fp-loop/token\nMF_URL=https://your-forge.example\n' > /etc/fp-loop/env
 chmod 0640 /etc/fp-loop/env && chgrp fp-loop /etc/fp-loop/env       # add MF_CA_FILE=... if the forge needs it
 install -m 0755 scripts/loop/fp-loop-out /usr/local/bin/
 install -m 0644 scripts/loop/fp-loop-out.service scripts/loop/fp-loop-out.timer /etc/systemd/system/

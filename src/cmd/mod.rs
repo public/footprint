@@ -100,7 +100,7 @@ pub struct Load {
     #[arg(long, value_name = "N")]
     history_days: Option<u32>,
     /// The configuration file (default: `footprint.toml` at the repository's root, if any). Its `[copies]` table
-    /// switches on the advice on copies (off by default; docs/configuration.md, research note 37).
+    /// switches on the advice on copies (off by default; https://github.com/public/footprint/blob/main/docs/configuration.md).
     #[arg(long, value_name = "FILE")]
     config: Option<std::path::PathBuf>,
     /// A JUnit report with test durations (nextest's junit.xml): over_selection then says

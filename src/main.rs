@@ -61,7 +61,9 @@ enum Command {
     /// Fail (exit 1) when files or functions go past limits, or the overview has findings of
     /// given kinds; print where.
     Check(cmd::check::CheckArgs),
-    /// Turn agent sessions and git history into records (see docs/events.md).
+    /// Turn agent sessions and git history into records.
+    ///
+    /// https://github.com/public/footprint/blob/main/docs/events.md
     #[command(subcommand)]
     Mine(cmd::mine::MineCommand),
     /// Reports from fp's ledger of outcomes (`fp mine outcomes`): `fp report models` compares
@@ -71,11 +73,12 @@ enum Command {
     /// Record a Claude Code hook call (its JSON on standard input) as activity records. Prints
     /// nothing and always exits 0, so it never gets in the agent's way.
     Hook(cmd::hook::HookArgs),
-    /// The store of agent activity records (a SQLite database; see docs/events.md).
+    /// The store of agent activity records (a SQLite database).
+    ///
+    /// https://github.com/public/footprint/blob/main/docs/events.md
     #[command(subcommand)]
     Db(cmd::db::DbCommand),
-    /// The per-repository summary of what agents did, for boxes with no database
-    /// (docs/data-loop.md).
+    /// The per-repository summary of what agents did, for boxes with no database.
     #[command(subcommand)]
     Activity(cmd::activity::ActivityCommand),
     /// Decompress a zstd file to standard output (for scripts/datasets/get where there is no

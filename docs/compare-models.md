@@ -18,7 +18,7 @@ model.
   minutes; 20 tasks per repository over 11 repositories is a few hours per model.
 
 The runner lets the model read, search and edit only. Pass `--allow-run` to let it run code
-(tests, builds): do that only in a sandbox (a container, a VM or a wicket box), never on a
+(tests, builds): do that only in a sandbox (a container or a VM), never on a
 machine you care about, since the model runs whatever it decides to.
 
 ## 1. Fetch the tasks (once)

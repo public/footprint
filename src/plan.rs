@@ -964,12 +964,12 @@ fn unvouched_text(out: &mut String, f: &Planned, too_few: Option<usize>) {
     }
 }
 
-/// At how many first-parent changes this clone's history has, when that is certainly fewer
+/// The number of first-parent changes this clone's history has, when that is certainly fewer
 /// than `MIN_CHANGES` (so `fp calibrate` must refuse); `None` when there may be enough or git
 /// can't answer. Calibrate reads HEAD's first-parent commits that have a parent: with fewer
-/// than `MIN_CHANGES` of those it cannot calibrate. One `git rev-list` asked only when the text
-/// is about to print; the repo's history count leaves out merges, so it is not a safe upper
-/// bound. Some of the changes counted may touch no code, so the number is an upper bound.
+/// than `MIN_CHANGES` of those it cannot calibrate. One `git rev-list` is asked only when the
+/// text is about to print; the repo's history count leaves out merges, so it is not a safe
+/// upper bound. Some of the changes counted may touch no code, so the number is an upper bound.
 pub(crate) fn too_few_changes(repo: Option<&Path>) -> Option<usize> {
     let repo = repo?;
     let cap = crate::calibrate::MIN_CHANGES + 1;

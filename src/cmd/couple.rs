@@ -28,7 +28,7 @@ pub struct CoupleArgs {
     /// The repository to measure. Defaults to the one holding the current directory.
     #[arg(long)]
     root: Option<PathBuf>,
-    /// Print as JSON (schema in docs/commands.md).
+    /// Print as JSON (schema in https://github.com/public/footprint/blob/main/docs/commands.md).
     #[arg(long)]
     json: bool,
     #[command(flatten)]

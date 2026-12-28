@@ -29,10 +29,13 @@ roots = ["src/plugins/*.py", "src/hooks.py::on_start"]   # more roots: path patt
 [selection]
 tool = "determinator"                  # determinator | nextest-rdeps | cargo-test
 rules = "ci/determinator/rules.toml"   # the determinator's rules file
-ci = [".mf/workflows", "ci"]           # more files or directories CI's commands are in
+# CI's commands are read already from files directly in ci/, scripts/ and each
+# .<forge>/workflows, and from the usual files at the root; this adds more files
+# or directories.
+ci = ["scripts/ci"]
 
 [beads]
-branch = "agent/{id}-"   # where a branch names its issue; {id} is a Beads id (wk-6ynry.12)
+branch = "agent/{id}-"   # where a branch names its issue; {id} is a Beads id (abc-123)
 
 [decide]
 purposes = ["rework"]    # what decides fp plan's and fp review's verdicts: reading, spread,
@@ -140,11 +143,12 @@ file named on the command line is measured all the same ([commands](commands.md#
 `[copies]` sets the advice on copies ("whoever changes this function should look at that one
 too"). It is **off by default**: on our own three repositories the first reader found 33 of 40
 pairs right (31 with a second reader's verdicts on 16 of them), on other projects 7 of 20 (5)
-and later, on two more, 12 of 20; see docs/research/37-advice-on-copies.md. With `advice =
-true` a pair is advised when the shared run is at least 80% of the shorter function's tokens
-(one cut, in `src/clones/advice.rs`). The reading counted pairs before the next rule existed: a
-closure and the function around it that say the same thing are one finding, and the plan names
-the pair with more tokens in its shorter function, so the 33 of 40 was not measured after it.
+and later, on two more, 12 of 20; see [research note 37](research/37-advice-on-copies.md).
+With `advice = true` a pair is advised when the shared run is at least 80% of the shorter
+function's tokens (one cut, in fp's copy advice). The reading counted pairs before the next rule
+existed: a closure and the function around it that say the same thing are one finding, and the
+plan names the pair with more tokens in its shorter function, so the 33 of 40 was not measured
+after it.
 `skip` lists [paths](#path-patterns) whose copies are never
 advised; a pair with either side there is left out. The default names count at any depth
 (`examples/` also skips `crates/a/examples/b.rs`). A list you give replaces the default whole,

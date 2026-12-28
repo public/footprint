@@ -85,7 +85,7 @@ test SZZ leaves out of the lines it blames) and their share of the code lines it
 (`comment_share_added`, absent from a change adding none) are change-level measures like the
 names it brings in, scored by `fp mine tokens` and `fp mine waste` and in `fp calibrate --dump`.
 
-Type escapes, assertions and suppressions (fp-8sv.21.1), measured only and kept apart because
+Type escapes, assertions and suppressions, measured only and kept apart because
 they mean different things, inline tests left out. **`type_escapes`** are types and calls that
 give checking up: TypeScript's `any` (annotations, `as any`, `<any>`, `any[]`, generic arguments),
 `Function`, `Object`, `{}` and `x as unknown as T`; Python's `Any` in an annotation, `object` as a
@@ -112,9 +112,9 @@ at the root, or one it extends, with `strict` or `noImplicitAny`) and Python (my
 `disallow_any_*` flag in `pyproject.toml`, `mypy.ini`, `setup.cfg` or `tox.ini`; pyright's strict
 mode in `pyproject.toml` or `pyrightconfig.json`) it has code in, with the settings that make it so
 (`by`). Kotlin and Java aren't read by fp, so aren't measured. Nothing here says a count is bad
-(research note fp-8sv.21.2 decides that).
+(the research decides that).
 
-Interface degrees of freedom (fp-8sv.19), measured only: how many independent choices a caller
+Interface degrees of freedom, measured only: how many independent choices a caller
 must make, or can get wrong, to use an exported function or method, and to construct an exported
 struct or class. Per parameter, by looseness: a precise type (a domain type, an enum, a newtype)
 `DOF_PRECISE_PARAM` = 1; `bool` `DOF_BOOL_PARAM` = 2 (a hidden mode); a free string (`&str`,

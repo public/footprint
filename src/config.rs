@@ -21,10 +21,13 @@
 //! [selection]
 //! tool = "determinator"                  # determinator | nextest-rdeps | cargo-test
 //! rules = "ci/determinator/rules.toml"   # the determinator's rules file
-//! ci = [".mf/workflows", "ci"]           # more files or directories CI's commands are in
+//! # CI's commands are read already from files directly in ci/, scripts/ and each
+//! # .<forge>/workflows, and from the usual files at the root; this adds more files
+//! # or directories.
+//! ci = ["scripts/ci"]
 //!
 //! [beads]
-//! branch = "agent/{id}-"   # where a branch names its issue; {id} is a Beads id (wk-6ynry.12)
+//! branch = "agent/{id}-"   # where a branch names its issue; {id} is a Beads id (abc-123)
 //!
 //! [decide]
 //! purposes = ["rework"]    # what decides fp plan's and fp review's verdicts: reading, spread,

@@ -30,10 +30,10 @@ What can't be read inside a measured tree (a directory, a source file, a manifes
 - what agents did, whenever the database (see `fp hook`) has records for the
   repository: what they read, how much, and what they changed.
 
-With no database, what agents did can come from a summary that the repository's forge publishes
-([data-loop.md](data-loop.md), section 5). In the overview, `plan`, `review`, `show`,
-`couple` and `check`, fp itself opens no connection: it runs `git`, and it runs `mf`, for that
-summary, only when `MF_URL` is set and `origin` is a repository on that forge (`$MF_URL/git/NAME`).
+With no database, what agents did can come from a summary that the repository's forge publishes.
+In the overview, `plan`, `review`, `show`, `couple` and `check`, fp itself opens no connection:
+it runs `git`, and it runs `mf`, for that summary, only when `MF_URL` is set and `origin` is a
+repository on that forge (`$MF_URL/git/NAME`).
 With `MF_URL` set and `origin` elsewhere, one line on stderr says that the summary is left out;
 with no `MF_URL` or no `origin` it is left out silently. `--no-agents` or `FP_ACTIVITY=off` turns
 it off.
@@ -126,7 +126,7 @@ measured again only when one of those changed. Each run appends what it measured
 its own, while it measures (a run the hook kills still leaves what it did), and each entry is
 checksummed and compressed by itself: a cut or damaged entry is measured again, and nothing is
 ever printed about the cache or changes the command's output or exit code. Another build of fp
-never reads the segments of this one (`build.rs` hashes its source, dependencies and compiler, and
+never reads the segments of this one (fp's build hashes its source, dependencies and compiler, and
 fp adds its own executable's size and time). Segments of one build are merged when there are more
 than eight; entries unused for 14 days are dropped (an entry's day is renewed only when segments
 are merged, so an entry in use can be dropped after 14 days too, and is then measured again), the

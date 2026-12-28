@@ -46,12 +46,16 @@ pub enum MineCommand {
     ShellEval(ShellEvalArgs),
     /// Whether the code a task changes predicts how many tokens agents spent on it, beyond the
     /// task's size: published runs' token counts against the reference patch's files at the
-    /// base commit (docs/research/08).
+    /// base commit.
+    ///
+    /// https://github.com/public/footprint/blob/main/docs/research/08-tokens.md
     Tokens(TokensArgs),
     /// Effort that didn't stick, per file: changes whose CI failed on the code, that were sent
     /// back in review (and the files the review cited), that a bug fix later changed, or that
     /// were reverted; from the forge's notes and audit log and the tracker's bugs; against fp's
-    /// metrics (docs/research/10).
+    /// metrics.
+    ///
+    /// https://github.com/public/footprint/blob/main/docs/research/10-waste.md
     Waste(WasteArgs),
     /// One JSON line per branch that reached main: its issue (type, priority, labels), what
     /// agents spent on it and on which models, and how it went (CI failures, send-backs,
@@ -59,7 +63,9 @@ pub enum MineCommand {
     Outcomes(OutcomesArgs),
     /// Label agent steps by rule: role × target × result, from steps in fp's step format
     /// (JSON lines from `scripts/motifs/convert-*`), with what no rule knows marked for the
-    /// LLM labeller (docs/research/29).
+    /// LLM labeller.
+    ///
+    /// https://github.com/public/footprint/blob/main/docs/research/29-agent-motifs-design.md
     Steps(StepsArgs),
 }
 
@@ -200,7 +206,7 @@ pub struct SessionsArgs {
     /// many copies of its transcript there are: a copy equal to what was mined, or shorter,
     /// changes nothing; a longer one that starts with it replaces the session's rows; one that
     /// differs is reported and left out. Search patterns are not stored. For a nightly job
-    /// over the run directories of agents' boxes (docs/data-loop.md); needs `--into-db`.
+    /// over the run directories of agents' boxes; it needs `--into-db`.
     #[arg(long, value_name = "NAME", requires = "into_db")]
     source: Option<String>,
     /// With `--source`: mine every copy again, whatever was mined before.
