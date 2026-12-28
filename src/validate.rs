@@ -1048,6 +1048,7 @@ pub fn text(r: &Report) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{Scratch, within};
 
     /// `branches` ifs in one Python function.
     fn function(name: &str, branches: usize) -> String {
@@ -1198,9 +1199,17 @@ mod tests {
 
     #[test]
     fn a_directory_at_either_side_is_not_file_text_in_changed_files() {
+        within(
+            "a_directory_at_either_side_is_not_file_text_in_changed_files",
+            a_directory_at_either_side_is_not_file_text_in_changed_files_body,
+        );
+    }
+
+    fn a_directory_at_either_side_is_not_file_text_in_changed_files_body() {
         let repo = std::env::temp_dir().join(format!("fp-validate-nonblob-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&repo);
         std::fs::create_dir_all(&repo).unwrap();
+        let _scratch = Scratch::new(repo.clone());
         let git = |args: &[&str]| -> String {
             let out = std::process::Command::new("git")
                 .arg("-C")
@@ -1263,6 +1272,5 @@ mod tests {
             file_to_dir["d.py/inner.py"],
             (None, Some(b"x = 1\n".to_vec()))
         );
-        let _ = std::fs::remove_dir_all(&repo);
     }
 }

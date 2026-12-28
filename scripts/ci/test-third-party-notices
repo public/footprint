@@ -4,12 +4,14 @@ the check passes once the file was generated, and fails when a crate is added or
 its version, changes its licence field or loses its licence file, when sources.toml has an entry
 without a commit or without a path or with a missing path, or its licence text no longer matches
 the recorded hash. Python 3 standard library only; needs cargo and rustc, works offline."""
+import concurrent.futures
 import hashlib
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
@@ -109,7 +111,6 @@ def case(name, fn):
         w.generate()
         w.passes()
         fn(w)
-    print("ok:", name)
 
 
 def added(w):
@@ -295,7 +296,7 @@ def toolchain_generate_keeps_the_recorded_version(w):
     w.passes()
 
 
-for name, fn in [
+CASES = [
     ("a crate added", added),
     ("a crate removed", removed),
     ("a version changed", bumped),
@@ -312,6 +313,23 @@ for name, fn in [
     ("an entry for a crate that now ships a licence file", entry_now_ships_a_file),
     ("another toolchain version is a warning", toolchain),
     ("generating on another toolchain keeps the recorded version", toolchain_generate_keeps_the_recorded_version),
-]:
-    case(name, fn)
-print("all passed")
+]
+
+# Each case has its own temporary workspace and changes no process-wide state (cwd, os.environ);
+# run them side by side with four workers and report in the listed order.
+if __name__ == "__main__":
+    failures = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        futures = [(name, pool.submit(case, name, fn)) for name, fn in CASES]
+        for name, future in futures:
+            try:
+                future.result()
+                print("ok:", name, flush=True)
+            except (Exception, SystemExit) as exc:
+                failures.append((name, exc))
+    if failures:
+        for name, exc in failures:
+            print(f"failed: {name}", file=sys.stderr)
+            traceback.print_exception(type(exc), exc, exc.__traceback__, file=sys.stderr)
+        sys.exit(1)
+    print("all passed")

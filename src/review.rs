@@ -1834,11 +1834,14 @@ fn count(n: usize, noun: &str) -> String {
 mod tests {
     use super::*;
     use crate::blob_batch::answers;
+    use crate::test_support::Scratch;
 
     /// A repository of its own with `big` (3 MB), `small`, and `dir/` in its one commit.
-    fn blob_repo(name: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(format!("fp-blobs-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+    fn blob_repo(name: &str) -> Scratch {
+        let root = Scratch::new(
+            std::env::temp_dir().join(format!("fp-blobs-{}-{name}", std::process::id())),
+        );
+        let _ = std::fs::remove_dir_all(&*root);
         std::fs::create_dir_all(root.join("dir")).unwrap();
         std::fs::write(root.join("big"), vec![b'x'; 3 << 20]).unwrap();
         std::fs::write(root.join("small"), "one\n").unwrap();
@@ -1866,12 +1869,12 @@ mod tests {
 
     /// `repo` gets a submodule's commit among its objects, and the index a pointer to it at `name`.
     fn pointer_at(repo: &Path, name: &str) {
-        let sub = repo.with_file_name(format!(
+        let sub = Scratch::new(repo.with_file_name(format!(
             "{}-sub",
             repo.file_name().unwrap().to_string_lossy()
-        ));
-        let _ = std::fs::remove_dir_all(&sub);
-        std::fs::create_dir_all(&sub).unwrap();
+        )));
+        let _ = std::fs::remove_dir_all(&*sub);
+        std::fs::create_dir_all(&*sub).unwrap();
         let run = |dir: &Path, args: &[&str]| {
             let o = Command::new("git")
                 .current_dir(dir)
@@ -2400,10 +2403,11 @@ mod tests {
     /// A repository with `a.py`, a glob-named file, a directory and a submodule pointer
     /// (whose commit is among the parent's objects, so `git show HEAD:sm` prints it), used to
     /// check the questions the old `exists`, `blob_at` and `blobs` tests asked.
-    fn base_shape_repo(name: &str) -> PathBuf {
-        let root =
-            std::env::temp_dir().join(format!("fp-base-shape-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+    fn base_shape_repo(name: &str) -> (Scratch, PathBuf) {
+        let root = Scratch::new(
+            std::env::temp_dir().join(format!("fp-base-shape-{}-{name}", std::process::id())),
+        );
+        let _ = std::fs::remove_dir_all(&*root);
         let (sub, par) = (root.join("sub"), root.join("par"));
         std::fs::create_dir_all(&sub).unwrap();
         std::fs::create_dir_all(par.join("dir")).unwrap();
@@ -2442,12 +2446,12 @@ mod tests {
         }
         run(&par, &["commit", "-q", "-m", "m"]);
         run(&par, &["fetch", "-q", &sub_arg]);
-        par
+        (root, par)
     }
 
     #[test]
     fn base_modes_and_blobs_answer_globs_directories_lost_blobs_and_line_breaks() {
-        let par = base_shape_repo("modes");
+        let (_scratch, par) = base_shape_repo("modes");
         let mode = |name: &str| base_mode(&par, "HEAD", name).unwrap();
         assert_eq!(mode("a.py"), Some(0o100644));
         assert_eq!(mode("star*.py"), Some(0o100644));

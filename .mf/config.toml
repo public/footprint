@@ -4,3 +4,6 @@ ignore_branches = ["__dolt_*"]
 # Squash commits carry this author and committer. mf reads it from main, so it counts from
 # the merge after the one that brings it in.
 commit_author = "Alex Stapleton <alexs@prol.etari.at>"
+# Squash commits take the first commit's title for the whole change. Like commit_author, mf reads
+# it from main, so it counts from the merge after the one that brings it in.
+squash_title = "first"

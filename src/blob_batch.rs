@@ -11,7 +11,8 @@ const FIRST_RESERVE: usize = 1 << 20;
 /// What `git cat-file --batch` answered (`stdout`) for each of `specs`, as the reader expects
 /// it: `Some` where git gave an answer, `None` for the whole batch where an answer isn't as
 /// expected, or shorter than it announced. A missing path, an ambiguous one, a `submodule`
-/// answer, or a tree or commit at that path is an answer (`Some(None)`), not a broken batch.
+/// answer, or a tree or commit at that path is an answer (`None` in the returned vector), not
+/// a broken batch.
 /// The size git announces is no more than a claim until the bytes have come: the buffer starts
 /// at `FIRST_RESERVE` at most and grows with what arrives.
 pub(crate) fn answers<S: AsRef<str>>(
@@ -141,8 +142,8 @@ impl BlobReader {
         out.status.success().then_some(out.stdout)
     }
 
-    /// The bytes of the blob `spec` names (`<rev>:<path>` or `:<path>`), or `None` when git
-    /// has no blob there or can't give it.
+    /// The bytes of the blob `spec` names (`<rev>:<path>`, `:<path>`, or a bare object id), or
+    /// `None` when git has no blob there or can't give it.
     pub(crate) fn bytes(&mut self, spec: &str) -> Option<Vec<u8>> {
         if spec.contains(['\n', '\r']) {
             return self.one(spec);
@@ -176,6 +177,7 @@ impl BlobReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{Scratch, within};
     use std::io::Cursor;
     #[cfg(unix)]
     use std::time::Duration;
@@ -222,12 +224,12 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn scratch(name: &str) -> PathBuf {
+    fn scratch(name: &str) -> Scratch {
         let root =
             std::env::temp_dir().join(format!("fp-blob-batch-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
-        root
+        Scratch::new(root)
     }
 
     #[cfg(unix)]
@@ -267,7 +269,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn git_repo(name: &str, files: &[(&str, &str)]) -> PathBuf {
+    fn git_repo(name: &str, files: &[(&str, &str)]) -> Scratch {
         let root = scratch(name);
         run_git(&root, &["init", "-q"]);
         for (path, body) in files {
@@ -334,6 +336,14 @@ exec git \"$@\"\n",
     #[cfg(unix)]
     #[test]
     fn one_batch_answers_missing_spaces_and_a_name_ending_in_missing() {
+        within(
+            "one_batch_answers_missing_spaces_and_a_name_ending_in_missing",
+            one_batch_answers_missing_spaces_and_a_name_ending_in_missing_body,
+        );
+    }
+
+    #[cfg(unix)]
+    fn one_batch_answers_missing_spaces_and_a_name_ending_in_missing_body() {
         let root = git_repo(
             "real",
             &[
@@ -395,6 +405,14 @@ exec git \"$@\"\n",
     #[cfg(unix)]
     #[test]
     fn a_name_with_a_line_break_goes_one_by_one_and_the_batch_stays_for_others() {
+        within(
+            "a_name_with_a_line_break_goes_one_by_one_and_the_batch_stays_for_others",
+            a_name_with_a_line_break_goes_one_by_one_and_the_batch_stays_for_others_body,
+        );
+    }
+
+    #[cfg(unix)]
+    fn a_name_with_a_line_break_goes_one_by_one_and_the_batch_stays_for_others_body() {
         let root = git_repo("newline", &[("b.py", "bee\n")]);
         // Names with a line break go into git only, never on disk: a file with such a name
         // can't be saved with the box if the test is stopped.

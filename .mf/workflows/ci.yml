@@ -6,9 +6,11 @@
 jobs:
   test:
     runs-on: rust
-    # The limit is there to stop a hang, not to judge speed. Passing runs took 293 to 737 s on
-    # home1, 1159 to 1364 s on ovh and 1061 to 1986 s on wicket-n2 (27 Dec 2026).
-    timeout-minutes: 40
+    # The limit is there to stop a hang, not to judge speed. Passing branch runs since the tests
+    # run in four programs side by side took about 4 to 8 minutes on the fastest machine; the
+    # slowest on any machine took 1339 s, about 22 minutes (28 Dec 2026). If healthy runs come
+    # near 30 minutes, raise it again.
+    timeout-minutes: 30
     # Debug builds with line tables only (no variable debug info): the target folder was 8819 MiB
     # with full debug info and is 4015 MiB now (the 67 test programs are 7845 and 3253 MiB of it),
     # and a run that changes src/ writes 3591 MiB instead of 8549 MiB, which the box copies back

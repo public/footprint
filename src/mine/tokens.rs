@@ -1073,6 +1073,7 @@ pub fn text(r: &TokensReport) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{Scratch, within};
 
     #[test]
     fn time_order_visits_oldest_first_and_missing_first() {
@@ -1361,8 +1362,16 @@ mod tests {
 
     #[test]
     fn a_directory_at_the_base_is_no_file_text_for_new_symbols() {
+        within(
+            "a_directory_at_the_base_is_no_file_text_for_new_symbols",
+            a_directory_at_the_base_is_no_file_text_for_new_symbols_body,
+        );
+    }
+
+    fn a_directory_at_the_base_is_no_file_text_for_new_symbols_body() {
         let root = std::env::temp_dir().join(format!("fp-tokens-nonblob-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
+        let _scratch = Scratch::new(root.clone());
         let git = |repo: &Path, args: &[&str]| -> String {
             let out = std::process::Command::new("git")
                 .arg("-C")
@@ -1473,6 +1482,90 @@ mod tests {
         // A directory is no file text: its listing used to make `inner` look known at base.
         assert_eq!(value("dir"), 2.0);
         assert_eq!(value("dir"), value("abs"));
+    }
+
+    #[test]
+    fn each_repository_reads_its_own_base_blob_for_new_symbols() {
+        let root = std::env::temp_dir().join(format!("fp-tokens-repos-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let _scratch = Scratch::new(root.clone());
+        let git = |repo: &Path, args: &[&str]| -> String {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(repo)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {:?}", out.stderr);
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        let make =
+            |name: &str, base: &str, head: &str| -> (std::path::PathBuf, String, String, String) {
+                let repo = root.join(name);
+                std::fs::create_dir_all(&repo).unwrap();
+                git(&repo, &["init", "-q"]);
+                std::fs::write(repo.join("a.py"), base).unwrap();
+                git(&repo, &["add", "-A"]);
+                git(&repo, &["commit", "-q", "-m", "base"]);
+                let base_commit = git(&repo, &["rev-parse", "HEAD"]).trim().to_owned();
+                std::fs::write(repo.join("a.py"), head).unwrap();
+                git(&repo, &["add", "-A"]);
+                git(&repo, &["commit", "-q", "-m", "head"]);
+                let head_commit = git(&repo, &["rev-parse", "HEAD"]).trim().to_owned();
+                let patch = git(&repo, &["diff", base_commit.as_str(), head_commit.as_str()]);
+                (repo, base_commit, head_commit, patch)
+            };
+        let (a_repo, a_base, a_head, a_patch) = make(
+            "a",
+            "def f():\n    return kept_a\n",
+            "def f():\n    return kept_a + fresh_a\n",
+        );
+        let (b_repo, b_base, b_head, b_patch) = make(
+            "b",
+            "def f():\n    return kept_b\n",
+            "def f():\n    return kept_b + fresh_b\n",
+        );
+        let task = |id: &str, repo: &str, base: &str, head: &str, patch: &str| Task {
+            instance_id: id.into(),
+            repo: repo.into(),
+            base_commit: base.into(),
+            head_commit: Some(head.into()),
+            patch: patch.into(),
+        };
+        let a = task("a", "a", &a_base, &a_head, &a_patch);
+        let b = task("b", "b", &b_base, &b_head, &b_patch);
+        let mut by_snapshot: BTreeMap<(String, String), Vec<&Task>> = BTreeMap::new();
+        by_snapshot
+            .entry(("a".into(), a.base_commit.clone()))
+            .or_default()
+            .push(&a);
+        by_snapshot
+            .entry(("b".into(), b.base_commit.clone()))
+            .or_default()
+            .push(&b);
+        let (measured, skipped) = measure_snapshots(
+            &by_snapshot,
+            |repo| {
+                Ok(if repo == "a" {
+                    a_repo.clone()
+                } else {
+                    b_repo.clone()
+                })
+            },
+            &mut |_, _, _| {},
+        );
+        assert_eq!(skipped, 0);
+        assert_eq!(measured.len(), 2);
+        let value = |id: &str| {
+            measured
+                .iter()
+                .find(|t| t.instance_id == id)
+                .unwrap()
+                .values["new_symbols"]
+        };
+        assert_eq!(value("a"), 1.0);
+        assert_eq!(value("b"), 1.0);
     }
 }

@@ -148,12 +148,7 @@ pub fn analyse(
             None => skipped += 1,
         }
     }
-    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let scratch = std::env::temp_dir().join(format!(
-        "fp-reads-{}-{}",
-        std::process::id(),
-        CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
+    let scratch = super::join::ScratchDir::create("fp-reads")?;
     let mut results = Vec::new();
     let mut cost_rows_metrics: Vec<MetricResult> = Vec::new();
     // Rows for the cost correlations: kept per snapshot, since files borrow from it.
@@ -162,7 +157,8 @@ pub fn analyse(
     let mut changes: Vec<Change> = Vec::new();
     let total = by_commit.len();
     for (n, (commit, tasks)) in by_commit.iter().enumerate() {
-        let tree = super::join::scratch_tree(&scratch);
+        let tree = super::join::scratch_tree(scratch.path());
+        let tree_guard = super::join::ScratchDir::new(tree.clone());
         super::join::export(repo, commit, &tree)?;
         let loaded = Project::load(
             std::slice::from_ref(&tree),
@@ -182,7 +178,7 @@ pub fn analyse(
                 quiet_unreadable: false,
             },
         );
-        let _ = std::fs::remove_dir_all(&tree);
+        drop(tree_guard);
         let p = loaded?;
         let relative = crate::overview::relative_to(&p.base);
         let rel: Vec<String> = p
@@ -268,7 +264,6 @@ pub fn analyse(
         }
         progress(n + 1, total);
     }
-    let _ = std::fs::remove_dir_all(&scratch);
     if !all_rows.is_empty() {
         cost_rows_metrics = agents::results_from_values(&all_rows);
     }

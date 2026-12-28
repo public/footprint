@@ -1861,24 +1861,7 @@ pub fn stale(repo: &Path, c: &Calibration) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc::{RecvTimeoutError, channel};
-    use std::time::Duration;
-
-    /// Run a test body that drives a real child process in a worker thread and wait at most
-    /// 120 seconds for it: if the stream protocol stops draining or misses its end mark, the
-    /// child hangs forever and the test fails at this limit instead of blocking the test runner.
-    /// 120 seconds is generous, since a CI machine can be several times slower than a workstation.
-    fn within<T: Send + 'static>(what: &str, body: impl FnOnce() -> T + Send + 'static) -> T {
-        let (tx, rx) = channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(body());
-        });
-        match rx.recv_timeout(Duration::from_secs(120)) {
-            Ok(value) => value,
-            Err(RecvTimeoutError::Timeout) => panic!("{what} timed out after 120 seconds"),
-            Err(RecvTimeoutError::Disconnected) => panic!("{what} panicked before returning"),
-        }
-    }
+    use crate::test_support::within;
 
     #[test]
     fn mantel_haenszel_compares_within_size_strata() {
@@ -3037,6 +3020,13 @@ mod tests {
 
     #[test]
     fn a_stream_ending_early_reports_gits_text() {
+        within(
+            "a_stream_ending_early_reports_gits_text",
+            a_stream_ending_early_reports_gits_text_body,
+        );
+    }
+
+    fn a_stream_ending_early_reports_gits_text_body() {
         let mut cmd = Command::new("sh");
         cmd.args([
             "-c",

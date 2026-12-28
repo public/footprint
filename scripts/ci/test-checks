@@ -146,8 +146,10 @@ assert p.returncode == 2 and "usage:" in p.stderr, (p.returncode, p.stderr)
 mf_ci = open(os.path.join(root, ".mf/workflows/ci.yml"), encoding="utf-8").read()
 runs = re.findall(r"^\s+run: \|?\s*(?:\n\s+)?(.*)$", mf_ci, re.M)
 # (the last step, scripts/ci/units, runs no check: it only names the built units to microforge)
-assert runs and all(r.startswith("sh scripts/ci/in-checkout-layout sh scripts/ci/checks ")
-                    or r == "sh scripts/ci/in-checkout-layout sh scripts/ci/units" for r in runs), runs
+units = "sh scripts/ci/in-checkout-layout sh scripts/ci/units"
+assert runs and runs[-1] == units and runs.count(units) == 1 and all(
+    r.startswith("sh scripts/ci/in-checkout-layout sh scripts/ci/checks ") for r in runs[:-1]
+), runs
 helper = os.path.join(root, "scripts/ci/in-checkout-layout")
 with tempfile.TemporaryDirectory() as t:
     box, work = os.path.join(t, "box"), os.path.join(t, "work")

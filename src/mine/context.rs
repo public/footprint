@@ -198,20 +198,15 @@ pub fn analyse(
     for t in &all {
         by_commit.entry(t.commit.clone()).or_default().push(t);
     }
-    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let scratch = std::env::temp_dir().join(format!(
-        "fp-context-{}-{}",
-        std::process::id(),
-        CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
+    let scratch = super::join::ScratchDir::create("fp-context")?;
     let mut results = Vec::new();
     let mut skipped = 0;
     let total = by_commit.len();
     for (n, (commit, tasks)) in by_commit.iter().enumerate() {
-        let tree = super::join::scratch_tree(&scratch);
+        let tree = super::join::scratch_tree(scratch.path());
+        let tree_guard = super::join::ScratchDir::new(tree.clone());
         if super::join::export(repo, commit, &tree).is_err() {
             skipped += tasks.len();
-            let _ = std::fs::remove_dir_all(&tree);
             continue;
         }
         let loaded = Project::load(
@@ -235,7 +230,7 @@ pub fn analyse(
                     .unwrap_or(0)
             })
             .collect();
-        let _ = std::fs::remove_dir_all(&tree);
+        drop(tree_guard);
         let index: HashMap<String, usize> = p
             .files
             .iter()
@@ -266,7 +261,6 @@ pub fn analyse(
         }
         progress(n + 1, total);
     }
-    let _ = std::fs::remove_dir_all(&scratch);
     Ok(ContextReport {
         repo: repo
             .file_name()

@@ -159,28 +159,70 @@ pub fn join(
     let repo = &crate::history::whole_repo(repo);
     let pool = eligible(commits, options.include_bots);
     let sample = spread(&pool, options.sample);
-    // One scratch directory per call: two measurements in one process must not export and
-    // remove each other's trees.
-    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let scratch = std::env::temp_dir().join(format!(
-        "fp-join-{}-{}",
-        std::process::id(),
-        CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
+    let scratch = ScratchDir::create("fp-join")?;
     let mut rows = Vec::new();
     for (i, commit) in sample.iter().enumerate() {
         if !super::git::is_object_id(&commit.parent) {
             bail!("refusing parent id {:?}", commit.parent);
         }
-        let tree = scratch_tree(&scratch);
+        let tree = scratch_tree(scratch.path());
+        let tree_guard = ScratchDir::new(tree.clone());
         export(repo, &commit.parent, &tree)?;
         let result = rows_for(commit, &tree, options);
-        let _ = std::fs::remove_dir_all(&tree);
+        drop(tree_guard);
         rows.extend(result?);
         progress(i + 1, sample.len());
     }
-    let _ = std::fs::remove_dir_all(&scratch);
     Ok(rows)
+}
+
+/// Removes a scratch directory it created when dropped, so an error or panic doesn't leave it
+/// behind.
+pub(crate) struct ScratchDir {
+    path: std::path::PathBuf,
+}
+
+impl ScratchDir {
+    /// Makes a new scratch folder in the shared temporary folder: `PREFIX-<pid>-0`,
+    /// `PREFIX-<pid>-1`, ... until `create_dir` succeeds. A path already there, a file or a
+    /// link too, is skipped, so a folder this did not make is never removed. Use `new` only for
+    /// a tree inside a folder this created.
+    pub(crate) fn create(prefix: &str) -> Result<Self> {
+        Self::create_in(&std::env::temp_dir(), prefix)
+    }
+
+    fn create_in(parent: &Path, prefix: &str) -> Result<Self> {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating scratch folder {}", parent.display()))?;
+        let mut n = 0usize;
+        loop {
+            let path = parent.join(format!("{prefix}-{}-{n}", std::process::id()));
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Ok(Self { path }),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
+                Err(e) => {
+                    return Err(e)
+                        .with_context(|| format!("creating scratch folder {}", path.display()));
+                }
+            }
+        }
+    }
+
+    /// Removes `path` on drop, for a tree inside a folder `create` made; never call this for a
+    /// path in the shared temporary folder.
+    pub(crate) fn new(path: std::path::PathBuf) -> Self {
+        Self { path }
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
 }
 
 /// A fresh directory name under `scratch`: a counter, never anything read from a repository.
@@ -337,6 +379,9 @@ fn rows_for(commit: &CommitRecord, tree: &Path, options: &Options) -> Result<Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::Scratch;
+
+    static JOIN_SCRATCH_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn spreading_samples() {
@@ -367,6 +412,7 @@ mod tests {
 
     #[test]
     fn concurrent_joins_do_not_remove_each_others_trees() {
+        let _serial = JOIN_SCRATCH_TEST.lock().unwrap_or_else(|e| e.into_inner());
         fn repo(name: &str) -> (std::path::PathBuf, crate::mine::git::CommitRecord) {
             let dir = std::env::temp_dir()
                 .join(format!("fp-join-concurrent-{name}-{}", std::process::id()));
@@ -442,8 +488,121 @@ mod tests {
         let _ = std::fs::remove_dir_all(&rb);
     }
 
+    fn join_scratch_dirs() -> Vec<std::path::PathBuf> {
+        let prefix = format!("fp-join-{}-", std::process::id());
+        let mut dirs: Vec<_> = std::fs::read_dir(std::env::temp_dir())
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with(&prefix))
+            })
+            .collect();
+        dirs.sort();
+        dirs
+    }
+
+    #[test]
+    fn a_failed_export_removes_its_scratch_directory() {
+        let _serial = JOIN_SCRATCH_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let repo = Scratch::new(
+            std::env::temp_dir().join(format!("fp-join-failed-{}", std::process::id())),
+        );
+        let _ = std::fs::remove_dir_all(&*repo);
+        std::fs::create_dir_all(&*repo).unwrap();
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&*repo)
+            .args(["init", "-q", "-b", "main"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let parent = "f".repeat(40);
+        let commit = crate::mine::git::CommitRecord {
+            kind: "commit",
+            commit: parent.clone(),
+            parent: parent.clone(),
+            time: 0,
+            author: String::new(),
+            skipped: None,
+            bot: false,
+            message: Default::default(),
+            files: vec![crate::mine::git::FileChange {
+                path: "a.rs".into(),
+                renamed_from: None,
+                added: Some(1),
+                deleted: Some(0),
+                module: ".".into(),
+                language: Some(crate::lang::Language::Rust),
+            }],
+        };
+        let options = Options {
+            sample: 1,
+            exclude: Vec::new(),
+            hops: 1,
+            include_bots: false,
+        };
+        let before = join_scratch_dirs();
+        let err = join(&repo, &[commit], &options, |_, _| {}).unwrap_err();
+        let err = format!("{err:#}");
+        assert!(
+            err.contains(&format!("exporting {parent} failed")),
+            "error text changed: {err}"
+        );
+        assert_eq!(join_scratch_dirs(), before, "scratch directory left behind");
+    }
+
+    #[test]
+    fn a_scratch_dir_skips_existing_folders_and_files() {
+        let parent = std::env::temp_dir().join(format!("fp-scratch-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&parent);
+        let _cleanup = Scratch::new(parent.clone());
+        std::fs::create_dir_all(&parent).unwrap();
+        let prefix = "fp-case";
+        let existing = parent.join(format!("{prefix}-{}-0", std::process::id()));
+        std::fs::create_dir_all(&existing).unwrap();
+        let marker = existing.join("keep.txt");
+        std::fs::write(&marker, "x").unwrap();
+        let made = {
+            let guard = ScratchDir::create_in(&parent, prefix).unwrap();
+            let made = guard.path().to_path_buf();
+            assert_ne!(made, existing);
+            assert!(made.is_dir());
+            made
+        };
+        assert!(!made.exists(), "created scratch folder left behind");
+        assert!(marker.exists(), "existing scratch folder was removed");
+
+        let file_parent = parent.join("file-case");
+        std::fs::create_dir_all(&file_parent).unwrap();
+        let existing_file = file_parent.join(format!("{prefix}-{}-0", std::process::id()));
+        std::fs::write(&existing_file, "x").unwrap();
+        let made_file = {
+            let guard = ScratchDir::create_in(&file_parent, prefix).unwrap();
+            let made = guard.path().to_path_buf();
+            assert_ne!(made, existing_file);
+            made
+        };
+        assert!(!made_file.exists());
+        assert!(existing_file.is_file(), "existing file was removed");
+    }
+
+    #[test]
+    fn two_scratch_dirs_alive_at_once_are_different() {
+        let parent = std::env::temp_dir().join(format!("fp-scratch-two-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&parent);
+        let _cleanup = Scratch::new(parent.clone());
+        std::fs::create_dir_all(&parent).unwrap();
+        let first = ScratchDir::create_in(&parent, "fp-two").unwrap();
+        let second = ScratchDir::create_in(&parent, "fp-two").unwrap();
+        assert_ne!(first.path(), second.path());
+        assert!(first.path().is_dir() && second.path().is_dir());
+    }
+
     #[test]
     fn join_refuses_a_parent_that_is_not_an_id() {
+        let _serial = JOIN_SCRATCH_TEST.lock().unwrap_or_else(|e| e.into_inner());
         let mut c = crate::mine::git::CommitRecord {
             kind: "commit",
             commit: "a".repeat(40),

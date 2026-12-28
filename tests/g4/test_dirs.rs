@@ -308,6 +308,7 @@ fn measured_tests(cwd: &Path, paths: &[&str]) -> Vec<bool> {
 #[test]
 fn every_test_file_is_in_a_group_and_named_in_its_main() {
     let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let groups = ["g1", "g2", "g3", "g4"];
     for entry in std::fs::read_dir(&tests).unwrap() {
         let path = entry.unwrap().path();
         if path.extension().and_then(|e| e.to_str()) == Some("rs") {
@@ -317,8 +318,15 @@ fn every_test_file_is_in_a_group_and_named_in_its_main() {
                 path.file_stem().unwrap().to_string_lossy()
             );
         }
+        let is_group = groups.contains(&path.file_name().unwrap().to_str().unwrap_or(""));
+        if !is_group && path.is_dir() && path.join("main.rs").is_file() {
+            panic!(
+                "tests/{}/main.rs is a test program; move it into tests/g1..tests/g4 and add its `#[test]` functions to a module there",
+                path.file_name().unwrap().to_string_lossy()
+            );
+        }
     }
-    for group in ["g1", "g2", "g3", "g4"] {
+    for group in groups {
         let dir = tests.join(group);
         let main = std::fs::read_to_string(dir.join("main.rs")).unwrap();
         let declared: Vec<&str> = main
@@ -326,12 +334,30 @@ fn every_test_file_is_in_a_group_and_named_in_its_main() {
             .filter_map(|l| l.strip_prefix("mod "))
             .filter_map(|l| l.strip_suffix(';'))
             .collect();
-        for entry in std::fs::read_dir(&dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.extension().and_then(|e| e.to_str()) != Some("rs")
-                || path.file_name().unwrap() == "main.rs"
-            {
+        let mut files = Vec::new();
+        let mut stack = vec![dir.clone()];
+        while let Some(d) = stack.pop() {
+            for entry in std::fs::read_dir(&d).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                    files.push(path);
+                }
+            }
+        }
+        files.sort();
+        for path in files {
+            if path == dir.join("main.rs") {
                 continue;
+            }
+            let rel = path.strip_prefix(&dir).unwrap();
+            if rel.components().count() != 1 {
+                panic!(
+                    "tests/{group}/{} is in a sub-directory; move it directly into tests/{group} and add `mod {};` to tests/{group}/main.rs",
+                    rel.display(),
+                    path.file_stem().unwrap().to_string_lossy()
+                );
             }
             let name = path.file_stem().unwrap().to_str().unwrap();
             assert!(
