@@ -1127,6 +1127,204 @@ fn git_processes_do_not_grow_with_the_number_of_changes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `fp calibrate --dump` reads blobs through one lazy `git cat-file --batch` whatever the
+/// number of changed code files; a per-file `git cat-file blob` would grow with it.
+#[test]
+fn dump_asks_git_for_blobs_once_whatever_the_number_of_changed_code_files() {
+    let dir = scratch_dir("dump-blob-count");
+    let real = real_git();
+    let wrap = dir.join("bin");
+    wrapper(
+        &wrap,
+        "printf '%s\\n' \"$*\" >> \"$FP_GIT_LOG\"\nexec \"$FP_REAL_GIT\" \"$@\"\n",
+    );
+    let mut counts = Vec::new();
+    for files in [1usize, 4] {
+        let root = dir.join(format!("repo{files}"));
+        std::fs::create_dir_all(&root).unwrap();
+        git(&root, &["init", "-q", "-b", "main"], at(0, 0));
+        for i in 0..4 {
+            std::fs::write(
+                root.join(format!("f{i}.py")),
+                format!("def f{i}():\n    return 0\n"),
+            )
+            .unwrap();
+        }
+        git(&root, &["add", "."], at(0, 0));
+        git(&root, &["commit", "-q", "-m", "base"], at(0, 0));
+        for step in 1..=2 {
+            for i in 0..files {
+                std::fs::write(
+                    root.join(format!("f{i}.py")),
+                    format!("def f{i}():\n    return {step}\n"),
+                )
+                .unwrap();
+            }
+            git(&root, &["add", "."], at(step, 0));
+            git(
+                &root,
+                &["commit", "-q", "-m", &format!("feat: change {step}")],
+                at(step, 0),
+            );
+        }
+        let dump = dir.join(format!("dump{files}.jsonl"));
+        let log = dir.join(format!("log{files}.txt"));
+        let run = run_with_timeout(
+            {
+                let mut cmd = Command::new(env!("CARGO_BIN_EXE_fp"));
+                cmd.env("XDG_DATA_HOME", dir.join("xdg"))
+                    .env("FP_CACHE_DIR", "off")
+                    .env("PATH", wrapped_path(&wrap))
+                    .env("FP_REAL_GIT", &real)
+                    .env("FP_GIT_LOG", &log)
+                    .args([
+                        "calibrate",
+                        "--root",
+                        root.to_str().unwrap(),
+                        "--dry-run",
+                        "--dump",
+                        dump.to_str().unwrap(),
+                        "--max-changes",
+                        "100",
+                    ]);
+                cmd
+            },
+            Duration::from_secs(120),
+        );
+        assert!(
+            !run.timed_out,
+            "fp hung with {files} changed files: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let rows: Vec<serde_json::Value> = std::fs::read_to_string(&dump)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(rows.len(), 2, "two code changes in the dump");
+        assert!(
+            rows.iter().any(|r| r["change_measures"].is_object()),
+            "change measures were not measured: {rows:?}"
+        );
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(text.contains(" cat-file --batch"), "{text}");
+        counts.push(text.lines().count());
+    }
+    assert_eq!(
+        counts[0], counts[1],
+        "git starts grew with the number of changed code files: {counts:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `fp validate` reads a validated change's sides through one lazy `git cat-file --batch`
+/// whatever the number of changed code files; per-file `git show` would grow with it.
+#[test]
+fn validate_asks_git_for_blobs_once_whatever_the_number_of_changed_code_files() {
+    let dir = scratch_dir("validate-blob-count");
+    let real = real_git();
+    let wrap = dir.join("bin");
+    wrapper(
+        &wrap,
+        "printf '%s\\n' \"$*\" >> \"$FP_GIT_LOG\"\nexec \"$FP_REAL_GIT\" \"$@\"\n",
+    );
+    let mut counts = Vec::new();
+    for files in [1usize, 4] {
+        let root = dir.join(format!("repo{files}"));
+        std::fs::create_dir_all(&root).unwrap();
+        git(&root, &["init", "-q", "-b", "main"], at(-101, 0));
+        for i in 0..4 {
+            std::fs::write(
+                root.join(format!("f{i}.py")),
+                format!("def f{i}():\n    return 0\n"),
+            )
+            .unwrap();
+        }
+        std::fs::write(root.join("README.md"), "# count fixture\n").unwrap();
+        git(&root, &["add", "."], at(-101, 0));
+        git(&root, &["commit", "-q", "-m", "base"], at(-101, 0));
+        for step in 0..32 {
+            std::fs::write(
+                root.join("f0.py"),
+                format!("def f0():\n    return 0\n\ndef c{step}():\n    return {step}\n"),
+            )
+            .unwrap();
+            git(&root, &["add", "."], at(-100 + step, 0));
+            git(
+                &root,
+                &["commit", "-q", "-m", &format!("feat: c{step}")],
+                at(-100 + step, 0),
+            );
+        }
+        for i in 0..files {
+            std::fs::write(
+                root.join(format!("f{i}.py")),
+                format!("def f{i}():\n    return 1\n\ndef focused():\n    return 1\n"),
+            )
+            .unwrap();
+        }
+        git(&root, &["add", "."], at(4, 0));
+        git(&root, &["commit", "-q", "-m", "feat: focused"], at(4, 0));
+        std::fs::write(root.join("README.md"), "# count fixture\n\nmore\n").unwrap();
+        git(&root, &["add", "."], at(73, 12));
+        git(&root, &["commit", "-q", "-m", "docs: a note"], at(73, 12));
+        let report = dir.join(format!("report{files}.json"));
+        let log = dir.join(format!("log{files}.txt"));
+        let run = run_with_timeout(
+            {
+                let mut cmd = Command::new(env!("CARGO_BIN_EXE_fp"));
+                cmd.env("XDG_DATA_HOME", dir.join("xdg"))
+                    .env("FP_CACHE_DIR", "off")
+                    .env("PATH", wrapped_path(&wrap))
+                    .env("FP_REAL_GIT", &real)
+                    .env("FP_GIT_LOG", &log)
+                    .args([
+                        "validate",
+                        "--root",
+                        root.to_str().unwrap(),
+                        "--period",
+                        "week",
+                        "--from",
+                        "2026-01-05",
+                        "--to",
+                        "2026-01-05",
+                        "--max-changes",
+                        "1000",
+                        "--json",
+                        report.to_str().unwrap(),
+                    ]);
+                cmd
+            },
+            Duration::from_secs(120),
+        );
+        assert!(
+            !run.timed_out,
+            "fp hung with {files} changed files: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert!(
+            run.succeeded,
+            "validate failed with {files} files: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&report).unwrap()).unwrap();
+        assert_eq!(
+            value["changes"].as_array().unwrap().len(),
+            1,
+            "one validated change: {value}"
+        );
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(text.contains(" cat-file --batch"), "{text}");
+        counts.push(text.lines().count());
+    }
+    assert_eq!(
+        counts[0], counts[1],
+        "git starts grew with the number of changed code files: {counts:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A patch larger than the pipe buffer (80 KB of added lines) must be read while git writes it.
 #[test]
 fn a_patch_larger_than_the_pipe_buffer_does_not_block() {

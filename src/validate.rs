@@ -459,6 +459,7 @@ pub fn validate(
     let mut periods = Vec::new();
     let mut skipped = Vec::new();
     let mut changes: Vec<ChangeRow> = Vec::new();
+    let mut blobs = crate::blob_batch::BlobReader::new(repo);
     for (i, &start) in starts.iter().enumerate() {
         progress("validating", i + 1, starts.len());
         let end = period.next(start);
@@ -497,7 +498,7 @@ pub fn validate(
             if !observed(change.time, measured.head_time, window) {
                 continue;
             }
-            let changed = changed_files(repo, &change.parent, &change.commit)?;
+            let changed = changed_files(repo, &change.parent, &change.commit, &mut blobs)?;
             let added = review::added_of(repo, &tests, complex, &changed);
             let fixed_later = measured.fixed_within(change, window);
             rows.push(change_row(
@@ -827,7 +828,12 @@ fn auc(scores: &[(f64, bool)]) -> Option<f64> {
 
 /// A change's changed code files, each as `(name, before, after)` for `fp review`'s rules:
 /// `before` at `parent`, `after` at `commit` (`None` when the file isn't there).
-fn changed_files(repo: &Path, parent: &str, commit: &str) -> Result<Vec<review::ChangedFile>> {
+fn changed_files(
+    repo: &Path,
+    parent: &str,
+    commit: &str,
+    blobs: &mut crate::blob_batch::BlobReader,
+) -> Result<Vec<review::ChangedFile>> {
     let names = git(
         repo,
         &["diff", "--name-only", "-z", "--no-renames", parent, commit],
@@ -841,8 +847,8 @@ fn changed_files(repo: &Path, parent: &str, commit: &str) -> Result<Vec<review::
         if crate::lang::Language::of(Path::new(&name)).is_none() {
             continue;
         }
-        let before = git(repo, &["show", &format!("{parent}:{name}")]).ok();
-        let after = git(repo, &["show", &format!("{commit}:{name}")]).ok();
+        let before = blobs.bytes(&format!("{parent}:{name}"));
+        let after = blobs.bytes(&format!("{commit}:{name}"));
         out.push((name, before, after));
     }
     Ok(out)
@@ -1188,5 +1194,75 @@ mod tests {
         let ties = [(0.5, true), (0.5, false)];
         assert_eq!(auc(&ties), Some(0.5));
         assert_eq!(auc(&[(0.5, false)]), None);
+    }
+
+    #[test]
+    fn a_directory_at_either_side_is_not_file_text_in_changed_files() {
+        let repo = std::env::temp_dir().join(format!("fp-validate-nonblob-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| -> String {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {:?}", out.stderr);
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        let commit = |files: &[(&str, &str)]| -> String {
+            for entry in std::fs::read_dir(&repo).unwrap() {
+                let path = entry.unwrap().path();
+                if path.file_name().is_some_and(|n| n != ".git") {
+                    if path.is_dir() {
+                        std::fs::remove_dir_all(&path).unwrap();
+                    } else {
+                        std::fs::remove_file(&path).unwrap();
+                    }
+                }
+            }
+            for (path, body) in files {
+                let path = repo.join(path);
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent).unwrap();
+                }
+                std::fs::write(path, body).unwrap();
+            }
+            git(&["add", "-A"]);
+            git(&["commit", "-q", "-m", "c"]);
+            git(&["rev-parse", "HEAD"]).trim().to_owned()
+        };
+        git(&["init", "-q"]);
+        let a = commit(&[("d.py/inner.py", "q = 1\n")]);
+        let b = commit(&[("d.py", "def inner():\n    return inner_val\n")]);
+        let c = commit(&[("d.py/inner.py", "x = 1\n")]);
+        let mut blobs = crate::blob_batch::BlobReader::new(&repo);
+        let by_name = |files: Vec<review::ChangedFile>| {
+            files
+                .into_iter()
+                .map(|(name, before, after)| (name, (before, after)))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let dir_to_file = by_name(changed_files(&repo, &a, &b, &mut blobs).unwrap());
+        assert_eq!(
+            dir_to_file["d.py"],
+            (None, Some(b"def inner():\n    return inner_val\n".to_vec()))
+        );
+        assert_eq!(
+            dir_to_file["d.py/inner.py"],
+            (Some(b"q = 1\n".to_vec()), None)
+        );
+        let file_to_dir = by_name(changed_files(&repo, &b, &c, &mut blobs).unwrap());
+        assert_eq!(
+            file_to_dir["d.py"],
+            (Some(b"def inner():\n    return inner_val\n".to_vec()), None)
+        );
+        assert_eq!(
+            file_to_dir["d.py/inner.py"],
+            (None, Some(b"x = 1\n".to_vec()))
+        );
+        let _ = std::fs::remove_dir_all(&repo);
     }
 }

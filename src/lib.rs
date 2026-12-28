@@ -3,6 +3,7 @@
 pub mod activity;
 pub mod activity_fetch;
 pub mod attributes;
+mod blob_batch;
 pub mod branches;
 pub mod calibrate;
 pub mod change;

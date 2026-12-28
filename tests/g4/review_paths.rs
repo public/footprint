@@ -2,8 +2,17 @@
 //! measures the files in parallel: awkward paths, a file new on one side, a symlink and a large
 //! file come out as they did with one `git show` per file, in the same order on 1 and 8 threads.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+
+/// Removes a test's scratch folder at the end, also when an assertion fails.
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 /// A function of `n` branches.
 fn func(name: &str, n: usize) -> String {
@@ -58,6 +67,7 @@ fn awkward_paths_read_as_one_git_show_each_did() {
     let root = std::env::temp_dir().join(format!("fp-review-paths-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
+    let _scratch = Scratch(root.clone());
     git(&root, &["init", "-q"]);
     // Grown in the change: with a space, non-ASCII letters, a quote, a line break, a leading dash.
     let grown = [
@@ -124,5 +134,4 @@ fn awkward_paths_read_as_one_git_show_each_did() {
         review(&root, "1", &["--json"]),
         review(&root, "8", &["--json"])
     );
-    std::fs::remove_dir_all(&root).unwrap();
 }

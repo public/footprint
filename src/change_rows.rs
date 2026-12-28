@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 
+use crate::blob_batch::BlobReader;
 use crate::change::{self, Change, Edit, Setup};
 use crate::dead::sweep::Packaging;
 use crate::mine::snapshot_tree::{ReuseTree, remove_tree};
@@ -71,16 +72,12 @@ fn differing(repo: &Path, parent: &str, commit: &str) -> Result<Vec<Differing>> 
 }
 
 /// The bytes of the blob `sha`.
-fn blob(repo: &Path, sha: Option<&String>) -> Result<Option<Vec<u8>>> {
+fn blob(blobs: &mut BlobReader, sha: Option<&String>) -> Result<Option<Vec<u8>>> {
     let Some(sha) = sha else { return Ok(None) };
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["cat-file", "blob", sha])
-        .output()
-        .context("running git cat-file")?;
-    anyhow::ensure!(out.status.success(), "git cat-file blob {sha} failed");
-    Ok(Some(out.stdout))
+    let Some(bytes) = blobs.bytes(sha) else {
+        anyhow::bail!("git cat-file blob {sha} failed");
+    };
+    Ok(Some(bytes))
 }
 
 /// What a change did, for each `(commit, parent)` of `changes`, in order (oldest first is
@@ -97,36 +94,48 @@ pub fn measure_changes(
         std::process::id(),
         CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
-    let cache = Arc::new(crate::walk::Cache::default());
-    let mut tree = ReuseTree::default();
+    let mut state = ChangeState {
+        cache: Arc::new(crate::walk::Cache::default()),
+        tree: ReuseTree::default(),
+        blobs: BlobReader::new(repo),
+    };
     let label = repo.to_string_lossy().into_owned();
     let mut out = Vec::with_capacity(changes.len());
     for (i, (commit, parent)) in changes.iter().enumerate() {
-        out.push(one(
-            repo, &label, &scratch, &mut tree, &cache, commit, parent,
-        ));
+        out.push(one(repo, &label, &scratch, &mut state, commit, parent));
         progress(i + 1, changes.len());
     }
-    tree.discard();
+    state.tree.discard();
     remove_tree(&scratch);
     out
+}
+
+struct ChangeState {
+    cache: Arc<crate::walk::Cache>,
+    tree: ReuseTree,
+    blobs: BlobReader,
 }
 
 fn one(
     repo: &Path,
     label: &str,
     scratch: &Path,
-    tree: &mut ReuseTree,
-    cache: &Arc<crate::walk::Cache>,
+    state: &mut ChangeState,
     commit: &str,
     parent: &str,
 ) -> Result<Change> {
-    let root = tree
+    let root = state
+        .tree
         .prepare(scratch, label, repo, commit)
         .with_context(|| format!("exporting {commit}"))?;
-    cache.begin_snapshot();
-    let loaded = crate::project::measure_tree(&root, Some(cache), &Default::default(), &root);
-    cache.evict_unused(KEEP_SNAPSHOTS);
+    state.cache.begin_snapshot();
+    let loaded = crate::project::measure_tree(
+        &root,
+        Some(state.cache.as_ref()),
+        &Default::default(),
+        &root,
+    );
+    state.cache.evict_unused(KEEP_SNAPSHOTS);
     let tf = loaded.with_context(|| format!("measuring {commit}"))?;
     let visible = crate::walk::Visible::new(&root, &tf.exclude, tf.left_out.clone())?;
     let mut edits = Vec::new();
@@ -141,11 +150,11 @@ fn one(
         if !is_code && !metadata && !bare {
             continue;
         }
-        let before = blob(repo, d.old.as_ref())?;
+        let before = blob(&mut state.blobs, d.old.as_ref())?;
         if is_code {
             // The walk's own answer: a file it would not have measured is not there.
             let before = visible.keep(rel, before.clone());
-            let after = visible.keep(rel, blob(repo, d.new.as_ref())?);
+            let after = visible.keep(rel, blob(&mut state.blobs, d.new.as_ref())?);
             if before.is_some() || after.is_some() {
                 edits.push(Edit {
                     path: crate::walk::tidy(&root.join(&d.path))
@@ -213,8 +222,12 @@ mod tests {
     #[test]
     fn a_blob_git_cannot_give_is_an_error_and_a_side_without_the_file_is_none() {
         let repo = std::env::current_dir().unwrap();
-        assert!(blob(&repo, None).unwrap().is_none());
+        let mut blobs = BlobReader::new(&repo);
+        assert!(blob(&mut blobs, None).unwrap().is_none());
         let missing = "0123456789abcdef0123456789abcdef01234567".to_owned();
-        assert!(blob(&repo, Some(&missing)).is_err());
+        assert_eq!(
+            blob(&mut blobs, Some(&missing)).unwrap_err().to_string(),
+            format!("git cat-file blob {missing} failed")
+        );
     }
 }

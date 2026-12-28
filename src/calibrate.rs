@@ -1861,6 +1861,24 @@ pub fn stale(repo: &Path, c: &Calibration) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+    use std::time::Duration;
+
+    /// Run a test body that drives a real child process in a worker thread and wait at most
+    /// 120 seconds for it: if the stream protocol stops draining or misses its end mark, the
+    /// child hangs forever and the test fails at this limit instead of blocking the test runner.
+    /// 120 seconds is generous, since a CI machine can be several times slower than a workstation.
+    fn within<T: Send + 'static>(what: &str, body: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(body());
+        });
+        match rx.recv_timeout(Duration::from_secs(120)) {
+            Ok(value) => value,
+            Err(RecvTimeoutError::Timeout) => panic!("{what} timed out after 120 seconds"),
+            Err(RecvTimeoutError::Disconnected) => panic!("{what} panicked before returning"),
+        }
+    }
 
     #[test]
     fn mantel_haenszel_compares_within_size_strata() {
@@ -2552,6 +2570,13 @@ mod tests {
     /// read them, from one long-lived names stream and one patches stream.
     #[test]
     fn streams_read_each_shape_of_change_once() {
+        within(
+            "streams_read_each_shape_of_change_once",
+            streams_read_each_shape_of_change_once_body,
+        );
+    }
+
+    fn streams_read_each_shape_of_change_once_body() {
         let dir = std::env::temp_dir().join(format!("fp-stream-shapes-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -2563,6 +2588,30 @@ mod tests {
             .unwrap()
             .trim()
             .to_owned()
+        };
+        let run_stdin = |args: &[&str], input: &str| -> String {
+            use std::io::Write as _;
+            use std::process::Stdio;
+            let mut child = crate::diff_text::command(&dir)
+                .args(args)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(input.as_bytes())
+                .unwrap();
+            let out = child.wait_with_output().unwrap();
+            assert!(
+                out.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
         };
         let commit = |message: &str| {
             run(&["add", "-A"]);
@@ -2581,8 +2630,6 @@ mod tests {
         let next = commit("next");
         run(&["mv", "old.py", "renamed.py"]);
         let renamed = commit("rename");
-        std::fs::write(dir.join("line\nbreak.py"), "d = 4\n").unwrap();
-        let newline_name = commit("newline name");
         run(&["checkout", "-q", "-b", "side"]);
         std::fs::write(dir.join("side.py"), "e = 5\n").unwrap();
         let side = commit("side");
@@ -2595,6 +2642,17 @@ mod tests {
             std::fs::write(dir.join(name), "g = 7\n").unwrap();
         }
         let many = commit("many");
+        // A name with a line break is put into git only, never on disk: a file with such a
+        // name can't be saved with the box if the test is stopped.
+        let blob = run_stdin(&["hash-object", "-w", "--stdin"], "d = 4\n");
+        run(&[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("100644,{blob},line\nbreak.py"),
+        ]);
+        run(&["commit", "-q", "-m", "newline name"]);
+        let newline_name = run(&["rev-parse", "HEAD"]);
         run(&[
             "update-index",
             "--add",
@@ -2725,6 +2783,13 @@ mod tests {
     /// stays in the patch, and the next change still reads.
     #[test]
     fn stream_patch_keeps_a_line_ending_in_end_more_changes_and_a_second_file() {
+        within(
+            "stream_patch_keeps_a_line_ending_in_end_more_changes_and_a_second_file",
+            stream_patch_keeps_a_line_ending_in_end_more_changes_and_a_second_file_body,
+        );
+    }
+
+    fn stream_patch_keeps_a_line_ending_in_end_more_changes_and_a_second_file_body() {
         let dir = end_mark_repo("ending");
         std::fs::write(dir.join("a.py"), "start = 0\ncontext = 1 //end\nend = 0\n").unwrap();
         std::fs::write(dir.join("b.py"), "b = 0\n").unwrap();
@@ -2755,6 +2820,13 @@ mod tests {
     /// A changed line that is exactly `//end` stays in the patch, and the next change reads.
     #[test]
     fn stream_patch_keeps_a_line_that_is_only_end() {
+        within(
+            "stream_patch_keeps_a_line_that_is_only_end",
+            stream_patch_keeps_a_line_that_is_only_end_body,
+        );
+    }
+
+    fn stream_patch_keeps_a_line_that_is_only_end_body() {
         let dir = end_mark_repo("only");
         std::fs::write(dir.join("only.py"), "value = 0\n").unwrap();
         end_mark_commit(&dir, "base");
@@ -2781,6 +2853,13 @@ mod tests {
     /// patch, and the next change reads.
     #[test]
     fn stream_patch_keeps_end_as_the_last_line_with_a_final_newline() {
+        within(
+            "stream_patch_keeps_end_as_the_last_line_with_a_final_newline",
+            stream_patch_keeps_end_as_the_last_line_with_a_final_newline_body,
+        );
+    }
+
+    fn stream_patch_keeps_end_as_the_last_line_with_a_final_newline_body() {
         let dir = end_mark_repo("last-newline");
         std::fs::write(dir.join("last.py"), "value = 0\n").unwrap();
         end_mark_commit(&dir, "base");
@@ -2806,6 +2885,13 @@ mod tests {
     /// patch, and the next change reads.
     #[test]
     fn stream_patch_keeps_end_as_the_last_line_without_a_final_newline() {
+        within(
+            "stream_patch_keeps_end_as_the_last_line_without_a_final_newline",
+            stream_patch_keeps_end_as_the_last_line_without_a_final_newline_body,
+        );
+    }
+
+    fn stream_patch_keeps_end_as_the_last_line_without_a_final_newline_body() {
         let dir = end_mark_repo("last-no-newline");
         std::fs::write(dir.join("last.py"), "value = 0\n").unwrap();
         end_mark_commit(&dir, "base");
@@ -2832,6 +2918,13 @@ mod tests {
     /// than the real mark, stays whole, and the next change reads.
     #[test]
     fn stream_patch_keeps_a_huge_patch_with_a_lookalike_end_mark() {
+        within(
+            "stream_patch_keeps_a_huge_patch_with_a_lookalike_end_mark",
+            stream_patch_keeps_a_huge_patch_with_a_lookalike_end_mark_body,
+        );
+    }
+
+    fn stream_patch_keeps_a_huge_patch_with_a_lookalike_end_mark_body() {
         let dir = end_mark_repo("huge");
         std::fs::write(dir.join("base.py"), "base = 0\n").unwrap();
         end_mark_commit(&dir, "base");
@@ -2919,6 +3012,27 @@ mod tests {
         );
         let mut r = one(b"line //end\nonly\n");
         assert_eq!(read_until_mark(&mut r, END_MARK, b'\n').unwrap(), None);
+    }
+
+    /// A child that writes far more than a pipe buffer to stderr before its answer must not
+    /// block the request: StdinDiff drains stderr in its own thread.
+    #[test]
+    fn a_child_writing_a_lot_of_stderr_before_answering_does_not_block_the_request() {
+        within(
+            "a_child_writing_a_lot_of_stderr_before_answering_does_not_block_the_request",
+            || {
+                let mut cmd = Command::new("sh");
+                cmd.args([
+                    "-c",
+                    "head -c 400000 /dev/zero | tr '\\000' x >&2; read line; printf '//end\\n'",
+                ]);
+                let mut stream = StdinDiff::start(cmd, "fake diff-tree", b'\n').unwrap();
+                let head = "a".repeat(40);
+                let parent = "b".repeat(40);
+                assert_eq!(stream.request(&head, &parent).unwrap(), Vec::<u8>::new());
+                stream.finish().unwrap();
+            },
+        );
     }
 
     #[test]

@@ -60,6 +60,15 @@ fn world(name: &str) -> (PathBuf, PathBuf) {
     (root, sub)
 }
 
+/// Removes a test's scratch folder at the end, also when an assertion fails.
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// A repository `par` with `a.py` committed.
 fn parent(root: &Path) -> PathBuf {
     let par = root.join("par");
@@ -328,6 +337,7 @@ fn a_lost_base_object_is_an_error_for_a_code_file_and_packaging_files() {
 fn a_changed_name_that_is_not_utf8_is_left_out() {
     use std::os::unix::ffi::OsStrExt;
     let (root, _) = world("non-utf8");
+    let _scratch = Scratch(root.clone());
     let par = parent(&root);
     let odd = std::ffi::OsStr::from_bytes(b"bad\xff.py");
     std::fs::write(par.join(odd), "x = 1\n").unwrap();
@@ -358,12 +368,20 @@ fn check_lossy_files(par: &Path, args: &[&str]) {
 }
 
 #[cfg(unix)]
-fn lossy_base(name: &str) -> (PathBuf, &'static std::ffi::OsStr, &'static std::ffi::OsStr) {
+fn lossy_base(
+    name: &str,
+) -> (
+    PathBuf,
+    &'static std::ffi::OsStr,
+    &'static std::ffi::OsStr,
+    Scratch,
+) {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
     let valid = OsStr::from_bytes(b"bad\xef\xbf\xbd.py");
     let invalid = OsStr::from_bytes(b"bad\xff.py");
     let (root, _) = world(name);
+    let scratch = Scratch(root.clone());
     let par = parent(&root);
     std::fs::write(par.join(valid), "x = 1\n").unwrap();
     std::fs::write(par.join(invalid), "x = 1\n").unwrap();
@@ -372,13 +390,13 @@ fn lossy_base(name: &str) -> (PathBuf, &'static std::ffi::OsStr, &'static std::f
     std::fs::write(par.join("a.py"), EDITED).unwrap();
     std::fs::write(par.join(valid), "x = 2\n").unwrap();
     std::fs::write(par.join(invalid), "x = 2\n").unwrap();
-    (par, valid, invalid)
+    (par, valid, invalid, scratch)
 }
 
 #[cfg(unix)]
 #[test]
 fn a_valid_utf8_name_wins_over_an_invalid_one_when_staged() {
-    let (par, _, _) = lossy_base("lossy-staged");
+    let (par, _, _, _scratch) = lossy_base("lossy-staged");
     git(&par, &["add", "-A"]);
     check_lossy_files(&par, &["--staged", "--json", "--no-history"]);
 }
@@ -386,7 +404,7 @@ fn a_valid_utf8_name_wins_over_an_invalid_one_when_staged() {
 #[cfg(unix)]
 #[test]
 fn a_valid_utf8_name_wins_over_an_invalid_one_in_the_working_tree() {
-    let (par, _, _) = lossy_base("lossy-working");
+    let (par, _, _, _scratch) = lossy_base("lossy-working");
     check_lossy_files(&par, &["--base", "HEAD", "--json", "--no-history"]);
 }
 
@@ -400,6 +418,7 @@ fn a_valid_untracked_name_wins_over_an_invalid_tracked_one() {
     let valid = OsStr::from_bytes(b"bad\xef\xbf\xbd.py");
     let invalid = OsStr::from_bytes(b"bad\xff.py");
     let (root, _) = world("lossy-untracked");
+    let _scratch = Scratch(root.clone());
     let par = parent(&root);
     std::fs::write(par.join(invalid), "x = 1\n").unwrap();
     git(&par, &["add", "-A"]);

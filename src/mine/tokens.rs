@@ -423,7 +423,7 @@ enum Side {
 }
 
 /// A file's text before the change: the identifiers it already used.
-type Before<'a> = &'a dyn Fn(&str) -> Option<String>;
+type Before<'a> = &'a mut dyn FnMut(&str) -> Option<String>;
 
 fn measure(p: &Project, repo_dir: &Path, task: &Task, side: Side, before: Before) -> TaskCode {
     let relative = crate::overview::relative_to(&p.base);
@@ -815,11 +815,12 @@ fn commit_times<'c>(
     times
 }
 
-/// What one `measure_snapshots` call carries between snapshots: the file-measurement cache
-/// and the repository's reusable tree.
+/// What one `measure_snapshots` call carries between snapshots: the file-measurement cache,
+/// the repository's reusable tree, and its blob reader.
 #[derive(Default)]
 struct SnapshotState {
     cache: Option<(String, std::sync::Arc<crate::walk::Cache>)>,
+    blobs: Option<(String, crate::blob_batch::BlobReader)>,
     tree: ReuseTree,
 }
 
@@ -844,6 +845,9 @@ fn measure_at<'a>(
             return ts.len();
         }
     };
+    if state.blobs.as_ref().is_none_or(|(r, _)| r != repo) {
+        state.blobs = Some((repo.to_owned(), crate::blob_batch::BlobReader::new(&dir)));
+    }
     let tree = match state.tree.prepare(scratch, repo, &dir, commit) {
         Ok(tree) => tree,
         Err(e) => {
@@ -876,16 +880,27 @@ fn measure_at<'a>(
             return ts.len();
         }
     };
-    for &t in ts {
-        let m = match side {
-            Side::Base => measure(&p, &tree, t, side, &|path| {
-                std::fs::read_to_string(tree.join(path)).ok()
-            }),
-            Side::Head => measure(&p, &tree, t, side, &|path| {
-                super::git::show(&dir, &t.base_commit, path)
-            }),
-        };
-        out.push((t, m));
+    match side {
+        Side::Base => {
+            for &t in ts {
+                let mut before = |path: &str| std::fs::read_to_string(tree.join(path)).ok();
+                let m = measure(&p, &tree, t, side, &mut before);
+                out.push((t, m));
+            }
+        }
+        Side::Head => {
+            let blobs = &mut state
+                .blobs
+                .as_mut()
+                .expect("blobs set for the repository above")
+                .1;
+            for &t in ts {
+                let base = &t.base_commit;
+                let mut before = |path: &str| blobs.text(&format!("{base}:{path}"));
+                let m = measure(&p, &tree, t, side, &mut before);
+                out.push((t, m));
+            }
+        }
     }
     0
 }
@@ -1342,5 +1357,122 @@ mod tests {
         assert_eq!(n("comment_share_added"), 4);
         assert_eq!(n("comments_added"), 5);
         assert_eq!(n("patch_lines"), 5);
+    }
+
+    #[test]
+    fn a_directory_at_the_base_is_no_file_text_for_new_symbols() {
+        let root = std::env::temp_dir().join(format!("fp-tokens-nonblob-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let git = |repo: &Path, args: &[&str]| -> String {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(repo)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {:?}", out.stderr);
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        let make = |name: &str,
+                    base: &[(&str, &str)],
+                    head: &[(&str, &str)]|
+         -> (std::path::PathBuf, String, String, String) {
+            let repo = root.join(name);
+            std::fs::create_dir_all(&repo).unwrap();
+            let write = |files: &[(&str, &str)]| {
+                for entry in std::fs::read_dir(&repo).unwrap() {
+                    let path = entry.unwrap().path();
+                    if path.file_name().is_some_and(|n| n != ".git") {
+                        if path.is_dir() {
+                            std::fs::remove_dir_all(&path).unwrap();
+                        } else {
+                            std::fs::remove_file(&path).unwrap();
+                        }
+                    }
+                }
+                for (path, body) in files {
+                    let path = repo.join(path);
+                    if let Some(parent) = path.parent() {
+                        std::fs::create_dir_all(parent).unwrap();
+                    }
+                    std::fs::write(path, body).unwrap();
+                }
+                git(&repo, &["add", "-A"]);
+                git(&repo, &["commit", "-q", "-m", "c"]);
+            };
+            git(&repo, &["init", "-q"]);
+            write(base);
+            let base_commit = git(&repo, &["rev-parse", "HEAD"]).trim().to_owned();
+            write(head);
+            let head_commit = git(&repo, &["rev-parse", "HEAD"]).trim().to_owned();
+            let patch = git(&repo, &["diff", base_commit.as_str(), head_commit.as_str()]);
+            (repo, base_commit, head_commit, patch)
+        };
+        let (dir_repo, dir_base, dir_head, dir_patch) = make(
+            "dir",
+            &[("d.py/inner.py", "q = 1\n"), ("keep.py", "keep = 0\n")],
+            &[
+                ("d.py", "def inner():\n    return inner_val\n"),
+                ("keep.py", "keep = 0\n"),
+            ],
+        );
+        let (abs_repo, abs_base, abs_head, abs_patch) = make(
+            "abs",
+            &[("keep.py", "keep = 0\n")],
+            &[
+                ("d.py", "def inner():\n    return inner_val\n"),
+                ("keep.py", "keep = 0\n"),
+            ],
+        );
+        let dir_task = Task {
+            instance_id: "dir".into(),
+            repo: "dir".into(),
+            base_commit: dir_base.clone(),
+            head_commit: Some(dir_head),
+            patch: dir_patch,
+        };
+        let abs_task = Task {
+            instance_id: "abs".into(),
+            repo: "abs".into(),
+            base_commit: abs_base.clone(),
+            head_commit: Some(abs_head),
+            patch: abs_patch,
+        };
+        let mut by_snapshot: BTreeMap<(String, String), Vec<&Task>> = BTreeMap::new();
+        by_snapshot
+            .entry(("dir".into(), dir_base))
+            .or_default()
+            .push(&dir_task);
+        by_snapshot
+            .entry(("abs".into(), abs_base))
+            .or_default()
+            .push(&abs_task);
+        let dir_repo_for = dir_repo.clone();
+        let abs_repo_for = abs_repo.clone();
+        let (measured, skipped) = measure_snapshots(
+            &by_snapshot,
+            |repo| {
+                Ok(if repo == "dir" {
+                    dir_repo_for.clone()
+                } else {
+                    abs_repo_for.clone()
+                })
+            },
+            &mut |_, _, _| {},
+        );
+        assert_eq!(skipped, 0);
+        assert_eq!(measured.len(), 2);
+        let value = |id: &str| {
+            measured
+                .iter()
+                .find(|t| t.instance_id == id)
+                .unwrap()
+                .values["new_symbols"]
+        };
+        // A directory is no file text: its listing used to make `inner` look known at base.
+        assert_eq!(value("dir"), 2.0);
+        assert_eq!(value("dir"), value("abs"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

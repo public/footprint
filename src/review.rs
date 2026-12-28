@@ -593,7 +593,7 @@ fn batch(repo: &Path, specs: &[String]) -> Option<Vec<Option<Vec<u8>>>> {
             let _ = w.flush();
             // `stdin` drops here: git sees the end of the requests.
         });
-        let got = answers(specs, &mut stdout);
+        let got = crate::blob_batch::answers(specs, &mut stdout);
         if got.is_none() {
             // So the thread writing the requests, if git is no longer reading, gets an error.
             let _ = child.kill();
@@ -602,48 +602,6 @@ fn batch(repo: &Path, specs: &[String]) -> Option<Vec<Option<Vec<u8>>>> {
     });
     let _ = child.wait();
     got
-}
-
-/// The most `answers` reserves before the bytes of an object have arrived.
-const FIRST_RESERVE: usize = 1 << 20;
-
-/// What `git cat-file --batch` answered (`stdout`) for each of `specs`, as `batch` reads it:
-/// `None` where it isn't as expected, or shorter than it announced. The size it announces is
-/// no more than a claim until the bytes have come: the buffer starts at `FIRST_RESERVE` at most
-/// and grows with what arrives.
-fn answers(specs: &[String], stdout: &mut impl std::io::BufRead) -> Option<Vec<Option<Vec<u8>>>> {
-    use std::io::Read;
-    let mut got: Vec<Option<Vec<u8>>> = Vec::with_capacity(specs.len());
-    for _ in specs {
-        let mut head = String::new();
-        if stdout.read_line(&mut head).ok()? == 0 {
-            return None;
-        }
-        let head = head.trim_end_matches('\n');
-        let mut parts = head.rsplitn(3, ' ');
-        let last = parts.next()?;
-        if last == "missing" || last == "ambiguous" {
-            got.push(None);
-            continue;
-        }
-        let size: usize = last.parse().ok()?;
-        let kind = parts.next()?;
-        let mut body = Vec::with_capacity(size.min(FIRST_RESERVE));
-        let mut object = std::io::Read::take(&mut *stdout, size as u64);
-        let read = if kind == "blob" {
-            object.read_to_end(&mut body).ok()?
-        } else {
-            // A tree or a commit is no file: its bytes are read past, not kept.
-            std::io::copy(&mut object, &mut std::io::sink()).ok()? as usize
-        };
-        if read != size {
-            return None;
-        }
-        let mut newline = [0u8; 1];
-        stdout.read_exact(&mut newline).ok()?;
-        got.push((kind == "blob").then_some(body));
-    }
-    Some(got)
 }
 
 /// The lines a change adds, for guidance diff triggers: git diff -U0 (staged against HEAD or
@@ -1875,6 +1833,7 @@ fn count(n: usize, noun: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::blob_batch::answers;
 
     /// A repository of its own with `big` (3 MB), `small`, and `dir/` in its one commit.
     fn blob_repo(name: &str) -> PathBuf {
