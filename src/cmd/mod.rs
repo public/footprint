@@ -1,5 +1,7 @@
 //! fp's commands, one module each; main.rs parses and dispatches.
 
+mod progress;
+
 pub mod activity;
 pub mod calibrate;
 pub mod check;

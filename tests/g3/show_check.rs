@@ -942,22 +942,28 @@ fn fp_calibrate_leaves_recent_changes_out_and_counts_fixes_within_the_window() {
         );
     };
     // Ten files to change (a change is measured at its parent, so it has to change files that
-    // exist there).
+    // exist there), and one test file, changed twice on its own.
     let mut text: Vec<String> = (0..10)
         .map(|m| format!("def base{m}():\n    return {m}\n"))
         .collect();
     for (m, t) in text.iter().enumerate() {
         std::fs::write(root.join(format!("m{m}.py")), t).unwrap();
     }
+    std::fs::write(
+        root.join("test_only.py"),
+        "def test_seed():\n    assert True\n",
+    )
+    .unwrap();
     git(&["init", "-q", "-b", "main"], 0);
     git(&["add", "."], 0);
     git(&["commit", "-q", "-m", "feat: the files"], 0);
     // 60 changes, one every two days (days 2..120); five fixes at days 40..72, each 38 days
-    // after the change it blames (days 2, 10, 18, 26, 34).
+    // after the change it blames (days 2, 10, 18, 26, 34); two test-only commits (days 1, 3).
     let fixes: Vec<(i64, usize)> = (0..5usize).map(|j| (40 + 8 * j as i64, 4 * j)).collect();
     let mut events: Vec<(i64, bool, usize)> = (0..60usize)
         .map(|i| (2 * (i as i64 + 1), false, i))
         .chain(fixes.iter().map(|&(day, i)| (day, true, i)))
+        .chain([(1, false, 1000), (3, false, 1001)])
         .collect();
     events.sort_by_key(|&(day, fix, _)| (day, fix));
     for (day, is_fix, i) in events {
@@ -980,6 +986,16 @@ fn fp_calibrate_leaves_recent_changes_out_and_counts_fixes_within_the_window() {
                 ],
                 day,
             );
+        } else if i >= 1000 {
+            std::fs::write(
+                root.join("test_only.py"),
+                format!(
+                    "def test_seed():\n    assert True\n\n\ndef test_added{i}():\n    assert True\n"
+                ),
+            )
+            .unwrap();
+            git(&["add", "."], day);
+            git(&["commit", "-q", "-m", &format!("test: f{i}")], day);
         } else {
             let body = if i % 4 == 0 {
                 "    try:\n        g()\n    except Exception:\n        pass\n".to_owned()
@@ -1007,15 +1023,24 @@ fn fp_calibrate_leaves_recent_changes_out_and_counts_fixes_within_the_window() {
             String::from_utf8_lossy(&out.stderr)
         );
         let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
         let cal: serde_json::Value = serde_json::from_str(
             &std::fs::read_to_string(root.join("footprint.calibration.json")).unwrap(),
         )
         .unwrap();
-        (said, cal)
+        (said, err, cal)
     };
-    // A 30-day window: HEAD is at day 120, so only changes made by day 90 are observed (50 of
-    // the 65), and the fixes at 38 days are too late to count.
-    let (said, cal) = calibrate(&["--window", "30"]);
+    let measured = |cal: &serde_json::Value| -> u64 {
+        cal["changes"].as_u64().unwrap()
+            + cal["unobserved"].as_u64().unwrap()
+            + cal["without_code"].as_u64().unwrap()
+    };
+    // A 30-day window: HEAD is at day 120, so only code changes made by day 90 are observed
+    // (50 of 67 measured), two had no measured code file left and 15 code changes are too young;
+    // the fixes at 38 days are too late to count.
+    let (said, err, cal) = calibrate(&["--window", "30"]);
+    assert_eq!(cal["without_code"], 2, "{cal}");
+    assert_eq!(measured(&cal), 67, "{cal}");
     assert_eq!(cal["window_days"], 30.0, "{cal}");
     assert_eq!(cal["window"], "given", "{cal}");
     assert_eq!(cal["changes"], 50, "{cal}");
@@ -1024,33 +1049,56 @@ fn fp_calibrate_leaves_recent_changes_out_and_counts_fixes_within_the_window() {
     assert_eq!(cal["date_control"], false, "{cal}");
     assert_eq!(cal["fix_delays"]["count"], 5, "{cal}");
     assert_eq!(cal["fix_delays"]["median_days"], 38.0, "{cal}");
-    assert!(said.contains("window 30.0 days (given)"), "{said}");
+    let first = said.lines().next().unwrap();
     assert!(
-        said.contains("15 changes younger than the window left out"),
+        first.starts_with("67 changes measured, 50 used, from ")
+            && first.ends_with("; 0 of them fixed later"),
+        "{first}"
+    );
+    assert!(
+        said.contains(
+            "left out: 2 with no code file left to measure (only tests or files fp leaves out, or code moved to one of those)"
+        ),
         "{said}"
     );
+    assert!(
+        said.contains(
+            "left out: 15 younger than the window (too early to say whether they needed a fix)"
+        ),
+        "{said}"
+    );
+    assert!(
+        err.contains("measuring the version before 0/2")
+            && err.contains("measuring the version before 1/2"),
+        "{err}"
+    );
+    assert!(said.contains("window 30.0 days (given)"), "{said}");
     assert!(
         said.contains("only 50 changes remain after the window"),
         "{said}"
     );
     // A 40-day window: the fixes at 38 days count, and the five changes they blame are fixed
     // later.
-    let (_said, cal) = calibrate(&["--window", "40"]);
+    let (_said, _err, cal) = calibrate(&["--window", "40"]);
     assert_eq!(cal["changes"], 45, "{cal}");
     assert_eq!(cal["unobserved"], 20, "{cal}");
+    assert_eq!(cal["without_code"], 2, "{cal}");
+    assert_eq!(measured(&cal), 67, "{cal}");
     assert_eq!(cal["later_fixed"], 5, "{cal}");
     // Auto with only five fix pairs falls back to 60 days and says so.
-    let (said, cal) = calibrate(&["--window", "auto"]);
+    let (said, _err, cal) = calibrate(&["--window", "auto"]);
     assert_eq!(cal["window_days"], 60.0, "{cal}");
     assert_eq!(cal["window"], "fallback", "{cal}");
     assert_eq!(cal["changes"], 33, "{cal}");
+    assert_eq!(cal["without_code"], 2, "{cal}");
+    assert_eq!(measured(&cal), 67, "{cal}");
     assert_eq!(cal["later_fixed"], 5, "{cal}");
     assert!(
         said.contains("fewer than 20 fix pairs: using a 60-day window"),
         "{said}"
     );
     // And the date control can still be held with a window.
-    let (_said, cal) = calibrate(&["--window", "30", "--date-control"]);
+    let (_said, _err, cal) = calibrate(&["--window", "30", "--date-control"]);
     assert_eq!(cal["date_control"], true, "{cal}");
 }
 
@@ -1345,6 +1393,9 @@ fn fp_calibrate_writes_a_calibration_that_plan_reads() {
     );
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(said.contains("swallowed_errors"), "{said}");
+    assert!(said.contains("45 changes from "), "{said}");
+    assert!(!said.contains("changes measured"), "{said}");
+    assert!(!said.contains("left out:"), "{said}");
     let cal: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(root.join("footprint.calibration.json")).unwrap(),
     )
@@ -1573,4 +1624,66 @@ fn a_header_saying_the_file_is_generated_leaves_it_out() {
         assert_eq!(skipped, with_bundle(says_so(&others)), "{first:?}");
     }
     std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// A code file moved to a test path is left out because no code file is left to measure there,
+/// not because the change touched no code at all.
+#[test]
+fn fp_calibrate_renaming_code_to_a_test_says_no_code_file_left_to_measure() {
+    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("calibrate-rename");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(&root)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-q", "-b", "main"]);
+    let mut text = "def base0():\n    return 0\n".to_owned();
+    std::fs::write(root.join("m0.py"), &text).unwrap();
+    std::fs::write(root.join("m1.py"), "def moved():\n    return 1\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "feat: the files"]);
+    for i in 0..30 {
+        text.push_str(&format!("\n\ndef f{i}():\n    return {i}\n"));
+        std::fs::write(root.join("m0.py"), &text).unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", &format!("feat: f{i}")]);
+    }
+    git(&["mv", "m1.py", "m1_test.py"]);
+    git(&["commit", "-q", "-m", "test: move the code to a test path"]);
+    let out = Command::new(env!("CARGO_BIN_EXE_fp"))
+        .env("XDG_DATA_HOME", env!("CARGO_TARGET_TMPDIR"))
+        .current_dir(&root)
+        .args(["calibrate", "--window", "none", "--dry-run"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("31 changes measured, 30 used"), "{said}");
+    assert!(
+        said.contains(
+            "left out: 1 with no code file left to measure (only tests or files fp leaves out, or code moved to one of those)"
+        ),
+        "{said}"
+    );
 }

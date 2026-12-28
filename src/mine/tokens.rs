@@ -645,7 +645,7 @@ pub struct TokensReport {
 pub fn measure_snapshots(
     by_snapshot: &BTreeMap<(String, String), Vec<&Task>>,
     dir_of: impl Fn(&str) -> Result<std::path::PathBuf>,
-    progress: &mut impl FnMut(usize, usize),
+    progress: &mut impl FnMut(&str, usize, usize),
 ) -> (Vec<TaskCode>, usize) {
     // One scratch directory per call: two measurements in one process (tests, say) must not
     // export and remove each other's trees.
@@ -676,16 +676,14 @@ pub fn measure_snapshots(
             .count();
     let mut measured = Vec::new();
     let mut skipped = 0;
-    let mut done = 0;
     let mut state = SnapshotState::default();
     let mut at_base: BTreeMap<(String, String), Vec<&Task>> = BTreeMap::new();
     // Snapshots are visited oldest first within a repository, so that neighbours share the most
     // and the cache can drop what recent snapshots didn't use; results are put back in key
     // order, so the output does not depend on the visiting order.
     let mut head_out: BTreeMap<(String, String), Vec<(&Task, TaskCode)>> = BTreeMap::new();
-    for key in time_order(by_head.keys(), &dir_of) {
-        progress(done, total);
-        done += 1;
+    for (done, key) in time_order(by_head.keys(), &dir_of).into_iter().enumerate() {
+        progress("measuring", done, total);
         let (ts, (repo, commit)) = (&by_head[&key], &key);
         let mut out = Vec::new();
         skipped += measure_at(
@@ -722,9 +720,9 @@ pub fn measure_snapshots(
         }
     }
     let mut base_out: BTreeMap<(String, String), Vec<(&Task, TaskCode)>> = BTreeMap::new();
-    for key in time_order(at_base.keys(), &dir_of) {
-        progress(done.min(total), total);
-        done += 1;
+    let base_total = at_base.len();
+    for (base_done, key) in time_order(at_base.keys(), &dir_of).into_iter().enumerate() {
+        progress("measuring the version before", base_done, base_total);
         let (ts, (repo, commit)) = (&at_base[&key], &key);
         let mut out = Vec::new();
         skipped += measure_at(
@@ -912,7 +910,7 @@ pub fn analyse(
     let (measured, skipped) = measure_snapshots(
         &by_snapshot,
         |repo| super::shell_eval::checkout(repos, repo),
-        &mut progress,
+        &mut |_, done, of| progress(done, of),
     );
     let scores = scores(runs);
     let mut correlations = Vec::new();

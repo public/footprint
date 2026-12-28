@@ -69,12 +69,14 @@ pub fn run(args: ValidateArgs, out: &mut impl Write) -> Result<()> {
         per_week: args.per_week,
         exclude_sources: args.exclude_source.clone(),
     };
+    let mut last = 0;
     let report = validate::validate(&repo, &options, |what, done, of| {
-        if of > 0 {
-            eprint!("\rfp: {what} {done}/{of}   ");
+        let text = if of > 0 {
+            format!("fp: {what} {done}/{of}")
         } else {
-            eprint!("\rfp: {what}   ");
-        }
+            format!("fp: {what}")
+        };
+        eprint!("{}", super::progress::line(&mut last, &text));
     })?;
     eprintln!();
     write!(out, "{}", validate::text(&report))?;

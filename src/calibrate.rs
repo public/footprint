@@ -269,6 +269,10 @@ pub struct Calibration {
     /// Changes the window left out because they were younger than it: not counted as unfixed.
     #[serde(default)]
     pub unobserved: usize,
+    /// Changes with no code file left to measure (only tests or files fp leaves out, or code
+    /// moved to one of those): left out.
+    #[serde(default)]
+    pub without_code: usize,
     /// Whether the change's date was held as a control.
     #[serde(default)]
     pub date_control: bool,
@@ -758,7 +762,7 @@ fn measure_tasks(
     let (measured, _) = tokens::measure_snapshots(
         &by_snapshot,
         |_| Ok::<PathBuf, anyhow::Error>(here.clone()),
-        &mut |d, of| progress("measuring", d, of),
+        &mut |what, d, of| progress(what, d, of),
     );
     let mut changes: Vec<MeasuredChange> = measured
         .into_iter()
@@ -934,6 +938,7 @@ impl Measured {
         let by_inducing = index(&pairs);
         let mut rows: Vec<(&MeasuredChange, bool)> = Vec::new();
         let mut unobserved = 0;
+        let mut without_code = 0;
         for c in &self.changes {
             if cutoff.is_some_and(|t| c.time >= t) {
                 continue;
@@ -945,6 +950,7 @@ impl Measured {
                 .unwrap_or(0.0)
                 <= 0.0
             {
+                without_code += 1;
                 continue;
             }
             if !observed(c.time, head_time, window_days) {
@@ -973,6 +979,7 @@ impl Measured {
                 window,
                 fix_delays: Some(fix_delays),
                 unobserved,
+                without_code,
                 date_control,
                 costs: outcome_costs(rows.len(), y.iter().filter(|&&v| v > 0.0).count()),
                 guidance: Vec::new(),
@@ -1983,6 +1990,7 @@ mod tests {
                 p90_days: 19.0,
             }),
             unobserved: 12,
+            without_code: 3,
             date_control: false,
             costs: outcome_costs(80, 10),
             guidance: Vec::new(),
@@ -1997,6 +2005,7 @@ mod tests {
             (21, 11.0, 16.0, 19.0)
         );
         assert_eq!(back.unobserved, 12);
+        assert_eq!(back.without_code, 3);
         assert!(!back.date_control);
         // Costs: the research's turns, with the later-fix base rate measured here (10 of 80).
         let fixed = back
@@ -2030,6 +2039,7 @@ mod tests {
         assert_eq!(c.window, None);
         assert!(c.fix_delays.is_none());
         assert_eq!(c.unobserved, 0);
+        assert_eq!(c.without_code, 0);
         assert!(!c.date_control);
     }
 

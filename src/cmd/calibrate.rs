@@ -73,19 +73,33 @@ pub fn run(args: CalibrateArgs, out: &mut impl Write) -> Result<()> {
         per_week,
         ..Options::default()
     };
+    let mut last = 0;
     let c = calibrate::calibrate(&repo, &options, |what, done, of| {
-        if of > 0 {
-            eprint!("\rfp: {what} {done}/{of}   ");
+        let text = if of > 0 {
+            format!("fp: {what} {done}/{of}")
         } else {
-            eprint!("\rfp: {what}   ");
-        }
+            format!("fp: {what}")
+        };
+        eprint!("{}", super::progress::line(&mut last, &text));
     })?;
     eprintln!();
-    writeln!(
-        out,
-        "{} changes from {} to {}, {} fixed later",
-        c.changes, c.from, c.to, c.later_fixed
-    )?;
+    if c.without_code == 0 && c.unobserved == 0 {
+        writeln!(
+            out,
+            "{} changes from {} to {}, {} fixed later",
+            c.changes, c.from, c.to, c.later_fixed
+        )?;
+    } else {
+        writeln!(
+            out,
+            "{} changes measured, {} used, from {} to {}; {} of them fixed later",
+            c.changes + c.without_code + c.unobserved,
+            c.changes,
+            c.from,
+            c.to,
+            c.later_fixed
+        )?;
+    }
     if let Some(days) = c.window_days {
         let why = match c.window {
             Some(WindowChoice::Auto) => "auto, the 75th percentile of the fix delays",
@@ -110,10 +124,17 @@ pub fn run(args: CalibrateArgs, out: &mut impl Write) -> Result<()> {
             d.count, d.median_days, d.p75_days, d.p90_days
         )?;
     }
+    if c.without_code > 0 {
+        writeln!(
+            out,
+            "left out: {} with no code file left to measure (only tests or files fp leaves out, or code moved to one of those)",
+            c.without_code
+        )?;
+    }
     if c.unobserved > 0 {
         writeln!(
             out,
-            "{} changes younger than the window left out (not counted as unfixed)",
+            "left out: {} younger than the window (too early to say whether they needed a fix)",
             c.unobserved
         )?;
     }

@@ -375,13 +375,19 @@ there, as `fp mine tokens` does.
 A change needs time to be fixed, so each gets the same window of it: `--window` (default
 `auto`) is the 75th percentile of the history's own fix delays in days (the median would drop
 half of all fixes as too late), or 60 days with fewer than 20 fix pairs (and it says so).
-A change younger than the window is left out of the outcome rather than counted as unfixed, and
-a fix counts only if it came within the window of the change it blamed. The window replaces the
-date control, which stays behind `--date-control` (on by default with `--window none`). Fewer
-than 100 changes left after the window and fp says so, in `fp calibrate` and in `fp plan
---why`; the precision weighting already leans on the research then. The calibration file
-records `window_days`, how it was chosen (`auto`, `given` or `fallback`), the fix delays (count,
-median, 75th and 90th percentile in days) and how many changes the window left out.
+A change younger than the window is left out of the outcome rather than counted as unfixed; a
+change with no code file left to measure (only tests or files fp leaves out, or code moved to
+one of those) is left out as well; and a fix counts only if it came within the window of the
+change it blamed. The window
+replaces the date control, which stays behind `--date-control` (on by default with `--window
+none`). `fp calibrate` reports how many changes it measured and used and what it left out: on
+psf/requests (1,000 changes measured in 6m38s) it used 855 from 2012-09-21 to 2025-08-18 (71
+fixed later), leaving out 104 with no code file left to measure and 41 younger than the 364.9-day
+window. Fewer than 100 changes left after the window and fp says so, in `fp calibrate` and in
+`fp plan --why`; the precision weighting already leans on the research then. The calibration
+file records `window_days`, how it was chosen (`auto`, `given` or `fallback`), the fix delays
+(count, median, 75th and 90th percentile in days), how many changes the window left out
+(`unobserved`) and how many had no measured code file left (`without_code`).
 
 For the findings measured per file (swallowed errors, configuration gates, I/O, paired state),
 `fp calibrate` also moves the flag threshold off the top 5% when a percentile band of the metric

@@ -125,7 +125,8 @@ before trusting a clean result here".
 at least 30 changes with code that are old enough to have been fixed later (`--window`, `--window none`
 leaves that out); with fewer it stops with `only N changes with code to calibrate
 from: too few` (exit 2). It writes `footprint.calibration.json` at the repository root, for you
-to commit.
+to commit. On a long history it takes minutes (1,000 changes on psf/requests took 6m38s on one
+machine) and can be left running.
 
 Other commands: `fp show FILE` (a file's neighbours and functions), `fp couple A B` (how likely
 two branches are to interfere), `fp validate`. All of them: [docs/commands.md](docs/commands.md).

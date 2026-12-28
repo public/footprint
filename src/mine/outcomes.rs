@@ -259,7 +259,8 @@ pub fn base_metrics(repo: &Path, changes: &[Change]) -> HashMap<String, BaseMetr
             .or_default()
             .push(t);
     }
-    let (measured, _) = measure_snapshots(&by_snapshot, |_| Ok(repo.to_path_buf()), &mut |_, _| {});
+    let (measured, _) =
+        measure_snapshots(&by_snapshot, |_| Ok(repo.to_path_buf()), &mut |_, _, _| {});
     measured
         .into_iter()
         .map(|m| {
