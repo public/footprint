@@ -241,3 +241,296 @@ fn a_snapshot_reads_its_own_configuration_not_that_of_a_repository_above_it() {
     let tf = footprint::project::measure_tree(&snap, None, &Default::default(), &snap).unwrap();
     assert_eq!(tf.files.len(), 1);
 }
+
+#[test]
+fn clone_history_follows_a_left_out_copy_through_edit_rename_move_and_deletion() {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("clone-history-fixture");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    git(&root, &["init", "-q", "-b", "main"], BASE);
+    let f = func("f");
+    let p = func("p");
+    commit(
+        &root,
+        1,
+        "start",
+        &[("main.py", format!("{MAIN}\n{f}\n{p}"))],
+    );
+    let f2 = f.replace("total > limit", "total >= limit");
+    commit(
+        &root,
+        2,
+        "edit f",
+        &[("main.py", format!("{MAIN}\n{f2}\n{p}"))],
+    );
+    let p2 = p.replace("total > limit", "total >= limit");
+    commit(
+        &root,
+        3,
+        "edit copy",
+        &[("main.py", format!("{MAIN}\n{f2}\n{p2}"))],
+    );
+    let renamed = p2.replace("def p(", "def renamed(");
+    commit(
+        &root,
+        4,
+        "rename copy",
+        &[("main.py", format!("{MAIN}\n{f2}\n{renamed}"))],
+    );
+    commit(
+        &root,
+        5,
+        "move copy",
+        &[
+            ("main.py", format!("{MAIN}\n{f2}\n")),
+            ("other.py", renamed.clone()),
+        ],
+    );
+    commit(&root, 6, "delete copy", &[("other.py", String::new())]);
+
+    let rows = rows(&root, true);
+    let by = |message: &str| -> &serde_json::Value {
+        let out = Command::new("git")
+            .current_dir(&root)
+            .args(["log", "--format=%H %s"])
+            .output()
+            .unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        let hash = text
+            .lines()
+            .find(|l| l.ends_with(message))
+            .and_then(|l| l.split(' ').next())
+            .unwrap()
+            .to_owned();
+        rows.iter()
+            .find(|r| r["change"] == hash.as_str())
+            .unwrap_or_else(|| panic!("{message}"))
+    };
+
+    let start = by("edit f");
+    assert_eq!(start["change_measures"]["copies_missed"], 1, "{start}");
+    let ev = start["clone_history"].as_array().unwrap();
+    assert_eq!(ev.len(), 1, "{ev:?}");
+    let pair = ev[0]["pair"].as_u64().unwrap();
+    assert_eq!(ev[0]["left_out"], true);
+    assert_eq!(ev[0]["copy"]["path"], "main.py");
+    assert_eq!(ev[0]["copy"]["function"], "p");
+    assert_eq!(ev[0]["edited"]["path"], "main.py");
+    assert_eq!(ev[0]["edited"]["function"], "f");
+
+    let edit = by("edit copy");
+    let ev = edit["clone_history"].as_array().unwrap();
+    assert_eq!(ev.len(), 1, "{ev:?}");
+    assert_eq!(ev[0]["pair"].as_u64().unwrap(), pair);
+    assert_eq!(ev[0]["copy_changes"], serde_json::json!(["edited"]));
+    assert_eq!(ev[0]["copy"]["function"], "p");
+
+    let rename = by("rename copy");
+    let ev = rename["clone_history"].as_array().unwrap();
+    assert_eq!(ev.len(), 1, "{ev:?}");
+    assert_eq!(ev[0]["pair"].as_u64().unwrap(), pair);
+    assert_eq!(ev[0]["copy_changes"], serde_json::json!(["renamed"]));
+    assert_eq!(ev[0]["copy"]["function"], "renamed");
+    assert_eq!(ev[0]["copy"]["path"], "main.py");
+
+    let move_ = by("move copy");
+    let ev = move_["clone_history"].as_array().unwrap();
+    assert_eq!(ev.len(), 1, "{ev:?}");
+    assert_eq!(ev[0]["pair"].as_u64().unwrap(), pair);
+    assert_eq!(ev[0]["copy_changes"], serde_json::json!(["moved"]));
+    assert_eq!(ev[0]["copy"]["function"], "renamed");
+    assert_eq!(ev[0]["copy"]["path"], "other.py");
+
+    let delete = by("delete copy");
+    let ev = delete["clone_history"].as_array().unwrap();
+    assert_eq!(ev.len(), 1, "{ev:?}");
+    assert_eq!(ev[0]["pair"].as_u64().unwrap(), pair);
+    assert_eq!(ev[0]["copy_changes"], serde_json::json!(["deleted"]));
+    assert!(ev[0]["copy"].is_null(), "{ev:?}");
+    assert_eq!(ev[0]["edited"]["function"], "f");
+}
+
+#[test]
+fn a_copy_that_leaves_the_clone_search_is_no_longer_followed_without_a_deleted_event() {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("clone-history-small-fixture");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    git(&root, &["init", "-q", "-b", "main"], BASE);
+    let f = func("f");
+    let p = func("p");
+    commit(
+        &root,
+        1,
+        "start",
+        &[("main.py", format!("{MAIN}\n{f}\n{p}"))],
+    );
+    let f2 = f.replace("total > limit", "total >= limit");
+    commit(
+        &root,
+        2,
+        "edit f",
+        &[("main.py", format!("{MAIN}\n{f2}\n{p}"))],
+    );
+    let tiny = "def p(items, limit):\n    return limit\n";
+    commit(
+        &root,
+        3,
+        "shrink copy",
+        &[("main.py", format!("{MAIN}\n{f2}\n{tiny}"))],
+    );
+    commit(
+        &root,
+        4,
+        "comment",
+        &[("main.py", format!("{MAIN}\n{f2}\n{tiny}\n# note\n"))],
+    );
+
+    let rows = rows(&root, true);
+    let hash_of = |message: &str| -> String {
+        let out = Command::new("git")
+            .current_dir(&root)
+            .args(["log", "--format=%H %s"])
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .find(|l| l.ends_with(message))
+            .and_then(|l| l.split(' ').next())
+            .unwrap()
+            .to_owned()
+    };
+    let edit = rows
+        .iter()
+        .find(|r| r["change"] == hash_of("edit f"))
+        .unwrap();
+    assert_eq!(edit["clone_history"][0]["left_out"], true, "{edit}");
+    let shrink = rows
+        .iter()
+        .find(|r| r["change"] == hash_of("shrink copy"))
+        .unwrap();
+    assert_eq!(shrink["clone_history"], serde_json::json!([]), "{shrink}");
+    let comment = rows
+        .iter()
+        .find(|r| r["change"] == hash_of("comment"))
+        .unwrap();
+    assert_eq!(comment["clone_history"], serde_json::json!([]), "{comment}");
+}
+
+#[test]
+fn clone_history_stops_at_a_skipped_commit() {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("clone-history-gap-fixture");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    git(&root, &["init", "-q", "-b", "main"], BASE);
+    let f = func("f");
+    let p = func("p");
+    commit(
+        &root,
+        1,
+        "start",
+        &[("main.py", format!("{MAIN}\n{f}\n{p}"))],
+    );
+    let f2 = f.replace("total > limit", "total >= limit");
+    commit(
+        &root,
+        2,
+        "edit f",
+        &[("main.py", format!("{MAIN}\n{f2}\n{p}"))],
+    );
+    commit(&root, 3, "docs", &[("README.md", "notes\n".to_owned())]);
+    let p2 = p.replace("total > limit", "total >= limit");
+    commit(
+        &root,
+        4,
+        "edit copy",
+        &[("main.py", format!("{MAIN}\n{f2}\n{p2}"))],
+    );
+
+    let rows = rows(&root, true);
+    let hash_of = |message: &str| -> String {
+        let out = Command::new("git")
+            .current_dir(&root)
+            .args(["log", "--format=%H %s"])
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .find(|l| l.ends_with(message))
+            .and_then(|l| l.split(' ').next())
+            .unwrap()
+            .to_owned()
+    };
+    let edit = rows
+        .iter()
+        .find(|r| r["change"] == hash_of("edit f"))
+        .unwrap();
+    assert_eq!(edit["clone_history"][0]["left_out"], true, "{edit}");
+    let docs = hash_of("docs");
+    assert!(rows.iter().all(|r| r["change"] != docs), "docs row present");
+    let copy = rows
+        .iter()
+        .find(|r| r["change"] == hash_of("edit copy"))
+        .unwrap();
+    assert_eq!(copy["clone_history"], serde_json::json!([]), "{copy}");
+}
+
+#[test]
+fn pair_ids_do_not_repeat_after_a_skipped_commit() {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("clone-history-gap-ids-fixture");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    git(&root, &["init", "-q", "-b", "main"], BASE);
+    let f = func("f");
+    let p = func("p");
+    commit(
+        &root,
+        1,
+        "start",
+        &[("main.py", format!("{MAIN}\n{f}\n{p}"))],
+    );
+    let f2 = f.replace("total > limit", "total >= limit");
+    commit(
+        &root,
+        2,
+        "edit f one",
+        &[("main.py", format!("{MAIN}\n{f2}\n{p}"))],
+    );
+    commit(&root, 3, "docs", &[("README.md", "notes\n".to_owned())]);
+    let f3 = f2.replace("if extra.a_flag:", "if extra.a_flag and limit:");
+    commit(
+        &root,
+        4,
+        "edit f two",
+        &[("main.py", format!("{MAIN}\n{f3}\n{p}"))],
+    );
+
+    let rows = rows(&root, true);
+    let hash_of = |message: &str| -> String {
+        let out = Command::new("git")
+            .current_dir(&root)
+            .args(["log", "--format=%H %s"])
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .find(|l| l.ends_with(message))
+            .and_then(|l| l.split(' ').next())
+            .unwrap()
+            .to_owned()
+    };
+    let one = rows
+        .iter()
+        .find(|r| r["change"] == hash_of("edit f one"))
+        .unwrap();
+    assert_eq!(one["change_measures"]["copies_missed"], 1, "{one}");
+    assert_eq!(one["clone_history"][0]["pair"], 0, "{one}");
+    let two = rows
+        .iter()
+        .find(|r| r["change"] == hash_of("edit f two"))
+        .unwrap();
+    assert_eq!(two["change_measures"]["copies_missed"], 1, "{two}");
+    assert_eq!(two["clone_history"][0]["pair"], 1, "{two}");
+}

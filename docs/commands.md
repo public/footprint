@@ -375,6 +375,22 @@ when the change could not be measured. These are numbers for research, not advic
 reading so far (one reader, wicket and thefuck, [note 36](research/36-change-measures.md)) 7 of the 9
 `copies_missed` places and all 4 `dead.added` places were wrong.
 
+Each dump row also has `clone_history`: what later changes did to the pairs of copies that
+changes left out (`copies_left_out`). A pair is watched from the change that left its copy out
+and gets an id (`pair`, numbered in the order pairs are left out in the dump). That change's
+event has `left_out: true` and the result places of the copy and of the edited function
+(`copy`, `edited`, each `{path, function, line}`). Every later change that edits, renames or
+moves either function adds an event with the same `pair`, their places in its result (`null`
+when deleted) and `copy_changes` and `edited_changes`, lists of `edited`, `moved`, `renamed`
+and `deleted` (in that order). A pair whose function was deleted stops there; a pair with no
+later event had neither function touched. `edited` and `renamed` compare a function's clone
+tokens (with literal text kept) and its name, and `moved` its file; a pair whose function is no
+longer in the clone search (too large, too plain or a test) stops there without an event.
+`deleted` means the change's function matching found no result for it. History is followed
+only over consecutive rows: when a row is skipped (a change with no code, one over the file
+cap or one sampled out) or a change could not be measured, the pairs watched before it stop;
+the next row starts from the pairs it leaves out itself. Only `--dump` keeps this history.
+
 Limits of `change_measures`, as the review of the first version found them: (1) A file with a line
 fp's parser couldn't make sense of is still measured (the parser recovers around it), and the
 numbers can then be wrong with no sign in `change_measures`. In `fp review --json` the changed

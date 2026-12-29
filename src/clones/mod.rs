@@ -14,6 +14,7 @@
 
 pub mod advice;
 pub mod groups;
+pub mod history;
 pub mod index;
 pub mod lcs;
 pub mod tokens;

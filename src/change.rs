@@ -266,6 +266,7 @@ pub fn between_reading(
             }),
         },
         Some(&mut probe),
+        None,
     )?;
     Ok((change, probe))
 }
@@ -455,17 +456,24 @@ pub struct Probe {
     pub parent: BTreeSet<(Place, Place)>,
 }
 
+/// Function links and newly left-out pairs, for clone history (`clones::history`).
+#[derive(Clone, Debug, Default)]
+pub struct Links {
+    pub links: Vec<crate::clones::history::Link>,
+    pub seeds: Vec<(crate::clones::history::Key, crate::clones::history::Key)>,
+}
+
 /// What the change did, from the result's measured files (clone tokens and dead facts in) and
 /// the changed files.
 pub fn measure(result: &[FileMetrics], edits: &[Edit], setup: &Setup) -> Result<Change> {
     let files: Vec<&FileMetrics> = result.iter().collect();
-    measure_core(&files, edits, setup, None)
+    measure_core(&files, edits, setup, None, None)
 }
 
 /// `measure`, for files that are somebody else's (a project's, with the changed ones measured
 /// again): nothing is copied.
 pub fn measure_refs(result: &[&FileMetrics], edits: &[Edit], setup: &Setup) -> Result<Change> {
-    measure_core(result, edits, setup, None)
+    measure_core(result, edits, setup, None, None)
 }
 
 /// `measure`, also recording in `probe` every pair the search finds with an end in a changed
@@ -477,7 +485,20 @@ pub fn measure_probed(
     probe: Option<&mut Probe>,
 ) -> Result<Change> {
     let files: Vec<&FileMetrics> = result.iter().collect();
-    measure_core(&files, edits, setup, probe)
+    measure_core(&files, edits, setup, probe, None)
+}
+
+/// As `measure`, also returning the function links and newly left-out pairs that
+/// `clones::history` follows across changes.
+pub fn measure_with_links(
+    result: &[FileMetrics],
+    edits: &[Edit],
+    setup: &Setup,
+) -> Result<(Change, Links)> {
+    let files: Vec<&FileMetrics> = result.iter().collect();
+    let mut links = Links::default();
+    let change = measure_core(&files, edits, setup, None, Some(&mut links))?;
+    Ok((change, links))
 }
 
 /// The tokens of a function of a file with the literals' text kept, by the file's slot.
@@ -488,6 +509,7 @@ fn measure_core(
     edits: &[Edit],
     setup: &Setup,
     mut probe: Option<&mut Probe>,
+    links_out: Option<&mut Links>,
 ) -> Result<Change> {
     // The files each edit is about, in order; each one's parent version is measured on its own
     // thread (the first failure, in order, is the error).
@@ -970,6 +992,63 @@ fn measure_core(
             .then_with(|| (&a.new, &a.like).cmp(&(&b.new, &b.like)))
     });
     pairs_added.truncate(LIST_MAX);
+    if let Some(out) = links_out {
+        let key_of = |e: usize| -> crate::clones::history::Key {
+            let at = env.entries[e].at;
+            crate::clones::history::Key {
+                path: env.files[at.file as usize].path.clone(),
+                function: at.function as usize,
+            }
+        };
+        let mut seeds = BTreeSet::new();
+        for c in cases.iter().filter(|c| c.left_out) {
+            let Some(&rf) = of_parent.get(&c.function) else {
+                continue;
+            };
+            let rp = if (env.entries[c.copy].at.file as usize) < n {
+                Some(c.copy)
+            } else {
+                of_parent.get(&c.copy).copied()
+            };
+            let Some(rp) = rp else { continue };
+            seeds.insert((key_of(rf), key_of(rp)));
+        }
+        out.seeds = seeds.into_iter().collect();
+        for &p in &parent_changed {
+            let from = key_of(p);
+            let pf = env.entries[p].at.file as usize;
+            let pfunc = env.entries[p].at.function as usize;
+            let to = of_parent.get(&p).copied();
+            let (edited, moved, renamed) = match to {
+                Some(r) => {
+                    let (a, b) = ids_of(p, r);
+                    let rf = env.entries[r].at.file as usize;
+                    let rfunc = env.entries[r].at.function as usize;
+                    (
+                        a != b,
+                        env.files[pf].path != env.files[rf].path,
+                        env.files[pf].functions[pfunc].name != env.files[rf].functions[rfunc].name,
+                    )
+                }
+                None => (false, false, false),
+            };
+            let unfollowed = to.is_none()
+                && env.files[..n].iter().any(|f| {
+                    f.path == env.files[pf].path
+                        && f.functions
+                            .iter()
+                            .any(|g| g.name == env.files[pf].functions[pfunc].name)
+                });
+            out.links.push(crate::clones::history::Link {
+                from,
+                to: to.map(key_of),
+                edited,
+                moved,
+                renamed,
+                unfollowed,
+            });
+        }
+    }
     let dead = dead_change(result, &changed, setup)?;
     Ok(Change {
         clones_added: with_new.len(),

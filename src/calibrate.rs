@@ -1627,7 +1627,8 @@ fn mantel_haenszel(strata: &[usize], exposed: &[bool], fixed: &[bool]) -> Option
 ///
 /// Each row also has `change_measures` (`change` is the commit): what the change did to duplication and dead code
 /// (`crate::change`), read from the repository's history for this dump only; `null` when it
-/// could not be measured (said on stderr).
+/// could not be measured (said on stderr). `clone_history` holds the events of the pairs of
+/// copies the dump's changes left out (`crate::clones::history`).
 fn write_dump(
     repo: &Path,
     path: &Path,
@@ -1663,16 +1664,16 @@ fn write_dump(
     .into_iter();
     let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
     for (c, fixed_ever) in &ever.rows {
-        let change = match changes.next() {
-            Some(Ok(change)) => Some(change),
+        let (change, clone_history) = match changes.next() {
+            Some(Ok(row)) => (Some(row.change), row.clone_history),
             Some(Err(e)) => {
                 crate::sanitize::eprintln(format_args!(
                     "fp: change measures of {}: {e:#}",
                     c.commit
                 ));
-                None
+                (None, Vec::new())
             }
-            None => None,
+            None => (None, Vec::new()),
         };
         let fixed_later = observed.get(c.commit.as_str()).copied();
         let row = serde_json::json!({
@@ -1683,6 +1684,7 @@ fn write_dump(
             "time": c.time,
             "values": c.values.values,
             "change_measures": change,
+            "clone_history": clone_history,
         });
         writeln!(f, "{row}")?;
     }

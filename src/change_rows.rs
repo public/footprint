@@ -2,7 +2,8 @@
 //! each change's result tree is exported (reusing one scratch tree from change to change, as
 //! `fp mine tokens` does), measured the way a project is, and set against its parent's bytes.
 //!
-//! Only `fp calibrate --dump` asks for these; nothing else pays for them.
+//! Only `fp calibrate --dump` asks for these; nothing else pays for them. It also follows the
+//! pairs the changes left out across changes (`crate::clones::history`).
 
 use std::path::Path;
 use std::process::Command;
@@ -12,6 +13,7 @@ use anyhow::{Context, Result};
 
 use crate::blob_batch::BlobReader;
 use crate::change::{self, Change, Edit, Setup};
+use crate::clones::history::{self, Event, Tracker};
 use crate::dead::sweep::Packaging;
 use crate::mine::snapshot_tree::ReuseTree;
 use crate::scratch::LazyScratch;
@@ -19,6 +21,14 @@ use crate::scratch::LazyScratch;
 /// How many snapshots a measurement may go unused in the cache before it is dropped (the same
 /// as `fp mine tokens`).
 const KEEP_SNAPSHOTS: u64 = 3;
+
+/// What one change did to duplication and dead code, and the clone-history events of the
+/// change for the pairs watched from earlier changes and pairs it left out.
+#[derive(Debug)]
+pub struct ChangeRow {
+    pub change: Change,
+    pub clone_history: Vec<Event>,
+}
 
 /// One path that differs between two commits: the object it has on each side (`None`: not
 /// there).
@@ -88,12 +98,13 @@ pub fn measure_changes(
     repo: &Path,
     changes: &[(String, String)],
     progress: impl FnMut(usize, usize),
-) -> Vec<Result<Change>> {
+) -> Vec<Result<ChangeRow>> {
     let state = ChangeState {
         cache: Arc::new(crate::walk::Cache::default()),
         tree: ReuseTree::default(),
         blobs: BlobReader::new(repo),
         scratch: LazyScratch::new("fp-change"),
+        history: Tracker::new(),
     };
     measure_changes_with(repo, changes, progress, state)
 }
@@ -103,11 +114,19 @@ fn measure_changes_with(
     changes: &[(String, String)],
     mut progress: impl FnMut(usize, usize),
     mut state: ChangeState,
-) -> Vec<Result<Change>> {
+) -> Vec<Result<ChangeRow>> {
     let label = repo.to_string_lossy().into_owned();
     let mut out = Vec::with_capacity(changes.len());
+    let mut previous: Option<String> = None;
     for (i, (commit, parent)) in changes.iter().enumerate() {
-        out.push(one(repo, &label, &mut state, commit, parent));
+        // Clone history follows consecutive changes only: a skipped or failed change between
+        // two rows starts from an empty watch list.
+        if previous.as_deref() != Some(parent.as_str()) {
+            state.history.forget();
+        }
+        let row = one(repo, &label, &mut state, commit, parent);
+        previous = row.as_ref().ok().map(|_| commit.clone());
+        out.push(row);
         progress(i + 1, changes.len());
     }
     state.tree.discard();
@@ -120,6 +139,7 @@ struct ChangeState {
     tree: ReuseTree,
     blobs: BlobReader,
     scratch: LazyScratch,
+    history: Tracker,
 }
 
 fn one(
@@ -128,7 +148,7 @@ fn one(
     state: &mut ChangeState,
     commit: &str,
     parent: &str,
-) -> Result<Change> {
+) -> Result<ChangeRow> {
     let root = (|| -> Result<std::path::PathBuf> {
         crate::mine::join::check_revision(commit)?;
         let ChangeState { tree, scratch, .. } = state;
@@ -192,7 +212,7 @@ fn one(
         state.scratch.get()?.path(),
     )?;
     let read = |path: &str| std::fs::read(path).ok();
-    let mut change = change::measure(
+    let (mut change, links) = change::measure_with_links(
         &tf.files,
         &edits,
         &Setup {
@@ -235,7 +255,28 @@ fn one(
             relative(&mut d.path);
         }
     }
-    Ok(change)
+    let place = |key: &history::Key| -> Option<history::Place> {
+        let file = tf.files.iter().find(|f| f.path == key.path)?;
+        let function = file.functions.get(key.function)?;
+        Some(history::Place {
+            path: key.path.clone(),
+            function: function.name.clone(),
+            line: function.start_line,
+        })
+    };
+    let mut clone_history = state.history.step(&links.links, &links.seeds, place);
+    for event in &mut clone_history {
+        if let Some(place) = &mut event.copy {
+            relative(&mut place.path);
+        }
+        if let Some(place) = &mut event.edited {
+            relative(&mut place.path);
+        }
+    }
+    Ok(ChangeRow {
+        change,
+        clone_history,
+    })
 }
 
 #[cfg(test)]
@@ -272,6 +313,7 @@ mod tests {
             tree: ReuseTree::default(),
             blobs: BlobReader::new(Path::new(".")),
             scratch: LazyScratch::in_dir("fp-change", base.clone()),
+            history: Tracker::new(),
         };
         let out = measure_changes_with(
             Path::new("."),
@@ -325,6 +367,7 @@ mod tests {
             tree: ReuseTree::default(),
             blobs: BlobReader::new(&root),
             scratch: LazyScratch::in_dir("fp-change", base.clone()),
+            history: Tracker::new(),
         };
         let out = measure_changes_with(&root, &[(head, base_commit)], |_, _| {}, state);
         assert_eq!(out.len(), 1);
