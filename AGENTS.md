@@ -36,7 +36,9 @@ step runs through `scripts/ci/in-checkout-layout`, which copies the checkout int
 sh scripts/ci/checks STEP   # format scripts build notices links clippy tests research
 ```
 
-`format` is `cargo fmt --check`; `scripts` runs the tests of the CI scripts (`scripts/ci/test-*`);
+`format` is `cargo fmt --check`; `scripts` runs the tests of the CI scripts
+(`scripts/ci/test-verify-release`, `scripts/ci/test-third-party-notices`,
+`scripts/ci/test-check-doc-links`, `scripts/ci/test-check-doc-options`, `scripts/ci/test-checks`);
 `build`, `clippy` (`-D warnings`, all targets) and `tests` are cargo with `CARGO_FLAGS` (default
 `--offline --locked`); `notices` checks THIRD-PARTY-NOTICES.md; `links` checks the links in the
 docs; `research` runs the self-tests of the research scripts (the lint-rules one only skips

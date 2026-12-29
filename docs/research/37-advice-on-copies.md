@@ -195,8 +195,9 @@ against the bar of 8 right in 10 (the bar of this note), with the cut `run / tok
 
 fp's measures of fp-78w.11 (`pairs_added`, `copies_left_out` and `orphaned_defs` of a change, build 848fcfb;
 one `fp calibrate --dump` per repository, a row per change) were run over the newest 300 changes of each repository (first-parent, pinned commits). The dump has a row
-per change; 24 (wicket, of 300), 21 (microforge) and 81 (footprint, which has only 265 first-parent
-changes at all, so 219 rows) rows are missing without a log line; the cause is not known. The kind `orphaned_defs`
+per change; 24 (wicket, of 300) and 21 (microforge) rows are missing without a log line; for
+footprint, of the 300 requested, 81 rows are missing: 35 don't exist, since it had only 265
+first-parent changes, and 46 are unexplained. The kind `orphaned_defs`
 found 0 places in all three. Probe dumps from a build with the places printed (commit ec438513)
 were equal to the 848fcfb ones (footprint byte for byte; microforge newest 279 and wicket 276 rows equal as JSON).
 Seed 20261225 for every draw.
