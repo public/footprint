@@ -183,7 +183,7 @@ fn removed_from_diff(diff: &str, language: Language) -> Vec<usize> {
                 if !cosmetic(text, language) {
                     out.push(line);
                 }
-                line += 1;
+                line = line.saturating_add(1);
             }
             _ => {}
         }
@@ -298,6 +298,15 @@ mod tests {
         assert_eq!(removed_from_diff(diff, Language::Rust), [3, 10]);
         assert!(cosmetic("  # note", Language::Python));
         assert!(!cosmetic("  x = 1  # note", Language::Python));
+    }
+
+    #[test]
+    fn a_hunk_near_the_top_of_the_number_range_does_not_overflow() {
+        let big = usize::MAX;
+        let diff = format!(
+            "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -{big},1 +{big},1 @@\n-    let a = 1;\n+    let a = 2;\n"
+        );
+        assert_eq!(removed_from_diff(&diff, Language::Rust), [big]);
     }
 
     #[test]

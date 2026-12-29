@@ -584,7 +584,7 @@ pub fn edit_span(result: &Value) -> Option<(usize, usize)> {
     for b in blocks {
         let start = b.get("oldStart")?.as_u64()? as usize;
         let lines = b.get("oldLines").and_then(Value::as_u64).unwrap_or(0) as usize;
-        let end = start + lines.saturating_sub(1);
+        let end = start.saturating_add(lines.saturating_sub(1));
         span = Some(match span {
             Some((a, z)) => (a.min(start), z.max(end)),
             None => (start, end),
@@ -740,7 +740,7 @@ pub fn tool_events(
                 let limit = input.get("limit").and_then(Value::as_u64);
                 let start = offset.or(limit.map(|_| 1));
                 let end = match (start, limit) {
-                    (Some(s), Some(l)) => Some(s + l.saturating_sub(1)),
+                    (Some(s), Some(l)) => Some(s.saturating_add(l.saturating_sub(1))),
                     _ => None,
                 };
                 out.push(Event::Read {
@@ -1092,6 +1092,50 @@ mod tests {
                 end_line: Some(40),
                 ..
             }
+        ));
+    }
+
+    #[test]
+    fn edit_spans_near_the_top_of_the_number_range_do_not_overflow() {
+        let big = usize::MAX;
+        let result = serde_json::json!({"structuredPatch":[
+            {"oldStart": big, "oldLines": 2, "newStart": big, "newLines": 2, "lines": []}]});
+        assert_eq!(edit_span(&result), Some((big, big)));
+    }
+
+    #[test]
+    fn read_ranges_near_the_top_of_the_number_range_do_not_overflow() {
+        let dir =
+            std::env::temp_dir().join(format!("fp-claude-read-overflow-{}", std::process::id()));
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let big = usize::MAX;
+        let input = serde_json::json!({
+            "file_path": repo.join("src/a.rs").to_string_lossy(),
+            "offset": big,
+            "limit": 2,
+        });
+        let mut out = Vec::new();
+        tool_events(
+            "s",
+            &repo,
+            &Checkouts::default(),
+            0,
+            "Read",
+            &input,
+            &repo,
+            0,
+            None,
+            &mut out,
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(matches!(
+            out.as_slice(),
+            [Event::Read {
+                start_line: Some(s),
+                end_line: Some(e),
+                ..
+            }] if *s == big && *e == big
         ));
     }
 

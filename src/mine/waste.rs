@@ -1911,6 +1911,24 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_job_summary_with_the_phrase_in_the_middle_is_failed_on_code() {
+        let c = note_applied(serde_json::json!({
+            "status": "fail", "ran_s": 60,
+            "jobs": [{"status": "fail",
+                      "summary": "step 4 (tests) failed: exit 101, not because its box ended without a status"}]
+        }));
+        assert_eq!(
+            (
+                c.ci_failed_runs,
+                c.ci_failed_minutes,
+                c.ci_failed_untimed_runs
+            ),
+            (1, Some(1.0), 0)
+        );
+        assert_eq!(c.ci_box_ended_runs, 0);
+    }
+
+    #[test]
     fn error_runs_take_minutes_from_ran_s_and_count_untimed() {
         let mut c = Change::default();
         record_ci_run(&mut c, &serde_json::json!({"status": "error", "ran_s": 30}));

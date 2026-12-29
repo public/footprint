@@ -171,7 +171,7 @@ fn parse_diff(diff: &str) -> BTreeMap<String, Vec<(usize, usize)>> {
                     let (start, len) = (hunk.old_start, hunk.old_len);
                     // The lines replaced, inclusive; an insertion (length 0, after line
                     // `start`) is the line it goes after.
-                    let end = if len == 0 { start } else { start + len - 1 };
+                    let end = start.saturating_add(len.saturating_sub(1));
                     files.entry(file.clone()).or_default().push((start, end));
                 }
             }
@@ -843,6 +843,13 @@ mod tests {
         let files = parse_diff(crate::diff_text::scratch::DIFF);
         assert_eq!(files["a.py"], [(2, 2), (8, 8)]);
         assert_eq!(files.keys().collect::<Vec<_>>(), ["a.py", "b.py"]);
+    }
+
+    #[test]
+    fn a_hunk_near_the_top_of_the_number_range_does_not_overflow() {
+        let big = usize::MAX;
+        let diff = format!("--- a/x\n+++ b/x\n@@ -{big},1 +{big},1 @@\n-a\n+b\n");
+        assert_eq!(parse_diff(&diff)["x"], [(big, big)]);
     }
 
     #[test]

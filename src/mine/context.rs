@@ -132,7 +132,7 @@ pub fn patch_lines(patch: &str) -> BTreeMap<String, BTreeSet<usize>> {
                 if let Some(f) = &file {
                     out.entry(f.clone()).or_default().insert(line);
                     removed_in_run = true;
-                    line += 1;
+                    line = line.saturating_add(1);
                 }
             }
             Line::Added(_) => {
@@ -145,7 +145,7 @@ pub fn patch_lines(patch: &str) -> BTreeMap<String, BTreeSet<usize>> {
             }
             Line::Context => {
                 removed_in_run = false;
-                line += 1;
+                line = line.saturating_add(1);
             }
         }
     }
@@ -561,6 +561,15 @@ mod tests {
         let got = patch_lines(patch);
         assert_eq!(got.len(), 1);
         assert_eq!(got["a.py"], BTreeSet::from([4, 21]));
+    }
+
+    #[test]
+    fn a_hunk_near_the_top_of_the_number_range_does_not_overflow() {
+        let big = usize::MAX;
+        let patch = format!(
+            "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -{big},1 +{big},1 @@\n-a\n+b\n"
+        );
+        assert_eq!(patch_lines(&patch)["a.py"], BTreeSet::from([big]));
     }
 
     #[test]

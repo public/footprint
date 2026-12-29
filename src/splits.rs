@@ -43,6 +43,23 @@ fn git(repo: &Path, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// The new-side lines in a `-U0` hunk whose header is `rest`, after `@@ -`.
+fn lines_in_hunk(rest: &str) -> Vec<usize> {
+    // `@@ -a,b +c,d @@`: new side c, count d.
+    let new = rest.split_whitespace().nth(1).unwrap_or("");
+    let new = new.trim_start_matches('+');
+    let (start, count) = new.split_once(',').unwrap_or((new, "1"));
+    let (Ok(start), Ok(count)) = (start.parse::<usize>(), count.parse::<usize>()) else {
+        return Vec::new();
+    };
+    if count == 0 {
+        vec![start.max(1)]
+    } else {
+        let end = start.saturating_add(count - 1);
+        (start..=end).collect()
+    }
+}
+
 /// Each commit (newest first) that changed `rel` in the history `log_args` select, with the
 /// new-side lines it changed (a pure deletion: the line after it).
 pub(crate) fn commits_changing(
@@ -71,19 +88,7 @@ pub(crate) fn commits_changing(
         let mut changed = Vec::new();
         for l in lines {
             if let Some(rest) = l.strip_prefix("@@ -") {
-                // `@@ -a,b +c,d @@`: new side c, count d.
-                let new = rest.split_whitespace().nth(1).unwrap_or("");
-                let new = new.trim_start_matches('+');
-                let (start, count) = new.split_once(',').unwrap_or((new, "1"));
-                let (Ok(start), Ok(count)) = (start.parse::<usize>(), count.parse::<usize>())
-                else {
-                    continue;
-                };
-                if count == 0 {
-                    changed.push(start.max(1));
-                } else {
-                    changed.extend(start..start + count);
-                }
+                changed.extend(lines_in_hunk(rest));
             }
         }
         if !changed.is_empty() {
@@ -323,5 +328,11 @@ mod tests {
         repo.unusual_settings();
         let got = commits_changing(repo.path(), "a.py", &["HEAD".to_owned()]);
         assert_eq!(got[0].1, [2, 8, 9]);
+    }
+
+    #[test]
+    fn hunk_lines_near_the_top_of_the_number_range_do_not_overflow() {
+        let big = usize::MAX;
+        assert_eq!(lines_in_hunk(&format!("1,1 +{big},1 @@")), [big]);
     }
 }

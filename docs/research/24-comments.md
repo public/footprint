@@ -10,6 +10,9 @@ the eleven GitHub projects of the `*-text` packages (14,775 changes on main, 12,
 their pull requests; `fp calibrate --dump` and `scripts/github-prs/join`), agent and human
 changes apart.*
 
+*These figures predate fp-2ffl: its CI-failed figures were made before box-ended runs were
+counted apart, so the CI-failed column here is not comparable and is not rewritten.*
+
 **Correction (fp-erh).** "Eleven projects" holds for the review outcomes, not for later fixes.
 A later fix is judged only for a change older than the project's fix window (`fp calibrate`
 leaves the younger ones unjudged), so a dump of a busy project's newest changes can have none

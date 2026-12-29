@@ -142,7 +142,7 @@ pub fn patch_hunks(patch: &str) -> BTreeMap<String, Vec<(usize, usize)>> {
                 (start.parse().unwrap_or(0), len.parse().unwrap_or(1));
             out.entry(p.clone())
                 .or_default()
-                .push((start, start + len.max(1) - 1));
+                .push((start, start.saturating_add(len.max(1) - 1)));
         }
     }
     out
@@ -312,14 +312,14 @@ pub fn patch_new_lines(patch: &str) -> BTreeMap<String, BTreeSet<usize>> {
                 if let Some(p) = &current {
                     out.entry(p.clone()).or_default().insert(new);
                 }
-                new += 1;
+                new = new.saturating_add(1);
             }
             Line::Removed(_) => {
                 if let Some(p) = &current {
                     out.entry(p.clone()).or_default().insert(new.max(1));
                 }
             }
-            Line::Context => new += 1,
+            Line::Context => new = new.saturating_add(1),
         }
     }
     out
@@ -344,7 +344,7 @@ pub fn patch_old_lines(patch: &str) -> BTreeMap<String, BTreeSet<usize>> {
                 if let Some(p) = &current {
                     out.entry(p.clone()).or_default().insert(old);
                 }
-                old += 1;
+                old = old.saturating_add(1);
             }
             Line::Added(_) => {
                 if let Some(p) = &current {
@@ -353,7 +353,7 @@ pub fn patch_old_lines(patch: &str) -> BTreeMap<String, BTreeSet<usize>> {
                         .insert(old.saturating_sub(1).max(1));
                 }
             }
-            Line::Context => old += 1,
+            Line::Context => old = old.saturating_add(1),
         }
     }
     out
@@ -1300,6 +1300,25 @@ mod tests {
         let diff = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -2 +2 @@\n-a\n\\ No newline at end of file\n+b\n\\ No newline at end of file\n";
         assert_eq!(patch_new_lines(diff)["x"], BTreeSet::from([2]));
         assert_eq!(patch_old_lines(diff)["x"], BTreeSet::from([2]));
+        // One removed line without a newline, then two added lines: counting the marker as a
+        // line would end the hunk and drop the added lines.
+        let diff = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -2 +2,2 @@\n-a\n\\ No newline at end of file\n+b\n+c\n";
+        assert_eq!(patch_new_lines(diff)["x"], BTreeSet::from([2, 3]));
+        assert_eq!(patch_old_lines(diff)["x"], BTreeSet::from([2]));
+        assert_eq!(patch_lines_by_file(diff)["x"].1, "b\nc\n");
+    }
+
+    #[test]
+    fn a_hunk_near_the_top_of_the_number_range_does_not_overflow() {
+        let big = usize::MAX;
+        let patch =
+            format!("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -{big},1 +{big},1 @@\n-a\n+b\n");
+        assert_eq!(patch_hunks(&patch)["x"], [(big, big)]);
+        let removed = format!("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -{big},1 +1,0 @@\n-a\n");
+        assert_eq!(patch_old_lines(&removed)["x"], BTreeSet::from([big]));
+        let added =
+            format!("diff --git a/x b/x\n--- /dev/null\n+++ b/x\n@@ -0,0 +{big},1 @@\n+b\n");
+        assert_eq!(patch_new_lines(&added)["x"], BTreeSet::from([big]));
     }
 
     #[test]

@@ -923,9 +923,10 @@ fn focus(
                 if let Some(f) = file {
                     let entry = by.entry((session, source, task, f.path)).or_default();
                     for (start, count) in f.old {
+                        let start = start.max(1);
                         entry
                             .changed
-                            .push((start.max(1), start.max(1) + count.max(1) - 1));
+                            .push((start, start.saturating_add(count.max(1) - 1)));
                     }
                 }
             }
@@ -1933,6 +1934,29 @@ mod tests {
             }]
         );
         assert!(!a.focus.contains_key("b.rs"));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn changed_lines_near_the_top_of_the_number_range_do_not_overflow() {
+        let path = temp_db("focus-overflow");
+        let mut conn = open(&path, Duration::from_millis(200)).unwrap();
+        let json = format!(
+            r#"{{"kind":"session","version":1,"session":"s","harness":"x","repo":"/r"}}
+{{"kind":"task_end","session":"s","task":0,"changed":["a.rs"],"lines":[{{"path":"a.rs","old":[[{big},1]],"new":[[1,1]]}}]}}
+"#,
+            big = usize::MAX
+        );
+        let events = crate::events::parse(&json).unwrap();
+        append(&mut conn, "hook", &events).unwrap();
+        let a = repo_activity(&conn, "/r").unwrap();
+        assert_eq!(
+            a.focus["a.rs"],
+            [TaskFocus {
+                changed: vec![(usize::MAX, usize::MAX)],
+                read: vec![],
+            }]
+        );
         let _ = std::fs::remove_file(&path);
     }
 

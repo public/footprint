@@ -77,7 +77,9 @@ pub fn parse_diff(output: &str) -> Vec<FileHits> {
                 && hunk.new_len > 0
             {
                 files[i].lines.push(hunk.new_start);
-                files[i].lines.push(hunk.new_start + hunk.new_len - 1);
+                files[i]
+                    .lines
+                    .push(hunk.new_start.saturating_add(hunk.new_len - 1));
             }
             files[i].bytes += raw.len() as u64;
         }
@@ -229,6 +231,14 @@ mod tests {
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].lines, [12, 13, 40]);
         assert!(parse_one("no numbers here\n", "a.py").is_empty());
+    }
+
+    #[test]
+    fn a_hunk_near_the_top_of_the_number_range_does_not_overflow() {
+        let big = usize::MAX;
+        let diff = format!("--- a/x\n+++ b/x\n@@ -1 +{big},1 @@\n-a\n+b\n");
+        let got = parse_diff(&diff);
+        assert_eq!(got[0].lines, [big, big]);
     }
 
     #[test]
