@@ -1,58 +1,293 @@
 {
   "fp": "0.1.0",
-  "head": "60c7f296f7c75dd5383d3bceca9d74400a1ee2a0",
+  "head": "3767269518e311970fe31ce62d793375c8befe16",
   "from": "2026-12-05",
   "to": "2026-12-16",
-  "changes": 121,
-  "later_fixed": 21,
+  "changes": 125,
+  "later_fixed": 28,
   "findings": [
     {
       "kind": "complex_function",
       "metric": "fn_cyclomatic_max",
-      "estimate": -0.11710834220768046,
-      "se": 0.09090909090909091
+      "estimate": -0.1609850963012625,
+      "se": 0.08944271909999159,
+      "bands": [
+        {
+          "from": 0.5,
+          "cutoff": 20.0,
+          "changes": 71,
+          "estimate": -0.080429080097559,
+          "se": 0.08944271909999159,
+          "enough": true
+        },
+        {
+          "from": 0.75,
+          "cutoff": 36.0,
+          "changes": 32,
+          "estimate": -0.1480293508440482,
+          "se": 0.08944271909999159,
+          "enough": true
+        },
+        {
+          "from": 0.9,
+          "cutoff": 54.0,
+          "changes": 14,
+          "estimate": 0.0360321921575035,
+          "se": 0.08944271909999159,
+          "enough": true
+        },
+        {
+          "from": 0.95,
+          "cutoff": 68.0,
+          "changes": 7,
+          "estimate": 0.0,
+          "se": 0.08944271909999159,
+          "enough": false
+        }
+      ],
+      "threshold": {
+        "top": 0.05,
+        "source": "default",
+        "why": "no band's strength clears zero: keeps the top 5%"
+      }
     },
     {
       "kind": "config_gates",
       "metric": "config_gates",
-      "estimate": -0.05103339470938407,
-      "se": 0.09090909090909091
+      "estimate": 0.11096306060510204,
+      "se": 0.08944271909999159,
+      "bands": [
+        {
+          "from": 0.5,
+          "cutoff": 0.0,
+          "changes": 125,
+          "estimate": 0.0,
+          "se": 0.08944271909999159,
+          "enough": false
+        },
+        {
+          "from": 0.75,
+          "cutoff": 0.0,
+          "changes": 125,
+          "estimate": 0.0,
+          "se": 0.08944271909999159,
+          "enough": false
+        },
+        {
+          "from": 0.9,
+          "cutoff": 0.0,
+          "changes": 125,
+          "estimate": 0.0,
+          "se": 0.08944271909999159,
+          "enough": false
+        },
+        {
+          "from": 0.95,
+          "cutoff": 0.0,
+          "changes": 125,
+          "estimate": 0.0,
+          "se": 0.08944271909999159,
+          "enough": false
+        }
+      ],
+      "threshold": {
+        "top": 0.05,
+        "source": "default",
+        "why": "too few changes in every band (under 10 above its start, or no spread in the metric): keeps the top 5%"
+      }
     },
     {
       "kind": "external_io",
       "metric": "io calls (database, process, network, files)",
-      "estimate": -0.16932018125508205,
-      "se": 0.09090909090909091
+      "estimate": -0.21276784292969542,
+      "se": 0.08944271909999159,
+      "bands": [
+        {
+          "from": 0.5,
+          "cutoff": 4.0,
+          "changes": 64,
+          "estimate": -0.1693959172362114,
+          "se": 0.08944271909999159,
+          "enough": true
+        },
+        {
+          "from": 0.75,
+          "cutoff": 7.0,
+          "changes": 37,
+          "estimate": -0.2041441399939861,
+          "se": 0.08944271909999159,
+          "enough": true
+        },
+        {
+          "from": 0.9,
+          "cutoff": 17.0,
+          "changes": 13,
+          "estimate": -0.1355058477563633,
+          "se": 0.08944271909999159,
+          "enough": true
+        },
+        {
+          "from": 0.95,
+          "cutoff": 26.0,
+          "changes": 7,
+          "estimate": 0.0,
+          "se": 0.08944271909999159,
+          "enough": false
+        }
+      ],
+      "threshold": {
+        "top": 0.05,
+        "source": "default",
+        "why": "no band's strength clears zero: keeps the top 5%"
+      }
     },
     {
       "kind": "paired_state",
       "metric": "paired_operations",
-      "estimate": -0.010307312111725432,
-      "se": 0.09090909090909091
+      "estimate": 0.0,
+      "se": 0.08944271909999159,
+      "bands": [
+        {
+          "from": 0.5,
+          "cutoff": 0.0,
+          "changes": 125,
+          "estimate": 0.0,
+          "se": 0.08944271909999159,
+          "enough": false
+        },
+        {
+          "from": 0.75,
+          "cutoff": 0.0,
+          "changes": 125,
+          "estimate": 0.0,
+          "se": 0.08944271909999159,
+          "enough": false
+        },
+        {
+          "from": 0.9,
+          "cutoff": 0.0,
+          "changes": 125,
+          "estimate": 0.0,
+          "se": 0.08944271909999159,
+          "enough": false
+        },
+        {
+          "from": 0.95,
+          "cutoff": 0.0,
+          "changes": 125,
+          "estimate": 0.0,
+          "se": 0.08944271909999159,
+          "enough": false
+        }
+      ],
+      "threshold": {
+        "top": 0.05,
+        "source": "default",
+        "why": "too few changes in every band (under 10 above its start, or no spread in the metric): keeps the top 5%"
+      }
     },
     {
       "kind": "swallowed_errors",
       "metric": "swallowed",
-      "estimate": -0.10708066970916802,
-      "se": 0.09090909090909091
+      "estimate": -0.11038559296196404,
+      "se": 0.08944271909999159,
+      "bands": [
+        {
+          "from": 0.5,
+          "cutoff": 0.0,
+          "changes": 125,
+          "estimate": 0.0,
+          "se": 0.08944271909999159,
+          "enough": false
+        },
+        {
+          "from": 0.75,
+          "cutoff": 2.0,
+          "changes": 37,
+          "estimate": -0.12328484003325044,
+          "se": 0.08944271909999159,
+          "enough": true
+        },
+        {
+          "from": 0.9,
+          "cutoff": 2.0,
+          "changes": 37,
+          "estimate": -0.12328484003325044,
+          "se": 0.08944271909999159,
+          "enough": true
+        },
+        {
+          "from": 0.95,
+          "cutoff": 3.0,
+          "changes": 10,
+          "estimate": -0.01915436982659613,
+          "se": 0.08944271909999159,
+          "enough": true
+        }
+      ],
+      "threshold": {
+        "top": 0.05,
+        "source": "default",
+        "why": "no band's strength clears zero: keeps the top 5%"
+      }
     },
     {
       "kind": "wide_change",
       "metric": "code files a change touches (beyond its packages and lines)",
-      "estimate": 0.14360620738137728,
-      "se": 0.09090909090909091
+      "estimate": 0.2499052286865106,
+      "se": 0.08944271909999159,
+      "bands": [
+        {
+          "from": 0.5,
+          "cutoff": 4.0,
+          "changes": 78,
+          "estimate": 0.18389812870218197,
+          "se": 0.08944271909999159,
+          "enough": true
+        },
+        {
+          "from": 0.75,
+          "cutoff": 7.0,
+          "changes": 32,
+          "estimate": 0.12368788736245795,
+          "se": 0.08944271909999159,
+          "enough": true
+        },
+        {
+          "from": 0.9,
+          "cutoff": 9.0,
+          "changes": 18,
+          "estimate": 0.1640019056446363,
+          "se": 0.08944271909999159,
+          "enough": true
+        },
+        {
+          "from": 0.95,
+          "cutoff": 10.0,
+          "changes": 9,
+          "estimate": 0.0,
+          "se": 0.08944271909999159,
+          "enough": false
+        }
+      ],
+      "threshold": {
+        "top": 0.05,
+        "source": "default",
+        "why": "no band's strength clears zero: keeps the top 5%"
+      }
     }
   ],
   "new_names_per_line_p75": 0.28932038834951457,
-  "window_days": 4.2503125,
+  "window_days": 11.613784722222222,
   "window": "auto",
   "fix_delays": {
-    "count": 30,
-    "median_days": 0.8441319444444444,
-    "p75_days": 4.2503125,
-    "p90_days": 7.597222222222222
+    "count": 78,
+    "median_days": 4.245902777777777,
+    "p75_days": 11.613784722222222,
+    "p90_days": 16.33159722222222
   },
-  "unobserved": 14,
+  "unobserved": 153,
+  "without_code": 5,
   "date_control": false,
   "costs": [
     {
@@ -60,8 +295,8 @@
       "turns": 82.0,
       "lo": 16.0,
       "hi": 125.0,
-      "base_rate": 0.17355371900826447,
-      "base_n": 121,
+      "base_rate": 0.224,
+      "base_n": 125,
       "source": "proxy, note 27: turns are model calls of a wicket change (median 82 of changes not later fixed, note 10; 16 to 125 across size quarters, note 18); base rate measured here"
     },
     {
