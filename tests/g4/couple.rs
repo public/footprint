@@ -348,3 +348,70 @@ fn nearness_in_a_flat_directory_is_no_signal_and_in_a_deep_one_is() {
     assert!(signals("deep-1", "far").is_empty());
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Binary files, mode-only changes and empty new files have no line hunks, but they are still
+/// changes: couple names them and sees two branches changing the same one.
+#[test]
+fn binary_mode_only_and_empty_new_files_are_changed_files() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = std::env::temp_dir().join(format!("fp-couple-files-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    git(&dir, &["init", "-q", "-b", "main"]);
+    commit(
+        &dir,
+        &[
+            ("bin.dat", "\0\x01"),
+            ("tool.sh", "echo hi\n"),
+            ("seed.py", "S = 1\n"),
+        ],
+        "initial",
+    );
+
+    branch(&dir, "bin-1", &[("bin.dat", "\0\x02")]);
+    branch(&dir, "bin-2", &[("bin.dat", "\0\x03")]);
+
+    for name in ["mode-1", "mode-2"] {
+        git(&dir, &["checkout", "-q", "-b", name, "main"]);
+        let path = dir.join("tool.sh");
+        let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&path, permissions).unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-q", "-m", name]);
+        git(&dir, &["checkout", "-q", "main"]);
+    }
+
+    branch(&dir, "empty-1", &[("blank.txt", "")]);
+    branch(&dir, "empty-2", &[("blank.txt", "")]);
+
+    for (a, b, path) in [
+        ("bin-1", "bin-2", "bin.dat"),
+        ("mode-1", "mode-2", "tool.sh"),
+        ("empty-1", "empty-2", "blank.txt"),
+    ] {
+        let v = couple(&dir, &[a, b]);
+        for branch in v["branches"].as_array().unwrap() {
+            let files: Vec<&str> = branch["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| f.as_str().unwrap())
+                .collect();
+            assert!(
+                files.contains(&path),
+                "{} missing from {}: {files:?}",
+                path,
+                branch["name"]
+            );
+        }
+        let (_, signals) = pair(&v, 0);
+        assert!(
+            kinds(&signals).contains(&"shared_files"),
+            "{path} has no shared_files signal: {signals:?}"
+        );
+        assert!(reasons(&signals, "shared_files")[0].contains(path));
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

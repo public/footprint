@@ -156,7 +156,15 @@ fn parse_diff(diff: &str) -> BTreeMap<String, Vec<(usize, usize)>> {
     for line in diff.lines() {
         match reader.read(line) {
             Line::Other(line) => {
-                if let Some(rest) = line.strip_prefix("--- ") {
+                if let Some(rest) = line.strip_prefix("diff --git ") {
+                    // A binary file, a mode-only change and an empty new file have no
+                    // `---`/`+++` lines or hunks, only this header.
+                    old = None;
+                    current = crate::gitpath::diff_git_path(rest);
+                    if let Some(f) = &current {
+                        files.entry(f.clone()).or_default();
+                    }
+                } else if let Some(rest) = line.strip_prefix("--- ") {
                     old = crate::gitpath::header_path(rest, 'a');
                 } else if let Some(rest) = line.strip_prefix("+++ ") {
                     // `/dev/null` on the new side: a deleted file, named by the old side.
@@ -178,7 +186,8 @@ fn parse_diff(diff: &str) -> BTreeMap<String, Vec<(usize, usize)>> {
             _ => {}
         }
     }
-    // A file with no hunks (a mode change, a binary file): changed, in no known lines.
+    // A file with no hunks (a mode change, a binary file, an empty new file): changed, in no
+    // known lines.
     files
 }
 
