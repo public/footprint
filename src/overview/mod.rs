@@ -303,6 +303,7 @@ fn overall(files: &[FileMetrics], graph: &Graph, code: &[usize]) -> Overall {
         dead_medium: None,
         dead_low: None,
         test_only_definitions: None,
+        unused_api: None,
     }
 }
 

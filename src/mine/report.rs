@@ -49,6 +49,7 @@ pub const METRICS: &[(&str, Extract)] = &[
     ("test_only_definitions", |r| {
         r.metrics.test_only_definitions.map(|n| n as f64)
     }),
+    ("unused_api", |r| r.metrics.unused_api.map(|n| n as f64)),
     ("max_lcom4", |r| Some(r.metrics.max_lcom4 as f64)),
     ("panics", |r| Some(f64::from(r.metrics.hazards.panics))),
     ("swallowed", |r| {

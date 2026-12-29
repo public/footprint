@@ -21,6 +21,7 @@ wrapper_max_functions = 1
 global = ["Cargo.lock", "package.json", "/.github/"]  # files every build reads (fp couple; path patterns, below); this replaces the default list
 
 # dead_definitions and dead_density count high and medium items; dead_low is its own number (note 34)
+# unused_api is a measure of its own for public API items of Rust and Python libraries that nothing uses, never in dead_definitions (note 34)
 # precision: about 6 in 10 reported Python items (high+medium) were dead in both readings (24 of 40, then 23 of 38, on other projects); it varied from 6 of 18 to 17 of 20 between projects (note 34)
 [dead]
 kind = "library"                 # library | application: instead of what fp infers (note 34)

@@ -122,6 +122,13 @@ pub struct FileMetrics {
     pub dead_low: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub test_only_definitions: Option<u64>,
+    /// Public API definitions of a Rust or Python library that nothing in the project uses.
+    /// `None` (left out of the JSON) for TypeScript and Go, which do not have this measure;
+    /// never part of `dead_definitions`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unused_api: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unused_api_items: Vec<crate::dead::UnusedApi>,
     /// Whether the sweep ran over the project this file is in. Not part of the output.
     #[serde(skip)]
     pub dead_run: bool,
@@ -773,6 +780,8 @@ fn measure_file_inner(
             dead_medium: None,
             dead_low: None,
             test_only_definitions: None,
+            unused_api: None,
+            unused_api_items: Vec::new(),
             dead_run: false,
             facts,
         },

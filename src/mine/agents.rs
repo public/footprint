@@ -65,6 +65,7 @@ const METRICS: &[(&str, Extract)] = &[
     ("test_only_definitions", |f| {
         f.m.test_only_definitions.map(|n| n as f64)
     }),
+    ("unused_api", |f| f.m.unused_api.map(|n| n as f64)),
     ("max_lcom4", |f| Some(f.m.max_lcom4 as f64)),
     ("sequential_pairs", |f| Some(f.m.sequential_pairs as f64)),
     ("guarded_pairs", |f| Some(f.m.guarded_pairs as f64)),
@@ -367,6 +368,7 @@ pub(crate) fn is_clone_metric(name: &str) -> bool {
             | "dead_medium"
             | "dead_low"
             | "test_only_definitions"
+            | "unused_api"
     )
 }
 
@@ -483,6 +485,7 @@ mod tests {
             "dead_medium",
             "dead_low",
             "test_only_definitions",
+            "unused_api",
         ] {
             assert!(super::is_clone_metric(n), "{n}");
             assert!(

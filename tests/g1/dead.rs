@@ -2903,3 +2903,166 @@ fn ts_type_only_default_import_under_another_name_is_used_by_a_type_position() {
     ];
     assert_eq!(go("ts-type-default", &files), Vec::<String>::new());
 }
+
+/// The public items of a Rust and a Python library that nothing in the project uses, as a
+/// measure of their own: `unused_api` and its per-file list, never in `dead`/`dead_definitions`.
+/// TypeScript and Go have no value (missing, not 0). The two simple patterns are marked.
+#[test]
+fn unused_public_items_are_counted_listed_and_never_dead_definitions() {
+    let dir: PathBuf =
+        std::env::temp_dir().join(format!("fp-dead-unused-api-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let files: &[(&str, &str)] = &[
+        (
+            "Cargo.toml",
+            "[package]\nname = \"x\"\nversion = \"0.1.0\"\n",
+        ),
+        ("src/lib.rs", "pub mod api;\n"),
+        (
+            "src/api.rs",
+            "pub fn used_public() -> u32 { 1 }\n\
+             pub fn unused_public() -> u32 { 2 }\n\
+             pub fn wrapper() -> u32 { wrapper_with(1) }\n\
+             pub fn wrapper_with(n: u32) -> u32 { n }\n\
+             pub fn long_user(n: u32) -> u32 {\n\
+                 let a = n + 1;\n                 let b = a + 1;\n                 let c = b + 1;\n\
+                 let d = c + 1;\n                 let e = d + 1;\n                 long_user_with(e)\n\
+             }\n\
+             pub fn long_user_with(n: u32) -> u32 { n }\n\
+             pub const DOC_CONST: u32 = 1;\n\
+             pub const DOC_CONST_MS: u32 = 2;\n\
+             pub const TTL_SECS: u64 = 1;\n\
+             pub const TTL_MS: u64 = 1000;\n\
+             pub struct Thing { pub x: u32 }\n\
+             impl Thing {\n\
+                 pub fn used_method(&self) -> u32 { 4 }\n\
+                 pub fn unused_method(&self) -> u32 { 3 }\n\
+             }\n\
+             pub struct UnusedThing;\n\
+             impl UnusedThing {\n\
+                 pub fn hidden_method(&self) -> u32 { 5 }\n\
+             }\n",
+        ),
+        (
+            "tests/use.rs",
+            "#[test]\nfn t() {\n\
+                 x::api::used_public();\n\
+                 x::api::wrapper_with(1);\n\
+                 x::api::long_user_with(1);\n\
+                 let t = x::api::Thing { x: 1 };\n\
+                 t.used_method();\n\
+                 let _ = x::api::DOC_CONST_MS;\n\
+                 let _ = x::api::TTL_MS;\n\
+             }\n",
+        ),
+        (
+            "pyproject.toml",
+            "[project]\nname = \"p\"\nversion = \"0.1.0\"\n",
+        ),
+        ("pkg/__init__.py", ""),
+        (
+            "pkg/api.py",
+            "def used_public():\n    return 1\n\n\n\
+             def unused_public():\n    return 2\n\n\n\
+             def wrapper():\n    return wrapper_with(1)\n\n\n\
+             def wrapper_with(n):\n    return n\n\n\n\
+             class Thing:\n    def used_method(self):\n        return 4\n\n    def unused_method(self):\n        return 3\n\n\n\
+             class UnusedThing:\n    def hidden_method(self):\n        return 5\n\n\n\
+             DOC_CONST = 1\nDOC_CONST_MS = 2\nTTL_SECS = 1\nTTL_MS = 1000\n",
+        ),
+        (
+            "test_use.py",
+            "from pkg.api import used_public, wrapper_with, Thing, DOC_CONST_MS, TTL_MS\n\n\n\
+             def test_use():\n\
+                 used_public()\n\
+                 wrapper_with(1)\n\
+                 Thing().used_method()\n\
+                 assert DOC_CONST_MS == 2\n                 assert TTL_MS == 1000\n",
+        ),
+        ("web/app.ts", "export function unusedTs() { return 1; }\n"),
+        (
+            "cmd/main.go",
+            "package main\n\nfunc unusedGo() {}\n\nfunc main() {}\n",
+        ),
+    ];
+    for (name, text) in files {
+        let p = dir.join(name);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_fp"))
+        .current_dir(&dir)
+        .args(["--json", "--no-history", "--no-agents", "."])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let file = |suffix: &str| {
+        v["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["path"].as_str().unwrap().ends_with(suffix))
+            .unwrap_or_else(|| panic!("no file {suffix} in {}", v["files"]))
+    };
+    let patterns = |f: &serde_json::Value| -> Vec<(String, Option<String>)> {
+        let mut got: Vec<(String, Option<String>)> = f["unused_api_items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| {
+                (
+                    x["name"].as_str().unwrap().to_owned(),
+                    x["pattern"].as_str().map(str::to_owned),
+                )
+            })
+            .collect();
+        got.sort();
+        got
+    };
+    let want = |con: &str, con_pattern: &str, long: bool| {
+        let mut v = vec![
+            (con.to_owned(), Some(con_pattern.to_owned())),
+            ("TTL_SECS".to_owned(), Some("docs_twin".to_owned())),
+            ("unused_public".to_owned(), None),
+            ("wrapper".to_owned(), Some("with_variant".to_owned())),
+            ("unused_method".to_owned(), None),
+            ("UnusedThing".to_owned(), None),
+        ];
+        if long {
+            v.push(("long_user".to_owned(), None));
+        }
+        v.sort();
+        v
+    };
+    for (suffix, con, con_pattern, count, long) in [
+        ("src/api.rs", "DOC_CONST", "docs_twin", 7, true),
+        ("pkg/api.py", "DOC_CONST", "docs_twin", 6, false),
+    ] {
+        let f = file(suffix);
+        assert_eq!(f["dead_definitions"], 0, "{suffix}: {f}");
+        assert!(
+            f["dead"].as_array().is_none_or(|a| a.is_empty()),
+            "{suffix}: {f}"
+        );
+        assert_eq!(f["unused_api"], count, "{suffix}: {f}");
+        assert_eq!(patterns(f), want(con, con_pattern, long), "{suffix}: {f}");
+    }
+    for suffix in ["web/app.ts", "cmd/main.go"] {
+        let f = file(suffix);
+        assert!(
+            !f.as_object().unwrap().contains_key("unused_api"),
+            "{suffix}: missing, not 0: {f}"
+        );
+        assert!(
+            !f.as_object().unwrap().contains_key("unused_api_items"),
+            "{suffix}: {f}"
+        );
+    }
+    assert_eq!(v["overall"]["unused_api"], 13, "{}", v["overall"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

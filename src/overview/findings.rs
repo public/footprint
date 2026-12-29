@@ -868,6 +868,8 @@ mod tests {
             dead_medium: None,
             dead_low: None,
             test_only_definitions: None,
+            unused_api: None,
+            unused_api_items: Vec::new(),
             dead_run: false,
             clone_tokens: Vec::new(),
             facts: Default::default(),

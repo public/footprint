@@ -1,0 +1,32 @@
+Unused public API hand check (fp-79u), 20 items on projects other than footprint/microforge/wicket.
+
+Projects, shallow clones of main, measured with the branch build (`fp --json --no-history --no-agents .`):
+- encode/httpx e347fb5e93b91f7cf63a575f595f33db8d90fe20: 1 item (CloseError)
+- psf/requests c184a0aa7339f34552864ca8adcd1b9b5191e9ea: 3 items (options, delete, URLRequired)
+- serde-rs/json fb0e0849a5f39efdf2847519d762fd130ec9f290: 37 items
+All 4 Python items were read; 16 of the 37 serde_json items were drawn with random.Random(79).sample after sorting by (path, line, name).
+Each was checked with `git grep -n -w NAME` and reading around every hit (comments, docs and doctests do not count as a use; a call from another unused public API item is no use from a root).
+
+#  repo        path                  line name                    kind      verdict
+1  ext-httpx   httpx/_exceptions.py  193  CloseError              class     right: __all__, docs and its definition only
+2  ext-requests src/requests/api.py 90   options                 function  right: __init__.__all__, docs, definition; wrapper request("options",...) is not called in the project
+3  ext-requests src/requests/api.py 171  delete                  function  right: __init__.__all__, docs, definition; wrapper request("delete",...) is not called in the project
+4  ext-requests src/requests/exceptions.py 102 URLRequired       class     right: __init__.__all__, definition only; never raised or caught
+5  ext-json    src/map.rs            345  values_mut              method    right: only Value::sort_all_objects (unused API) calls it; docs
+6  ext-json    src/value/mod.rs      452  as_array                method    right: only Value::is_array (unused API) calls it; docs
+7  ext-json    src/number.rs         113  is_f64                  method    right: only Value::is_f64 (unused API) calls it
+8  ext-json    src/map.rs            353  into_values             method    right: definition and its call on the inner map only; no caller
+9  ext-json    src/map.rs            971  swap_remove (Entry)     method    right: only OccupiedEntry::remove (unused API) calls it; docs
+10 ext-json    src/value/mod.rs      587  is_i64                  method    right: definition, docs, and its call on Number only
+11 ext-json    src/raw.rs            190  TRUE                    constant  right: definition only
+12 ext-json    src/value/mod.rs      638  is_f64                  method    right: definition, docs, and its call on Number only
+13 ext-json    src/value/mod.rs      560  as_number               method    right: definition and docs only
+14 ext-json    src/map.rs            189  remove_entry (Map)      method    right: definition, docs, and inner-map calls only; no caller
+15 ext-json    src/map.rs            122  get_key_value           method    right: definition, docs, and inner-map call only; no caller
+16 ext-json    src/map.rs            389  sort_keys               method    right: only Value::sort_all_objects (unused API) calls it
+17 ext-json    src/error.rs          157  io_error_kind           method    right: definition and doc example only
+18 ext-json    src/map.rs            228  swap_remove_entry (Map) method    right: only Map::remove_entry (unused API) calls it; docs
+19 ext-json    src/map.rs            166  remove (Map)            method    right: definition, docs, and inner-map/swap_remove call only; no caller
+20 ext-json    src/value/mod.rs      718  is_boolean              method    right: definition and docs only
+
+Right: 20 of 20 have no call from live non-API code. 14 have only their definition, docs and calls on inner/std types (or themselves); 6 are called only from another unused public API item (rows 5, 6, 7, 9, 16, 18). None is called by tests, live code or an exposed wrapper.

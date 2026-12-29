@@ -363,6 +363,10 @@ pub struct Overall {
     pub dead_low: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub test_only_definitions: Option<u64>,
+    /// Public API items of Rust and Python libraries that nothing in the project uses; absent
+    /// when no measured file has the measure (TypeScript and Go have none, never 0).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unused_api: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize)]

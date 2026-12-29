@@ -205,6 +205,28 @@ pub struct Dead {
     pub allowed: bool,
 }
 
+/// A public API definition of a Rust or Python library that nothing in the project uses.
+#[derive(serde::Deserialize, Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct UnusedApi {
+    pub name: String,
+    pub line: u32,
+    pub end_line: u32,
+    pub kind: Kind,
+    /// A common pattern, when the item fits one (see [`UnusedApiPattern`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<UnusedApiPattern>,
+}
+
+/// Two simple patterns among unused public API items; reported apart when the item fits.
+#[derive(serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnusedApiPattern {
+    /// A thin public function or method whose `<name>_with` variant is used in the project.
+    WithVariant,
+    /// A public constant kept for the docs beside its used `<name>_MS` twin.
+    DocsTwin,
+}
+
 #[derive(serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Confidence {

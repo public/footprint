@@ -86,6 +86,10 @@ pub struct Metrics {
     /// Dead code (`crate::dead`); `None` where the sweep did not run, which is not 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub test_only_definitions: Option<u64>,
+    /// Unused public API items of Rust and Python libraries (`crate::dead`); `None` where
+    /// the sweep did not run or the language has no such measure, which is not 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unused_api: Option<u64>,
 
     /// Its interface: items it exports, and how many other files import by name.
     /// The most disconnected method groups in one of its types (LCOM4).
@@ -298,6 +302,7 @@ fn rows_for(commit: &CommitRecord, tree: &Path, options: &Options) -> Result<Vec
                 dead_medium: f.dead_medium,
                 dead_low: f.dead_low,
                 test_only_definitions: f.test_only_definitions,
+                unused_api: f.unused_api,
                 max_lcom4: f.max_lcom4,
                 hazards: f.hazards.clone(),
                 exported_items: g.exported_items,

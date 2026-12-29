@@ -406,3 +406,51 @@ precision: pip's three `dictConfig` classes went from medium to low, mitmproxy's
 footprint, microforge, wicket or the clean/messy pairs (10 and 10 found, 0 and 0 extra).
 
 **Cost of the rules** (fp-vz0 9dfb7c5 and the three dead-code branches merged, 3a6cb9d, against main cece84f; release builds, wicket-n2, `fp --json --no-history --no-agents .` on wicket 78ffef1, pip 4a58567 and mitmproxy 484d8a5 as plain copies; one warm-up round and 14 counted rounds, the order of the three binaries rotating): median of the per-round ratios, fp-vz0 alone CPU 1.005 / 0.985 / 0.997 and peak 0.961 / 1.030 / 0.997 (wicket / pip / mitmproxy), merged CPU 1.014 / 1.043 / 1.025 and peak 0.960 / 0.978 / 0.937, within the limits of 1.05 and 1.08; the JSON is the same apart from the dead and test-only fields. After the first seven rounds two medians were over a limit (pip, fp-vz0 peak 1.0814 and merged CPU 1.0575). Seven more rounds were run because main's own CPU varied by more than 15% between rounds on every tree, a rule set before the measurement; all 14 rounds count and none was dropped, and with them both are under. Main's own CPU varied by a factor of 1.55 to 1.89 (highest against lowest), so this shows no cost above the limits but cannot settle a difference of a few percent. The cause of the noise is not known: it was not the other timings on that node, whose tests had ended by 06:31Z (the measurement ran from 06:37Z). The committed `sum.txt` is from the corrected `sum.py`: its first version left the `test_only` fields in the comparison and said the JSON differed for pip and mitmproxy (the rules change those fields on purpose). Raw files: docs/research/34-third-draw/timing/ (`times.txt` of all rounds, `sum.txt`).
+
+## Unused public API (fp-79u)
+
+Public API items of a Rust or Python library are roots of the dead-code sweep, so an item that
+nothing in the project uses is not reported as dead: someone outside may use it. `unused_api`
+measures those items as their own number, per file and summed over the project; it is never part
+of `dead_definitions`. Rust and Python only: TypeScript and Go have no `unused_api` field or
+value (missing, not 0).
+
+The sweep runs once more with the API roots left out (tests stay roots, as in an application).
+A public API definition that the default sweep reaches but this one does not is listed, outermost
+only: a public class or type that nothing uses is one item, not also its methods; a Rust method
+of a dead type or trait is part of the type or trait. Only the API itself is listed (a private
+helper reachable only from an unused public function is not). In the JSON, a file has
+`unused_api` (the count) and `unused_api_items`, each `{name, line, end_line, kind, pattern?}`;
+the project's `overall.unused_api` sums the code files (absent when no measured file has the
+measure). `fp mine` reports have an `unused_api` column. There is no finding, no text advice and
+nothing in `fp review` (neither its text nor its change measures).
+
+Two common patterns are marked in `pattern` when simple:
+
+- `with_variant`: a public function or method of at most 6 code lines that calls its
+  `<name>_with` variant, and that variant is used by the project (for example `wakes_to_retry`
+  with `wakes_to_retry_with`, `require_pinned` with `require_pinned_with` on wicket).
+- `docs_twin`: a public constant whose `<name>_MS` twin (or, for a name ending `_SECS`, its
+  `<stem>_MS` twin) is used by the project (for example `DEFAULT_RESET` beside
+  `DEFAULT_RESET_MS`).
+
+On our repositories at these commits (default settings, `fp --json --no-history --no-agents .`):
+
+| repository | commit | `unused_api` | items |
+|---|---|---|---|
+| footprint | c9cda73156eb | 4 | `src/calibrate.rs`: `calibration_as_of`; `src/mine/shell/lex.rs`: `split_piped`; `src/walk.rs`: `source_files`, `walk_files` |
+| microforge | 96f8ec1f84fb | 0 | none |
+| wicket | 38d6ea6a07a5 | 18 | `wicket-agent/src/acp.rs`: `model_choice`; `pi.rs`: `claude_model`, `default_child_model`, `mcp_adapter_json`; `wicket-control/src/hibernate.rs`: `wakes_to_retry` (`with_variant`), `QUEUE_WAIT`; `wicket-home/src/audit_export.rs`: `store_prefix`; `images_policy.rs`: `require_pinned` (`with_variant`); `wicket-identity/src/node.rs`: `RELAY_CERT_TTL_SECS`; `wicket-llm/src/keys.rs`: `DEFAULT_RESET`, `PROBE_EVERY`, `DOWN_WINDOW`, `DOWN_FOR`, `REFUSED_FOR` (all `docs_twin`); `wicket-llm/src/llm.rs`: `with_quota_and_bodies`; `wicket-names/src/rfc2136.rs`: `config_name`; `wicket-proxy/src/vault.rs`: `is_sourced`; `wicket-supervise/src/lib.rs`: `MIN_HOSTS` |
+
+The 2 + 0 + 17 of the earlier reading (`[dead] kind = "application"`, on 2026-12-25) are the
+same list on those commits, plus two public wrappers in footprint's `walk.rs` and
+`with_quota_and_bodies` in wicket-llm's `llm.rs` added since.
+
+**Hand check outside our repositories.** Shallow clones at the commit shown, measured with the
+same command: `encode/httpx` e347fb5e93b9 has 1 unused API item, `psf/requests`
+c184a0aa7339 has 3, and `serde-rs/json` fb0e0849a5f3 has 37. All 4 Python items and 16 of the
+37 serde_json items (drawn with `random.Random(79).sample` after sorting by path, line and name)
+were checked with `git grep -w` and by reading every hit. All 20 have no call from live non-API
+code: 14 are only their definition, docs (or calls on inner/std types), and 6 are called only
+from another unused public API item. The list and verdicts are in
+`docs/research/34-unused-api-handcheck.txt`.

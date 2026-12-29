@@ -523,6 +523,13 @@ impl Project {
             o.overall.dead_medium = sum(|f| f.dead_medium);
             o.overall.dead_low = sum(|f| f.dead_low);
             o.overall.test_only_definitions = sum(|f| f.test_only_definitions);
+            let api: Vec<u64> = self
+                .files
+                .iter()
+                .filter(|f| !f.is_test)
+                .filter_map(|f| f.unused_api)
+                .collect();
+            o.overall.unused_api = (!api.is_empty()).then(|| api.iter().sum());
         }
         if let Some(selection) = &self.selection {
             overview::add_over_selection(&mut o, &self.files, selection, self.history.as_deref());

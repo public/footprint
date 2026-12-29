@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 
 use ignore::gitignore::Gitignore;
 
-use super::{Confidence, Dead, Def, Facts, Form, Kind as DefKind, TestOnly, Use};
+use super::{
+    Confidence, Dead, Def, Facts, Form, Kind as DefKind, TestOnly, UnusedApi, UnusedApiPattern, Use,
+};
 use crate::lang::Language;
 use crate::measure::FileMetrics;
 
@@ -639,6 +641,8 @@ pub fn find(files: &mut [FileMetrics], config: &Config, pack: &Packaging) {
 pub struct Swept {
     pub dead: Vec<Dead>,
     pub test_only: Vec<TestOnly>,
+    /// Public API items of a Rust or Python library that nothing in the project uses.
+    pub unused_api: Vec<UnusedApi>,
     /// The code lines of the dead definitions it counts, and the file's own code lines.
     pub dead_lines: u32,
     pub code_lines: u32,
@@ -653,12 +657,13 @@ pub fn find_with_reach(
 ) -> Vec<Vec<(bool, bool)>> {
     let (reach, swept) = {
         let view: Vec<&FileMetrics> = files.iter().collect();
-        sweep(&view, config, pack)
+        sweep_with(&view, config, pack, true)
     };
     for (f, swept) in files.iter_mut().zip(swept) {
         let Some(Swept {
             dead,
             test_only: tests,
+            unused_api,
             dead_lines: lines,
             code_lines,
         }) = swept
@@ -672,6 +677,9 @@ pub fn find_with_reach(
         f.dead_medium = Some(count(Confidence::Medium));
         f.dead_low = Some(count(Confidence::Low));
         f.test_only_definitions = Some(tests.len() as u64);
+        f.unused_api = matches!(f.language.family(), Language::Rust | Language::Python)
+            .then_some(unused_api.len() as u64);
+        f.unused_api_items = unused_api;
         f.dead_density = Some(if code_lines == 0 {
             0.0
         } else {
@@ -741,10 +749,21 @@ fn ts_relative_target(from: &str, module: &str, known: &HashMap<&str, usize>) ->
 }
 
 /// The sweep itself, on files it only reads: the reach, and per file with facts what it found.
+/// `unused_api` asks for the extra sweep without API roots that fills [`Swept::unused_api`]; the
+/// change measures do not need it.
 pub fn sweep(
     files: &[&FileMetrics],
     config: &Config,
     pack: &Packaging,
+) -> (Reach, Vec<Option<Swept>>) {
+    sweep_with(files, config, pack, false)
+}
+
+fn sweep_with(
+    files: &[&FileMetrics],
+    config: &Config,
+    pack: &Packaging,
+    with_unused_api: bool,
 ) -> (Reach, Vec<Option<Swept>>) {
     let forced = forced_kind(config);
     let py_kind = forced.unwrap_or_else(|| python_kind(files, pack));
@@ -1676,7 +1695,7 @@ pub fn sweep(
             && stem != "__init__"
             && !imported.contains(stem)
     };
-    let root = |g: Gid| -> bool {
+    let root = |g: Gid, with_api: bool| -> bool {
         let d = world.def(g);
         d.hook
             || d.entry
@@ -1686,7 +1705,7 @@ pub fn sweep(
                 && read_from_outside(world.at[g].0))
             || (world.language(g) == Language::Python && pack.python_entries.contains(&d.name))
             || foreign_type(d)
-            || api(g)
+            || (with_api && api(g))
             || configured_root(g)
             || side_file(g)
     };
@@ -1724,7 +1743,7 @@ pub fn sweep(
         }
         credited
     };
-    let sweep = |with_tests: bool| -> Vec<bool> {
+    let sweep = |with_tests: bool, with_api: bool| -> Vec<bool> {
         let mut m = Marks {
             marked: vec![false; n],
             queue: Vec::new(),
@@ -1798,7 +1817,7 @@ pub fn sweep(
                 if with_tests {
                     m.mark(g);
                 }
-            } else if root(g) {
+            } else if root(g, with_api) {
                 m.mark(g);
             }
         }
@@ -1883,8 +1902,83 @@ pub fn sweep(
         }
         m.marked
     };
-    let live = sweep(true);
-    let live_without_tests = sweep(false);
+    let live = sweep(true, true);
+    let live_without_tests = sweep(false, true);
+
+    let mut unused_api: Vec<Vec<UnusedApi>> = vec![Vec::new(); files.len()];
+    if with_unused_api {
+        let live_without_api = sweep(true, false);
+        // Public API items of Rust and Python libraries that this last sweep without the API
+        // roots does not reach: nothing in the project uses them. Only the outermost of a
+        // dead owner (and of a dead type or trait) is listed, as in `dead`.
+        let used_without_api = |lang: Language, name: &str| {
+            world
+                .by_name
+                .get(&(lang, name))
+                .is_some_and(|v| v.iter().any(|&x| live_without_api[x]))
+        };
+        for g in 0..n {
+            if !live[g] || live_without_api[g] || !api(g) || is_test_def(g) {
+                continue;
+            }
+            let d = world.def(g);
+            let mut inside_dead = false;
+            let mut o = owner_g(g);
+            while let Some(x) = o {
+                if !live_without_api[x] {
+                    inside_dead = true;
+                    break;
+                }
+                o = owner_g(x);
+            }
+            if inside_dead {
+                continue;
+            }
+            let lang = world.language(g);
+            if let Some(t) = d
+                .impl_of
+                .as_deref()
+                .or(d.with_type.as_deref())
+                .filter(|t| !t.is_empty())
+                && let Some(v) = world.by_name.get(&(lang, t))
+                && v.iter().all(|&x| !live_without_api[x])
+            {
+                continue;
+            }
+            let pattern = match d.kind {
+                DefKind::Function | DefKind::Method => {
+                    let with = format!("{}_with", d.name);
+                    (d.code_lines <= 6
+                        && d.uses.iter().any(|u| u.name.as_str() == with)
+                        && used_without_api(lang, &with))
+                    .then_some(UnusedApiPattern::WithVariant)
+                }
+                DefKind::Constant => {
+                    let mut twins = vec![format!("{}_MS", d.name)];
+                    if let Some(base) = d.name.strip_suffix("_SECS") {
+                        twins.push(format!("{base}_MS"));
+                    }
+                    twins
+                        .iter()
+                        .any(|x| used_without_api(lang, x))
+                        .then_some(UnusedApiPattern::DocsTwin)
+                }
+                _ => None,
+            };
+            let (fi, _) = world.at[g];
+            unused_api[fi].push(UnusedApi {
+                name: d.name.clone(),
+                line: d.start,
+                end_line: d.end,
+                kind: d.kind,
+                pattern,
+            });
+        }
+        for list in &mut unused_api {
+            list.sort_by_key(|d| (d.line, d.name.clone()));
+        }
+    }
+
     let reach: Vec<Vec<(bool, bool)>> = (0..files.len())
         .map(|fi| {
             let end = world.first.get(fi + 1).copied().unwrap_or(n);
@@ -2035,6 +2129,7 @@ pub fn sweep(
         swept.push(Some(Swept {
             dead,
             test_only: tests,
+            unused_api: std::mem::take(&mut unused_api[fi]),
             dead_lines: lines,
             code_lines: facts.code_lines,
         }));
