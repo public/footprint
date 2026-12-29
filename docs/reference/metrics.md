@@ -21,6 +21,11 @@
 
 ## What it measures today
 
+fp honours `.gitignore`, reads files in parallel, and parses each file once
+(tree-sitter, through [big-code-analysis](https://crates.io/crates/big-code-analysis)).
+Its design follows [ast-metrics](https://github.com/Halleck45/ast-metrics):
+per-language import extraction and resolvers feeding one graph.
+
 Per file: bytes, source lines, lexical tokens, and the highest cognitive
 complexity of any of its functions. Metrics that only restate size or other
 fields were dropped: line breakdowns, summed complexity, instability (see

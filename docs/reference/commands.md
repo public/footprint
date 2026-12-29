@@ -306,6 +306,21 @@ hook is left alone, and fp says what to do. If a non-shell hook would overwrite 
 `<hook>.fp-chained`, or fp's markers don't pair up, fp refuses with what to do and changes
 neither hook.
 
+`COMMIT AS IS` means the change adds nothing fp would ask you to fix first. It can still come
+with `not vouched for` (in `fp plan`, `unvouched`): fp can't stand behind a clean result for a
+file with a line fp's parser couldn't make sense of (findings past it may be missing), or, until
+`fp calibrate` has measured your repository, for Python and TypeScript files, because the
+research behind the deciding findings is of Rust and Go. fp then says so: the repository isn't
+calibrated, and to "run fp calibrate before trusting a clean result here"; when this clone's
+first-parent history has fewer changes than the 30 `fp calibrate` needs, it says the repository
+"can't be calibrated for it yet", how many changes its history has at most (which may be none),
+and "don't take a clean result here as an all-clear".
+
+`fp calibrate` needs at least 30 changes with code old enough to have been fixed later.
+`--window none` leaves the age requirement out. With fewer changes it stops with
+`only N changes with code to calibrate from: too few` (exit 2). On a long history it can take
+minutes: 1,000 changes on psf/requests took 6m38s in one measurement.
+
 **`fp calibrate`** tunes those priors to the repository: it runs the research's study on the
 repository's own history (the most recent 1,000 changes on its default branch, each against its
 first parent, so a merged or squashed pull request is one change; the changed files measured at
@@ -459,3 +474,25 @@ limits`, says so on stderr, exits 2, and lists what it couldn't read under
 generated counts when it is named (`fp check api/client.py`), though `fp check .`
 leaves it out: a gate that passes changed files by name can fail on one, also
 where it passed with an earlier fp, which left such a file out even when named.
+
+## What fp reads, writes and connects to
+
+- **Reads** the files under the paths you give (honouring `.gitignore`) and the repository's git
+  history. It reads agents' records from its database when there is one.
+- **Writes** nothing in your working tree unless you ask. On request: `fp calibrate` writes
+  `footprint.calibration.json` at the repository root (and `--dump FILE`), `fp validate` its
+  `--json FILE`, `fp install-hooks` the hooks `.git/hooks/pre-commit` and `post-checkout` (an
+  existing hook with another interpreter is moved to `<hook>.fp-chained`; `--uninstall` puts it
+  back). On its own, in the repository's git directory: `fp/commits-v3.jsonl`, a cache of what
+  `git log` said, and, from `fp plan --pickup` (which the post-checkout hook runs; you never type it), the file `fp-pickup-hinted`, the branches it has
+  already hinted about. Under `$XDG_CACHE_HOME/footprint` (else `~/.cache/footprint`): the spans
+  of functions per file version (`spans/`) and, with a forge, its summary of what agents did.
+  `fp calibrate` and `fp validate` check out past changes in scratch directories under
+  `$TMPDIR`, which they remove. The agents' database is
+  `$XDG_DATA_HOME/footprint/footprint.db` (else `~/.local/share/footprint/`), with the hook's
+  state and spill files next to it; only `fp hook`, `fp mine` and `fp db import` write it, and `fp plan`
+  and the overview only read it.
+- **Network:** fp itself opens no connection. It runs `git` (in a partial clone git may fetch
+  missing objects), and it runs `mf` only when `MF_URL` is set and `origin` is that server; that
+  is for a forge's summary of what agents did. `--no-agents` or `FP_ACTIVITY=off` turns it off.
+  `fp mine shell-eval` clones from github.com.
