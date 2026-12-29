@@ -415,3 +415,119 @@ fn binary_mode_only_and_empty_new_files_are_changed_files() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A repository where old forks at main's first commit and edits line 5, main inserts ten
+/// lines, new forks there and edits the same logical line (line 15), and main inserts five more
+/// lines, so the same logical line is line 20 at main's head.
+fn different_merge_bases_repo(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("fp-couple-bases-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    git(&dir, &["init", "-q", "-b", "main"]);
+    let lines = |start: usize, count: usize| -> Vec<String> {
+        (start..start + count)
+            .map(|i| format!("line {i}\n"))
+            .collect()
+    };
+    commit(&dir, &[("core/f.txt", &lines(1, 30).concat())], "initial");
+
+    // old forks at main's first commit and edits line 5.
+    git(&dir, &["checkout", "-q", "-b", "old", "main"]);
+    let mut old = lines(1, 30);
+    old[4] = "old line 5\n".into();
+    commit(&dir, &[("core/f.txt", &old.concat())], "old edits line 5");
+    git(&dir, &["checkout", "-q", "main"]);
+
+    // main inserts ten lines above it, so that line is now 15.
+    let mut at_m2 = lines(40, 10);
+    at_m2.extend(lines(1, 30));
+    commit(
+        &dir,
+        &[("core/f.txt", &at_m2.concat())],
+        "main adds ten lines",
+    );
+
+    // new forks at that second main commit and edits the same logical line, now line 15.
+    git(&dir, &["checkout", "-q", "-b", "new", "main"]);
+    let mut new = at_m2.clone();
+    new[14] = "new line 15\n".into();
+    commit(&dir, &[("core/f.txt", &new.concat())], "new edits line 15");
+    git(&dir, &["checkout", "-q", "main"]);
+
+    // main inserts five more lines, so the same logical line is line 20 at main's head.
+    let mut at_m3 = lines(50, 5);
+    at_m3.extend(at_m2);
+    commit(
+        &dir,
+        &[("core/f.txt", &at_m3.concat())],
+        "main adds five lines",
+    );
+    dir
+}
+
+/// Two branches forked at different main commits, whose edits to the same logical line look
+/// disjoint in their own merge bases; couple maps both onto main's current commit first.
+#[test]
+fn line_ranges_from_different_merge_bases_are_compared_on_one_base() {
+    let dir = different_merge_bases_repo("one-base");
+    let (score, signals) = pair(&couple(&dir, &["old", "new"]), 0);
+    assert_eq!(
+        reasons(&signals, "shared_files"),
+        ["both change line 20 of core/f.txt"]
+    );
+    assert!(score >= 0.95, "{score}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// User git diff settings must not disable the mapping from each branch's merge base onto the
+/// base's current commit: no-prefix headers or an external diff command would drop every hunk.
+#[test]
+fn git_diff_settings_do_not_disable_mapping_across_merge_bases() {
+    let dir = different_merge_bases_repo("settings");
+    for (name, value) in [("diff.noprefix", "true"), ("diff.external", "true")] {
+        git(&dir, &["config", name, value]);
+        let (score, signals) = pair(&couple(&dir, &["old", "new"]), 0);
+        assert_eq!(
+            reasons(&signals, "shared_files"),
+            ["both change line 20 of core/f.txt"],
+            "{name}={value}"
+        );
+        assert!(score >= 0.95, "{name}={value}: {score}");
+        git(&dir, &["config", "--unset", name]);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Two branches that edit different lines of a file the base deleted still report different
+/// lines, not a clash on the deleted file's first line.
+#[test]
+fn different_lines_in_a_file_the_base_deleted_stay_different() {
+    let dir = std::env::temp_dir().join(format!("fp-couple-deleted-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    git(&dir, &["init", "-q", "-b", "main"]);
+    let lines: String = (1..=30).map(|i| format!("line {i}\n")).collect();
+    commit(&dir, &[("core/f.txt", &lines), ("k.txt", "k\n")], "initial");
+
+    git(&dir, &["checkout", "-q", "-b", "old", "main"]);
+    let old = lines.replace("line 5\n", "old line 5\n");
+    commit(&dir, &[("core/f.txt", &old)], "old edits line 5");
+    git(&dir, &["checkout", "-q", "main"]);
+
+    commit(&dir, &[("k.txt", "k 2\n")], "main touches k");
+    git(&dir, &["checkout", "-q", "-b", "new", "main"]);
+    let new = lines.replace("line 20\n", "new line 20\n");
+    commit(&dir, &[("core/f.txt", &new)], "new edits line 20");
+    git(&dir, &["checkout", "-q", "main"]);
+
+    git(&dir, &["rm", "-q", "core/f.txt"]);
+    git(&dir, &["commit", "-q", "-m", "main deletes f"]);
+
+    let (score, signals) = pair(&couple(&dir, &["old", "new"]), 0);
+    assert_eq!(
+        reasons(&signals, "shared_files"),
+        ["both change core/f.txt (different lines)"]
+    );
+    assert!((score - 0.60).abs() < 0.01, "{score}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

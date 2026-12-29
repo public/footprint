@@ -41,7 +41,8 @@ pub const SCHEMA_VERSION: u32 = 1;
 const BASES: &[&str] = &["main", "origin/main", "master", "origin/master"];
 
 /// One branch's change: the paths it changes, relative to the repository root, and the lines of
-/// each it changes in the base's version of it.
+/// each it changes in the base's version of it. `couple` maps those lines from each branch's
+/// merge base onto the base branch's current commit before comparing them.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Change {
     pub branch: String,
@@ -189,6 +190,145 @@ fn parse_diff(diff: &str) -> BTreeMap<String, Vec<(usize, usize)>> {
     // A file with no hunks (a mode change, a binary file, an empty new file): changed, in no
     // known lines.
     files
+}
+
+/// A hunk of the base branch's own changes between two commits, from its `-U0` diff.
+#[derive(Clone, Copy, Debug)]
+struct LineShift {
+    old_start: usize,
+    old_len: usize,
+    new_start: usize,
+    new_len: usize,
+}
+
+/// The hunks of a `-U0` diff, by file and in order, with both sides' line numbers.
+fn parse_line_shifts(diff: &str) -> BTreeMap<String, Vec<LineShift>> {
+    let mut files: BTreeMap<String, Vec<LineShift>> = BTreeMap::new();
+    let mut current: Option<String> = None;
+    let mut old: Option<String> = None;
+    let mut reader = Reader::default();
+    for line in diff.lines() {
+        match reader.read(line) {
+            Line::Other(line) => {
+                if let Some(rest) = line.strip_prefix("diff --git ") {
+                    old = None;
+                    current = crate::gitpath::diff_git_path(rest);
+                } else if let Some(rest) = line.strip_prefix("--- ") {
+                    old = crate::gitpath::header_path(rest, 'a');
+                } else if let Some(rest) = line.strip_prefix("+++ ") {
+                    if let Some(path) = crate::gitpath::header_path(rest, 'b') {
+                        current = Some(path);
+                    } else if current.is_none() {
+                        current = old.take();
+                    }
+                }
+            }
+            Line::Hunk(hunk) => {
+                if let Some(file) = &current {
+                    files.entry(file.clone()).or_default().push(LineShift {
+                        old_start: hunk.old_start,
+                        old_len: hunk.old_len,
+                        new_start: hunk.new_start,
+                        new_len: hunk.new_len,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    files
+}
+
+/// A line the base deleted has no line in its new version; it gets a marked old line number so
+/// that distinct deleted lines stay distinct and cannot clash with surviving lines.
+const DELETED_LINE: usize = usize::MAX / 2 + 1;
+
+fn deleted_line(line: usize) -> usize {
+    DELETED_LINE.saturating_add(line)
+}
+
+/// The real line number in a conflict reason, for a line that may have been deleted.
+fn reason_line(line: usize) -> usize {
+    if line >= DELETED_LINE {
+        line - DELETED_LINE
+    } else {
+        line
+    }
+}
+
+/// Where `line` in the old version of a file is in the new version after `hunks`: unchanged
+/// lines move by the net lines added or removed above them, a line inside a replaced hunk maps
+/// into the replacement, and one inside a deleted hunk gets a marked old line number.
+fn map_line(hunks: &[LineShift], line: usize) -> usize {
+    let mut delta: i128 = 0;
+    for hunk in hunks {
+        if hunk.old_len == 0 {
+            if line > hunk.old_start {
+                delta += hunk.new_len as i128;
+            }
+            continue;
+        }
+        let old_end = hunk.old_start.saturating_add(hunk.old_len - 1);
+        if line < hunk.old_start {
+            break;
+        }
+        if line <= old_end {
+            if hunk.new_len == 0 {
+                return deleted_line(line);
+            }
+            let offset = (line - hunk.old_start).min(hunk.new_len - 1);
+            return hunk.new_start.saturating_add(offset).max(1);
+        }
+        delta += hunk.new_len as i128 - hunk.old_len as i128;
+    }
+    let moved = line as i128 + delta;
+    moved.clamp(1, usize::MAX as i128) as usize
+}
+
+/// A branch's inclusive line range mapped from its merge base onto the base's commit, split
+/// where it crosses a deleted hunk. A new file's `(0, 0)` stays; surviving and replaced lines
+/// move monotonically, deleted lines keep their old numbers marked.
+fn map_ranges(hunks: &[LineShift], (start, end): (usize, usize)) -> Vec<(usize, usize)> {
+    if start == 0 && end == 0 {
+        return vec![(0, 0)];
+    }
+    let mut out = Vec::new();
+    let mut cursor = start;
+    for hunk in hunks {
+        if hunk.old_len == 0 {
+            continue;
+        }
+        let old_end = hunk.old_start.saturating_add(hunk.old_len - 1);
+        if old_end < start {
+            continue;
+        }
+        if hunk.old_start > end {
+            break;
+        }
+        if cursor < hunk.old_start {
+            let segment_end = end.min(hunk.old_start - 1);
+            if cursor <= segment_end {
+                out.push((map_line(hunks, cursor), map_line(hunks, segment_end)));
+            }
+        }
+        let low = start.max(hunk.old_start);
+        let high = end.min(old_end);
+        if low <= high {
+            if hunk.new_len == 0 {
+                out.push((deleted_line(low), deleted_line(high)));
+            } else {
+                out.push((map_line(hunks, low), map_line(hunks, high)));
+            }
+        }
+        cursor = old_end.saturating_add(1);
+        if cursor > end {
+            break;
+        }
+    }
+    if cursor <= end {
+        out.push((map_line(hunks, cursor), map_line(hunks, end)));
+    }
+    out
 }
 
 /// The names a branch's change removes from the files it changes, and the names the files it
@@ -376,10 +516,15 @@ fn shared_files(a: &Change, b: &Change, globals: &Globals) -> Option<Signal> {
             continue;
         }
         match overlap(hunks_a, hunks_b) {
-            Some((s, e)) if s > 0 && s != e => {
-                clashes.push(format!("both change lines {s}-{e} of {path}"));
+            Some((raw_s, raw_e)) if raw_s > 0 => {
+                let s = reason_line(raw_s);
+                let e = reason_line(raw_e);
+                if s != e {
+                    clashes.push(format!("both change lines {s}-{e} of {path}"));
+                } else {
+                    clashes.push(format!("both change line {s} of {path}"));
+                }
             }
-            Some((s, _)) if s > 0 => clashes.push(format!("both change line {s} of {path}")),
             // No lines to compare: a file both add, or change without a hunk.
             _ if hunks_a.is_empty() || hunks_b.is_empty() || hunks_a == &[(0, 0)] => {
                 clashes.push(format!("both add or replace {path}"));
@@ -652,10 +797,38 @@ pub fn couple(project: &Project, repo: &Path, base: &str, branches: &[String]) -
     }
     let globals = Globals::new(&project.config.couple.global)?;
     let cx = Ctx::new(project, &globals, repo)?;
-    let changes: Vec<Change> = branches
+    let mut changes: Vec<Change> = branches
         .iter()
         .map(|b| change_of(repo, base, b))
         .collect::<Result<_>>()?;
+    let target = git(repo, &["rev-parse", &format!("{base}^{{commit}}")])?
+        .trim()
+        .to_owned();
+    let mut shifts: HashMap<String, BTreeMap<String, Vec<LineShift>>> = HashMap::new();
+    for change in &mut changes {
+        if change.merge_base == target {
+            continue;
+        }
+        if !shifts.contains_key(&change.merge_base) {
+            let diff = git_diff(
+                repo,
+                &["-U0", "--no-renames", &change.merge_base, &target, "--"],
+            )?;
+            shifts.insert(change.merge_base.clone(), parse_line_shifts(&diff));
+        }
+        let by_file = &shifts[&change.merge_base];
+        for (path, ranges) in change.files.iter_mut() {
+            if ranges.is_empty() {
+                continue;
+            }
+            let hunks = by_file.get(path).map(Vec::as_slice).unwrap_or(&[]);
+            let mut mapped = Vec::new();
+            for range in ranges.iter() {
+                mapped.extend(map_ranges(hunks, *range));
+            }
+            *ranges = mapped;
+        }
+    }
     let symbols: Vec<Symbols> = changes.iter().map(|c| Symbols::of(repo, c)).collect();
     let mut pairs = Vec::new();
     for i in 0..changes.len() {
@@ -868,5 +1041,62 @@ mod tests {
         let change = change_of(repo.path(), "HEAD~", "HEAD").unwrap();
         assert_eq!(change.files["a.py"], [(2, 2), (8, 8)]);
         assert_eq!(change.files["b.py"], [(2, 2)]);
+    }
+
+    #[test]
+    fn line_ranges_map_through_replacements_deletions_and_insertions() {
+        let hunks = [
+            LineShift {
+                old_start: 2,
+                old_len: 2,
+                new_start: 2,
+                new_len: 1,
+            },
+            LineShift {
+                old_start: 5,
+                old_len: 3,
+                new_start: 4,
+                new_len: 0,
+            },
+            LineShift {
+                old_start: 9,
+                old_len: 0,
+                new_start: 7,
+                new_len: 2,
+            },
+        ];
+        assert_eq!(map_ranges(&hunks, (0, 0)), [(0, 0)]);
+        assert_eq!(map_ranges(&hunks, (1, 1)), [(1, 1)]);
+        assert_eq!(map_ranges(&hunks, (2, 2)), [(2, 2)]);
+        assert_eq!(map_ranges(&hunks, (4, 4)), [(3, 3)]);
+        assert_eq!(
+            map_ranges(&hunks, (4, 8)),
+            [(3, 3), (deleted_line(5), deleted_line(7)), (4, 4)]
+        );
+        assert_eq!(map_ranges(&hunks, (9, 10)), [(5, 8)]);
+        assert_eq!(
+            map_ranges(&hunks, (5, 5)),
+            [(deleted_line(5), deleted_line(5))]
+        );
+        assert_eq!(reason_line(deleted_line(5)), 5);
+    }
+
+    #[test]
+    fn deleted_lines_do_not_collapse_onto_one_line() {
+        let hunks = [LineShift {
+            old_start: 1,
+            old_len: 30,
+            new_start: 0,
+            new_len: 0,
+        }];
+        assert_eq!(
+            map_ranges(&hunks, (5, 5)),
+            [(deleted_line(5), deleted_line(5))]
+        );
+        assert_eq!(
+            map_ranges(&hunks, (20, 20)),
+            [(deleted_line(20), deleted_line(20))]
+        );
+        assert_ne!(deleted_line(5), deleted_line(20));
     }
 }
