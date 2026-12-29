@@ -23,12 +23,12 @@ pub struct Row {
     pub labels: Vec<String>,
     pub areas: Vec<String>,
     pub merged_at: String,
-    pub ci_failed_runs: usize,
-    pub sent_back: usize,
-    pub first_pass: bool,
-    pub escalated: bool,
-    pub broke_main: usize,
-    pub reverted: bool,
+    pub ci_failed_runs: Option<usize>,
+    pub sent_back: Option<usize>,
+    pub first_pass: Option<bool>,
+    pub escalated: Option<bool>,
+    pub broke_main: Option<usize>,
+    pub reverted: Option<bool>,
     pub spend: Option<Spend>,
     pub models: Vec<Share>,
 }
@@ -144,12 +144,12 @@ pub struct ModelGroup {
     pub beads: usize,
     /// Beads whose model came from a `model:*` label because no agent records tied the model.
     pub model_from_label: usize,
-    pub first_pass: Rate,
-    pub mean_changes_rounds: f64,
-    pub mean_ci_failures: f64,
-    pub escalated: Rate,
-    pub main_broken: Rate,
-    pub reverted: Rate,
+    pub first_pass: Option<Rate>,
+    pub mean_changes_rounds: Option<f64>,
+    pub mean_ci_failures: Option<f64>,
+    pub escalated: Option<Rate>,
+    pub main_broken: Option<Rate>,
+    pub reverted: Option<Rate>,
     /// Tokens spent, over the beads that have agent records (the ledger has no quota figure).
     pub tokens: Option<Spread>,
     /// At least the minimum count of beads: the group may be compared.
@@ -255,9 +255,16 @@ fn area_of(area: String, models: ByModel, min_beads: usize) -> Area {
     let mut called = Vec::new();
     for (i, a) in enough.iter().enumerate() {
         for b in &enough[i + 1..] {
-            comparisons.push(compare(a, b));
-            if let Some(c) = call(a, b) {
-                called.push(c);
+            if let (Some(ar), Some(br)) = (&a.first_pass, &b.first_pass) {
+                comparisons.push(compare(a, b, ar, br));
+                if let Some(c) = call(a, b, ar, br) {
+                    called.push(c);
+                }
+            } else {
+                comparisons.push(format!(
+                    "{} and {}: first pass unknown, not compared",
+                    a.model, b.model
+                ));
             }
         }
     }
@@ -279,19 +286,24 @@ fn area_of(area: String, models: ByModel, min_beads: usize) -> Area {
 
 fn group(model: String, rs: &[(&Row, bool)], min_beads: usize) -> ModelGroup {
     let n = rs.len();
-    let count = |f: &dyn Fn(&Row) -> bool| rs.iter().filter(|(r, _)| f(r)).count();
-    let mean =
-        |f: &dyn Fn(&Row) -> usize| rs.iter().map(|(r, _)| f(r)).sum::<usize>() as f64 / n as f64;
+    let rate = |f: &dyn Fn(&Row) -> Option<bool>| -> Option<Rate> {
+        let values: Option<Vec<bool>> = rs.iter().map(|(r, _)| f(r)).collect();
+        values.map(|v| Rate::new(v.iter().filter(|b| **b).count(), v.len()))
+    };
+    let mean = |f: &dyn Fn(&Row) -> Option<usize>| -> Option<f64> {
+        let values: Option<Vec<usize>> = rs.iter().map(|(r, _)| f(r)).collect();
+        values.map(|v| v.iter().sum::<usize>() as f64 / v.len() as f64)
+    };
     ModelGroup {
         model,
         beads: n,
         model_from_label: rs.iter().filter(|(_, l)| *l).count(),
-        first_pass: Rate::new(count(&|r| r.first_pass), n),
+        first_pass: rate(&|r| r.first_pass),
         mean_changes_rounds: mean(&|r| r.sent_back),
         mean_ci_failures: mean(&|r| r.ci_failed_runs),
-        escalated: Rate::new(count(&|r| r.escalated), n),
-        main_broken: Rate::new(count(&|r| r.broke_main > 0), n),
-        reverted: Rate::new(count(&|r| r.reverted), n),
+        escalated: rate(&|r| r.escalated),
+        main_broken: rate(&|r| r.broke_main.map(|n| n > 0)),
+        reverted: rate(&|r| r.reverted),
         tokens: spread(
             rs.iter()
                 .filter_map(|(r, _)| r.spend.as_ref().map(|s| s.tokens as f64))
@@ -302,23 +314,23 @@ fn group(model: String, rs: &[(&Row, bool)], min_beads: usize) -> ModelGroup {
 }
 
 /// The call on two groups' first-pass rates, when their intervals don't overlap.
-fn call(a: &ModelGroup, b: &ModelGroup) -> Option<Call> {
-    let (hi, lo) = if a.first_pass.rate >= b.first_pass.rate {
-        (a, b)
+fn call(a: &ModelGroup, b: &ModelGroup, ar: &Rate, br: &Rate) -> Option<Call> {
+    let (hi, lo) = if ar.rate >= br.rate { (a, b) } else { (b, a) };
+    let (hi_rate, lo_rate) = if ar.rate >= br.rate {
+        (ar, br)
     } else {
-        (b, a)
+        (br, ar)
     };
-    (hi.first_pass.low > lo.first_pass.high).then(|| Call {
+    (hi_rate.low > lo_rate.high).then(|| Call {
         higher: hi.model.clone(),
         lower: lo.model.clone(),
-        higher_first_pass: hi.first_pass.clone(),
-        lower_first_pass: lo.first_pass.clone(),
+        higher_first_pass: hi_rate.clone(),
+        lower_first_pass: lo_rate.clone(),
     })
 }
 
 /// What two groups' first-pass rates say: a difference only when the intervals don't overlap.
-fn compare(a: &ModelGroup, b: &ModelGroup) -> String {
-    let (x, y) = (&a.first_pass, &b.first_pass);
+fn compare(a: &ModelGroup, b: &ModelGroup, x: &Rate, y: &Rate) -> String {
     let pct = |r: &Rate| {
         format!(
             "{:.0}% [{:.0}-{:.0}%]",
@@ -327,14 +339,18 @@ fn compare(a: &ModelGroup, b: &ModelGroup) -> String {
             r.high * 100.0
         )
     };
-    let (hi, lo) = if x.rate >= y.rate { (a, b) } else { (b, a) };
-    if hi.first_pass.low > lo.first_pass.high {
+    let (hi, lo, hi_rate, lo_rate) = if x.rate >= y.rate {
+        (a, b, x, y)
+    } else {
+        (b, a, y, x)
+    };
+    if hi_rate.low > lo_rate.high {
         format!(
             "first pass: {} higher than {} ({} vs {})",
             hi.model,
             lo.model,
-            pct(&hi.first_pass),
-            pct(&lo.first_pass)
+            pct(hi_rate),
+            pct(lo_rate)
         )
     } else {
         format!(
@@ -397,22 +413,24 @@ pub fn text(r: &ModelReport) -> String {
             a.assigned_by_choice,
         );
         for g in &a.models {
-            let p = |x: &Rate| {
-                format!(
+            let p = |x: &Option<Rate>| match x {
+                Some(x) => format!(
                     "{:.0}% [{:.0}-{:.0}]",
                     x.rate * 100.0,
                     x.low * 100.0,
                     x.high * 100.0
-                )
+                ),
+                None => "unknown".to_owned(),
             };
+            let m = |x: Option<f64>| x.map_or_else(|| "unknown".to_owned(), |v| format!("{v:.2}"));
             s += &format!(
-                "  {:<24} {:>3} beads{}  first pass {}  rounds {:.2}  ci fails {:.2}  escalated {}  main broken {}  reverted {}  tokens {}{}\n",
+                "  {:<24} {:>3} beads{}  first pass {}  rounds {}  ci fails {}  escalated {}  main broken {}  reverted {}  tokens {}{}\n",
                 g.model,
                 g.beads,
                 if g.enough { "" } else { " (under minimum)" },
                 p(&g.first_pass),
-                g.mean_changes_rounds,
-                g.mean_ci_failures,
+                m(g.mean_changes_rounds),
+                m(g.mean_ci_failures),
                 p(&g.escalated),
                 p(&g.main_broken),
                 p(&g.reverted),
@@ -448,7 +466,12 @@ mod tests {
             branch: "b".into(),
             labels: labels.iter().map(|l| l.to_string()).collect(),
             areas: areas.iter().map(|a| a.to_string()).collect(),
-            first_pass,
+            ci_failed_runs: Some(0),
+            sent_back: Some(0),
+            first_pass: Some(first_pass),
+            escalated: Some(false),
+            broke_main: Some(0),
+            reverted: Some(false),
             models: vec![Share {
                 model: model.into(),
                 tokens: 100,
@@ -526,6 +549,33 @@ mod tests {
         assert!(text(&r).contains("not enough beads"));
         // Everything, when no lane is given.
         assert_eq!(report(&rows, None, 5).beads, 17);
+    }
+
+    #[test]
+    fn a_row_written_before_the_ci_time_change_still_reads_with_its_old_values() {
+        let old = r#"{"issue":"wk-1","issue_type":"bug","priority":1,"labels":["lane:x"],"branch":"agent/wk-1","merged":"aaa","merged_at":"2026-12-10T10:00:00Z","files":1,"lines":10,"areas":["crates/a"],"ci_failed_runs":2,"ci_failed_minutes":17.5,"ci_error_runs":1,"sent_back":1,"threads":0,"threads_dismissed":0,"fixed_later":0,"reverted":false,"queue_drops":0,"queue_drop_kinds":[],"broke_main":0,"claimed_at":null,"claimed_from":null,"claim_to_merge_minutes":null,"concurrent":0,"first_pass":false,"spend":null,"models":[{"model":"opus","subagent":false,"tokens":10,"calls":1}],"escalated":false}"#;
+        let rows = parse_rows(old).unwrap();
+        let r = &rows[0];
+        assert_eq!(r.ci_failed_runs, Some(2));
+        assert_eq!(r.first_pass, Some(false));
+        let report = report(&rows, None, 1);
+        let g = &report.areas[0].models[0];
+        assert_eq!(g.mean_ci_failures, Some(2.0));
+        assert_eq!(g.first_pass.as_ref().map(|r| r.of), Some(1));
+    }
+
+    #[test]
+    fn a_missing_ci_count_is_unknown_not_zero() {
+        let raw = r#"{"branch":"agent/x","areas":["a"],"merged_at":"2026-12-10T10:00:00Z","first_pass":false,"models":[{"model":"opus","tokens":10}]}"#;
+        let rows = parse_rows(raw).unwrap();
+        assert_eq!(rows[0].ci_failed_runs, None);
+        let r = report(&rows, None, 1);
+        let g = &r.areas[0].models[0];
+        assert_eq!(g.mean_ci_failures, None);
+        let v = serde_json::to_value(&r).unwrap();
+        assert!(v["areas"][0]["models"][0]["mean_ci_failures"].is_null());
+        assert!(text(&r).contains("ci fails unknown"));
+        assert!(!text(&r).contains("ci fails 0.00"));
     }
 
     #[test]

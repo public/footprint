@@ -222,6 +222,71 @@ fn reviews(repo: &Path, prefix: &str) -> Result<Vec<Review>> {
     Ok(out)
 }
 
+/// Count one CI note against a change: a failed run is box-ended when all its failed jobs
+/// ended that way, else failed on the code; an errored run is counted apart. Minutes come from
+/// `ran_s` only, and a run without a usable `ran_s` is counted as untimed, never as 0 minutes.
+fn record_ci_run(c: &mut Change, run: &Value) {
+    let accumulate = |runs: &mut usize, minutes: &mut Option<f64>, untimed: &mut usize| {
+        *runs += 1;
+        match run.get("ran_s").and_then(Value::as_f64) {
+            Some(s) if s.is_finite() && s >= 0.0 => {
+                *minutes = Some(minutes.unwrap_or(0.0) + s / 60.0);
+            }
+            _ => *untimed += 1,
+        }
+    };
+    match run.get("status").and_then(Value::as_str) {
+        Some("fail") if fail_ended_with_box(run) => accumulate(
+            &mut c.ci_box_ended_runs,
+            &mut c.ci_box_ended_minutes,
+            &mut c.ci_box_ended_untimed_runs,
+        ),
+        Some("fail") => accumulate(
+            &mut c.ci_failed_runs,
+            &mut c.ci_failed_minutes,
+            &mut c.ci_failed_untimed_runs,
+        ),
+        Some("error") => accumulate(
+            &mut c.ci_error_runs,
+            &mut c.ci_error_minutes,
+            &mut c.ci_error_untimed_runs,
+        ),
+        _ => {}
+    }
+}
+
+/// A failed run whose jobs all failed because their box ended without a status (out of memory,
+/// stopped, or its timeout), so no test or build reported on the code. Older notes have no
+/// `cause` and say so at the start of the job's summary; the run's cause is used only when there
+/// are no jobs.
+fn fail_ended_with_box(run: &Value) -> bool {
+    let jobs = run.get("jobs").and_then(Value::as_array);
+    match jobs {
+        Some(jobs) if !jobs.is_empty() => {
+            let failed: Vec<&Value> = jobs
+                .iter()
+                .filter(|j| j.get("status").and_then(Value::as_str) == Some("fail"))
+                .collect();
+            !failed.is_empty() && failed.iter().all(|j| job_ended_with_box(j))
+        }
+        _ => run.pointer("/cause/kind").and_then(Value::as_str) == Some("box-ended"),
+    }
+}
+
+fn job_ended_with_box(job: &Value) -> bool {
+    match job.get("cause") {
+        None | Some(Value::Null) => job
+            .get("summary")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.starts_with("its box ended without a status")),
+        Some(Value::String(s)) => s == "box-ended",
+        Some(v) => {
+            v.get("kind").and_then(Value::as_str) == Some("box-ended")
+                || v.get("cause").and_then(Value::as_str) == Some("box-ended")
+        }
+    }
+}
+
 /// A change that reached main: its branch and the commits it brought.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Change {
@@ -234,9 +299,20 @@ pub struct Change {
     /// Lines added and removed, all files.
     pub lines: usize,
     pub ci_failed_runs: usize,
-    pub ci_failed_minutes: f64,
+    /// Minutes of its failed-on-code runs that have a `ran_s`; `None` when none has one. Runs
+    /// without a run time are in `ci_failed_untimed_runs` and add no minutes.
+    pub ci_failed_minutes: Option<f64>,
+    pub ci_failed_untimed_runs: usize,
     pub ci_error_runs: usize,
-    pub ci_error_minutes: f64,
+    /// Minutes of its errored runs that have a `ran_s`; `None` when none has one. Runs without
+    /// a run time are in `ci_error_untimed_runs` and add no minutes.
+    pub ci_error_minutes: Option<f64>,
+    pub ci_error_untimed_runs: usize,
+    pub ci_box_ended_runs: usize,
+    /// Minutes of its box-ended runs that have a `ran_s`; `None` when none has one. Runs
+    /// without a run time are in `ci_box_ended_untimed_runs` and add no minutes.
+    pub ci_box_ended_minutes: Option<f64>,
+    pub ci_box_ended_untimed_runs: usize,
     pub sent_back: usize,
     /// Review threads opened on it and not dismissed (points a reviewer raised), and those
     /// dismissed.
@@ -537,18 +613,7 @@ pub fn changes(repo: &Path, refs: &Refs, bugs: &BTreeSet<String>) -> Result<Vec<
             .min()
             .map(str::to_owned);
         for run in ci_by_branch.get(&c.branch).into_iter().flatten() {
-            let minutes = run.get("duration_s").and_then(Value::as_f64).unwrap_or(0.0) / 60.0;
-            match run.get("status").and_then(Value::as_str) {
-                Some("fail") => {
-                    c.ci_failed_runs += 1;
-                    c.ci_failed_minutes += minutes;
-                }
-                Some("error") => {
-                    c.ci_error_runs += 1;
-                    c.ci_error_minutes += minutes;
-                }
-                _ => {}
-            }
+            record_ci_run(c, run);
         }
         let mut cited = BTreeSet::new();
         for r in reviews_by_branch.get(&c.branch).into_iter().flatten() {
@@ -680,7 +745,12 @@ pub struct FileWaste {
     pub path: String,
     pub changes: usize,
     pub ci_failed: usize,
-    pub ci_failed_minutes: f64,
+    /// Minutes of its failed-on-code runs that have a run time, split over the change's files;
+    /// `None` when none has one. Runs without a run time add no minutes and are counted in
+    /// `ci_failed_untimed`.
+    pub ci_failed_minutes: Option<f64>,
+    /// Its failed changes with at least one failed run whose run time is missing.
+    pub ci_failed_untimed: usize,
     pub sent_back: usize,
     pub cited: usize,
     pub fixed_later: usize,
@@ -805,9 +875,20 @@ pub struct WasteReport {
     pub changes: usize,
     pub ci_failed_changes: usize,
     pub ci_failed_runs: usize,
-    pub ci_failed_minutes: f64,
+    /// Minutes of the changes' failed-on-code runs that have a `ran_s`; `None` when none has
+    /// one. Runs without a run time are in `ci_failed_untimed_runs` and add no minutes.
+    pub ci_failed_minutes: Option<f64>,
+    pub ci_failed_untimed_runs: usize,
     pub ci_error_runs: usize,
-    pub ci_error_minutes: f64,
+    /// Minutes of the changes' errored runs that have a `ran_s`; `None` when none has one.
+    /// Runs without a run time are in `ci_error_untimed_runs` and add no minutes.
+    pub ci_error_minutes: Option<f64>,
+    pub ci_error_untimed_runs: usize,
+    pub ci_box_ended_runs: usize,
+    /// Minutes of the changes' box-ended runs that have a `ran_s`; `None` when none has one.
+    /// Runs without a run time are in `ci_box_ended_untimed_runs` and add no minutes.
+    pub ci_box_ended_minutes: Option<f64>,
+    pub ci_box_ended_untimed_runs: usize,
     pub sent_back: usize,
     /// Review threads on the changes, not dismissed and dismissed.
     pub threads: usize,
@@ -943,7 +1024,12 @@ pub fn analyse(project: &Project, changes: &[Change], min_changes: usize) -> Was
             w.changes += 1;
             if c.ci_failed_runs > 0 {
                 w.ci_failed += 1;
-                w.ci_failed_minutes += c.ci_failed_minutes / c.files.len().max(1) as f64;
+                if let Some(m) = c.ci_failed_minutes {
+                    *w.ci_failed_minutes.get_or_insert(0.0) += m / c.files.len().max(1) as f64;
+                }
+                if c.ci_failed_untimed_runs > 0 {
+                    w.ci_failed_untimed += 1;
+                }
             }
             if c.sent_back > 0 {
                 w.sent_back += 1;
@@ -1212,15 +1298,24 @@ pub fn analyse(project: &Project, changes: &[Change], min_changes: usize) -> Was
             }
         }
     }
-    let sum = |f: &dyn Fn(&Change) -> f64| changes.iter().map(f).sum::<f64>();
+    let sum = |f: &dyn Fn(&Change) -> usize| changes.iter().map(f).sum::<usize>();
+    let minutes = |f: &dyn Fn(&Change) -> Option<f64>| {
+        let xs: Vec<f64> = changes.iter().filter_map(f).collect();
+        (!xs.is_empty()).then(|| xs.into_iter().sum())
+    };
     WasteReport {
         repo: project.name.clone(),
         changes: changes.len(),
         ci_failed_changes: changes.iter().filter(|c| c.ci_failed_runs > 0).count(),
-        ci_failed_runs: sum(&|c| c.ci_failed_runs as f64) as usize,
-        ci_failed_minutes: sum(&|c| c.ci_failed_minutes),
-        ci_error_runs: sum(&|c| c.ci_error_runs as f64) as usize,
-        ci_error_minutes: sum(&|c| c.ci_error_minutes),
+        ci_failed_runs: sum(&|c| c.ci_failed_runs),
+        ci_failed_minutes: minutes(&|c| c.ci_failed_minutes),
+        ci_failed_untimed_runs: sum(&|c| c.ci_failed_untimed_runs),
+        ci_error_runs: sum(&|c| c.ci_error_runs),
+        ci_error_minutes: minutes(&|c| c.ci_error_minutes),
+        ci_error_untimed_runs: sum(&|c| c.ci_error_untimed_runs),
+        ci_box_ended_runs: sum(&|c| c.ci_box_ended_runs),
+        ci_box_ended_minutes: minutes(&|c| c.ci_box_ended_minutes),
+        ci_box_ended_untimed_runs: sum(&|c| c.ci_box_ended_untimed_runs),
         sent_back: changes.iter().filter(|c| c.sent_back > 0).count(),
         threads: changes.iter().map(|c| c.threads).sum(),
         threads_dismissed: changes.iter().map(|c| c.threads_dismissed).sum(),
@@ -1241,20 +1336,62 @@ pub fn text(r: &WasteReport, min_changes: usize) -> String {
     use std::fmt::Write as _;
     let mut out = String::new();
     let pct = |a: usize| 100.0 * a as f64 / r.changes.max(1) as f64;
-    let _ = writeln!(
-        out,
-        "{}: {} changes reached main; {:.0}% had a CI run fail on the code ({} runs, {:.0} minutes), {:.0}% were sent back in review, {:.0}% had lines a bug fix later changed, {} were reverted; {} CI runs errored on the infrastructure ({:.0} minutes, blamed on no file)",
+    let time = |runs: usize, minutes: Option<f64>, untimed: usize| -> String {
+        match minutes {
+            Some(m) if untimed == 0 => format!("{m:.0} minutes"),
+            Some(m) => format!(
+                "{m:.0} minutes in the {} with a run time; {untimed} without one",
+                runs - untimed
+            ),
+            None => "run time unknown".to_owned(),
+        }
+    };
+    let ci = |runs: usize, minutes: Option<f64>, untimed: usize| -> String {
+        let word = if runs == 1 { "run" } else { "runs" };
+        if runs == 0 {
+            return "0 runs".to_owned();
+        }
+        format!("{runs} {word}, {}", time(runs, minutes, untimed))
+    };
+    let mut line = format!(
+        "{}: {} changes reached main; {:.0}% had a CI run fail on the code ({}), {:.0}% were sent back in review, {:.0}% had lines a bug fix later changed, {} were reverted",
         r.repo,
         r.changes,
         pct(r.ci_failed_changes),
-        r.ci_failed_runs,
-        r.ci_failed_minutes,
+        ci(
+            r.ci_failed_runs,
+            r.ci_failed_minutes,
+            r.ci_failed_untimed_runs
+        ),
         pct(r.sent_back),
         pct(r.fixed_later),
         r.reverted,
-        r.ci_error_runs,
-        r.ci_error_minutes
     );
+    if r.ci_error_runs > 0 {
+        let word = if r.ci_error_runs == 1 { "run" } else { "runs" };
+        line.push_str(&format!(
+            "; {} CI {word} errored on the infrastructure ({}, blamed on no file)",
+            r.ci_error_runs,
+            time(r.ci_error_runs, r.ci_error_minutes, r.ci_error_untimed_runs)
+        ));
+    }
+    if r.ci_box_ended_runs > 0 {
+        let word = if r.ci_box_ended_runs == 1 {
+            "run"
+        } else {
+            "runs"
+        };
+        line.push_str(&format!(
+            "; in {} {word} the box ended without a status ({}; blamed on no file; it may still have been the code's fault: a hang, or too much memory)",
+            r.ci_box_ended_runs,
+            time(
+                r.ci_box_ended_runs,
+                r.ci_box_ended_minutes,
+                r.ci_box_ended_untimed_runs
+            )
+        ));
+    }
+    let _ = writeln!(out, "{line}");
     if r.threads + r.threads_dismissed > 0 {
         let _ = writeln!(
             out,
@@ -1576,6 +1713,307 @@ mod tests {
             got[0].threads[0].pointer("/anchor/path").unwrap(),
             "src/a.rs"
         );
+    }
+
+    fn note_applied(note: Value) -> Change {
+        let mut c = Change::default();
+        record_ci_run(&mut c, &note);
+        c
+    }
+
+    #[test]
+    fn a_new_failed_run_takes_minutes_from_ran_s_not_duration_s() {
+        let c = note_applied(serde_json::json!({
+            "status": "fail", "duration_s": 600, "waited_s": 420, "ran_s": 180,
+            "cause": {"cause": "fail", "kind": "failed"},
+            "jobs": [{"status": "fail", "cause": "failed",
+                      "summary": "step 4 (tests) failed: exit 101", "ran_s": 180}]
+        }));
+        assert_eq!(
+            (
+                c.ci_failed_runs,
+                c.ci_failed_minutes,
+                c.ci_failed_untimed_runs
+            ),
+            (1, Some(3.0), 0)
+        );
+        assert_eq!((c.ci_box_ended_runs, c.ci_error_runs), (0, 0));
+    }
+
+    #[test]
+    fn box_ended_runs_are_counted_apart_in_both_note_forms() {
+        let new = note_applied(serde_json::json!({
+            "status": "fail", "duration_s": 500, "waited_s": 380, "ran_s": 120,
+            "cause": {"cause": "fail", "kind": "box-ended"},
+            "jobs": [{"status": "fail", "cause": "box-ended",
+                      "summary": "its box ended without a status: out of memory, stopped, or its 1200s timeout (the log says which)",
+                      "ran_s": 120}]
+        }));
+        assert_eq!(
+            (
+                new.ci_box_ended_runs,
+                new.ci_box_ended_minutes,
+                new.ci_box_ended_untimed_runs
+            ),
+            (1, Some(2.0), 0)
+        );
+        assert_eq!(new.ci_failed_runs, 0);
+        // Old form: no cause anywhere, only the job's summary says the box ended; no ran_s.
+        let old = note_applied(serde_json::json!({
+            "status": "fail", "duration_s": 400,
+            "jobs": [{"status": "fail",
+                      "summary": "its box ended without a status: out of memory, stopped, or its 1200s timeout (the log says which)"}]
+        }));
+        assert_eq!(
+            (
+                old.ci_box_ended_runs,
+                old.ci_box_ended_minutes,
+                old.ci_box_ended_untimed_runs
+            ),
+            (1, None, 1)
+        );
+        assert_eq!(old.ci_failed_runs, 0);
+    }
+
+    #[test]
+    fn old_runs_without_cause_are_classified_from_the_job_summary() {
+        // Old form: no cause, a plain failure, and no ran_s (duration_s is never used).
+        let c = note_applied(serde_json::json!({
+            "status": "fail", "duration_s": 300, "waited_s": 300,
+            "jobs": [{"status": "fail", "summary": "exit 1"}]
+        }));
+        assert_eq!(
+            (
+                c.ci_failed_runs,
+                c.ci_failed_minutes,
+                c.ci_failed_untimed_runs
+            ),
+            (1, None, 1)
+        );
+    }
+
+    #[test]
+    fn a_run_without_ran_s_counts_with_its_minutes_left_out() {
+        let c = note_applied(serde_json::json!({
+            "status": "fail", "duration_s": 300, "waited_s": 100,
+            "cause": {"cause": "fail", "kind": "failed"},
+            "jobs": [{"status": "fail", "cause": "failed", "summary": "exit 1"}]
+        }));
+        assert_eq!(
+            (
+                c.ci_failed_runs,
+                c.ci_failed_minutes,
+                c.ci_failed_untimed_runs
+            ),
+            (1, None, 1)
+        );
+        // An explicit ran_s of 0 is a time (0 minutes), not an unknown one.
+        let zero = note_applied(serde_json::json!({
+            "status": "fail", "duration_s": 900, "ran_s": 0,
+            "jobs": [{"status": "fail", "cause": "failed", "summary": "exit 1", "ran_s": 0}]
+        }));
+        assert_eq!(
+            (
+                zero.ci_failed_runs,
+                zero.ci_failed_minutes,
+                zero.ci_failed_untimed_runs
+            ),
+            (1, Some(0.0), 0)
+        );
+    }
+
+    #[test]
+    fn a_failed_run_with_no_duration_at_all_still_counts() {
+        let c = note_applied(serde_json::json!({
+            "status": "fail",
+            "jobs": [{"status": "fail", "summary": "exit 1"}]
+        }));
+        assert_eq!(
+            (
+                c.ci_failed_runs,
+                c.ci_failed_minutes,
+                c.ci_failed_untimed_runs
+            ),
+            (1, None, 1)
+        );
+    }
+
+    #[test]
+    fn two_jobs_one_failed_on_code_is_a_run_failed_on_code() {
+        // The run's old cause object says box-ended, but jobs exist and only the failed jobs
+        // decide; the passing job is ignored.
+        let c = note_applied(serde_json::json!({
+            "status": "fail", "duration_s": 400, "waited_s": 100, "ran_s": 300,
+            "cause": {"cause": "fail", "kind": "box-ended"},
+            "jobs": [
+                {"status": "pass", "summary": "exit 0", "ran_s": 100},
+                {"status": "fail", "cause": "failed",
+                 "summary": "step 7 (tests) failed: exit 101", "ran_s": 200}
+            ]
+        }));
+        assert_eq!(
+            (
+                c.ci_failed_runs,
+                c.ci_failed_minutes,
+                c.ci_failed_untimed_runs
+            ),
+            (1, Some(5.0), 0)
+        );
+        assert_eq!(c.ci_box_ended_runs, 0);
+        // Two failed jobs, one box-ended and one failed on the code: failed on the code.
+        let mixed = note_applied(serde_json::json!({
+            "status": "fail", "ran_s": 60,
+            "jobs": [
+                {"status": "fail", "cause": "box-ended", "summary": "its box ended without a status", "ran_s": 20},
+                {"status": "fail", "cause": "failed", "summary": "exit 1", "ran_s": 40}
+            ]
+        }));
+        assert_eq!((mixed.ci_failed_runs, mixed.ci_box_ended_runs), (1, 0));
+        // No jobs: the run's cause.kind decides.
+        let no_jobs = note_applied(serde_json::json!({
+            "status": "fail", "ran_s": 60, "cause": {"cause": "fail", "kind": "box-ended"}
+        }));
+        assert_eq!(
+            (no_jobs.ci_box_ended_runs, no_jobs.ci_box_ended_minutes),
+            (1, Some(1.0))
+        );
+        let failed_no_jobs = note_applied(
+            serde_json::json!({"status": "fail", "ran_s": 60, "cause": {"cause": "fail", "kind": "failed"}}),
+        );
+        assert_eq!(
+            (
+                failed_no_jobs.ci_failed_runs,
+                failed_no_jobs.ci_failed_minutes
+            ),
+            (1, Some(1.0))
+        );
+    }
+
+    #[test]
+    fn an_exit_96_job_is_not_box_ended() {
+        let c = note_applied(serde_json::json!({
+            "status": "fail", "duration_s": 464, "waited_s": 134, "ran_s": 330,
+            "jobs": [
+                {"status": "pass", "summary": "exit 0", "run": 9237},
+                {"status": "fail", "ran_s": 330,
+                 "summary": "exit 96; $MF_OUT: kept nothing: the job's box ended without sending it, though the job ran (its upload failed, the box's own line above says how if it could; or the job removed $MF_OUT)"}
+            ]
+        }));
+        assert_eq!(
+            (
+                c.ci_failed_runs,
+                c.ci_failed_minutes,
+                c.ci_failed_untimed_runs
+            ),
+            (1, Some(5.5), 0)
+        );
+        assert_eq!(c.ci_box_ended_runs, 0);
+    }
+
+    #[test]
+    fn error_runs_take_minutes_from_ran_s_and_count_untimed() {
+        let mut c = Change::default();
+        record_ci_run(&mut c, &serde_json::json!({"status": "error", "ran_s": 30}));
+        record_ci_run(
+            &mut c,
+            &serde_json::json!({"status": "error", "duration_s": 500}),
+        );
+        assert_eq!(
+            (c.ci_error_runs, c.ci_error_minutes, c.ci_error_untimed_runs),
+            (2, Some(0.5), 1)
+        );
+    }
+
+    #[test]
+    fn file_waste_keeps_untimed_failed_changes_apart_and_box_ended_out_of_ci_failed() {
+        let repo = crate::diff_text::scratch::Repo::new("waste-untimed");
+        let head = repo.git(&["rev-parse", "HEAD"]);
+        let previous = repo.git(&["rev-parse", "HEAD~"]);
+        let changes = vec![
+            Change {
+                previous_main: previous.clone(),
+                merged: head.clone(),
+                files: vec!["a.py".into()],
+                ci_failed_runs: 1,
+                ci_failed_minutes: Some(2.0),
+                ..Change::default()
+            },
+            Change {
+                previous_main: previous.clone(),
+                merged: head.clone(),
+                files: vec!["a.py".into()],
+                ci_failed_runs: 1,
+                ci_failed_minutes: None,
+                ci_failed_untimed_runs: 1,
+                ..Change::default()
+            },
+            Change {
+                previous_main: previous,
+                merged: head,
+                files: vec!["a.py".into()],
+                ci_box_ended_runs: 1,
+                ci_box_ended_minutes: Some(5.0),
+                ..Change::default()
+            },
+        ];
+        let options = crate::project::Options {
+            history: false,
+            agents_db: None,
+            ..crate::project::Options::default()
+        };
+        let project = Project::load(&[repo.path().to_owned()], &options).unwrap();
+        let report = analyse(&project, &changes, 1);
+        let file = &report.files[0];
+        assert_eq!((file.ci_failed, file.ci_failed_untimed), (2, 1));
+        assert_eq!(file.ci_failed_minutes, Some(2.0));
+        assert_eq!(
+            (
+                report.ci_failed_changes,
+                report.ci_failed_runs,
+                report.ci_failed_minutes,
+                report.ci_failed_untimed_runs
+            ),
+            (2, 2, Some(2.0), 1)
+        );
+        assert_eq!(
+            (
+                report.ci_box_ended_runs,
+                report.ci_box_ended_minutes,
+                report.ci_box_ended_untimed_runs
+            ),
+            (1, Some(5.0), 0)
+        );
+        let rendered = text(&report, 1);
+        assert!(
+            rendered.contains("2 runs, 2 minutes in the 1 with a run time; 1 without one"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("in 1 run the box ended without a status (5 minutes; blamed on no file; it may still have been the code's fault: a hang, or too much memory)"),
+            "{rendered}"
+        );
+        assert!(
+            !rendered.contains("errored on the infrastructure"),
+            "{rendered}"
+        );
+        let mut none = report.clone();
+        none.ci_failed_changes = 0;
+        none.ci_failed_runs = 0;
+        none.ci_failed_minutes = None;
+        none.ci_failed_untimed_runs = 0;
+        none.ci_box_ended_runs = 0;
+        none.ci_box_ended_minutes = None;
+        none.ci_box_ended_untimed_runs = 0;
+        let no_ci = text(&none, 1);
+        assert!(
+            no_ci.contains("had a CI run fail on the code (0 runs)"),
+            "{no_ci}"
+        );
+        assert!(!no_ci.contains("errored on the infrastructure"), "{no_ci}");
+        assert!(!no_ci.contains("box ended without a status"), "{no_ci}");
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(json["files"][0]["ci_failed_untimed"], 1);
+        assert!(json["ci_error_minutes"].is_null());
     }
 
     #[test]

@@ -32,6 +32,10 @@ neighbours, cycle, affected tests), with the change's code files and lines held.
 
 ## Results
 
+*These figures predate fp-2ffl: CI minutes then came from `duration_s` (wait plus run) and
+box-ended failed runs counted as failing on the code, whereas fp now uses `ran_s` and counts
+box-ended runs apart, so the counts and minutes here are not comparable and are not rewritten.*
+
 | | wicket | microforge |
 |---|---|---|
 | Changes that reached main | 203 | 188 |

@@ -53,13 +53,15 @@ pub enum MineCommand {
     /// Effort that didn't stick, per file: changes whose CI failed on the code, that were sent
     /// back in review (and the files the review cited), that a bug fix later changed, or that
     /// were reverted; from the forge's notes and audit log and the tracker's bugs; against fp's
-    /// metrics.
+    /// metrics. CI minutes come from ran_s only; runs without it are counted and left out, and
+    /// runs whose box ended without a status are counted apart, blamed on no file.
     ///
     /// https://github.com/public/footprint/blob/main/docs/research/10-waste.md
     Waste(WasteArgs),
     /// One JSON line per branch that reached main: its issue (type, priority, labels), what
-    /// agents spent on it and on which models, and how it went (CI failures, send-backs,
-    /// review threads, later bug fixes, reverts).
+    /// agents spent on it and on which models, and how it went (CI failures on the code,
+    /// box-ended CI runs counted apart, send-backs, review threads, later bug fixes, reverts).
+    /// CI minutes come from ran_s only; a run without it is counted and left out.
     Outcomes(OutcomesArgs),
     /// Label agent steps by rule: role × target × result, from steps in fp's step format
     /// (JSON lines from `scripts/motifs/convert-*`), with what no rule knows marked for the
@@ -100,7 +102,10 @@ pub struct OutcomesArgs {
     #[arg(long)]
     no_metrics: bool,
     /// Also keep the rows in the database's `outcomes` table: the rows merged in the window
-    /// (--since, --until) are replaced, so running again doesn't duplicate them.
+    /// (--since, --until) are replaced, so running again doesn't duplicate them. Rows there
+    /// written by an earlier version of fp keep their old ci_failed_runs and first_pass until
+    /// this runs again over their window; the new CI fields are in the row JSON, not new
+    /// columns.
     #[arg(long)]
     into_db: bool,
     #[command(flatten)]

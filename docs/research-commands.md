@@ -21,14 +21,15 @@ fp mine reads CLONES/owner__repo              # does fp's reading list hold what
 fp mine shell-eval --tasks TASKS.jsonl --repos CLONES --checkout-alias /testbed TRAJS/*
                                               # is fp reading shell commands right
 fp mine tokens --runs RUNS.jsonl --tasks TASKS.jsonl --repos CLONES   # do metrics predict tokens per task
-fp mine waste REPO --bugs BUGS.json [--costs]   # changes redone: CI failures, send-backs, later fixes;
+fp mine waste REPO --bugs BUGS.json [--costs]   # changes redone: failed-on-code CI runs, send-backs, later fixes;
                                               # --costs: the agent tokens and calls each change's branch took
 fp mine outcomes REPO --issues ISSUES.json [--since DATE]
                                               # one JSON line per branch that reached main: its issue,
-                                              # what agents spent on it by model, how it went (merge-queue
-                                              # drops, breaking main within 7 days, claim-to-merge time,
-                                              # fp's metrics at its base; --into-db keeps them in the
-                                              # db's `outcomes` table, replaced per --since/--until)
+                                              # what agents spent on it by model, how it went (failures on
+                                              # the code vs box-ended CI runs, merge-queue drops, breaking
+                                              # main within 7 days, claim-to-merge time, fp's metrics at its
+                                              # base; --into-db keeps them in the db's `outcomes` table,
+                                              # replaced per --since/--until)
 ```
 
 ## Options of the mining commands
@@ -66,13 +67,40 @@ one-line help is in `fp mine COMMAND --help`.
   **`--today YYYY-MM-DD`**, the day the window ends before (default: today, UTC): the summary covers
   the `--days` (90) days up to yesterday, so a rerun with the same `--today` gives the same window.
 
+**CI counts and minutes** (`mine waste`, `mine outcomes`). A failed CI run (`fail`) counts as
+failed on the code unless every failed job of it ended because its box ended without a status (out
+of memory, stopped, or its timeout: from the job's `cause`, or when an older note has no cause,
+from a summary beginning `its box ended without a status`; the run's `cause.kind` only when it
+has no jobs). Such a run is counted apart as `ci_box_ended_runs`/`ci_box_ended_minutes` (with
+`ci_box_ended_untimed_runs`), blamed on no file, and not part of `first_pass`, the priors or the
+`ci_failed` outcome (nor of the regressions using it), like CI errors (`ci_error_runs`,
+`ci_error_minutes`, `ci_error_untimed_runs`); whether a box-ended run was the code's fault (a hang,
+too much memory) is unknown. Minutes come only from a run's `ran_s` (the time CI ran, not the queue
+wait in `duration_s`), saved as `ci_failed_minutes`, `ci_error_minutes` and
+`ci_box_ended_minutes`; a run without `ran_s` still counts in its runs and untimed count
+(`ci_failed_untimed_runs`, `ci_error_untimed_runs`, `ci_box_ended_untimed_runs`), but its minutes
+are left out, and a change with no timed run in a category has `null` minutes, never `duration_s`
+or 0. The nine fields are in each `mine waste` change, `WasteReport` totals and each `mine
+outcomes` row; `FileWaste` has `ci_failed`, its `ci_failed_minutes` and `ci_failed_untimed` (its
+failed changes with an untimed run). The `outcomes` table has no `ci_*` columns: the fields are in
+each row's JSON, and rows written by an earlier version of fp keep their old `ci_failed_runs` and
+`first_pass` (old meaning) until `fp mine outcomes --into-db` runs again over their window. Each
+minutes field covers only the runs of its category that have a `ran_s`: when a category has both
+timed and untimed runs, its minutes are the timed runs' alone and its untimed count says how many
+runs were left out. `fp report models` does not read the minutes and shows a missing count as
+unknown, not 0.
+
 `fp report models [--lane NAME] [--min-beads N] [--json]` compares models per area from the outcomes
-ledger (`fp mine outcomes --into-db`'s table, or `--rows FILE` of its JSON lines). A bead's area is
+ledger (`fp mine outcomes --into-db`'s table, or `--rows FILE` of its JSON lines; a row written
+by an earlier version of fp still reads, with its old `ci_failed_runs` and `first_pass` meaning
+until rewritten by `--into-db`, and fields it lacks are unknown rather than 0). A bead's area is
 its files' package or top directory (one in several counts in each); its model is the one with most
 tokens in its row, else its `model:*` label. Per area and model: beads, first-pass rate, mean
 changes rounds and CI failures, escalated / main-broken / reverted rates, and median tokens, each
-rate with its 95% Wilson interval. Models are compared only within an area, and a difference is
-called only when each has at least `--min-beads` and their first-pass intervals don't overlap;
+rate with its 95% Wilson interval. A group's mean or rate is shown as unknown (`null` in `--json`)
+when any of its rows lacks that count or flag; a missing value is never counted as 0. Models are
+compared only within an area, and a difference is called only when each has at least
+`--min-beads` and their first-pass intervals don't overlap;
 an area without two such models says "not enough beads". Each area also says how many of its beads
 carry the label `assigned:split` (given to them by a split rule) rather than being chosen. Quota
 isn't in the ledger, so tokens stand in for it.

@@ -26,6 +26,10 @@ large fixed overhead (finding its way in, reading, running checks) before any li
 
 Benchmark sizes are the reference fix's: how big the problem was, not a choice anyone made.
 
+*These figures predate fp-2ffl: CI failure counts then included runs whose box ended without a
+status, whereas fp now counts box-ended runs apart and times failed runs from `ran_s`, so the
+failure counts and rates here are not comparable and are not rewritten.*
+
 Problems per 1,000 lines changed also fall with size. On wicket, review send-backs are flat at
 about 0.6 per 1,000 lines over the first three quarters and 0.07 in the largest; CI failures
 fall from 4.6 to 0.09 per 1,000 lines (microforge: 9.4 to 0.35), since a small change still

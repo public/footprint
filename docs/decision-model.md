@@ -14,7 +14,7 @@ today, where that falls short, and the model they should move to.
 | failed | a benchmark task's tests didn't pass | SWE-bench, SWE-rebench |
 | later fixed | a later fix commit blames the change (SZZ) | any git history (`fp mine szz`) |
 | sent back, changes requested, review findings | reviewers, people or bots, objected | microforge (mf) reviews; GitHub reviews and comments |
-| CI failed | the change broke a check | microforge CI |
+| CI failed | the change broke a check: a CI run failed on the code, with its `ran_s` minutes (a run whose box ended without a status is counted apart with CI errors, since whether the code was at fault is unknown) | microforge CI |
 | not merged | it was rejected or abandoned | GitHub; a poor signal (research notes 18, 21) |
 
 **Inputs** are metrics of the code a change touches, per file or per change: size, complexity,

@@ -3,6 +3,11 @@
 *Research note, 2026-12-20 (fp-7ow.11). Numbers from notes 10 and 18, and footprint's own
 forge records (`fp mine waste`, 2026-12-20). No new agent records were read: see Limits.*
 
+*These figures predate fp-2ffl: CI failure counts and rates here included runs whose box ended
+without a status, and the runs' minutes came from `duration_s`, whereas fp now counts box-ended
+runs apart and times failed runs from `ran_s`, so the CI failed rates and counts here are not
+comparable and are not rewritten.*
+
 **Question.** fp reports a finding's chance of a later fix in one place and its cost in turns in
 another (decision-model.md). To add them, each outcome needs a price in the same unit: agent
 turns. A later fix costs the fixing change's turns; a change sent back costs the extra round's;

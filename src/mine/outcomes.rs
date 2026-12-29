@@ -98,8 +98,20 @@ pub struct Outcome {
     /// package manifest), else its top directory.
     pub areas: Vec<String>,
     pub ci_failed_runs: usize,
-    pub ci_failed_minutes: f64,
+    /// Minutes of its failed-on-code runs that have a `ran_s`; `None` when none has one. Runs
+    /// without a run time are in `ci_failed_untimed_runs` and add no minutes.
+    pub ci_failed_minutes: Option<f64>,
+    pub ci_failed_untimed_runs: usize,
     pub ci_error_runs: usize,
+    /// Minutes of its errored runs that have a `ran_s`; `None` when none has one. Runs without
+    /// a run time are in `ci_error_untimed_runs` and add no minutes.
+    pub ci_error_minutes: Option<f64>,
+    pub ci_error_untimed_runs: usize,
+    pub ci_box_ended_runs: usize,
+    /// Minutes of its box-ended runs that have a `ran_s`; `None` when none has one. Runs
+    /// without a run time are in `ci_box_ended_untimed_runs` and add no minutes.
+    pub ci_box_ended_minutes: Option<f64>,
+    pub ci_box_ended_untimed_runs: usize,
     pub sent_back: usize,
     pub threads: usize,
     pub threads_dismissed: usize,
@@ -130,7 +142,8 @@ pub struct Outcome {
     pub no_claim: Option<String>,
     /// Other branches open at the same time that changed a file it changed.
     pub concurrent: usize,
-    /// Merged with no CI failure on the code and never sent back.
+    /// Merged with no failed-on-code CI run and never sent back (box-ended runs, like errors,
+    /// are left out: whether the code was at fault is unknown).
     pub first_pass: bool,
     /// What agents spent on it, when any session is tied to the branch; else why not.
     pub spend: Option<Spend>,
@@ -323,7 +336,13 @@ pub fn outcomes(
                 areas: areas.into_iter().collect(),
                 ci_failed_runs: c.ci_failed_runs,
                 ci_failed_minutes: c.ci_failed_minutes,
+                ci_failed_untimed_runs: c.ci_failed_untimed_runs,
                 ci_error_runs: c.ci_error_runs,
+                ci_error_minutes: c.ci_error_minutes,
+                ci_error_untimed_runs: c.ci_error_untimed_runs,
+                ci_box_ended_runs: c.ci_box_ended_runs,
+                ci_box_ended_minutes: c.ci_box_ended_minutes,
+                ci_box_ended_untimed_runs: c.ci_box_ended_untimed_runs,
                 sent_back: c.sent_back,
                 threads: c.threads,
                 threads_dismissed: c.threads_dismissed,
@@ -447,6 +466,49 @@ mod tests {
             &HashMap::new(),
         );
         assert!(none[0].spend.is_none() && none[0].no_spend.is_some());
+    }
+
+    #[test]
+    fn outcomes_carry_ci_times_and_box_ended_runs_apart_from_first_pass() {
+        let clean = Change {
+            branch: "agent/wk-1-box".into(),
+            at: "2026-12-09T10:00:00Z".into(),
+            ci_box_ended_runs: 1,
+            ci_box_ended_minutes: Some(2.0),
+            ci_error_runs: 1,
+            ci_error_minutes: None,
+            ci_error_untimed_runs: 1,
+            ..Change::default()
+        };
+        let failed = Change {
+            branch: "agent/wk-2-fail".into(),
+            at: "2026-12-09T11:00:00Z".into(),
+            ci_failed_runs: 1,
+            ci_failed_minutes: None,
+            ci_failed_untimed_runs: 1,
+            ..Change::default()
+        };
+        let rows = outcomes(
+            Path::new("/nonexistent"),
+            &[clean, failed],
+            &[],
+            &HashMap::new(),
+            &Beads::default(),
+            &HashMap::new(),
+        );
+        assert!(rows[0].first_pass);
+        assert!(!rows[1].first_pass);
+        assert_eq!(rows[0].ci_box_ended_runs, 1);
+        assert_eq!(rows[0].ci_box_ended_minutes, Some(2.0));
+        assert_eq!(rows[0].ci_error_minutes, None);
+        assert_eq!(rows[0].ci_error_untimed_runs, 1);
+        assert_eq!(rows[1].ci_failed_minutes, None);
+        assert_eq!(rows[1].ci_failed_untimed_runs, 1);
+        let json = serde_json::to_value(&rows[1]).unwrap();
+        assert!(json["ci_failed_minutes"].is_null());
+        assert!(json["ci_box_ended_minutes"].is_null());
+        assert_eq!(json["ci_failed_untimed_runs"], 1);
+        assert_eq!(json["ci_box_ended_runs"], 0);
     }
 
     #[test]
