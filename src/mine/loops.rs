@@ -66,7 +66,7 @@ fn tasks(conn: &Connection, repo: &str) -> Result<Vec<(String, i64, Vec<Step>)>>
         FROM events e JOIN s USING (session, source)
         WHERE (COALESCE(e.repo, s.repo) = ?1 OR e.kind IN ('check', 'tokens') AND s.repo = ?1)
           AND e.kind IN ('read', 'search', 'edit', 'check', 'tokens')
-          AND (e.kind <> 'tokens' OR e.purpose IS NOT 'compaction')
+          AND (e.kind <> 'tokens' OR e.purpose IS NULL)
           AND (e.kind <> 'edit' OR COALESCE(e.failed, 0) = 0)
         ORDER BY e.session, e.task, e.at IS NULL, e.at, e.id",
     )?;
@@ -530,7 +530,7 @@ mod tests {
     }
 
     #[test]
-    fn a_compaction_is_no_turn() {
+    fn a_purpose_call_is_no_turn() {
         let dir = std::env::temp_dir().join(format!("fp-loops-compact-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -553,6 +553,8 @@ mod tests {
         row("edit", Some("a.rs"), None);
         row("tokens", None, None);
         row("tokens", None, Some("compaction"));
+        row("tokens", None, Some("branch_summary"));
+        row("tokens", None, Some("cache_warm"));
         row("tokens", None, None);
         let found = tasks(&conn, "/r").unwrap();
         drop(conn);

@@ -190,7 +190,7 @@ lists the columns:
 | `via` | yes | the tool or program that read or edited (`Read`, `sed`, …) |
 | `program` | yes | the bare program name of a `run`/`check` |
 | `passed`, `failed` | yes | flags |
-| `input`, `cache_read`, `cache_write`, `output`, `cost`, `cost_from_provider`, `purpose` | yes | counts of tokens and USD, and the fixed word `compaction` |
+| `input`, `cache_read`, `cache_write`, `output`, `cost`, `cost_from_provider`, `purpose` | yes | counts of tokens and USD, and the fixed words `compaction`, `branch_summary`, `cache_warm` |
 | `model`, `harness`, `version`, `agent` | yes | names |
 | `repo`, `branch`, `commit_sha`, `dirty` | yes | repository root as mapped on home1, branch name, commit |
 | `changed`, `lines` | yes | file names and changed-line numbers of a task end |

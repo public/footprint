@@ -7,10 +7,12 @@
 //!   subagent or a switch), and its `usage` counts once per response, however many tool calls
 //!   it holds. A model is recorded provider-qualified (`opencode-go/deepseek-v4.1-flash`),
 //!   and a positive `usage.cost.total` with whether the provider reported it.
-//! - A `compaction` entry with a `usage` is one `tokens` record with `purpose: "compaction"`,
-//!   counted once per entry id. Its model is the one in force (pi's own compaction summarises
-//!   with it) unless an extension provided the compaction (`fromHook: true`), where the entry
-//!   names no model and none is recorded.
+//! - A `compaction` or `branch_summary` entry, or a `usage` entry of kind `cache_warm`, with
+//!   all four usage counts is one `tokens` record with its purpose, counted once per entry id.
+//!   A summary's model is the one in force (pi's own summary uses it) unless an extension
+//!   provided it (`fromHook: true`), where the entry names no model; a `cache_warm` entry
+//!   names its provider and model itself. Other usage kinds and tool results' usage are left
+//!   out: they can report calls fp reads elsewhere (a subagent's session, nested tool calls).
 //! - Tool calls map as Claude Code's do: `read`, `write`, `edit` and `bash` directly; `grep`,
 //!   `find` and `ls` are searches; `bash` goes through `shell::classify`. A result's text is the
 //!   bytes that came back into context.
@@ -183,6 +185,16 @@ pub fn mine_mapped_into(
                     sink.send(event)?;
                 }
             }
+            Some("branch_summary") => {
+                if let Some(event) = walker.branch_summary(&e) {
+                    sink.send(event)?;
+                }
+            }
+            Some("usage") => {
+                if let Some(event) = walker.usage(&e) {
+                    sink.send(event)?;
+                }
+            }
             _ => {}
         }
         Ok(true)
@@ -323,12 +335,16 @@ impl<'a> Walker<'a> {
         }
     }
 
-    /// A compaction entry's summarising call, when its usage has all four counts and it
-    /// wasn't counted already. Its model is recorded only when confirmed: the compaction
-    /// wasn't provided by an extension, and the latest `model_change` and the latest
-    /// successful assistant message name the same provider and model (a selection can be a
-    /// virtual model that pi routes to another one, which the entry doesn't name).
-    fn compaction(&mut self, e: &Value) -> Option<Event> {
+    /// Whether this entry's id hasn't been counted yet (entries without one always count).
+    fn first_time(&mut self, e: &Value) -> bool {
+        e.get("id")
+            .and_then(Value::as_str)
+            .is_none_or(|id| self.counted.insert(id.to_owned()))
+    }
+
+    /// A model call recorded by an entry of its own (compaction, branch summary, cache warm),
+    /// when its usage has all four whole counts and its id wasn't counted already.
+    fn token_entry(&mut self, e: &Value, purpose: &str, model: Option<String>) -> Option<Event> {
         let usage = e.get("usage").filter(|u| u.is_object())?;
         let count = |k: &str| usage.get(k).and_then(Value::as_u64);
         let (Some(input), Some(cache_read), Some(cache_write), Some(output)) = (
@@ -339,23 +355,9 @@ impl<'a> Walker<'a> {
         ) else {
             return None;
         };
-        let id = e.get("id").and_then(Value::as_str);
-        if id.is_some_and(|id| !self.counted.insert(id.to_owned())) {
+        if !self.first_time(e) {
             return None;
         }
-        let from_extension = e.get("fromHook").and_then(Value::as_bool) == Some(true);
-        let model = if from_extension {
-            None
-        } else {
-            match (&self.provider, &self.model, &self.answered) {
-                (provider, Some(model), Some((answered_provider, answered_model)))
-                    if answered_provider == provider && answered_model == model =>
-                {
-                    qualified(provider.as_deref(), Some(model.as_str()))
-                }
-                _ => None,
-            }
-        };
         let cost = usage
             .pointer("/cost/total")
             .and_then(Value::as_f64)
@@ -378,8 +380,52 @@ impl<'a> Walker<'a> {
             output,
             cost,
             cost_from_provider,
-            purpose: Some("compaction".into()),
+            purpose: Some(purpose.to_owned()),
         })
+    }
+
+    /// The model a pi-generated summary is recorded with, only when confirmed: not provided
+    /// by an extension, and the latest `model_change` and the latest successful assistant
+    /// message name the same provider and model (a selection can be a virtual model that pi
+    /// routes to another one, which the entry doesn't name).
+    fn confirmed_model(&self, from_extension: bool) -> Option<String> {
+        if from_extension {
+            return None;
+        }
+        match (&self.provider, &self.model, &self.answered) {
+            (provider, Some(model), Some((answered_provider, answered_model)))
+                if answered_provider == provider && answered_model == model =>
+            {
+                qualified(provider.as_deref(), Some(model.as_str()))
+            }
+            _ => None,
+        }
+    }
+
+    fn compaction(&mut self, e: &Value) -> Option<Event> {
+        let from_extension = e.get("fromHook").and_then(Value::as_bool) == Some(true);
+        let model = self.confirmed_model(from_extension);
+        self.token_entry(e, "compaction", model)
+    }
+
+    fn branch_summary(&mut self, e: &Value) -> Option<Event> {
+        let from_extension = e.get("fromHook").and_then(Value::as_bool) == Some(true);
+        let model = self.confirmed_model(from_extension);
+        self.token_entry(e, "branch_summary", model)
+    }
+
+    /// A pi usage entry that can't be counted twice: cache warming is its own model call,
+    /// with its provider and model named on the entry. Other kinds (such as `subagent`) are
+    /// left out, as is a tool result's usage.
+    fn usage(&mut self, e: &Value) -> Option<Event> {
+        if e.get("kind").and_then(Value::as_str) != Some("cache_warm") {
+            return None;
+        }
+        let model = qualified(
+            e.get("provider").and_then(Value::as_str),
+            e.get("model").and_then(Value::as_str),
+        );
+        self.token_entry(e, "cache_warm", model)
     }
 
     fn message(&mut self, e: &Value, out: &mut Vec<Event>) {
@@ -1259,6 +1305,197 @@ mod tests {
         assert_eq!(
             models,
             [None, None, Some("p/good"), None, None, None, Some("p/new")]
+        );
+    }
+
+    #[test]
+    fn a_branch_summary_is_one_tokens_record_with_its_usage_and_the_model_confirmed() {
+        let dir = temp("branch-summary");
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let cwd = repo.to_string_lossy();
+        let usage = |input: u64, output: u64, cost: f64, from: bool| {
+            json!({"input": input, "cacheRead": 3, "cacheWrite": 4, "output": output,
+                   "cost": {"total": cost, "totalFromProvider": from}})
+        };
+        let summary = |id: &str, from_hook: bool, usage: Value| {
+            json!({"type": "branch_summary", "id": id, "timestamp": "2026-12-09T12:00:09.000Z",
+                   "fromId": "x", "summary": "s", "usage": usage, "fromHook": from_hook})
+        };
+        let lines = [
+            json!({"type":"session","version":3,"id":"s","timestamp":"2026-12-09T12:00:00.000Z","cwd":cwd}),
+            json!({"type":"model_change","id":"m0","timestamp":"2026-12-09T12:00:01.000Z","provider":"p","modelId":"first"}),
+            json!({"type":"message","id":"u1","timestamp":"2026-12-09T12:00:02.000Z","message":{"role":"user","content":[{"type":"text","text":"go"}]}}),
+            json!({"type":"message","id":"a1","timestamp":"2026-12-09T12:00:03.000Z","message":{"role":"assistant","provider":"p","model":"first","stopReason":"stop","content":[{"type":"text","text":"ok"}]}}),
+            summary("b0", false, usage(10, 20, 0.5, true)),
+            summary("b0", false, usage(10, 20, 0.5, true)),
+            summary("b1", true, usage(30, 40, 0.0, false)),
+            json!({"type":"branch_summary","id":"b2","timestamp":"2026-12-09T12:00:10.000Z","fromId":"x","summary":"s"}),
+            json!({"type":"branch_summary","id":"b2n","timestamp":"2026-12-09T12:00:10.000Z","fromId":"x","summary":"s","usage":null}),
+            json!({"type":"branch_summary","id":"b2e","timestamp":"2026-12-09T12:00:10.000Z","fromId":"x","summary":"s","usage":{}}),
+            json!({"type":"branch_summary","id":"b2p","timestamp":"2026-12-09T12:00:10.000Z","fromId":"x","summary":"s","usage":{"input":5,"cacheRead":3,"output":4}}),
+            json!({"type":"message","id":"u2","timestamp":"2026-12-09T12:00:11.000Z","message":{"role":"user","content":[{"type":"text","text":"again"}]}}),
+            json!({"type":"model_change","id":"m1","timestamp":"2026-12-09T12:00:12.000Z","provider":"p","modelId":"second"}),
+            summary("b3", false, usage(50, 60, 0.25, false)),
+            json!({"type":"message","id":"a2","timestamp":"2026-12-09T12:00:13.000Z","message":{"role":"assistant","provider":"p","model":"second","stopReason":"toolUse","content":[{"type":"text","text":"ok"}]}}),
+            summary(
+                "b4",
+                false,
+                json!({"input":0,"cacheRead":0,"cacheWrite":0,"output":0}),
+            ),
+        ];
+        let transcript = write(&dir, "s.jsonl", &lines);
+        let events = mine(&transcript).unwrap().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        type Row<'a> = (
+            usize,
+            Option<&'a str>,
+            Option<&'a str>,
+            [u64; 4],
+            Option<f64>,
+            Option<bool>,
+        );
+        let tokens: Vec<Row> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Tokens {
+                    task,
+                    model,
+                    purpose,
+                    input,
+                    cache_read,
+                    cache_write,
+                    output,
+                    cost,
+                    cost_from_provider,
+                    at,
+                    agent,
+                    ..
+                } => {
+                    assert!(at.is_none() && agent.is_none());
+                    Some((
+                        *task,
+                        model.as_deref(),
+                        purpose.as_deref(),
+                        [*input, *cache_read, *cache_write, *output],
+                        *cost,
+                        *cost_from_provider,
+                    ))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            tokens,
+            [
+                (
+                    0,
+                    Some("p/first"),
+                    Some("branch_summary"),
+                    [10, 3, 4, 20],
+                    Some(0.5),
+                    Some(true)
+                ),
+                (0, None, Some("branch_summary"), [30, 3, 4, 40], None, None),
+                (
+                    1,
+                    None,
+                    Some("branch_summary"),
+                    [50, 3, 4, 60],
+                    Some(0.25),
+                    Some(false)
+                ),
+                (
+                    1,
+                    Some("p/second"),
+                    Some("branch_summary"),
+                    [0, 0, 0, 0],
+                    None,
+                    None
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_cache_warm_usage_entry_is_one_tokens_record_and_other_usage_kinds_are_left_out() {
+        let dir = temp("usage-entry");
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let cwd = repo.to_string_lossy();
+        let full =
+            |input: u64| json!({"input": input, "cacheRead": 3, "cacheWrite": 4, "output": 5});
+        let warm = |id: &str, usage: Value| {
+            json!({"type":"usage","id":id,"timestamp":"2026-12-09T12:00:09.000Z",
+                   "kind":"cache_warm","provider":"p","model":"warm","usage":usage})
+        };
+        let lines = [
+            json!({"type":"session","version":3,"id":"s","timestamp":"2026-12-09T12:00:00.000Z","cwd":cwd}),
+            json!({"type":"model_change","id":"m0","timestamp":"2026-12-09T12:00:01.000Z","provider":"p","modelId":"first"}),
+            json!({"type":"message","id":"u1","timestamp":"2026-12-09T12:00:02.000Z","message":{"role":"user","content":[{"type":"text","text":"go"}]}}),
+            json!({"type":"message","id":"a1","timestamp":"2026-12-09T12:00:03.000Z","message":{"role":"assistant","provider":"p","model":"first","stopReason":"stop","usage":{"input":1,"cacheRead":2,"cacheWrite":3,"output":4},"content":[{"type":"toolCall","id":"t1","name":"read","arguments":{"path":"a.py"}}]}}),
+            json!({"type":"message","id":"r1","timestamp":"2026-12-09T12:00:04.000Z","message":{"role":"toolResult","toolCallId":"t1","toolName":"read","isError":false,"content":[{"type":"text","text":"ok"}],"usage":{"input":100,"cacheRead":100,"cacheWrite":100,"output":100}}}),
+            warm(
+                "w1",
+                json!({"input":2,"cacheRead":3,"cacheWrite":4,"output":5,"cost":{"total":0.1,"totalFromProvider":false}}),
+            ),
+            warm("w1", full(2)),
+            json!({"type":"usage","id":"w2","timestamp":"2026-12-09T12:00:10.000Z","kind":"cache_warm","provider":"p","model":"warm"}),
+            json!({"type":"usage","id":"w2n","timestamp":"2026-12-09T12:00:10.000Z","kind":"cache_warm","provider":"p","model":"warm","usage":null}),
+            json!({"type":"usage","id":"w2e","timestamp":"2026-12-09T12:00:10.000Z","kind":"cache_warm","provider":"p","model":"warm","usage":{}}),
+            json!({"type":"usage","id":"w2p","timestamp":"2026-12-09T12:00:10.000Z","kind":"cache_warm","provider":"p","model":"warm","usage":{"input":5,"cacheRead":3,"output":4}}),
+            json!({"type":"usage","id":"s1","timestamp":"2026-12-09T12:00:11.000Z","kind":"subagent","provider":"p","model":"sub","usage":full(9)}),
+        ];
+        let transcript = write(&dir, "s.jsonl", &lines);
+        let events = mine(&transcript).unwrap().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        type Row<'a> = (
+            Option<&'a str>,
+            Option<&'a str>,
+            [u64; 4],
+            Option<f64>,
+            Option<bool>,
+        );
+        let tokens: Vec<Row> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Tokens {
+                    model,
+                    purpose,
+                    input,
+                    cache_read,
+                    cache_write,
+                    output,
+                    cost,
+                    cost_from_provider,
+                    ..
+                } => Some((
+                    model.as_deref(),
+                    purpose.as_deref(),
+                    [*input, *cache_read, *cache_write, *output],
+                    *cost,
+                    *cost_from_provider,
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            tokens,
+            [
+                (Some("p/first"), None, [1, 2, 3, 4], None, None),
+                (
+                    Some("p/warm"),
+                    Some("cache_warm"),
+                    [2, 3, 4, 5],
+                    Some(0.1),
+                    Some(false)
+                ),
+            ]
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::Read { path, .. } if path == "a.py"))
         );
     }
 

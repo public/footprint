@@ -734,8 +734,8 @@ pub struct TaskActivity {
     pub edited: Vec<String>,
     /// Files read, with their bytes summed over the task's reads.
     pub read: Vec<(String, u64)>,
-    /// The agent's turns in the task: its replies, one per token-usage record (compactions
-    /// aren't replies).
+    /// The agent's turns in the task: its replies, one per token-usage record without a
+    /// purpose (compactions, branch summaries and cache warming aren't replies).
     pub turns: u64,
 }
 
@@ -796,7 +796,7 @@ pub fn task_activity(conn: &Connection, repo: &str) -> Result<Vec<TaskActivity>>
     }
     let mut turns = conn.prepare(
         "SELECT session, task, COUNT(*) FROM events WHERE kind = 'tokens'
-           AND purpose IS NOT 'compaction' GROUP BY session, task",
+           AND purpose IS NULL GROUP BY session, task",
     )?;
     let counts = turns.query_map([], |r| {
         Ok((
@@ -1639,7 +1639,7 @@ mod tests {
     }
 
     #[test]
-    fn compaction_tokens_round_trip_version_9_migrates_and_turns_skip_them() {
+    fn purpose_tokens_round_trip_version_9_migrates_and_turns_skip_them() {
         let path = temp_db("purpose");
         {
             let conn = Connection::open(&path).unwrap();
@@ -1695,6 +1695,8 @@ mod tests {
             },
             token(None, 10),
             token(Some("compaction"), 20),
+            token(Some("branch_summary"), 30),
+            token(Some("cache_warm"), 40),
         ];
         append(&mut conn, "transcript", &events).unwrap();
         assert_eq!(export(&conn, None, None).unwrap(), events);
@@ -1707,9 +1709,14 @@ mod tests {
             .unwrap();
         assert_eq!(
             seen,
-            [(None, Some(10)), (Some("compaction".into()), Some(20))]
+            [
+                (None, Some(10)),
+                (Some("compaction".into()), Some(20)),
+                (Some("branch_summary".into()), Some(30)),
+                (Some("cache_warm".into()), Some(40)),
+            ]
         );
-        // A task's turns are its replies: the compaction isn't one.
+        // A task's turns are its replies: a record with a purpose isn't one.
         let tasks = task_activity(&conn, "/r").unwrap();
         assert_eq!(tasks[0].turns, 1);
         let _ = std::fs::remove_file(&path);

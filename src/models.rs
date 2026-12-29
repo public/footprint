@@ -66,7 +66,7 @@ pub fn model_activity(conn: &Connection) -> Result<Vec<ModelActivity>> {
     {
         let mut q = conn.prepare(
             "SELECT session, agent, model FROM events
-             WHERE kind = 'tokens' AND model IS NOT NULL AND purpose IS NOT 'compaction'
+             WHERE kind = 'tokens' AND model IS NOT NULL AND purpose IS NULL
              GROUP BY session, agent, model ORDER BY COUNT(*)",
         )?;
         let mut r = q.query([])?;
@@ -109,10 +109,11 @@ pub fn model_activity(conn: &Connection) -> Result<Vec<ModelActivity>> {
                 .get::<_, Option<String>>(3)?
                 .unwrap_or_else(|| "unknown".into());
             let tokens = r.get::<_, i64>(5)?.max(0) as u64;
-            // A compaction is a model call for the sums and the count, but not the agent's
-            // own call: it doesn't take the reads and edits waiting for the agent's first
-            // call, nor stand as the model that served its latest call.
-            if r.get::<_, Option<String>>(6)?.as_deref() == Some("compaction") {
+            // A record with a purpose (compaction, branch summary, cache warming) is a model
+            // call for the sums and the count, but not the agent's own call: it doesn't take
+            // the reads and edits waiting for the agent's first call, nor stand as the model
+            // that served its latest call.
+            if r.get::<_, Option<String>>(6)?.is_some() {
                 tally.add(&session, &model, sub, [tokens, 1, 0, 0]);
                 continue;
             }
@@ -164,10 +165,11 @@ pub fn model_activity(conn: &Connection) -> Result<Vec<ModelActivity>> {
 mod tests {
     use super::*;
 
-    /// A compaction is a model call under its own model (or `unknown`), but it doesn't take
-    /// the reads waiting for the agent's first call, nor set the model their agent is on.
+    /// A record with a purpose is a model call under its own model (or `unknown`), but it
+    /// doesn't take the reads waiting for the agent's first call, nor set the model their agent
+    /// is on, nor feed the fallback model.
     #[test]
-    fn a_compaction_does_not_take_waiting_reads_nor_set_the_agents_model() {
+    fn a_purpose_call_does_not_take_waiting_reads_nor_set_the_agents_model() {
         let dir = std::env::temp_dir().join(format!("fp-models-compact-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -195,6 +197,9 @@ mod tests {
         .unwrap();
         row("read", None, Some("a.rs"), 0, None);
         row("tokens", None, None, 5, Some("compaction"));
+        row("tokens", Some("p/b"), None, 3, Some("branch_summary"));
+        row("tokens", Some("p/w"), None, 4, Some("cache_warm"));
+        row("tokens", Some("p/w"), None, 4, Some("cache_warm"));
         row("tokens", Some("p/m"), None, 10, None);
         row("read", None, Some("b.rs"), 0, None);
         // A later compaction on another model doesn't become the agent's model.
@@ -224,6 +229,16 @@ mod tests {
         assert_eq!(
             (other.tokens, other.calls, other.reads, other.edits),
             (7, 1, 0, 0)
+        );
+        let summary = row("p/b");
+        assert_eq!(
+            (summary.tokens, summary.calls, summary.reads, summary.edits),
+            (3, 1, 0, 0)
+        );
+        let warm = row("p/w");
+        assert_eq!(
+            (warm.tokens, warm.calls, warm.reads, warm.edits),
+            (8, 2, 0, 0)
         );
     }
 }
