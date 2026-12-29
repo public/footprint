@@ -292,6 +292,42 @@ fn qualified(provider: Option<&str>, model: Option<&str>) -> Option<String> {
     }
 }
 
+/// The four whole token counts and the positive cost fields of a usage object.
+type UsageCounts = (u64, u64, u64, u64, Option<f64>, Option<bool>);
+
+/// The four whole token counts and the positive cost fields of a usage object, or `None`
+/// when any count is missing, null, non-numeric or not a whole number: a message without
+/// counts gives no tokens record, never zero tokens.
+fn usage_counts(usage: &Value) -> Option<UsageCounts> {
+    let count = |k: &str| usage.get(k).and_then(Value::as_u64);
+    let (Some(input), Some(cache_read), Some(cache_write), Some(output)) = (
+        count("input"),
+        count("cacheRead"),
+        count("cacheWrite"),
+        count("output"),
+    ) else {
+        return None;
+    };
+    let cost = usage
+        .pointer("/cost/total")
+        .and_then(Value::as_f64)
+        .filter(|c| *c > 0.0);
+    let cost_from_provider = cost.map(|_| {
+        usage
+            .pointer("/cost/totalFromProvider")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    });
+    Some((
+        input,
+        cache_read,
+        cache_write,
+        output,
+        cost,
+        cost_from_provider,
+    ))
+}
+
 /// A tool call waiting for its result.
 struct Pending {
     name: String,
@@ -345,29 +381,11 @@ impl<'a> Walker<'a> {
     /// A model call recorded by an entry of its own (compaction, branch summary, cache warm),
     /// when its usage has all four whole counts and its id wasn't counted already.
     fn token_entry(&mut self, e: &Value, purpose: &str, model: Option<String>) -> Option<Event> {
-        let usage = e.get("usage").filter(|u| u.is_object())?;
-        let count = |k: &str| usage.get(k).and_then(Value::as_u64);
-        let (Some(input), Some(cache_read), Some(cache_write), Some(output)) = (
-            count("input"),
-            count("cacheRead"),
-            count("cacheWrite"),
-            count("output"),
-        ) else {
-            return None;
-        };
+        let (input, cache_read, cache_write, output, cost, cost_from_provider) =
+            usage_counts(e.get("usage")?)?;
         if !self.first_time(e) {
             return None;
         }
-        let cost = usage
-            .pointer("/cost/total")
-            .and_then(Value::as_f64)
-            .filter(|c| *c > 0.0);
-        let cost_from_provider = cost.map(|_| {
-            usage
-                .pointer("/cost/totalFromProvider")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
-        });
         Some(Event::Tokens {
             at: None,
             agent: None,
@@ -472,31 +490,22 @@ impl<'a> Walker<'a> {
                     .or_else(|| message.get("responseId").and_then(Value::as_str))
                     .map(str::to_owned);
                 if let Some(usage) = message.get("usage")
+                    && let Some((input, cache_read, cache_write, output, cost, cost_from_provider)) =
+                        usage_counts(usage)
                     && request
                         .as_ref()
                         .is_none_or(|r| self.counted.insert(r.clone()))
                 {
-                    let n = |k: &str| usage.get(k).and_then(Value::as_u64).unwrap_or(0);
-                    let cost = usage
-                        .pointer("/cost/total")
-                        .and_then(Value::as_f64)
-                        .filter(|c| *c > 0.0);
-                    let cost_from_provider = cost.map(|_| {
-                        usage
-                            .pointer("/cost/totalFromProvider")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false)
-                    });
                     out.push(Event::Tokens {
                         at: None,
                         agent: None,
                         model,
                         session: self.session.to_owned(),
                         task: self.task,
-                        input: n("input"),
-                        cache_read: n("cacheRead"),
-                        cache_write: n("cacheWrite"),
-                        output: n("output"),
+                        input,
+                        cache_read,
+                        cache_write,
+                        output,
                         cost,
                         cost_from_provider,
                         purpose: None,
@@ -618,12 +627,17 @@ mod tests {
                     .or_else(|| message.get("model").and_then(Value::as_str)),
             )
             .unwrap_or_else(|| "unknown".into());
-            let n = |k: &str| usage.get(k).and_then(Value::as_u64).unwrap_or(0);
+            let n = |k: &str| usage.get(k).and_then(Value::as_u64);
+            let (Some(input), Some(cache_read), Some(cache_write), Some(output)) =
+                (n("input"), n("cacheRead"), n("cacheWrite"), n("output"))
+            else {
+                continue;
+            };
             let t = out.entry(model).or_default();
-            t[0] += n("input");
-            t[1] += n("cacheRead");
-            t[2] += n("cacheWrite");
-            t[3] += n("output");
+            t[0] += input;
+            t[1] += cache_read;
+            t[2] += cache_write;
+            t[3] += output;
         }
         out
     }
@@ -1553,5 +1567,94 @@ mod tests {
             .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
             .collect();
         assert_eq!(names, ["top.jsonl", "s.jsonl"]);
+    }
+
+    #[test]
+    fn an_assistant_message_without_all_four_counts_is_no_tokens_record() {
+        let dir = temp("assistant-usage");
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let cwd = repo.to_string_lossy();
+        let message = |id: &str, stop: &str, usage: Option<Value>| {
+            let mut message = json!({
+                "role": "assistant",
+                "provider": "p",
+                "model": "first",
+                "stopReason": stop,
+                "content": [{"type": "text", "text": "ok"}],
+            });
+            if let Some(usage) = usage {
+                message["usage"] = usage;
+            }
+            json!({"type": "message", "id": id, "timestamp": "2026-12-09T12:00:03.000Z", "message": message})
+        };
+        let lines = [
+            json!({"type":"session","version":3,"id":"s","timestamp":"2026-12-09T12:00:00.000Z","cwd":cwd}),
+            json!({"type":"model_change","id":"m0","timestamp":"2026-12-09T12:00:01.000Z","provider":"p","modelId":"first"}),
+            json!({"type":"message","id":"u1","timestamp":"2026-12-09T12:00:02.000Z","message":{"role":"user","content":[{"type":"text","text":"go"}]}}),
+            message(
+                "a1",
+                "stop",
+                Some(json!({"input":1,"cacheRead":2,"cacheWrite":3,"output":4})),
+            ),
+            // No usage at all, null, or an empty object: no record, never zeros.
+            message("a2", "stop", None),
+            message("a3", "stop", Some(Value::Null)),
+            message("a4", "stop", Some(json!({}))),
+            // Partial or non-numeric counts: no record, never zeros.
+            message(
+                "a5",
+                "stop",
+                Some(json!({"input":5,"cacheRead":6,"cacheWrite":7})),
+            ),
+            message(
+                "a6",
+                "error",
+                Some(json!({"input":"5","cacheRead":6,"cacheWrite":7,"output":8})),
+            ),
+            // A failed or aborted answer with all four counts is still a call.
+            message(
+                "a7",
+                "error",
+                Some(json!({"input":9,"cacheRead":10,"cacheWrite":11,"output":12})),
+            ),
+            message(
+                "a8",
+                "aborted",
+                Some(json!({"input":13,"cacheRead":14,"cacheWrite":15,"output":16})),
+            ),
+            // Zeros pi wrote with all four counts stay zeros.
+            message(
+                "a9",
+                "stop",
+                Some(json!({"input":0,"cacheRead":0,"cacheWrite":0,"output":0})),
+            ),
+        ];
+        let transcript = write(&dir, "s.jsonl", &lines);
+        let events = mine(&transcript).unwrap().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let tokens: Vec<[u64; 4]> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Tokens {
+                    input,
+                    cache_read,
+                    cache_write,
+                    output,
+                    purpose: None,
+                    ..
+                } => Some([*input, *cache_read, *cache_write, *output]),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            tokens,
+            [
+                [1, 2, 3, 4],
+                [9, 10, 11, 12],
+                [13, 14, 15, 16],
+                [0, 0, 0, 0]
+            ]
+        );
     }
 }

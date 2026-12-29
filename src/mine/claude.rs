@@ -476,20 +476,27 @@ impl<'a> Walker<'a> {
                 // served by no model: no call to count.
                 let synthetic = model.as_deref().is_some_and(|m| m.starts_with('<'));
                 if let (Some(usage), Some(request)) = (message.get("usage"), request)
+                    && let (Some(input), Some(cache_read), Some(cache_write), Some(output)) = (
+                        usage.get("input_tokens").and_then(Value::as_u64),
+                        usage.get("cache_read_input_tokens").and_then(Value::as_u64),
+                        usage
+                            .get("cache_creation_input_tokens")
+                            .and_then(Value::as_u64),
+                        usage.get("output_tokens").and_then(Value::as_u64),
+                    )
                     && !synthetic
                     && self.counted.insert(request)
                 {
-                    let n = |k: &str| usage.get(k).and_then(Value::as_u64).unwrap_or(0);
                     out.push(Event::Tokens {
                         at: None,
                         agent: None,
                         model,
                         session: self.session.to_owned(),
                         task: self.task,
-                        input: n("input_tokens"),
-                        cache_read: n("cache_read_input_tokens"),
-                        cache_write: n("cache_creation_input_tokens"),
-                        output: n("output_tokens"),
+                        input,
+                        cache_read,
+                        cache_write,
+                        output,
                         cost: None,
                         cost_from_provider: None,
                         purpose: None,
@@ -1063,6 +1070,7 @@ pub(crate) fn result_bytes(content: Option<&Value>) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn edit_spans_from_the_patch() {
@@ -1216,7 +1224,7 @@ mod tests {
         // name no machine has: in a CI job a box's own workspace directory is a repository (fp-td9q).
         let lines = [
             serde_json::json!({"type":"system","subtype":"init","cwd":"/fp-box-root","session_id":"s"}),
-            serde_json::json!({"type":"assistant","timestamp":"2026-12-05T10:00:00Z","message":{"id":"m1","model":"x","usage":{"input_tokens":1,"output_tokens":1},"content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"/fp-box-root/app/src/a.rs"}}]}}),
+            serde_json::json!({"type":"assistant","timestamp":"2026-12-05T10:00:00Z","message":{"id":"m1","model":"x","usage":{"input_tokens":1,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":1},"content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"/fp-box-root/app/src/a.rs"}}]}}),
             serde_json::json!({"type":"user","timestamp":"2026-12-05T10:00:01Z","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"fn a() {}"}]}}),
         ];
         let transcript = dir.join("run1.jsonl");
@@ -1288,13 +1296,13 @@ mod tests {
         let cwd = repo.to_string_lossy();
         let main = [
             serde_json::json!({"type":"user","cwd":cwd,"timestamp":"2026-12-05T10:00:00Z","origin":{"kind":"human"},"message":{"content":"fix it"}}),
-            serde_json::json!({"type":"assistant","cwd":cwd,"timestamp":"2026-12-05T10:00:01Z","message":{"id":"m1","model":"claude-opus-5-5","usage":{"input_tokens":10,"output_tokens":5},"content":[{"type":"tool_use","id":"t1","name":"Agent","input":{"prompt":"edit a.rs"}}]}}),
+            serde_json::json!({"type":"assistant","cwd":cwd,"timestamp":"2026-12-05T10:00:01Z","message":{"id":"m1","model":"claude-opus-5-5","usage":{"input_tokens":10,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":5},"content":[{"type":"tool_use","id":"t1","name":"Agent","input":{"prompt":"edit a.rs"}}]}}),
             // A message the harness made up: no model served it.
-            serde_json::json!({"type":"assistant","cwd":cwd,"message":{"id":"m9","model":"<synthetic>","usage":{"input_tokens":0,"output_tokens":0},"content":[]}}),
+            serde_json::json!({"type":"assistant","cwd":cwd,"message":{"id":"m9","model":"<synthetic>","usage":{"input_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":0},"content":[]}}),
         ];
         let sub = [
             serde_json::json!({"type":"user","agentId":"a1","cwd":cwd,"timestamp":"2026-12-05T10:00:02Z","message":{"content":"edit a.rs"}}),
-            serde_json::json!({"type":"assistant","agentId":"a1","cwd":cwd,"message":{"id":"m2","model":"claude-sonnet-5-5","usage":{"input_tokens":20,"output_tokens":8},"content":[{"type":"tool_use","id":"t2","name":"Edit","input":{"file_path":format!("{cwd}/src/a.rs")}}]}}),
+            serde_json::json!({"type":"assistant","agentId":"a1","cwd":cwd,"message":{"id":"m2","model":"claude-sonnet-5-5","usage":{"input_tokens":20,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":8},"content":[{"type":"tool_use","id":"t2","name":"Edit","input":{"file_path":format!("{cwd}/src/a.rs")}}]}}),
             serde_json::json!({"type":"user","agentId":"a1","cwd":cwd,"message":{"content":[{"type":"tool_result","tool_use_id":"t2","content":"ok"}]}}),
         ];
         let write = |path: &Path, lines: &[Value]| {
@@ -1721,5 +1729,77 @@ mod tests {
             })
             .collect();
         assert_eq!(checkouts, [(wt.as_str(), Some("topic"))]);
+    }
+
+    #[test]
+    fn an_assistant_message_without_all_four_counts_is_no_tokens_record() {
+        let dir = std::env::temp_dir().join(format!("fp-claude-usage-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let cwd = repo.to_string_lossy();
+        let message = |id: &str, usage: Option<Value>| {
+            let mut message = json!({
+                "id": id,
+                "model": "x",
+                "content": [{"type": "text", "text": "ok"}],
+            });
+            if let Some(usage) = usage {
+                message["usage"] = usage;
+            }
+            json!({"type": "assistant", "cwd": cwd, "message": message})
+        };
+        let lines = [
+            json!({"type":"user","cwd":cwd,"timestamp":"2026-12-05T10:00:00Z","origin":{"kind":"human"},"message":{"content":"go"}}),
+            message(
+                "m1",
+                Some(
+                    json!({"input_tokens":1,"cache_read_input_tokens":2,"cache_creation_input_tokens":3,"output_tokens":4}),
+                ),
+            ),
+            // No usage, null or an empty object: no record, never zeros.
+            message("m2", None),
+            message("m3", Some(Value::Null)),
+            message("m4", Some(json!({}))),
+            // Partial or non-numeric counts: no record, never zeros.
+            message(
+                "m5",
+                Some(
+                    json!({"input_tokens":5,"cache_read_input_tokens":6,"cache_creation_input_tokens":7}),
+                ),
+            ),
+            message(
+                "m6",
+                Some(
+                    json!({"input_tokens":"5","cache_read_input_tokens":6,"cache_creation_input_tokens":7,"output_tokens":8}),
+                ),
+            ),
+            // Zeros with all four counts stay zeros.
+            message(
+                "m7",
+                Some(
+                    json!({"input_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":0}),
+                ),
+            ),
+        ];
+        let transcript = dir.join("s1.jsonl");
+        let text: Vec<String> = lines.iter().map(Value::to_string).collect();
+        std::fs::write(&transcript, text.join("\n")).unwrap();
+        let events = mine(&transcript).unwrap().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let tokens: Vec<[u64; 4]> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Tokens {
+                    input,
+                    cache_read,
+                    cache_write,
+                    output,
+                    ..
+                } => Some([*input, *cache_read, *cache_write, *output]),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tokens, [[1, 2, 3, 4], [0, 0, 0, 0]]);
     }
 }
