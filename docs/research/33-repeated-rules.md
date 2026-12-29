@@ -87,6 +87,33 @@ operator and a field with nothing else, because literals are blanked (`"type" ==
 `"role" == "user"` are one pattern). The limits (5 nodes, 2 functions, `field`) stay as they were
 set on the pairs; the reading doesn't give a better cut-off by itself, and no limit was tuned to it.
 
+## Step 1 trial: keeping compared string literals (fp-wz3)
+
+Before the change measures of fp-wz3, one trial asked whether the groups would be more often one
+rule that should live in one place if a string literal that is compared (`==`, `!=`, `<`, `<=`,
+`>`, `>=`, `===`, `!==` or the language's equivalent) kept its text in the pattern, instead of
+being blanked. Other literals stayed blanked; names, paths and all else were unchanged. It was run
+on the same three checkouts (footprint e8688f0, microforge 5c3f4962, wicket 78ffef1f), drawing 50
+groups per repository with the same seed and sample script, and reading the same way as above (one
+reader, dev-metrics3).
+
+| repository | groups before | groups after | real of 50 before | real of 50 after | rule lines before | rule lines after |
+|---|---|---|---|---|---|---|
+| footprint | 92 | 97 | 20 | 25 | 317 | 291 |
+| microforge | 169 | 185 | 25 | 26 | 1,268 | 1,252 |
+| wicket | 1,371 | 1,437 | 30 | 27 | 5,341 | 5,163 |
+| all | 1,632 | 1,719 | 75 (50%) | 78 (52%) | 6,926 | 6,706 |
+
+The share did not rise consistently: one repository rose by 5 groups, one by 1, and the largest
+fell by 3; the pooled share moved from 50% to 52%, inside what one reading of 50 groups a
+repository leaves unsure and against a fall in every repository's rule lines. On the clean/messy
+pairs the groups found were the same (3 and 16 small, 81 and 101 large; the same 6 whole and 1
+part of 10 small rules and 9 whole and 2 parts of 14 large ones), with one compared pattern in the
+large variants changing from 3 places to 2 and rule lines moving from 210 to 209 and 304 to 303.
+Keeping compared literals was therefore not adopted: the pattern stays as it is, and the figures
+are recorded here for fp-wz3. A broader trial that kept every string literal gave 97, 183 and 1,396
+groups and 291, 615 and 4,979 rule lines; it was not read.
+
 ## Idiom weights rank next to nothing
 
 Each group's pattern is looked up in a table of how many of a language's projects have it

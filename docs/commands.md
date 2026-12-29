@@ -273,9 +273,10 @@ reference prints the tiers below in full. `--json` has the same as
 `not measured` line instead of being dropped. `--hint` is for a git hook: nothing when there is
 nothing to say (a file fp couldn't parse is something to say), and no errors. It is advice and
 always exits 0. `--json` also has `change_measures` (not in the text, so the text costs no more):
-what the change did to duplication and dead code, the numbers `fp calibrate --dump` records for
-each change (`clones_added`, `copies_missed` with the places, `dead`, the pairs and definitions
-named, and so on, described there). With `--json` the tree is measured once, for the review and
+what the change did to duplication and dead code, and to the small repeated rules, the numbers
+`fp calibrate --dump` records for each change (`clones_added`, `copies_missed` with the places,
+`repeats_added` and `repeats_missed` with their places, `dead`, the pairs and definitions named,
+and so on, described there). With `--json` the tree is measured once, for the review and
 for these. The result is the working tree (the index for `--staged`), the parent the same files
 with each changed file as the base had it; it is left out, with a line on stderr, when it could
 not be measured.
@@ -343,7 +344,16 @@ a function that was there before: one pasted function is one);
 (and `copies_left_out`, the places) counts copies of an edited function that were not edited in
 the part they share with it (`clone_groups_edited` and `clone_groups_with_member_left_out` count
 the groups); `literal_cases_unread` counts the edits of a number or string whose copy's
-literals could not be read. `dead` has `added` and `orphaned` (definitions now dead that were
+literals could not be read. Kept apart from these, for the small repeated rules
+([note 33](research/33-repeated-rules.md)): `repeats_added` counts places of a repeated rule in
+the result that weren't in the same matched function at the parent (a copied rule adds its new
+place, a moved function or rule adds none, and a rule edited to another repeated rule adds its
+places; literals are blanked in the rule, so editing a literal of one place adds none);
+`repeat_places_added` lists up to 20 of them. `repeats_missed` counts groups of a repeated rule at
+the parent that the change edited in some places and not in others, and `repeat_places_left_out`
+lists up to 20 of the places left out. A place counts as edited when its rule expression is gone
+from the matched result function or has another literal text there; a group with no unchanged place
+left, or one changed only by deleting the function, is not missed. `dead` has `added` and `orphaned` (definitions now dead that were
 new, or reached before), `became_test_only`, and `added_low` and `orphaned_low` for those whose
 name also appears in a string; it is `null` when the change touches no Python or Rust file or
 turns a package or crate from application into library or back (the roots move). Names come
@@ -354,7 +364,10 @@ unbroken run the two share) and `tokens` (of the shorter), the same numbers `fp 
 copy, the most alike (`run` over `tokens`) first, then by path and line; and in `dead`,
 `added_defs`, `orphaned_defs` and `became_test_only_defs`, each `{path, name, line, kind,
 confidence}` (`name` has its owners', `Class::method`; `confidence` is `null` for a definition
-only tests reach; low ones are listed and marked), by confidence, then path and line. The
+only tests reach; low ones are listed and marked), by confidence, then path and line; and in
+`repeat_places_added` and `repeat_places_left_out`, each `{path, function, line, end_line,
+pattern}` (`pattern` is the rule's hash as `fp --json` prints it in a file's places), by path,
+function and line. `repeat_places_left_out` has the place's lines in the result. The
 order doesn't depend on threads. The whole `change_measures` is `null`, with a line on stderr,
 when the change could not be measured. These are numbers for research, not advice: in the only
 reading so far (one reader, wicket and thefuck, [note 36](research/36-change-measures.md)) 7 of the 9
@@ -367,12 +380,17 @@ file with such a line on the result side is named in `unvouched` (`parse_error`,
 dump row shows nothing at all. (2) A file renamed and edited at once is
 a deleted file and a new one, whose definitions are matched only when their text is identical: a
 dead function in it counts as `dead.added` although it was dead before. (3) Lines and paths: `copies_left_out` has the line the copy has at the
-parent; `pairs_added` and the `dead` lists have the line of the result. Paths in `fp review
+parent; `pairs_added`, the `dead` lists and both repeated-rule places lists have the lines of the
+result. Paths in `fp review
 --json` are as the other paths of that output (absolute when `--root` is given or fp runs from a
 subdirectory, relative to the repository otherwise); those of a dump row are relative to the
 repository. (4) `calibrate --dump` writes its scratch tree of snapshots under the temporary
 directory and removes it at the end and on an error; killed by a signal (Ctrl-C) it leaves it
-there, as `fp mine tokens` does.
+there, as `fp mine tokens` does. (5) Repeated-rule places use the same matching of functions as
+copies (`src/change.rs`); a function too short or too plain for the clone search is matched by the
+same file and name, so a moved short function with another name can count as new places. A
+changed literal is told apart by an exact hash that keeps literal text, not by the rule's blanked
+pattern.
 
 A change needs time to be fixed, so each gets the same window of it: `--window` (default `auto`) is
 the 75th percentile of the history's own fix delays in days (the median would drop half of all fixes

@@ -153,8 +153,17 @@ fn each_dump_row_says_what_its_change_did_to_copies_and_dead_code() {
     assert_eq!(edit["copies_left_out"][0]["function"], "p", "{edit}");
     assert_eq!(edit["copies_left_out"][0]["path"], "main.py", "{edit}");
     assert_eq!(edit["clones_added"], 0);
+    assert_eq!(edit["repeats_added"], 0, "{edit}");
+    assert_eq!(edit["repeats_missed"], 0, "{edit}");
     let paste = &by("paste q")["change_measures"];
     assert_eq!(paste["clones_added"], 1, "{paste}");
+    assert_eq!(paste["repeats_added"], 1, "{paste}");
+    assert_eq!(paste["repeat_places_added"][0]["function"], "q", "{paste}");
+    assert_eq!(
+        paste["repeat_places_added"][0]["path"], "main.py",
+        "{paste}"
+    );
+    assert_eq!(paste["repeats_missed"], 0, "{paste}");
     assert_eq!(paste["clone_pairs_added"], 2, "{paste}");
     // `q` and `never` are both called by no one.
     assert_eq!(paste["dead"]["added"], 2, "{paste}");
@@ -169,6 +178,8 @@ fn each_dump_row_says_what_its_change_did_to_copies_and_dead_code() {
     let note = &by("comment")["change_measures"];
     assert_eq!(note["clones_added"], 0, "{note}");
     assert_eq!(note["copies_missed"], 0);
+    assert_eq!(note["repeats_added"], 0, "{note}");
+    assert_eq!(note["repeats_missed"], 0, "{note}");
     assert_eq!(note["dead"]["added"], 0);
 }
 

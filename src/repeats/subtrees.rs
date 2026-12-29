@@ -44,6 +44,8 @@ pub enum Paths {
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Sub {
     pub hash: u64,
+    /// The same hash with each literal's text kept, to tell an edited literal from the same rule.
+    pub exact: u64,
     /// The hash of the nearest candidate that holds this one (0 when none does): a rule that is
     /// repeated only as part of a larger repeated rule is reported once, as the larger.
     pub parent: u64,
@@ -132,6 +134,7 @@ fn is_constant(text: &str) -> bool {
 /// What a node's hash stands for.
 struct Hashed {
     hash: u64,
+    exact: u64,
     nodes: u32,
     /// Holds an operator.
     op: bool,
@@ -213,29 +216,31 @@ impl Extract<'_> {
     fn leaf(&self, n: Node<'_>, depth: u32) -> Option<Hashed> {
         let _ = depth;
         match kind_of(self.language, n.kind()) {
-            Kind::Literal => Some(Hashed {
-                hash: mix(1, 1),
-                nodes: 1,
-                op: false,
-                named: false,
-            }),
+            Kind::Literal => {
+                let hash = mix(1, 1);
+                let text = self.code.get(n.byte_range()).unwrap_or(b"");
+                Some(Hashed {
+                    hash,
+                    exact: mix(hash, text_hash(text)),
+                    nodes: 1,
+                    op: false,
+                    named: false,
+                })
+            }
             Kind::Name => {
                 let t = self.text(n);
-                if is_upper(t) {
-                    Some(Hashed {
-                        hash: mix(text_hash(t.as_bytes()), 3),
-                        nodes: 1,
-                        op: false,
-                        named: true,
-                    })
+                let (hash, named) = if is_upper(t) {
+                    (mix(text_hash(t.as_bytes()), 3), true)
                 } else {
-                    Some(Hashed {
-                        hash: mix(2, 2),
-                        nodes: 1,
-                        op: false,
-                        named: false,
-                    })
-                }
+                    (mix(2, 2), false)
+                };
+                Some(Hashed {
+                    hash,
+                    exact: hash,
+                    nodes: 1,
+                    op: false,
+                    named,
+                })
             }
             _ => None,
         }
@@ -254,6 +259,7 @@ impl Extract<'_> {
             }
             return Hashed {
                 hash: h,
+                exact: h,
                 nodes: raw,
                 op: false,
                 named: true,
@@ -261,15 +267,19 @@ impl Extract<'_> {
         }
         let public = names.len() > 1 && !last.starts_with('_');
         if public && self.paths == Paths::Field {
+            let hash = mix(mix(7, 7), text_hash(last.as_bytes()));
             Hashed {
-                hash: mix(mix(7, 7), text_hash(last.as_bytes())),
+                hash,
+                exact: hash,
                 nodes: raw,
                 op: false,
                 named: true,
             }
         } else {
+            let hash = mix(2, 2);
             Hashed {
-                hash: mix(2, 2),
+                hash,
+                exact: hash,
                 nodes: raw,
                 op: false,
                 named: public,
@@ -324,6 +334,7 @@ impl Extract<'_> {
             pending.truncate(entry);
             self.out.push(Sub {
                 hash: result.hash,
+                exact: result.exact,
                 parent: 0,
                 nodes: result.nodes,
                 line: n.start_position().row as u32 + 1,
@@ -332,6 +343,7 @@ impl Extract<'_> {
             pending.push(at);
         }
         result.hash = mix(result.hash, 0);
+        result.exact = mix(result.exact, 0);
         Some(result)
     }
 
@@ -352,6 +364,7 @@ impl Extract<'_> {
             }),
             11,
         );
+        let mut eh = h;
         let mut nodes = match kind {
             Kind::Call => 2,
             Kind::Operator | Kind::Index => 1,
@@ -373,7 +386,9 @@ impl Extract<'_> {
                 // Operators and keywords (`+`, `and`, `is not`, `?`) are part of the shape;
                 // brackets and separators are not.
                 if !matches!(kid.kind(), "(" | ")" | "[" | "]" | "," | ":") {
-                    h = mix(h, text_hash(kid.kind().as_bytes()));
+                    let t = text_hash(kid.kind().as_bytes());
+                    h = mix(h, t);
+                    eh = mix(eh, t);
                 }
                 continue;
             }
@@ -384,12 +399,15 @@ impl Extract<'_> {
                 let pure = self.path(kid, &mut names);
                 if pure {
                     let last = names[names.len() - 1];
-                    h = mix(h, text_hash(self.text(last).as_bytes()));
+                    let t = text_hash(self.text(last).as_bytes());
+                    h = mix(h, t);
+                    eh = mix(eh, t);
                     if names.len() == 1 {
                         nodes += 1;
                     } else {
                         let recv = self.path_value(&names[..names.len() - 1]);
                         h = mix(h, recv.hash);
+                        eh = mix(eh, recv.exact);
                         named |= recv.named;
                         nodes += recv.nodes + 2;
                     }
@@ -408,11 +426,14 @@ impl Extract<'_> {
                         .iter()
                         .find_map(|f| kid.child_by_field_name(f));
                     if let (Some(name), Some(base)) = (name, base) {
-                        h = mix(h, text_hash(self.text(name).as_bytes()));
+                        let t = text_hash(self.text(name).as_bytes());
+                        h = mix(h, t);
+                        eh = mix(eh, t);
                         nodes += 2;
                         match self.hash(base, depth + 1, pending) {
                             Some(r) => {
                                 h = mix(h, r.hash);
+                                eh = mix(eh, r.exact);
                                 nodes += r.nodes;
                                 op |= r.op;
                                 named |= r.named;
@@ -430,9 +451,11 @@ impl Extract<'_> {
                     .find_map(|f| n.child_by_field_name(f));
                 if field == Some(kid) {
                     let t = self.text(kid);
-                    h = mix(h, text_hash(t.as_bytes()));
+                    let t = text_hash(t.as_bytes());
+                    h = mix(h, t);
+                    eh = mix(eh, t);
                     nodes += 2;
-                    named |= !t.starts_with('_');
+                    named |= !self.text(kid).starts_with('_');
                     continue;
                 }
             }
@@ -441,12 +464,15 @@ impl Extract<'_> {
                 && n.kind() == "keyword_argument"
                 && n.child_by_field_name("name") == Some(kid)
             {
-                h = mix(h, text_hash(self.text(kid).as_bytes()));
+                let t = text_hash(self.text(kid).as_bytes());
+                h = mix(h, t);
+                eh = mix(eh, t);
                 continue;
             }
             match self.hash(kid, depth + 1, pending) {
                 Some(r) => {
                     h = mix(h, r.hash);
+                    eh = mix(eh, r.exact);
                     nodes += r.nodes;
                     op |= r.op;
                     named |= r.named;
@@ -462,6 +488,7 @@ impl Extract<'_> {
         }
         Some(Hashed {
             hash: h,
+            exact: eh,
             nodes,
             op,
             named,

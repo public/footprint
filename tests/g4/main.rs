@@ -16,6 +16,7 @@ mod not_measured;
 mod one_walk;
 mod prior_failures;
 mod python_graph;
+mod repeat_change;
 mod review_change;
 mod review_paths;
 #[path = "../common/runnable.rs"]

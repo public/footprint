@@ -1,8 +1,8 @@
 //! What a change does to duplication and dead code, from the code before it and after it.
 //!
-//! Function clones only (`crate::clones`); the small repeated rules are another measure. The
-//! numbers, with `F` an edited function and `P` a function that is a copy of it at the change's
-//! parent:
+//! Function clones (`crate::clones`) and small repeated rules (`crate::repeats`), from the code
+//! before the change and after it. The numbers, with `F` an edited function and `P` a function
+//! that is a copy of it at the change's parent:
 //!
 //! - `clone_pairs_added`: the pairs in the result, with an end the change added or edited, that
 //!   their parent versions did not make (compared directly, not by what the parent's search
@@ -24,6 +24,16 @@
 //!   parent; when `P`'s literals can't be read the case is counted apart
 //!   (`literal_cases_unread`).
 //! - `dead`: what no root reaches, before the change and after, by the sweep of `crate::dead`.
+//! - `repeats_added`: places of a small repeated rule (`crate::repeats`) in the result that
+//!   weren't in the same matched function at the parent: a copied rule adds its new place, a
+//!   moved function or rule adds none, and a rule edited to another repeated rule adds its
+//!   places. Literal text is blanked in the rule, so changing a number in one place of an
+//!   unchanged rule adds none. `repeat_places_added` lists the places (at most [`LIST_MAX`]).
+//! - `repeats_missed`: groups of a repeated rule at the parent that the change edited in some
+//!   places and not in others (the places left out are listed in `repeat_places_left_out`, at
+//!   most [`LIST_MAX`]). A place counts as edited when its rule expression is gone from the
+//!   matched result function, or has another literal text there; a group with no unchanged
+//!   place left is not missed, nor is a rule left out only by deleting its function.
 //!
 //! Limit: a function too large to align (about 16,000 tokens) gives no edits, so no missed
 //! copies, without a word.
@@ -81,6 +91,17 @@ pub struct Place {
     pub function: String,
     /// Its first line at the parent.
     pub line: usize,
+}
+
+/// A place of a repeated rule, in the result or at the parent as `Place` says.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct RepeatPlace {
+    pub path: String,
+    pub function: String,
+    pub line: usize,
+    pub end_line: usize,
+    /// The rule's pattern hash, as `fp --json` prints it in a file's places.
+    pub pattern: String,
 }
 
 /// The most each list of names a change has holds (the counts beside them are the whole).
@@ -159,6 +180,12 @@ pub struct Change {
     /// Edits of a literal in the part a copy shares, whose copy's literals could not be read:
     /// neither counted as left out nor as not, (function, copy) cases.
     pub literal_cases_unread: usize,
+    /// Places of a repeated rule in the result that weren't at the parent; its list.
+    pub repeats_added: usize,
+    pub repeat_places_added: Vec<RepeatPlace>,
+    /// Groups of a repeated rule edited in some places and not others; the places left out.
+    pub repeats_missed: usize,
+    pub repeat_places_left_out: Vec<RepeatPlace>,
     /// `None` (null): not measured for this change (no Python or Rust file in it, or the roots
     /// moved because a crate or package turned from application into library or back).
     pub dead: Option<DeadChange>,
@@ -644,6 +671,7 @@ fn measure_core(
     );
     let of_parent: HashMap<usize, usize> = matched.iter().map(|&(p, r)| (p, r)).collect();
     let of_result: HashMap<usize, usize> = matched.iter().map(|&(p, r)| (r, p)).collect();
+    let repeats = repeat_change(result, &changed, &env, &parent_slot, &matched);
 
     let mut idx = index::Index::new();
     for (i, e) in env.entries.iter().enumerate() {
@@ -953,8 +981,268 @@ fn measure_core(
         copies_missed: places.len(),
         copies_left_out: places.into_iter().collect(),
         literal_cases_unread: unread_cases.len(),
+        repeats_added: repeats.added_count,
+        repeat_places_added: repeats.added,
+        repeats_missed: repeats.missed,
+        repeat_places_left_out: repeats.left_out,
         dead,
     })
+}
+
+/// What the repeated-rule part of a change measured.
+struct RepeatChange {
+    added_count: usize,
+    added: Vec<RepeatPlace>,
+    missed: usize,
+    left_out: Vec<RepeatPlace>,
+}
+
+/// One repeated-rule candidate under a function: the rule's pattern, its exact hash (literals
+/// kept), and its lines.
+#[derive(Clone, Copy)]
+struct RepeatSub {
+    pattern: u64,
+    exact: u64,
+    line: u32,
+    end_line: u32,
+}
+
+/// A function's identity in the environment's file list: the file's index there and the
+/// function's index in the file.
+type FnKey = (usize, usize);
+
+/// All repeated-rule candidates by function, filtered as `repeats::detect` filters them (no
+/// tests), with a candidate's lines deduplicated as `detect` deduplicates its places.
+fn repeat_subs(files: &[&FileMetrics], env_file: &[usize]) -> HashMap<FnKey, Vec<RepeatSub>> {
+    let mut out: HashMap<FnKey, Vec<RepeatSub>> = HashMap::new();
+    for (i, file) in files.iter().enumerate() {
+        if file.is_test {
+            continue;
+        }
+        let fi = env_file.get(i).copied().unwrap_or(i);
+        for t in &file.clone_tokens {
+            let Some(f) = file.functions.get(t.function) else {
+                continue;
+            };
+            if f.is_test {
+                continue;
+            }
+            let entry = out.entry((fi, t.function)).or_default();
+            for s in &t.subs {
+                if entry
+                    .iter()
+                    .any(|x| x.pattern == s.hash && x.line == s.line && x.end_line == s.end_line)
+                {
+                    continue;
+                }
+                entry.push(RepeatSub {
+                    pattern: s.hash,
+                    exact: s.exact,
+                    line: s.line,
+                    end_line: s.end_line,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// What a change did to the small repeated rules: new places and groups edited in only some
+/// places. Functions are matched as clones are (`matched`, then the same file and name for the
+/// functions the clone search does not carry), and the parent side is the result's unchanged
+/// files with the changed files' measured parents.
+fn repeat_change(
+    result: &[&FileMetrics],
+    changed: &[Changed],
+    env: &Env,
+    parent_slot: &[Option<usize>],
+    matched: &[(usize, usize)],
+) -> RepeatChange {
+    let n = result.len();
+    let changed_result: HashSet<usize> = changed.iter().filter_map(|c| c.result).collect();
+    // The parent side's files, each with its index in `env.files`.
+    let mut parent_files: Vec<&FileMetrics> = Vec::new();
+    let mut parent_env_file: Vec<usize> = Vec::new();
+    for fi in 0..n {
+        if !changed_result.contains(&fi) {
+            parent_env_file.push(fi);
+            parent_files.push(env.files[fi]);
+        }
+    }
+    for pfi in parent_slot.iter().take(changed.len()).flatten() {
+        parent_env_file.push(*pfi);
+        parent_files.push(env.files[*pfi]);
+    }
+    let result_subs = repeat_subs(&env.files[..n], &(0..n).collect::<Vec<_>>());
+    let parent_subs = repeat_subs(&parent_files, &parent_env_file);
+    let result_repeats =
+        crate::repeats::detect_refs(&env.files[..n], &crate::repeats::Params::default());
+    let parent_repeats =
+        crate::repeats::detect_refs(&parent_files, &crate::repeats::Params::default());
+    // Matched functions: the clone entries' matches, then unchanged files' same function, then
+    // the same changed file and name for the functions the clone search leaves out.
+    let mut parent_to_result: HashMap<FnKey, FnKey> = HashMap::new();
+    let mut result_to_parent: HashMap<FnKey, FnKey> = HashMap::new();
+    for &(p, r) in matched {
+        let pk = (
+            env.entries[p].at.file as usize,
+            env.entries[p].at.function as usize,
+        );
+        let rk = (
+            env.entries[r].at.file as usize,
+            env.entries[r].at.function as usize,
+        );
+        parent_to_result.insert(pk, rk);
+        result_to_parent.insert(rk, pk);
+    }
+    for fi in 0..n {
+        if changed_result.contains(&fi) {
+            continue;
+        }
+        for (func, _) in env.files[fi].functions.iter().enumerate() {
+            let key = (fi, func);
+            parent_to_result.insert(key, key);
+            result_to_parent.insert(key, key);
+        }
+    }
+    for (k, c) in changed.iter().enumerate() {
+        let (Some(rfi), Some(pfi)) = (c.result, parent_slot[k]) else {
+            continue;
+        };
+        let r_funcs = &env.files[rfi].functions;
+        let p_funcs = &env.files[pfi].functions;
+        for (rfunc, r_func) in r_funcs.iter().enumerate() {
+            let rk = (rfi, rfunc);
+            if result_to_parent.contains_key(&rk) {
+                continue;
+            }
+            if let Some((pfunc, _)) = p_funcs.iter().enumerate().find(|(pf, p_func)| {
+                let pk = (pfi, *pf);
+                !parent_to_result.contains_key(&pk) && p_func.name == r_func.name
+            }) {
+                let pk = (pfi, pfunc);
+                parent_to_result.insert(pk, rk);
+                result_to_parent.insert(rk, pk);
+            }
+        }
+    }
+    let exact_of = |subs: &HashMap<FnKey, Vec<RepeatSub>>,
+                    key: FnKey,
+                    pattern: u64,
+                    line: u32,
+                    end_line: u32|
+     -> Option<u64> {
+        subs.get(&key)?
+            .iter()
+            .find(|s| s.pattern == pattern && s.line == line && s.end_line == end_line)
+            .map(|s| s.exact)
+    };
+    // Added places: result repeated-rule places whose matched parent function had no occurrence
+    // of that rule (counted as a multiset, by function and pattern).
+    let mut parent_patterns: HashMap<(FnKey, u64), usize> = HashMap::new();
+    for (&key, subs) in &parent_subs {
+        for s in subs {
+            *parent_patterns.entry((key, s.pattern)).or_default() += 1;
+        }
+    }
+    let mut parent_used: HashMap<(FnKey, u64), usize> = HashMap::new();
+    let mut added: BTreeSet<RepeatPlace> = BTreeSet::new();
+    for group in &result_repeats.groups {
+        for occ in &group.occurrences {
+            let rkey = (occ.file as usize, occ.function as usize);
+            let mut existed = false;
+            if let Some(&pkey) = result_to_parent.get(&rkey) {
+                let avail = parent_patterns
+                    .get(&(pkey, group.pattern))
+                    .copied()
+                    .unwrap_or(0);
+                let used = parent_used.entry((pkey, group.pattern)).or_insert(0);
+                if *used < avail {
+                    *used += 1;
+                    existed = true;
+                }
+            }
+            if existed {
+                continue;
+            }
+            let file = &env.files[rkey.0];
+            let Some(func) = file.functions.get(rkey.1) else {
+                continue;
+            };
+            added.insert(RepeatPlace {
+                path: file.path.clone(),
+                function: func.name.clone(),
+                line: occ.line as usize,
+                end_line: occ.end_line as usize,
+                pattern: format!("{:016x}", group.pattern),
+            });
+        }
+    }
+    // Missed groups: each parent repeated-rule group whose places in matched functions were
+    // edited (the parent exact text is no longer in the result function) while some place kept
+    // its exact text.
+    let mut pools: HashMap<(FnKey, u64, u64), Vec<(u32, u32)>> = HashMap::new();
+    for (&key, subs) in &result_subs {
+        for s in subs {
+            pools
+                .entry((key, s.pattern, s.exact))
+                .or_default()
+                .push((s.line, s.end_line));
+        }
+    }
+    for pool in pools.values_mut() {
+        pool.sort_by(|a, b| b.cmp(a));
+    }
+    let mut missed = 0usize;
+    let mut left_out: BTreeSet<RepeatPlace> = BTreeSet::new();
+    for group in &parent_repeats.groups {
+        let mut edited = 0usize;
+        let mut group_left: Vec<RepeatPlace> = Vec::new();
+        for occ in &group.occurrences {
+            let pkey = (parent_env_file[occ.file as usize], occ.function as usize);
+            let Some(&rkey) = parent_to_result.get(&pkey) else {
+                continue;
+            };
+            let Some(exact) = exact_of(&parent_subs, pkey, group.pattern, occ.line, occ.end_line)
+            else {
+                continue;
+            };
+            match pools
+                .get_mut(&(rkey, group.pattern, exact))
+                .and_then(|pool| pool.pop())
+            {
+                None => edited += 1,
+                Some((line, end_line)) => {
+                    let file = &env.files[rkey.0];
+                    let Some(func) = file.functions.get(rkey.1) else {
+                        continue;
+                    };
+                    group_left.push(RepeatPlace {
+                        path: file.path.clone(),
+                        function: func.name.clone(),
+                        line: line as usize,
+                        end_line: end_line as usize,
+                        pattern: format!("{:016x}", group.pattern),
+                    });
+                }
+            }
+        }
+        if edited > 0 && !group_left.is_empty() {
+            missed += 1;
+            left_out.extend(group_left);
+        }
+    }
+    let mut added: Vec<RepeatPlace> = added.into_iter().collect();
+    let added_count = added.len();
+    added.truncate(LIST_MAX);
+    let mut left_out: Vec<RepeatPlace> = left_out.into_iter().collect();
+    left_out.truncate(LIST_MAX);
+    RepeatChange {
+        added_count,
+        added,
+        missed,
+        left_out,
+    }
 }
 
 /// Which function of the parent each function of the result's changed files is: tokens, not

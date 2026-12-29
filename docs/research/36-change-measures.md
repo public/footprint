@@ -10,6 +10,29 @@ named), `edited_any_clone_group`, `clone_groups_edited` and `clone_groups_with_m
 `copies_missed` (with the places), and `dead` (`added`, `orphaned`, `became_test_only`, the `_low`
 counts, the definitions named). Lists are cut at 20 each; the counts are whole.
 
+## Small repeated rules (fp-wz3)
+
+Beside the clone and dead numbers, `change_measures` has the small repeated rules
+([note 33](33-repeated-rules.md)) in their own fields:
+
+- `repeats_added`: places of a repeated rule in the result that were not in the same matched
+  function at the parent. A copied rule adds one place, a moved function or rule adds none, and a
+  rule edited to another repeated rule adds its places; literals are blanked in the rule, so
+  editing one place's literal adds none. `repeat_places_added` lists at most 20 places.
+- `repeats_missed`: groups of a repeated rule at the parent that the change edited in some places
+  and not in others; `repeat_places_left_out` lists at most 20 of the places left out. A place is
+  edited when its rule expression is gone from the matched result function or has another literal
+  text there; a group with no unchanged place left, or changed only by deleting the function, is
+  not missed. Functions are matched as for clones, with the same file and name for functions the
+  clone search does not carry; the parent side is built the same way as for dead code.
+
+The step-1 trial before these fields asked whether keeping compared string literals in the
+pattern raised the share of real rules: it did not consistently (footprint 20 to 25 of 50,
+microforge 25 to 26, wicket 30 to 27; groups 92 to 97, 169 to 185, 1,371 to 1,437; rule lines
+fell in all three; planted rules found unchanged), so the pattern stays as it was and the figures
+are in note 33. The work is measured only: no finding, no advice, and `fp review`'s text output
+does not change.
+
 ## Cost (D)
 
 Release builds on wicket-n2, one box (dbox4), other projects' boxes using the machine beside it.

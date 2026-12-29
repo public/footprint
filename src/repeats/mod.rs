@@ -92,6 +92,12 @@ pub struct Place {
 
 /// The repeated rules among the project's functions.
 pub fn detect(files: &[FileMetrics], p: &Params) -> Repeats {
+    let refs: Vec<&FileMetrics> = files.iter().collect();
+    detect_refs(&refs, p)
+}
+
+/// `detect` on files borrowed from elsewhere (the change measures' two sides).
+pub fn detect_refs(files: &[&FileMetrics], p: &Params) -> Repeats {
     type At = (u32, u32, u32, u32, u64);
     let mut by_hash: HashMap<u64, Vec<At>> = HashMap::new();
     let mut nodes: HashMap<u64, u32> = HashMap::new();

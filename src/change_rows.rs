@@ -215,6 +215,13 @@ fn one(
         relative(&mut pair.new.path);
         relative(&mut pair.like.path);
     }
+    for place in change
+        .repeat_places_added
+        .iter_mut()
+        .chain(&mut change.repeat_places_left_out)
+    {
+        relative(&mut place.path);
+    }
     if let Some(dead) = &mut change.dead {
         for d in dead
             .added_defs

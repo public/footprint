@@ -97,6 +97,11 @@ fn review_json_has_the_change_measures_and_the_text_does_not() {
     assert_eq!(m["copies_left_out"][0]["path"], "main.py", "{m}");
     assert_eq!(m["clones_added"], 1, "{m}");
     assert_eq!(m["clone_pairs_added"], 2, "{m}");
+    assert_eq!(m["repeats_added"], 1, "{m}");
+    assert_eq!(m["repeat_places_added"][0]["function"], "q", "{m}");
+    assert_eq!(m["repeat_places_added"][0]["path"], "main.py", "{m}");
+    assert_eq!(m["repeats_missed"], 0, "{m}");
+    assert!(m["repeat_places_left_out"].is_array(), "{m}");
     assert_eq!(m["dead"]["added"], 2, "{m}");
     // Names: the pairs with their new end, the dead definitions with their place.
     assert_eq!(m["pairs_added"].as_array().unwrap().len(), 2, "{m}");
@@ -372,4 +377,58 @@ fn the_build_key_of_a_manifest_holds_on_the_parent_side_of_a_change_without_an_e
     let d = &v["change_measures"]["dead"];
     assert_eq!(d["added"], 0, "{d}");
     assert_eq!(d["orphaned"], 0, "{d}");
+}
+
+#[test]
+fn review_json_has_a_repeated_rule_edited_in_only_some_places() {
+    let rule_func = |name: &str, tag: &str, rule: &str| {
+        format!(
+            "def {name}(self):
+    a = self.{tag}_alpha + self.{tag}_beta
+    b = self.{tag}_gamma - self.{tag}_delta
+    c = self.{tag}_epsilon * self.{tag}_zeta
+    d = self.{tag}_eta / self.{tag}_theta
+    e = self.{tag}_iota + self.{tag}_kappa
+    total = {rule}
+    return total + a + b + c + d + e
+"
+        )
+    };
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("review-change-repeats");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    let rule = "self.price * self.quantity";
+    std::fs::write(
+        root.join("main.py"),
+        format!(
+            "{}\n{}",
+            rule_func("f", "a", rule),
+            rule_func("g", "b", rule)
+        ),
+    )
+    .unwrap();
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-q", "-m", "base"]);
+    std::fs::write(
+        root.join("main.py"),
+        format!(
+            "{}\n{}",
+            rule_func("f", "a", "self.price + self.quantity"),
+            rule_func("g", "b", rule)
+        ),
+    )
+    .unwrap();
+    let (json, _) = fp(&root, &["--json"]);
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let m = &v["change_measures"];
+    assert_eq!(m["repeats_added"], 0, "{m}");
+    assert_eq!(m["repeats_missed"], 1, "{m}");
+    assert_eq!(
+        m["repeat_places_left_out"].as_array().unwrap().len(),
+        1,
+        "{m}"
+    );
+    assert_eq!(m["repeat_places_left_out"][0]["function"], "g", "{m}");
+    assert_eq!(m["repeat_places_left_out"][0]["path"], "main.py", "{m}");
 }
