@@ -558,6 +558,7 @@ fn rust_shared_test_helper_links_to_its_tests_and_production() {
         roots: vec![],
     };
     dead::find(&mut files, &cfg, &Packaging::read(&dir));
+    assert!(files[common].dead.is_empty(), "{:?}", files[common].dead);
     assert_eq!(
         files[lib]
             .dead
@@ -2969,6 +2970,33 @@ fn ts_type_only_default_import_under_another_name_is_used_by_a_type_position() {
         ),
     ];
     assert_eq!(go("ts-type-default", &files), Vec::<String>::new());
+}
+
+#[test]
+fn api_roots_and_test_roots_keep_distinct_reachability() {
+    let files = [
+        ("pyproject.toml", "[project]\nname = 'p'\nversion = '1'\n"),
+        ("pkg/__init__.py", ""),
+        (
+            "pkg/api.py",
+            "def public_api():\n    return _api_helper()\n\ndef _api_helper():\n    return _shared()\n\ndef _shared():\n    return 1\n\ndef _test_helper():\n    return 2\n",
+        ),
+        (
+            "test_api.py",
+            "from pkg.api import _shared, _test_helper\n\ndef test_it():\n    return _shared() + _test_helper()\n",
+        ),
+    ];
+    let (dead, test_only) = run("api-reach-and-tests", &files, dead::Config::default());
+    assert!(dead.is_empty(), "{dead:?}");
+    assert!(
+        test_only.contains(&"_test_helper".to_owned()),
+        "{test_only:?}"
+    );
+    assert!(
+        !test_only.contains(&"_api_helper".to_owned()),
+        "{test_only:?}"
+    );
+    assert!(!test_only.contains(&"_shared".to_owned()), "{test_only:?}");
 }
 
 /// The public items of a Rust and a Python library that nothing in the project uses, as a

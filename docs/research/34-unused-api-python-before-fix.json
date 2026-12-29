@@ -1,0 +1,449 @@
+{
+  "records": [
+    {
+      "project": "python",
+      "mode": "full",
+      "series": 1,
+      "pair": 0,
+      "version": "base",
+      "order": 1,
+      "cpu_s": 0.27999999999999997,
+      "peak_kib": 35440
+    },
+    {
+      "project": "python",
+      "mode": "full",
+      "series": 1,
+      "pair": 0,
+      "version": "new",
+      "order": 2,
+      "cpu_s": 0.19,
+      "peak_kib": 38760
+    },
+    {
+      "project": "python",
+      "mode": "full",
+      "series": 1,
+      "pair": 1,
+      "version": "new",
+      "order": 3,
+      "cpu_s": 0.22999999999999998,
+      "peak_kib": 36484
+    },
+    {
+      "project": "python",
+      "mode": "full",
+      "series": 1,
+      "pair": 1,
+      "version": "base",
+      "order": 4,
+      "cpu_s": 0.15,
+      "peak_kib": 33964
+    },
+    {
+      "project": "python",
+      "mode": "full",
+      "series": 1,
+      "pair": 2,
+      "version": "base",
+      "order": 5,
+      "cpu_s": 0.32999999999999996,
+      "peak_kib": 40276
+    },
+    {
+      "project": "python",
+      "mode": "full",
+      "series": 1,
+      "pair": 2,
+      "version": "new",
+      "order": 6,
+      "cpu_s": 0.27999999999999997,
+      "peak_kib": 34372
+    },
+    {
+      "project": "python",
+      "mode": "full",
+      "series": 1,
+      "pair": 3,
+      "version": "new",
+      "order": 7,
+      "cpu_s": 0.3,
+      "peak_kib": 47608
+    },
+    {
+      "project": "python",
+      "mode": "full",
+      "series": 1,
+      "pair": 3,
+      "version": "base",
+      "order": 8,
+      "cpu_s": 0.3,
+      "peak_kib": 43256
+    },
+    {
+      "project": "python",
+      "mode": "full",
+      "series": 1,
+      "pair": 4,
+      "version": "base",
+      "order": 9,
+      "cpu_s": 0.16,
+      "peak_kib": 39764
+    },
+    {
+      "project": "python",
+      "mode": "full",
+      "series": 1,
+      "pair": 4,
+      "version": "new",
+      "order": 10,
+      "cpu_s": 0.15,
+      "peak_kib": 43124
+    },
+    {
+      "project": "python",
+      "mode": "full",
+      "series": 2,
+      "pair": 0,
+      "version": "base",
+      "order": 11,
+      "cpu_s": 0.12,
+      "peak_kib": 43940
+    },
+    {
+      "project": "python",
+      "mode": "full",
+      "series": 2,
+      "pair": 0,
+      "version": "new",
+      "order": 12,
+      "cpu_s": 0.15999999999999998,
+      "peak_kib": 45948
+    },
+    {
+      "project": "python",
+      "mode": "full",
+      "series": 2,
+      "pair": 1,
+      "version": "new",
+      "order": 13,
+      "cpu_s": 0.15,
+      "peak_kib": 41808
+    },
+    {
+      "project": "python",
+      "mode": "full",
+      "series": 2,
+      "pair": 1,
+      "version": "base",
+      "order": 14,
+      "cpu_s": 0.16999999999999998,
+      "peak_kib": 35564
+    },
+    {
+      "project": "python",
+      "mode": "full",
+      "series": 2,
+      "pair": 2,
+      "version": "base",
+      "order": 15,
+      "cpu_s": 0.21,
+      "peak_kib": 33752
+    },
+    {
+      "project": "python",
+      "mode": "full",
+      "series": 2,
+      "pair": 2,
+      "version": "new",
+      "order": 16,
+      "cpu_s": 0.10999999999999999,
+      "peak_kib": 39496
+    },
+    {
+      "project": "python",
+      "mode": "full",
+      "series": 2,
+      "pair": 3,
+      "version": "new",
+      "order": 17,
+      "cpu_s": 0.10999999999999999,
+      "peak_kib": 36200
+    },
+    {
+      "project": "python",
+      "mode": "full",
+      "series": 2,
+      "pair": 3,
+      "version": "base",
+      "order": 18,
+      "cpu_s": 0.19,
+      "peak_kib": 36856
+    },
+    {
+      "project": "python",
+      "mode": "full",
+      "series": 2,
+      "pair": 4,
+      "version": "base",
+      "order": 19,
+      "cpu_s": 0.2,
+      "peak_kib": 45472
+    },
+    {
+      "project": "python",
+      "mode": "full",
+      "series": 2,
+      "pair": 4,
+      "version": "new",
+      "order": 20,
+      "cpu_s": 0.13999999999999999,
+      "peak_kib": 35212
+    },
+    {
+      "project": "python",
+      "mode": "mine",
+      "series": 1,
+      "pair": 0,
+      "version": "base",
+      "order": 21,
+      "cpu_s": 2.1,
+      "peak_kib": 39084
+    },
+    {
+      "project": "python",
+      "mode": "mine",
+      "series": 1,
+      "pair": 0,
+      "version": "new",
+      "order": 22,
+      "cpu_s": 2.0,
+      "peak_kib": 43472
+    },
+    {
+      "project": "python",
+      "mode": "mine",
+      "series": 1,
+      "pair": 1,
+      "version": "new",
+      "order": 23,
+      "cpu_s": 1.94,
+      "peak_kib": 45948
+    },
+    {
+      "project": "python",
+      "mode": "mine",
+      "series": 1,
+      "pair": 1,
+      "version": "base",
+      "order": 24,
+      "cpu_s": 1.92,
+      "peak_kib": 36964
+    },
+    {
+      "project": "python",
+      "mode": "mine",
+      "series": 1,
+      "pair": 2,
+      "version": "base",
+      "order": 25,
+      "cpu_s": 2.17,
+      "peak_kib": 36292
+    },
+    {
+      "project": "python",
+      "mode": "mine",
+      "series": 1,
+      "pair": 2,
+      "version": "new",
+      "order": 26,
+      "cpu_s": 1.8399999999999999,
+      "peak_kib": 40932
+    },
+    {
+      "project": "python",
+      "mode": "mine",
+      "series": 1,
+      "pair": 3,
+      "version": "new",
+      "order": 27,
+      "cpu_s": 1.72,
+      "peak_kib": 41140
+    },
+    {
+      "project": "python",
+      "mode": "mine",
+      "series": 1,
+      "pair": 3,
+      "version": "base",
+      "order": 28,
+      "cpu_s": 1.96,
+      "peak_kib": 40848
+    },
+    {
+      "project": "python",
+      "mode": "mine",
+      "series": 1,
+      "pair": 4,
+      "version": "base",
+      "order": 29,
+      "cpu_s": 2.15,
+      "peak_kib": 40900
+    },
+    {
+      "project": "python",
+      "mode": "mine",
+      "series": 1,
+      "pair": 4,
+      "version": "new",
+      "order": 30,
+      "cpu_s": 1.81,
+      "peak_kib": 37092
+    },
+    {
+      "project": "python",
+      "mode": "mine",
+      "series": 2,
+      "pair": 0,
+      "version": "base",
+      "order": 31,
+      "cpu_s": 1.77,
+      "peak_kib": 38356
+    },
+    {
+      "project": "python",
+      "mode": "mine",
+      "series": 2,
+      "pair": 0,
+      "version": "new",
+      "order": 32,
+      "cpu_s": 2.05,
+      "peak_kib": 43208
+    },
+    {
+      "project": "python",
+      "mode": "mine",
+      "series": 2,
+      "pair": 1,
+      "version": "new",
+      "order": 33,
+      "cpu_s": 1.75,
+      "peak_kib": 41260
+    },
+    {
+      "project": "python",
+      "mode": "mine",
+      "series": 2,
+      "pair": 1,
+      "version": "base",
+      "order": 34,
+      "cpu_s": 2.2699999999999996,
+      "peak_kib": 44300
+    },
+    {
+      "project": "python",
+      "mode": "mine",
+      "series": 2,
+      "pair": 2,
+      "version": "base",
+      "order": 35,
+      "cpu_s": 1.92,
+      "peak_kib": 37596
+    },
+    {
+      "project": "python",
+      "mode": "mine",
+      "series": 2,
+      "pair": 2,
+      "version": "new",
+      "order": 36,
+      "cpu_s": 1.84,
+      "peak_kib": 40656
+    },
+    {
+      "project": "python",
+      "mode": "mine",
+      "series": 2,
+      "pair": 3,
+      "version": "new",
+      "order": 37,
+      "cpu_s": 1.86,
+      "peak_kib": 43268
+    },
+    {
+      "project": "python",
+      "mode": "mine",
+      "series": 2,
+      "pair": 3,
+      "version": "base",
+      "order": 38,
+      "cpu_s": 2.02,
+      "peak_kib": 37236
+    },
+    {
+      "project": "python",
+      "mode": "mine",
+      "series": 2,
+      "pair": 4,
+      "version": "base",
+      "order": 39,
+      "cpu_s": 1.77,
+      "peak_kib": 35348
+    },
+    {
+      "project": "python",
+      "mode": "mine",
+      "series": 2,
+      "pair": 4,
+      "version": "new",
+      "order": 40,
+      "cpu_s": 1.9699999999999998,
+      "peak_kib": 36772
+    }
+  ],
+  "commits": {
+    "rust": "8efca92505350244fc238dedb719d9d28b00bb21",
+    "python": "672971d66a2ef9f85151e53283113f33d642dabd"
+  },
+  "history_counts": {
+    "rust": 426,
+    "python": 468
+  },
+  "unused_api": {
+    "rust": 2,
+    "python": 2
+  },
+  "warmups": [
+    {
+      "project": "python",
+      "mode": "full",
+      "version": "base",
+      "cpu_s": 0.29,
+      "peak_kib": 32500
+    },
+    {
+      "project": "python",
+      "mode": "full",
+      "version": "new",
+      "cpu_s": 0.19,
+      "peak_kib": 35956
+    },
+    {
+      "project": "python",
+      "mode": "mine",
+      "version": "base",
+      "cpu_s": 2.0199999999999996,
+      "peak_kib": 40916
+    },
+    {
+      "project": "python",
+      "mode": "mine",
+      "version": "new",
+      "cpu_s": 1.7799999999999998,
+      "peak_kib": 50584
+    }
+  ],
+  "clone_depth": 150,
+  "changes_measured": 20,
+  "build": "release"
+}

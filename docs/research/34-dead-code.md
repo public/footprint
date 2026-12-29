@@ -446,6 +446,132 @@ The 2 + 0 + 17 of the earlier reading (`[dead] kind = "application"`, on 2026-12
 same list on those commits, plus two public wrappers in footprint's `walk.rs` and
 `with_quota_and_bodies` in wicket-llm's `llm.rs` added since.
 
+**Resolved-link experiment (fp-c4q).** Following an import to its exact definition found no
+additional dead items on the three checked repositories: footprint, microforge and wicket
+remained at 1, 0 and 41. An early version following ambiguous re-exports reported live code as
+dead; leaving every unclear hop linked by name avoided that false positive in the review cases.
+Even after optimizing shadow checks, repeated release timings exceeded the CPU limit of 1.05
+(serde full 1.115, pip mine 1.103) and the peak-memory limit of 1.08 (serde mine 1.093). The
+runs were noisy, but the failures remain failures. The experiment was given up rather than
+merged: the observed gain was too small for its implementation and cost.
+
+**Cost of the extra sweep (fp-efxz).** Release `8e198e2` (unused API) against its parent
+`d204001`, on the benchmark host, with serde `8efca92505350244fc238dedb719d9d28b00bb21` and pip
+`031a26a7839ac24c63f0197bd01473f8b98ab400` as shallow git clones. Each case had a warm-up of
+both binaries and five pairs, alternating which ran first. Full means
+`fp --json --no-history --no-agents REPO`; mine means `fp mine join --sample 20 REPO`, with
+fp reporting 20/20 changes measured. CPU is fp's user plus system CPU time; peak is its own
+`VmHWM`. Each case had a within-series CPU or peak range above 15%, so each was repeated once;
+both series are retained in the raw JSON. Each reported ratio is the median of five paired ratios.
+
+Across the eight paired medians, the largest CPU ratio was 1.024 and the largest peak ratio
+was 1.022.
+
+These original runs are retained as historical observations, **not Python-library acceptance**:
+pip is classified as an application, because it has `__main__.py` and script entry points.
+Ratios below one are scatter, not a claimed speed-up. The largest within-series CPU max/min
+was 1.34 and peak max/min was 1.22; the noise means a small cost cannot be ruled out. All 80
+measured rows and the full project revisions are in
+[`34-unused-api-timing.json`](34-unused-api-timing.json). The runner delivered those rows but
+exited non-zero afterward when cleanup tried a second time to remove the already-removed build
+directory; that cleanup was outside the measurements.
+
+**Corrected Python-library run, before the scratch-reuse fix.** We repeated the original
+comparison using the actual Python library `pallets/itsdangerous` at
+`672971d66a2ef9f85151e53283113f33d642dabd` (shallow depth 150). Both it and serde produced
+`unused_api = 2` with the new binary. Warm-ups, alternating pairs, metrics and repeat rule
+were as above; `fp mine join` reported 20/20 measured changes in each run. The following timing
+statistics cover itsdangerous only; serde's unused-API count above is a separate observation.
+The median is of the five *paired ratios*, not a ratio of separate medians:
+
+Across the four paired medians, the largest CPU ratio was 0.958 and the largest peak ratio
+was 1.11227.
+
+Three peak ratios exceed the 1.08 limit, so this run **failed the stated acceptance rule**;
+the high scatter does not turn it into a pass. The largest within-series CPU max/min was 2.20
+and peak max/min was 1.39. The 40 measured rows, warm-ups, project
+revisions, depth, counts and order are in
+[`34-unused-api-python-before-fix.json`](34-unused-api-python-before-fix.json). We then
+reused and reset reachability scratch across sweeps to reduce allocation churn. The comparison
+is reported separately below.
+
+**After scratch reuse.** The same baseline and projects were measured against the unused-API
+code with the sweep from `36940c2112e6`; the file was checked against that commit before the
+build. Each case was repeated because a series exceeded the 15% spread rule. Paired medians:
+
+Across the eight paired medians, the largest CPU ratio was 1.528 and the largest peak ratio
+was 1.266.
+
+**This also fails the stated limits** in four series; ratios below one remain scatter, not a
+speed-up. The largest within-series max/min was 2.73 for CPU and 1.42 for peak. During part of
+this run a separate review was reading on the same host, without builds or tests; its effect is
+unknown. All 80 rows and full revisions are in
+[`34-unused-api-scratch-reuse.json`](34-unused-api-scratch-reuse.json). We next try reusing the
+API-free traversal itself: the normal run has the same traversal rules and test roots, with API
+roots added, so it can continue from the API-free visited set rather than retrace it. This must
+be retimed; it is not a passing result yet. Comparing the old and continued sweeps on
+footprint, microforge, wicket and itsdangerous found no changes in per-file dead, test-only or
+unused-API results (577, 141, 1,298 and 15 files respectively).
+
+**After incremental traversal.** The same baseline and projects were measured against the
+unused-API code with the sweep from `bcfcf6da99e3`, verified byte-for-byte before the build.
+Each case was repeated because its first series exceeded the 15% spread rule. The summary gives
+the maxima of the five-pair medians; both series are retained in the raw JSON:
+
+Across the eight paired medians, the largest CPU ratio was 1.111 and the largest peak ratio
+was 1.08223.
+
+**This still fails the acceptance limits:** serde full series 2 exceeds peak 1.08, and
+itsdangerous full and mine series 2 exceed CPU 1.05. Itsdangerous mine series 2 peak is below
+1.08 before rounding. Ratios below one are scatter, not a speed-up; the largest within-series
+max/min was 3.31 for CPU and 1.56 for peak. High scatter does not turn the failing ratios into
+passes. All 80 rows, warm-ups and full revisions are in
+[`34-unused-api-incremental.json`](34-unused-api-incremental.json).
+
+**In-run measurement of the original sweep.** After seeing those failures we changed the
+method, not the 5% CPU and 8% peak limits: same-binary variation had exceeded both limits,
+so the paired comparisons could not resolve this small cost. We instrumented the original
+sweep in a throwaway release build, with one warm-up and ten runs per case on a shared
+machine. `fp`'s own process user-plus-system CPU excludes its git children; `VmHWM` is its
+sampled peak. The requested thread CPU clock advanced in 10 ms ticks (29,992 of 30,000
+adjacent reads were equal), so each extra sweep was bracketed by a monotonic clock instead.
+The elapsed intervals, summed over calls and threads, upper-bound CPU spent inside them,
+but include preemption. We divide by process CPU less those intervals and calibration. The
+memory figure divides a conservative sum of requested allocation capacities by sampled peak
+less that sum; it is not a direct measurement of the corresponding resident-memory change.
+All counted full runs in the main in-run cases used at least two seconds of process CPU; an
+incomplete follow-up run was shorter, as recorded in [note 38](38-name-quality.md).
+
+| case | maximum CPU interval / baseline | maximum requested capacity / baseline peak |
+|---|---:|---:|
+| serde full | 0.154% | 0.181% |
+| serde mine, 20 changes | 0.160% | 0.126% |
+| pydantic-core full | 0.143% | 0.337% |
+| pydantic-core mine, 20 changes | 0.174% | 0.295% |
+| pydantic, read as an application by fp, full | 0.224% | 0.939% |
+
+The original sweep is below the stated limits by this method, so the two traversal
+optimizations were removed; this does **not** turn the earlier paired failures into passes.
+The library choice was made after seeing the serde and pydantic shares, although before seeing
+pydantic-core's own shares. We first set pydantic aside after discovering that fp classifies
+it as an application: its non-test main guards matter, and nonzero `unused_api` does not
+prove library classification because explicit exports count in applications too. We retain
+its ten full runs as a separate application case. The first candidate, attrs, fell below two
+seconds in a release warm-up; cattrs and starlette were also too short in qualification.
+Pydantic-core was selected on measured process CPU and fp's library classification, not its
+shares. It is mixed-language: fp counted 32,723 non-test Rust SLOC and 5,717 non-test Python
+SLOC, plus 188 Rust and 40,838 Python test SLOC, so it says little about Python alone. In each
+mine run fp classified 18 snapshots as libraries and two as applications; all 20 were
+measured. The additional sweep runs for applications too.
+
+These are estimates, not a proof of an RSS or CPU bound: allocation instrumentation and its
+thread-local checks add overhead outside the timed blocks, process CPU has 10 ms tick
+resolution, and requested capacities exclude allocator metadata and residency effects. Per-run break-even overheads and clock calibration
+are in the raw data. Both the prior incomplete attempts and their subsequent measurements,
+including an interrupted mine warm-up, are kept in order in
+[`34-38-inrun-cost.json`](34-38-inrun-cost.json); its resumed stream copies earlier serde
+rows and does not represent a second run of them.
+
 **Hand check outside our repositories.** Shallow clones at the commit shown, measured with the
 same command: `encode/httpx` e347fb5e93b9 has 1 unused API item, `psf/requests`
 c184a0aa7339 has 3, and `serde-rs/json` fb0e0849a5f3 has 37. All 4 Python items and 16 of the

@@ -64,3 +64,33 @@ constructed app, not a population false-positive rate. On microforge at
 3 and 51 Python files respectively; this is not evidence of specificity for their predominantly
 non-Python code. No files failed to parse.
 We did not add this misleading-name rule to fp: the trial is too noisy and misses a known trap.
+
+## Cost of the name measure
+
+In the shared in-run experiment described in [note 34](34-dead-code.md), a release build
+measured per-function shares, the location array and name weights including lowercasing. Each
+full case had a warm-up and ten runs. CPU intervals sum elapsed time across files and threads;
+the table additionally charges the largest *observed* clock-pair calibration for each of the
+two timed sections per file. This maximum is an observation, not a guaranteed bound. The
+memory column uses maximum requested transient capacity times worker count plus persistent
+fields, divided by sampled peak less that capacity. It is not measured extra RSS.
+
+| project | maximum CPU interval with clock allowance / baseline | maximum requested capacity / baseline peak |
+|---|---:|---:|
+| serde (Rust) | 3.875% | 0.285% |
+| pydantic-core (mixed Rust/Python) | 3.957% | 0.382% |
+| pydantic (Python, read as an application by fp) | 0.555% | 0.557% |
+| Vue (TypeScript) | 3.862% | 0.633% |
+| Prometheus (Go) | 0.553% | 0.568% |
+
+All are below 5% CPU and 8% capacity by this method, subject to the instrumentation and
+selection limitations in note 34. One earlier serde run had a 5.88% conservative allowance,
+so we ran ten alternating pairs with and without 20 extra name-block executions. The largest
+per-block share adjusted for clock tick sensitivity was 0.881%, and the median was 0.196%;
+four paired differences were negative, evidence of noise rather than a speed-up. An initial
+repeat attempt stopped partway through its second pair after a baseline run used under two
+seconds; its numeric CPU value was not saved. Both partial and complete attempts are in the
+[raw data](34-38-inrun-cost.json). The two-second rule was used for project selection; a
+shorter run has proportionately greater uncertainty from the 10 ms CPU ticks. Instrumentation
+itself adds unquantified overhead outside the timed sections, so the figures are not formal
+bounds.

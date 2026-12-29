@@ -1,0 +1,880 @@
+{
+  "records": [
+    {
+      "project": "rust",
+      "mode": "full",
+      "series": 1,
+      "pair": 0,
+      "version": "base",
+      "order": 1,
+      "cpu_s": 4.54,
+      "peak_kib": 79920
+    },
+    {
+      "project": "rust",
+      "mode": "full",
+      "series": 1,
+      "pair": 0,
+      "version": "new",
+      "order": 2,
+      "cpu_s": 4.609999999999999,
+      "peak_kib": 79232
+    },
+    {
+      "project": "rust",
+      "mode": "full",
+      "series": 1,
+      "pair": 1,
+      "version": "new",
+      "order": 3,
+      "cpu_s": 4.07,
+      "peak_kib": 78352
+    },
+    {
+      "project": "rust",
+      "mode": "full",
+      "series": 1,
+      "pair": 1,
+      "version": "base",
+      "order": 4,
+      "cpu_s": 4.390000000000001,
+      "peak_kib": 72848
+    },
+    {
+      "project": "rust",
+      "mode": "full",
+      "series": 1,
+      "pair": 2,
+      "version": "base",
+      "order": 5,
+      "cpu_s": 4.43,
+      "peak_kib": 75756
+    },
+    {
+      "project": "rust",
+      "mode": "full",
+      "series": 1,
+      "pair": 2,
+      "version": "new",
+      "order": 6,
+      "cpu_s": 4.03,
+      "peak_kib": 77744
+    },
+    {
+      "project": "rust",
+      "mode": "full",
+      "series": 1,
+      "pair": 3,
+      "version": "new",
+      "order": 7,
+      "cpu_s": 5.49,
+      "peak_kib": 68028
+    },
+    {
+      "project": "rust",
+      "mode": "full",
+      "series": 1,
+      "pair": 3,
+      "version": "base",
+      "order": 8,
+      "cpu_s": 3.8899999999999997,
+      "peak_kib": 65068
+    },
+    {
+      "project": "rust",
+      "mode": "full",
+      "series": 1,
+      "pair": 4,
+      "version": "base",
+      "order": 9,
+      "cpu_s": 4.64,
+      "peak_kib": 71384
+    },
+    {
+      "project": "rust",
+      "mode": "full",
+      "series": 1,
+      "pair": 4,
+      "version": "new",
+      "order": 10,
+      "cpu_s": 4.319999999999999,
+      "peak_kib": 61216
+    },
+    {
+      "project": "rust",
+      "mode": "full",
+      "series": 2,
+      "pair": 0,
+      "version": "base",
+      "order": 11,
+      "cpu_s": 4.1,
+      "peak_kib": 74412
+    },
+    {
+      "project": "rust",
+      "mode": "full",
+      "series": 2,
+      "pair": 0,
+      "version": "new",
+      "order": 12,
+      "cpu_s": 4.359999999999999,
+      "peak_kib": 78496
+    },
+    {
+      "project": "rust",
+      "mode": "full",
+      "series": 2,
+      "pair": 1,
+      "version": "new",
+      "order": 13,
+      "cpu_s": 4.24,
+      "peak_kib": 74140
+    },
+    {
+      "project": "rust",
+      "mode": "full",
+      "series": 2,
+      "pair": 1,
+      "version": "base",
+      "order": 14,
+      "cpu_s": 4.22,
+      "peak_kib": 64984
+    },
+    {
+      "project": "rust",
+      "mode": "full",
+      "series": 2,
+      "pair": 2,
+      "version": "base",
+      "order": 15,
+      "cpu_s": 4.76,
+      "peak_kib": 65488
+    },
+    {
+      "project": "rust",
+      "mode": "full",
+      "series": 2,
+      "pair": 2,
+      "version": "new",
+      "order": 16,
+      "cpu_s": 5.42,
+      "peak_kib": 61936
+    },
+    {
+      "project": "rust",
+      "mode": "full",
+      "series": 2,
+      "pair": 3,
+      "version": "new",
+      "order": 17,
+      "cpu_s": 4.89,
+      "peak_kib": 72540
+    },
+    {
+      "project": "rust",
+      "mode": "full",
+      "series": 2,
+      "pair": 3,
+      "version": "base",
+      "order": 18,
+      "cpu_s": 5.46,
+      "peak_kib": 66428
+    },
+    {
+      "project": "rust",
+      "mode": "full",
+      "series": 2,
+      "pair": 4,
+      "version": "base",
+      "order": 19,
+      "cpu_s": 5.36,
+      "peak_kib": 66168
+    },
+    {
+      "project": "rust",
+      "mode": "full",
+      "series": 2,
+      "pair": 4,
+      "version": "new",
+      "order": 20,
+      "cpu_s": 4.46,
+      "peak_kib": 75908
+    },
+    {
+      "project": "rust",
+      "mode": "mine",
+      "series": 1,
+      "pair": 0,
+      "version": "base",
+      "order": 21,
+      "cpu_s": 51.04,
+      "peak_kib": 91720
+    },
+    {
+      "project": "rust",
+      "mode": "mine",
+      "series": 1,
+      "pair": 0,
+      "version": "new",
+      "order": 22,
+      "cpu_s": 69.21,
+      "peak_kib": 100272
+    },
+    {
+      "project": "rust",
+      "mode": "mine",
+      "series": 1,
+      "pair": 1,
+      "version": "new",
+      "order": 23,
+      "cpu_s": 88.11,
+      "peak_kib": 89336
+    },
+    {
+      "project": "rust",
+      "mode": "mine",
+      "series": 1,
+      "pair": 1,
+      "version": "base",
+      "order": 24,
+      "cpu_s": 85.89999999999999,
+      "peak_kib": 106820
+    },
+    {
+      "project": "rust",
+      "mode": "mine",
+      "series": 1,
+      "pair": 2,
+      "version": "base",
+      "order": 25,
+      "cpu_s": 63.85,
+      "peak_kib": 103000
+    },
+    {
+      "project": "rust",
+      "mode": "mine",
+      "series": 1,
+      "pair": 2,
+      "version": "new",
+      "order": 26,
+      "cpu_s": 52.94,
+      "peak_kib": 107292
+    },
+    {
+      "project": "rust",
+      "mode": "mine",
+      "series": 1,
+      "pair": 3,
+      "version": "new",
+      "order": 27,
+      "cpu_s": 59.989999999999995,
+      "peak_kib": 95932
+    },
+    {
+      "project": "rust",
+      "mode": "mine",
+      "series": 1,
+      "pair": 3,
+      "version": "base",
+      "order": 28,
+      "cpu_s": 59.62,
+      "peak_kib": 89124
+    },
+    {
+      "project": "rust",
+      "mode": "mine",
+      "series": 1,
+      "pair": 4,
+      "version": "base",
+      "order": 29,
+      "cpu_s": 74.25999999999999,
+      "peak_kib": 93296
+    },
+    {
+      "project": "rust",
+      "mode": "mine",
+      "series": 1,
+      "pair": 4,
+      "version": "new",
+      "order": 30,
+      "cpu_s": 63.68,
+      "peak_kib": 98128
+    },
+    {
+      "project": "rust",
+      "mode": "mine",
+      "series": 2,
+      "pair": 0,
+      "version": "base",
+      "order": 31,
+      "cpu_s": 76.59,
+      "peak_kib": 103592
+    },
+    {
+      "project": "rust",
+      "mode": "mine",
+      "series": 2,
+      "pair": 0,
+      "version": "new",
+      "order": 32,
+      "cpu_s": 70.43,
+      "peak_kib": 86984
+    },
+    {
+      "project": "rust",
+      "mode": "mine",
+      "series": 2,
+      "pair": 1,
+      "version": "new",
+      "order": 33,
+      "cpu_s": 87.32000000000001,
+      "peak_kib": 103332
+    },
+    {
+      "project": "rust",
+      "mode": "mine",
+      "series": 2,
+      "pair": 1,
+      "version": "base",
+      "order": 34,
+      "cpu_s": 60.25,
+      "peak_kib": 99884
+    },
+    {
+      "project": "rust",
+      "mode": "mine",
+      "series": 2,
+      "pair": 2,
+      "version": "base",
+      "order": 35,
+      "cpu_s": 65.64,
+      "peak_kib": 91348
+    },
+    {
+      "project": "rust",
+      "mode": "mine",
+      "series": 2,
+      "pair": 2,
+      "version": "new",
+      "order": 36,
+      "cpu_s": 67.23,
+      "peak_kib": 92808
+    },
+    {
+      "project": "rust",
+      "mode": "mine",
+      "series": 2,
+      "pair": 3,
+      "version": "new",
+      "order": 37,
+      "cpu_s": 58.77,
+      "peak_kib": 102404
+    },
+    {
+      "project": "rust",
+      "mode": "mine",
+      "series": 2,
+      "pair": 3,
+      "version": "base",
+      "order": 38,
+      "cpu_s": 49.2,
+      "peak_kib": 94520
+    },
+    {
+      "project": "rust",
+      "mode": "mine",
+      "series": 2,
+      "pair": 4,
+      "version": "base",
+      "order": 39,
+      "cpu_s": 79.58,
+      "peak_kib": 97680
+    },
+    {
+      "project": "rust",
+      "mode": "mine",
+      "series": 2,
+      "pair": 4,
+      "version": "new",
+      "order": 40,
+      "cpu_s": 67.74000000000001,
+      "peak_kib": 94248
+    },
+    {
+      "project": "python",
+      "mode": "full",
+      "series": 1,
+      "pair": 0,
+      "version": "base",
+      "order": 41,
+      "cpu_s": 0.37,
+      "peak_kib": 40248
+    },
+    {
+      "project": "python",
+      "mode": "full",
+      "series": 1,
+      "pair": 0,
+      "version": "new",
+      "order": 42,
+      "cpu_s": 0.26,
+      "peak_kib": 44772
+    },
+    {
+      "project": "python",
+      "mode": "full",
+      "series": 1,
+      "pair": 1,
+      "version": "new",
+      "order": 43,
+      "cpu_s": 0.4,
+      "peak_kib": 36840
+    },
+    {
+      "project": "python",
+      "mode": "full",
+      "series": 1,
+      "pair": 1,
+      "version": "base",
+      "order": 44,
+      "cpu_s": 0.36,
+      "peak_kib": 42800
+    },
+    {
+      "project": "python",
+      "mode": "full",
+      "series": 1,
+      "pair": 2,
+      "version": "base",
+      "order": 45,
+      "cpu_s": 0.36,
+      "peak_kib": 33948
+    },
+    {
+      "project": "python",
+      "mode": "full",
+      "series": 1,
+      "pair": 2,
+      "version": "new",
+      "order": 46,
+      "cpu_s": 0.5499999999999999,
+      "peak_kib": 44116
+    },
+    {
+      "project": "python",
+      "mode": "full",
+      "series": 1,
+      "pair": 3,
+      "version": "new",
+      "order": 47,
+      "cpu_s": 0.47,
+      "peak_kib": 46240
+    },
+    {
+      "project": "python",
+      "mode": "full",
+      "series": 1,
+      "pair": 3,
+      "version": "base",
+      "order": 48,
+      "cpu_s": 0.26,
+      "peak_kib": 40028
+    },
+    {
+      "project": "python",
+      "mode": "full",
+      "series": 1,
+      "pair": 4,
+      "version": "base",
+      "order": 49,
+      "cpu_s": 0.25,
+      "peak_kib": 31732
+    },
+    {
+      "project": "python",
+      "mode": "full",
+      "series": 1,
+      "pair": 4,
+      "version": "new",
+      "order": 50,
+      "cpu_s": 0.6499999999999999,
+      "peak_kib": 44576
+    },
+    {
+      "project": "python",
+      "mode": "full",
+      "series": 2,
+      "pair": 0,
+      "version": "base",
+      "order": 51,
+      "cpu_s": 0.31,
+      "peak_kib": 38268
+    },
+    {
+      "project": "python",
+      "mode": "full",
+      "series": 2,
+      "pair": 0,
+      "version": "new",
+      "order": 52,
+      "cpu_s": 0.32999999999999996,
+      "peak_kib": 45572
+    },
+    {
+      "project": "python",
+      "mode": "full",
+      "series": 2,
+      "pair": 1,
+      "version": "new",
+      "order": 53,
+      "cpu_s": 0.27999999999999997,
+      "peak_kib": 45008
+    },
+    {
+      "project": "python",
+      "mode": "full",
+      "series": 2,
+      "pair": 1,
+      "version": "base",
+      "order": 54,
+      "cpu_s": 0.26,
+      "peak_kib": 31828
+    },
+    {
+      "project": "python",
+      "mode": "full",
+      "series": 2,
+      "pair": 2,
+      "version": "base",
+      "order": 55,
+      "cpu_s": 0.38,
+      "peak_kib": 44652
+    },
+    {
+      "project": "python",
+      "mode": "full",
+      "series": 2,
+      "pair": 2,
+      "version": "new",
+      "order": 56,
+      "cpu_s": 0.36,
+      "peak_kib": 44384
+    },
+    {
+      "project": "python",
+      "mode": "full",
+      "series": 2,
+      "pair": 3,
+      "version": "new",
+      "order": 57,
+      "cpu_s": 0.4,
+      "peak_kib": 44524
+    },
+    {
+      "project": "python",
+      "mode": "full",
+      "series": 2,
+      "pair": 3,
+      "version": "base",
+      "order": 58,
+      "cpu_s": 0.31,
+      "peak_kib": 43032
+    },
+    {
+      "project": "python",
+      "mode": "full",
+      "series": 2,
+      "pair": 4,
+      "version": "base",
+      "order": 59,
+      "cpu_s": 0.71,
+      "peak_kib": 45328
+    },
+    {
+      "project": "python",
+      "mode": "full",
+      "series": 2,
+      "pair": 4,
+      "version": "new",
+      "order": 60,
+      "cpu_s": 0.75,
+      "peak_kib": 38096
+    },
+    {
+      "project": "python",
+      "mode": "mine",
+      "series": 1,
+      "pair": 0,
+      "version": "base",
+      "order": 61,
+      "cpu_s": 3.71,
+      "peak_kib": 50308
+    },
+    {
+      "project": "python",
+      "mode": "mine",
+      "series": 1,
+      "pair": 0,
+      "version": "new",
+      "order": 62,
+      "cpu_s": 3.62,
+      "peak_kib": 32156
+    },
+    {
+      "project": "python",
+      "mode": "mine",
+      "series": 1,
+      "pair": 1,
+      "version": "new",
+      "order": 63,
+      "cpu_s": 3.09,
+      "peak_kib": 42152
+    },
+    {
+      "project": "python",
+      "mode": "mine",
+      "series": 1,
+      "pair": 1,
+      "version": "base",
+      "order": 64,
+      "cpu_s": 2.9299999999999997,
+      "peak_kib": 41956
+    },
+    {
+      "project": "python",
+      "mode": "mine",
+      "series": 1,
+      "pair": 2,
+      "version": "base",
+      "order": 65,
+      "cpu_s": 3.13,
+      "peak_kib": 35480
+    },
+    {
+      "project": "python",
+      "mode": "mine",
+      "series": 1,
+      "pair": 2,
+      "version": "new",
+      "order": 66,
+      "cpu_s": 2.71,
+      "peak_kib": 39304
+    },
+    {
+      "project": "python",
+      "mode": "mine",
+      "series": 1,
+      "pair": 3,
+      "version": "new",
+      "order": 67,
+      "cpu_s": 3.06,
+      "peak_kib": 34892
+    },
+    {
+      "project": "python",
+      "mode": "mine",
+      "series": 1,
+      "pair": 3,
+      "version": "base",
+      "order": 68,
+      "cpu_s": 3.07,
+      "peak_kib": 42476
+    },
+    {
+      "project": "python",
+      "mode": "mine",
+      "series": 1,
+      "pair": 4,
+      "version": "base",
+      "order": 69,
+      "cpu_s": 3.1,
+      "peak_kib": 44684
+    },
+    {
+      "project": "python",
+      "mode": "mine",
+      "series": 1,
+      "pair": 4,
+      "version": "new",
+      "order": 70,
+      "cpu_s": 3.5700000000000003,
+      "peak_kib": 45100
+    },
+    {
+      "project": "python",
+      "mode": "mine",
+      "series": 2,
+      "pair": 0,
+      "version": "base",
+      "order": 71,
+      "cpu_s": 7.07,
+      "peak_kib": 36880
+    },
+    {
+      "project": "python",
+      "mode": "mine",
+      "series": 2,
+      "pair": 0,
+      "version": "new",
+      "order": 72,
+      "cpu_s": 5.74,
+      "peak_kib": 46672
+    },
+    {
+      "project": "python",
+      "mode": "mine",
+      "series": 2,
+      "pair": 1,
+      "version": "new",
+      "order": 73,
+      "cpu_s": 3.2800000000000002,
+      "peak_kib": 44272
+    },
+    {
+      "project": "python",
+      "mode": "mine",
+      "series": 2,
+      "pair": 1,
+      "version": "base",
+      "order": 74,
+      "cpu_s": 2.99,
+      "peak_kib": 34276
+    },
+    {
+      "project": "python",
+      "mode": "mine",
+      "series": 2,
+      "pair": 2,
+      "version": "base",
+      "order": 75,
+      "cpu_s": 3.13,
+      "peak_kib": 35196
+    },
+    {
+      "project": "python",
+      "mode": "mine",
+      "series": 2,
+      "pair": 2,
+      "version": "new",
+      "order": 76,
+      "cpu_s": 4.09,
+      "peak_kib": 48996
+    },
+    {
+      "project": "python",
+      "mode": "mine",
+      "series": 2,
+      "pair": 3,
+      "version": "new",
+      "order": 77,
+      "cpu_s": 3.76,
+      "peak_kib": 46732
+    },
+    {
+      "project": "python",
+      "mode": "mine",
+      "series": 2,
+      "pair": 3,
+      "version": "base",
+      "order": 78,
+      "cpu_s": 3.38,
+      "peak_kib": 38780
+    },
+    {
+      "project": "python",
+      "mode": "mine",
+      "series": 2,
+      "pair": 4,
+      "version": "base",
+      "order": 79,
+      "cpu_s": 3.7,
+      "peak_kib": 38440
+    },
+    {
+      "project": "python",
+      "mode": "mine",
+      "series": 2,
+      "pair": 4,
+      "version": "new",
+      "order": 80,
+      "cpu_s": 4.05,
+      "peak_kib": 41588
+    }
+  ],
+  "commits": {
+    "rust": "8efca92505350244fc238dedb719d9d28b00bb21",
+    "python": "672971d66a2ef9f85151e53283113f33d642dabd"
+  },
+  "history_counts": {
+    "rust": 426,
+    "python": 468
+  },
+  "unused_api": {
+    "rust": 2,
+    "python": 2
+  },
+  "warmups": [
+    {
+      "project": "rust",
+      "mode": "full",
+      "version": "base",
+      "cpu_s": 4.75,
+      "peak_kib": 78888
+    },
+    {
+      "project": "rust",
+      "mode": "full",
+      "version": "new",
+      "cpu_s": 4.58,
+      "peak_kib": 70848
+    },
+    {
+      "project": "rust",
+      "mode": "mine",
+      "version": "base",
+      "cpu_s": 69.48,
+      "peak_kib": 96448
+    },
+    {
+      "project": "rust",
+      "mode": "mine",
+      "version": "new",
+      "cpu_s": 73.41,
+      "peak_kib": 103452
+    },
+    {
+      "project": "python",
+      "mode": "full",
+      "version": "base",
+      "cpu_s": 1.52,
+      "peak_kib": 33904
+    },
+    {
+      "project": "python",
+      "mode": "full",
+      "version": "new",
+      "cpu_s": 0.47,
+      "peak_kib": 43020
+    },
+    {
+      "project": "python",
+      "mode": "mine",
+      "version": "base",
+      "cpu_s": 3.81,
+      "peak_kib": 35188
+    },
+    {
+      "project": "python",
+      "mode": "mine",
+      "version": "new",
+      "cpu_s": 4.36,
+      "peak_kib": 38848
+    }
+  ],
+  "clone_depth": 150,
+  "changes_measured": 20,
+  "build": "release",
+  "base_revision": "d204001fdbec1910868b161d448bff20991880f9",
+  "new_revision": "8e198e2cf2f14ed27848e4c56d20491ed400de45",
+  "sweep_fix": "36940c2112e6c03aba50c5c787ac469767fe00b6"
+}
