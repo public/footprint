@@ -4,7 +4,7 @@
 `fp review --json` and in each row of `fp calibrate --dump` (key `change_measures`); the text output
 is unchanged byte for byte.*
 
-What is counted, and when a number is `null`, is in [docs/commands.md](../commands.md) (the review
+What is counted, and when a number is `null`, is in [docs/reference/json.md](../reference/json.md#the-rows-of-fp-calibrate---dump) (the review
 and calibrate paragraphs). Short: per change, `clones_added`, `clone_pairs_added` (with the pairs
 named), `edited_any_clone_group`, `clone_groups_edited` and `clone_groups_with_member_left_out`,
 `copies_missed` (with the places), and `dead` (`added`, `orphaned`, `became_test_only`, the `_low`

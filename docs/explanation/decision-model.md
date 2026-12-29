@@ -41,7 +41,7 @@ Three layers, built at different times, turn strengths into what fp says:
    in "Support comes from the table" below. Kinds that report what happened here (observed), the
    plain fact, the purposes no outcome measures yet, and kinds whose notes give no number keep a
    written label, and a test names them.
-2. **Priors** ([`priors.toml`](../priors.toml)) hold each study's strength and sample size for every finding and
+2. **Priors** ([`priors.toml`](../../priors.toml)) hold each study's strength and sample size for every finding and
    outcome the notes measured. fp pools them (random effects) per purpose, and a finding decides
    `fp plan`'s and `fp review`'s verdicts when its pooled strength for a deciding purpose is
    above zero with 90% confidence (`[decide] purposes`, rework by default).
@@ -116,14 +116,7 @@ the top 5% and the calibration says which. A change's metric is its worst change
 cutoff is a value a file must reach, applied as it was measured; it is no longer
 a percentile of the repository's files (a calibration file without a cutoff still reads as that share). footprint's own 125 changes leave most bands thin.
 
-**One expected cost, in turns.** Outcomes add up once
-each is in agent turns: a later fix costs the fixing change's turns, a send-back an extra
-round's, a CI failure the turns until the branch passed. `priors.toml`'s `[[cost]]` holds each
-with its judged range, base rate and source, and `fp calibrate` copies them into the calibration
-file with the later-fix base rate measured in the repository. A finding's expected cost is the
-sum over outcomes of strength x base rate x turns, its uncertainty
-from the strengths' intervals and the costs' ranges. Where records are thin the turns are proxies with
-wide intervals, and say so (docs/research/27). Verdicts are unchanged.
+One expected cost for a finding, in agent turns: [why turns](why-turns.md).
 
 ## Steps
 

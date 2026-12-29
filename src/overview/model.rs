@@ -188,7 +188,7 @@ pub fn basis(kind: &str) -> (Purpose, &'static str) {
     }
 }
 
-/// The outcomes that measure a purpose, as docs/decision-model.md's table has them: what a
+/// The outcomes that measure a purpose, as docs/explanation/decision-model.md's table has them: what a
 /// change cost an agent (tokens, turns) for a reading finding, and how it went in review and
 /// afterwards for a rework finding. No outcome fp's studies record measures how far a change
 /// spreads (`spread`) or how many tests it makes CI run (`testing`), and a health finding
@@ -208,7 +208,7 @@ pub fn outcomes(purpose: Purpose) -> &'static [&'static str] {
     }
 }
 
-/// How well a kind of finding is supported, by docs/decision-model.md's rules: where the
+/// How well a kind of finding is supported, by docs/explanation/decision-model.md's rules: where the
 /// research measured the kind's purpose, from the pooled strength of every study of that
 /// purpose's outcomes (`priors::purpose_strength`):
 ///
@@ -472,10 +472,10 @@ mod tests {
         assert_eq!(support("hub"), Support::NotShown);
     }
 
-    /// Every kind `fp plan` and `fp review` can print is named in `docs/findings.md`.
+    /// Every kind `fp plan` and `fp review` can print is named in `docs/reference/findings.md`.
     #[test]
     fn every_name_plan_and_review_can_print_is_in_the_reference() {
-        let doc = include_str!("../../docs/findings.md");
+        let doc = include_str!("../../docs/reference/findings.md");
         let mut printed: Vec<&str> = KINDS.to_vec();
         for (name, source) in [
             ("src/plan.rs", include_str!("../plan.rs")),
@@ -500,7 +500,7 @@ mod tests {
             .collect();
         assert!(
             missing.is_empty(),
-            "docs/findings.md does not name: {missing:?}"
+            "docs/reference/findings.md does not name: {missing:?}"
         );
     }
 }

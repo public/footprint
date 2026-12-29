@@ -1,6 +1,6 @@
 //! What each model did: the model calls it served, and the reads and edits made by the agents it
 //! served (a session's main agent, or one of its subagents), from `tokens` records' `model` and
-//! the `agent` the records name (see docs/events.md).
+//! the `agent` the records name (see docs/reference/events.md).
 
 use std::collections::{HashMap, HashSet};
 

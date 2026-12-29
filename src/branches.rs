@@ -1,4 +1,4 @@
-//! What agents spent on each branch, from `checkout` records (see docs/events.md): the
+//! What agents spent on each branch, from `checkout` records (see docs/reference/events.md): the
 //! model calls and edits between a task's checkout records belong to that checkout's branch.
 
 use std::collections::{HashMap, HashSet};

@@ -20,7 +20,7 @@ const PRIORS: &str = include_str!("../priors.toml");
 /// is above zero at this many standard errors (1.28: 90% one-sided).
 pub(crate) const CONFIDENT: f64 = 1.28;
 
-/// The outcomes priors.toml may record, as docs/decision-model.md names them.
+/// The outcomes priors.toml may record, as docs/explanation/decision-model.md names them.
 pub const OUTCOMES: &[&str] = &[
     "tokens",
     "turns",
@@ -278,7 +278,7 @@ pub fn pool(evidence: &[(f64, u32)]) -> (f64, f64) {
     (mean, (1.0 / sum_ws).sqrt())
 }
 
-/// Pool a finding's evidence, leaving out entries with n = 0: those mark a finding of docs/findings.md
+/// Pool a finding's evidence, leaving out entries with n = 0: those mark a finding of docs/reference/findings.md
 /// whose note reports no number, not a study with a measured estimate.
 fn pooled(evidence: &[Evidence]) -> (f64, f64) {
     let pairs: Vec<(f64, u32)> = evidence
@@ -848,10 +848,10 @@ mod tests {
         }
     }
 
-    /// The findings table in docs/findings.md, each row's backticked kinds (a row may name two) and
+    /// The findings table in docs/reference/findings.md, each row's backticked kinds (a row may name two) and
     /// the support it gives them.
     fn readme_findings() -> Vec<(&'static str, &'static str)> {
-        let readme = include_str!("../docs/findings.md");
+        let readme = include_str!("../docs/reference/findings.md");
         let mut kinds = Vec::new();
         let mut in_table = false;
         for line in readme.lines() {
@@ -890,7 +890,7 @@ mod tests {
             .filter(|(kind, support)| crate::overview::support(kind).name() != *support)
             .map(|(kind, support)| {
                 format!(
-                    "{kind}: docs/findings.md says {support}, its numbers say {}",
+                    "{kind}: docs/reference/findings.md says {support}, its numbers say {}",
                     crate::overview::support(kind).name()
                 )
             })
@@ -905,7 +905,7 @@ mod tests {
         for (kind, _) in findings {
             assert!(
                 all().keys().any(|(k, _)| k == kind),
-                "no prior for finding {kind} of docs/findings.md"
+                "no prior for finding {kind} of docs/reference/findings.md"
             );
         }
         for ((kind, outcome), strength) in all() {
@@ -920,7 +920,7 @@ mod tests {
         }
     }
 
-    /// An n = 0 entry is a finding of docs/findings.md whose note reports no number, and says so in words.
+    /// An n = 0 entry is a finding of docs/reference/findings.md whose note reports no number, and says so in words.
     #[test]
     fn a_placeholder_says_no_number_was_reported() {
         for ((kind, outcome), strength) in all() {
@@ -1047,7 +1047,7 @@ mod tests {
         assert!(here.confident(), "{here:?}");
     }
 
-    /// `[decide] purposes`' default: rework, the outcomes of docs/decision-model.md.
+    /// `[decide] purposes`' default: rework, the outcomes of docs/explanation/decision-model.md.
     const REWORK: &[Purpose] = &[Purpose::Rework];
 
     #[test]
@@ -1147,15 +1147,15 @@ mod tests {
     #[test]
     fn paired_state_decides_as_the_docs_say_and_each_study_counts_once() {
         // Five studies, each of different changes: pooled +0.046 ±0.035, above zero at 90% by
-        // 0.001. docs/commands.md says so (it decides, only just): code and docs agree.
+        // 0.001. docs/reference/commands.md says so (it decides, only just): code and docs agree.
         let s = purpose_strength("paired_state", outcomes(Purpose::Rework)).unwrap();
         assert!(s.confident(), "{s:?}");
         assert!(s.mean - CONFIDENT * s.sd < 0.01, "{s:?}");
         assert!(decides_in("paired_state", &[Purpose::Rework], None));
-        let commands = include_str!("../docs/commands.md");
+        let commands = include_str!("../docs/reference/commands.md");
         assert!(!commands.contains("`paired_state`, mixed across studies"));
         assert!(commands.contains("`paired_state` decide here"));
-        // The findings table lives in docs/findings.md only; the short README has none.
+        // The findings table lives in docs/reference/findings.md only; the short README has none.
         assert!(!include_str!("../README.md").contains("| Finding |"));
         // Each dataset counts once however many outcomes it measured.
         let mut studies: Vec<&str> = s.sources.iter().map(Evidence::study).collect();

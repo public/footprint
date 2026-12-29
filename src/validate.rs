@@ -380,7 +380,7 @@ pub struct Report {
 }
 
 /// Walk the repository's first-parent history a period at a time (weeks or months) and
-/// validate `fp review`'s verdicts against later fixes, as docs/commands.md says.
+/// validate `fp review`'s verdicts against later fixes, as docs/reference/commands.md says.
 pub fn validate(
     repo: &Path,
     options: &Options,

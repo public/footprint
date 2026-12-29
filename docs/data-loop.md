@@ -3,7 +3,7 @@
 **What this is.** The design of footprint's own setup for getting what agents did in wicket boxes
 into `fp plan` and `fp` in other boxes (bead fp-xej), with the decisions taken and the commands we
 run on our server (named home1 here). It is not a guide to fp: a reader who only runs fp needs
-[commands.md](commands.md) and [events.md](events.md), and can skip this page. The parts that
+[commands.md](reference/commands.md) and [events.md](reference/events.md), and can skip this page. The parts that
 hold for anyone are the summary's format (section 4) and how fp reads it (section 5); the rest
 (sections 1, 2, 6 and 7; section 3 is the privacy rule both parts follow) is the choices of one machine and the people who run it.
 
@@ -26,7 +26,7 @@ commands of section 7.
 
 ## Problem
 
-`footprint.db` (see [events.md](events.md)) lives on home1 and records only sessions run there.
+`footprint.db` (see [events.md](reference/events.md)) lives on home1 and records only sessions run there.
 Agents in wicket boxes do most of the work and are neither recorded nor shown what the database
 holds, so `fp plan` and `fp` in a box fall back to history and structure alone. The loop:
 

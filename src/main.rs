@@ -14,7 +14,7 @@ mod cmd;
     name = "fp",
     version,
     args_conflicts_with_subcommands = true,
-    after_long_help = "Words in the output: https://github.com/public/footprint/blob/main/docs/findings.md\nWords in the overview: https://github.com/public/footprint/blob/main/docs/metrics.md#words-on-the-overviews-first-screen"
+    after_long_help = "Words in the output: https://github.com/public/footprint/blob/main/docs/reference/findings.md\nWords in the overview: https://github.com/public/footprint/blob/main/docs/reference/metrics.md#words-on-the-overviews-first-screen"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -28,14 +28,14 @@ enum Command {
     /// Before changing files: whether to consider refactoring them first, what else the change
     /// will likely need, and where to test it. Short; --where and --why drill down.
     #[command(
-        after_long_help = "Words in the output: https://github.com/public/footprint/blob/main/docs/findings.md"
+        after_long_help = "Words in the output: https://github.com/public/footprint/blob/main/docs/reference/findings.md"
     )]
     Plan(cmd::plan::PlanArgs),
     /// Before committing: whether the change wants refactoring first, from what it added
     /// (discarded errors, functions grown complex, paired operations) and what it spans.
     /// Advice only: always exits 0.
     #[command(
-        after_long_help = "Words in the output: https://github.com/public/footprint/blob/main/docs/findings.md"
+        after_long_help = "Words in the output: https://github.com/public/footprint/blob/main/docs/reference/findings.md"
     )]
     Review(cmd::review::ReviewArgs),
     /// Add fp's advice to this repository's git hooks: a hint to run fp plan when a branch for
@@ -63,7 +63,7 @@ enum Command {
     Check(cmd::check::CheckArgs),
     /// Turn agent sessions and git history into records.
     ///
-    /// https://github.com/public/footprint/blob/main/docs/events.md
+    /// https://github.com/public/footprint/blob/main/docs/reference/events.md
     #[command(subcommand)]
     Mine(cmd::mine::MineCommand),
     /// Reports from fp's ledger of outcomes (`fp mine outcomes`): `fp report models` compares
@@ -75,7 +75,7 @@ enum Command {
     Hook(cmd::hook::HookArgs),
     /// The store of agent activity records (a SQLite database).
     ///
-    /// https://github.com/public/footprint/blob/main/docs/events.md
+    /// https://github.com/public/footprint/blob/main/docs/reference/events.md
     #[command(subcommand)]
     Db(cmd::db::DbCommand),
     /// The per-repository summary of what agents did, for boxes with no database.

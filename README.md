@@ -13,7 +13,7 @@ behind it, and a suggested action; `fp` never changes your code, and `fp check` 
 you set limits and the code goes past them. A finding is tagged with its *purpose* (the question about
 agents' work it answers, for instance "how much does an agent read to change this file") and
 with how well that is supported (this is what "evidence based" means here): *observed* (it happened in this repository), *weak*, *not shown*
-(studied, and the effect was not found) and so on. [docs/findings.md](docs/findings.md) explains
+(studied, and the effect was not found) and so on. [docs/reference/findings.md](docs/reference/findings.md) explains
 every one.
 
 It honours `.gitignore`, reads files in parallel, and parses each file once
@@ -132,7 +132,7 @@ to commit. On a long history it takes minutes (1,000 changes on psf/requests too
 machine) and can be left running.
 
 Other commands: `fp show FILE` (a file's neighbours and functions), `fp couple A B` (how likely
-two branches are to interfere), `fp validate`. All of them: [docs/commands.md](docs/commands.md).
+two branches are to interfere), `fp validate`. All of them: [docs/reference/commands.md](docs/reference/commands.md).
 
 ## Git hooks
 
@@ -140,7 +140,7 @@ two branches are to interfere), `fp validate`. All of them: [docs/commands.md](d
 `fp install-hooks --uninstall` takes it out). Before each commit the hook prints `fp review`'s
 advice; it never changes git's result. The post-checkout hook acts only on a new branch whose
 name matches the `[beads]` branch setting in `footprint.toml`, and then says to run `fp plan`.
-Details: [docs/events.md](docs/events.md).
+Details: [docs/reference/events.md](docs/reference/events.md).
 
 ## What fp reads, writes and connects to
 
@@ -169,7 +169,7 @@ Details: [docs/events.md](docs/events.md).
 Defaults need none. A `footprint.toml` at the repository root can leave paths out (`[paths]`),
 say where the tests are (`[tests]`), which purposes decide a verdict (`[decide]`), the branch
 naming for hooks (`[beads]`), typing conventions per language, the advice on copies (off unless
-you turn it on) and your own guidance blocks: [docs/configuration.md](docs/configuration.md).
+you turn it on) and your own guidance blocks: [docs/reference/configuration.md](docs/reference/configuration.md).
 Vendored and generated code is left out by default: by path (`vendor/`, `third_party/`), by
 `.gitattributes` (`linguist-vendored`, `linguist-generated`), and by a generated-file header in the
 file itself. `--include-vendored` brings all three back, and a file named on the command line is
@@ -177,13 +177,16 @@ measured all the same.
 
 ## Learn more
 
-- [Commands](docs/commands.md): every command and its options
-- [Configuration](docs/configuration.md)
-- [Findings](docs/findings.md): what each finding is for and how well it is supported
-- [How verdicts come about](docs/decision-model.md)
-- [What fp measures](docs/metrics.md), and its limits
-- [Agents and hooks](docs/events.md): the record format, `fp hook`, `fp mine`
-- [Research commands](docs/research-commands.md): `fp mine` and `fp report` read any
+[docs/README.md](docs/README.md) lists every page.
+
+- [Commands](docs/reference/commands.md): every command and its options
+- [Configuration](docs/reference/configuration.md)
+- [Findings](docs/reference/findings.md): what each finding is for and how well it is supported
+- [How verdicts come about](docs/explanation/decision-model.md)
+- [What fp measures](docs/reference/metrics.md), and the
+  [limits of the numbers](docs/explanation/limits.md)
+- [Agents and hooks](docs/reference/events.md): the record format, `fp hook`, `fp mine`
+- [Research commands](docs/reference/research-commands.md): `fp mine` and `fp report` read any
   repository and transcripts
 - [Our own setup](docs/our-setup.md): for the people who run footprint's own forge; nobody needs
   it to use fp

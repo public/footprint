@@ -117,6 +117,10 @@ code, out = run({"a.md": "`--top` `--where` `--json`\n", "research/n.md": "`--ma
 assert code == 1 and "--max-files" in out, out
 code, out = run({"a.md": "`--top` `--where`\n", "b.md": "`--json` `--max-files`\n"})
 assert code == 0, out
+# pages in the folders count, also nested ones
+code, out = run({"a.md": "`--top`\n", "reference/b.md": "`--where`\n", "how-to/c.md": "`--json`\n",
+                 "explanation/deep/d.md": "`--max-files`\n"})
+assert code == 0, out
 
 # no program, a program with no options, a program whose --help fails: red, not green
 code, out = run({"a.md": ALL}, program=False)

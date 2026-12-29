@@ -2,7 +2,7 @@
 //! batch, how far to speculate and where to split a failed batch.
 //!
 //! Five signals, cheapest first, each reported with its reasons and combined into one score
-//! between 0 and 1 (docs/commands.md, "fp couple"):
+//! between 0 and 1 (docs/reference/commands.md, "fp couple"):
 //!
 //! 1. **shared files**: both branches change the same file, and whether they change the same
 //!    lines of it;

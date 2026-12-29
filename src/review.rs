@@ -1667,7 +1667,7 @@ pub fn text_with_repo(r: &Review, how: Shown, repo: Option<&Path>) -> String {
     use std::fmt::Write;
     let mut out = String::new();
     // Partners left out are named only with `all`: no share predicted that a left-out partner
-    // gets changed soon after, beyond how often the file changes anyway (docs/commands.md, "Partners
+    // gets changed soon after, beyond how often the file changes anyway (docs/reference/commands.md, "Partners
     // left out"), so they neither show nor keep a clean change from reading as clean.
     let hidden;
     let r = if how.all || r.missing_partners.is_empty() {

@@ -2,7 +2,7 @@
 
 footprint is `fp`, an evidence based linter and static analysis tool to help agents write better
 code: it reports what in a codebase makes it costly to change (context needed, size and complexity,
-dependencies, history, what agents did) and says what to do about it. README.md is the short guide; docs/commands.md says what each command does and docs/findings.md what each finding is for.
+dependencies, history, what agents did) and says what to do about it. README.md is the short guide; docs/reference/commands.md says what each command does and docs/reference/findings.md what each finding is for.
 
 ## Once per clone
 

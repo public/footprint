@@ -199,7 +199,7 @@ silent when there is nothing. `FILE#function` or `FILE:START-END` narrows it to 
 there, and leaves out copies inside a part you named; a file listed whole shows the pairs inside
 it once. `--all` lists every function and place; `--json` has them in full. With the advice off
 `fp plan` doesn't search for copies at all.
-`fp review` and the hook give no copies advice: read on our three repositories, "the new function repeats an older one" was right 38 times in 67 and "a copy was not edited" at most 15 times in 22, below 8 in 10 ([note 37](research/37-advice-on-copies.md)).
+`fp review` and the hook give no copies advice: read on our three repositories, "the new function repeats an older one" was right 38 times in 67 and "a copy was not edited" at most 15 times in 22, below 8 in 10 ([note 37](../research/37-advice-on-copies.md)).
 
 **Partners.** `fp plan` names a partner when the file has changed at least 8 times, they changed
 together in at least 4, and they were in at least 70% of its changes (`PARTNER_MIN_SHARE`);
@@ -209,7 +209,7 @@ none): a partner at 70% or more was changed with the file 64% of the time, 66% o
 half of each history with the cut-off chosen on the older, against 34% for every partner shown
 before; pooled, no lower band reached one half. It still names 18% of the touched partners that fp plan named before (top 3, within the gate); touched partners outside that were not counted.
 Cases from one commit aren't independent, so the figures are less sure than their counts.
-[Research note 31](research/31-partner-cutoff.md).
+[Research note 31](../research/31-partner-cutoff.md).
 
 **`fp couple A B`** says how likely two branches are to interfere, for a merge queue deciding
 what to batch, how far to speculate and where to split a failed batch. `fp couple --queue BR1
@@ -234,21 +234,9 @@ items). The global files are configuration, not code: `[couple] global` in `foot
 ([path patterns](configuration.md#path-patterns) from the root; it replaces the default list of
 manifests, lockfiles and lint, build and CI configuration).
 
-`--json` prints, with `schema_version` 1 (fields are added within a version, never changed or
-removed):
+`--json` prints the pairs and their signals: [JSON output](json.md#fp-couple).
 
-```json
-{"schema_version": 1, "base": "main",
- "branches": [{"name": "BR1", "files": ["src/a.rs"]}, ...],
- "pairs": [{"a": "BR1", "b": "BR2", "score": 0.84,
-            "signals": [{"kind": "shared_files", "strength": 0.84,
-                         "reasons": ["both change src/a.rs (different lines)"]}]}]}
-```
-
-`pairs` has one entry for each pair of branches, in the order given (`a` before `b`);
-`signals` lists the ones that fired, strongest first, and is empty at score 0.
-
-How well the score ranks interfering pairs is in [research note 28](research/28-couple-backtest.md): footprint's own history holds one textual conflict and no failed combined build, too little to say, and the note names the data that would.
+How well the score ranks interfering pairs is in [research note 28](../research/28-couple-backtest.md): footprint's own history holds one textual conflict and no failed combined build, too little to say, and the note names the data that would.
 
 **`fp review`** is for an agent about to commit: it measures each changed file before and
 after and says *consider refactoring first* or *commit as is*, from what the change added.
@@ -277,7 +265,7 @@ always exits 0. `--json` also has `change_measures` (not in the text, so the tex
 what the change did to duplication and dead code, and to the small repeated rules, the numbers
 `fp calibrate --dump` records for each change (`clones_added`, `copies_missed` with the places,
 `repeats_added` and `repeats_missed` with their places, `dead`, the pairs and definitions named,
-and so on, described there). With `--json` the tree is measured once, for the review and
+and so on, described in [JSON output](json.md#the-rows-of-fp-calibrate---dump)). With `--json` the tree is measured once, for the review and
 for these. The result is the working tree (the index for `--staged`), the parent the same files
 with each changed file as the base had it; it is left out, with a line on stderr, when it could
 not be measured.
@@ -292,7 +280,7 @@ change count: a left-out partner is changed soon after only 2 to 5 points more o
 control at 50% or more and at 70% or more (at 50% or more: +0.04, 95% interval +0.02 to +0.06; later
 in the same issue 5% against 1%), and more only at 90% or more (+0.07 and +0.12, 47 and 25 cases,
 too few to tell), where the rule fixed beforehand asked for 10 and an interval above zero in wicket and
-microforge too. No share did, so none is a cut-off. [Research note 31](research/31-partner-cutoff.md).
+microforge too. No share did, so none is a cut-off. [Research note 31](../research/31-partner-cutoff.md).
 
 **`fp install-hooks`** puts both into the repository's git hooks, where git looks for them
 (`core.hooksPath` included, shared by every worktree), as marked sections beside anything else
@@ -334,81 +322,8 @@ commit order within the week. SZZ's fix pairs still come from every commit, so e
 change's later-fix outcome is unchanged. `--dump FILE` writes every measured change's measures,
 date and outcome as JSON lines for research on metrics the priors don't cover (changes still
 inside the window are kept with `fixed_later` null and `observed` false); a dump with zero
-judged changes fails with a non-zero exit and says so. Each dump row also has
-`change_measures`, read from the history for the dump only (plain `calibrate` and `validate`
-don't pay for it): what the change did to duplication and dead code. `clone_pairs_added`
-counts the pairs that became copies with an end the change added or edited (a moved, renamed or
-split function adds none, nor do two copies split the same way); `clones_added` counts the
-functions in them (a new function through any such pair, an edited one only through a pair with
-a function that was there before: one pasted function is one);
-`edited_any_clone_group` says whether it edited any function that had a copy; `copies_missed`
-(and `copies_left_out`, the places) counts copies of an edited function that were not edited in
-the part they share with it (`clone_groups_edited` and `clone_groups_with_member_left_out` count
-the groups); `literal_cases_unread` counts the edits of a number or string whose copy's
-literals could not be read. Kept apart from these, for the small repeated rules
-([note 33](research/33-repeated-rules.md)): `repeats_added` counts places of a repeated rule in
-the result that weren't in the same matched function at the parent (a copied rule adds its new
-place, a moved function or rule adds none, and a rule edited to another repeated rule adds its
-places; literals are blanked in the rule, so editing a literal of one place adds none);
-`repeat_places_added` lists up to 20 of them. `repeats_missed` counts groups of a repeated rule at
-the parent that the change edited in some places and not in others, and `repeat_places_left_out`
-lists up to 20 of the places left out. A place counts as edited when its rule expression is gone
-from the matched result function or has another literal text there; a group with no unchanged place
-left, or one changed only by deleting the function, is not missed. `dead` has `added` and `orphaned` (definitions now dead that were
-new, or reached before), `became_test_only`, and `added_low` and `orphaned_low` for those whose
-name also appears in a string; it is `null` when the change touches no Python, TypeScript,
-JavaScript, Rust or Go file or turns a package or crate from application into library or back
-(the roots move). Names come
-with the counts, at most 20 of each list (the counts are the whole): `pairs_added`, the pairs
-`clone_pairs_added` counts as `new` (the function the change wrote or edited) and `like` (the
-one it resembles), each `{path, name, line}`, with `similarity`, `run` (the most tokens of an
-unbroken run the two share) and `tokens` (of the shorter), the same numbers `fp --json` gives a
-copy, the most alike (`run` over `tokens`) first, then by path and line; and in `dead`,
-`added_defs`, `orphaned_defs` and `became_test_only_defs`, each `{path, name, line, kind,
-confidence}` (`name` has its owners', `Class::method`; `confidence` is `null` for a definition
-only tests reach; low ones are listed and marked), by confidence, then path and line; and in
-`repeat_places_added` and `repeat_places_left_out`, each `{path, function, line, end_line,
-pattern}` (`pattern` is the rule's hash as `fp --json` prints it in a file's places), by path,
-function and line. `repeat_places_left_out` has the place's lines in the result. The
-order doesn't depend on threads. The whole `change_measures` is `null`, with a line on stderr,
-when the change could not be measured. These are numbers for research, not advice: in the only
-reading so far (one reader, wicket and thefuck, [note 36](research/36-change-measures.md)) 7 of the 9
-`copies_missed` places and all 4 `dead.added` places were wrong.
-
-Each dump row also has `clone_history`: what later changes did to the pairs of copies that
-changes left out (`copies_left_out`). A pair is watched from the change that left its copy out
-and gets an id (`pair`, numbered in the order pairs are left out in the dump). That change's
-event has `left_out: true` and the result places of the copy and of the edited function
-(`copy`, `edited`, each `{path, function, line}`). Every later change that edits, renames or
-moves either function adds an event with the same `pair`, their places in its result (`null`
-when deleted) and `copy_changes` and `edited_changes`, lists of `edited`, `moved`, `renamed`
-and `deleted` (in that order). A pair whose function was deleted stops there; a pair with no
-later event had neither function touched. `edited` and `renamed` compare a function's clone
-tokens (with literal text kept) and its name, and `moved` its file; a pair whose function is no
-longer in the clone search (too large, too plain or a test) stops there without an event.
-`deleted` means the change's function matching found no result for it. History is followed
-only over consecutive rows: when a row is skipped (a change with no code, one over the file
-cap or one sampled out) or a change could not be measured, the pairs watched before it stop;
-the next row starts from the pairs it leaves out itself. Only `--dump` keeps this history.
-
-Limits of `change_measures`, as the review of the first version found them: (1) A file with a line
-fp's parser couldn't make sense of is still measured (the parser recovers around it), and the
-numbers can then be wrong with no sign in `change_measures`. In `fp review --json` the changed
-file with such a line on the result side is named in `unvouched` (`parse_error`, the first line); a
-dump row shows nothing at all. (2) A file renamed and edited at once is
-a deleted file and a new one, whose definitions are matched only when their text is identical: a
-dead function in it counts as `dead.added` although it was dead before. (3) Lines and paths: `copies_left_out` has the line the copy has at the
-parent; `pairs_added`, the `dead` lists and both repeated-rule places lists have the lines of the
-result. Paths in `fp review
---json` are as the other paths of that output (absolute when `--root` is given or fp runs from a
-subdirectory, relative to the repository otherwise); those of a dump row are relative to the
-repository. (4) `calibrate --dump` writes its scratch tree of snapshots under the temporary
-directory and removes it at the end and on an error; killed by a signal (Ctrl-C) it leaves it
-there, as `fp mine tokens` does. (5) Repeated-rule places use the same matching of functions as
-copies (`src/change.rs`); a function too short or too plain for the clone search is matched by the
-same file and name, so a moved short function with another name can count as new places. A
-changed literal is told apart by an exact hash that keeps literal text, not by the rule's blanked
-pattern.
+judged changes fails with a non-zero exit and says so. What a dump row holds about
+duplication and dead code: [JSON output](json.md#the-rows-of-fp-calibrate---dump).
 
 A change needs time to be fixed, so each gets the same window of it: `--window` (default `auto`) is
 the 75th percentile of the history's own fix delays in days (the median would drop half of all fixes
@@ -513,6 +428,22 @@ findings about it, its size, complexity, coupling and git history, the files it 
 other file within reach, and its functions with their cognitive and
 cyclomatic complexity, tokens, imported/local names and definition span.
 `--json` gives the same for a program.
+
+The **read these first** list of `fp show` is
+the files the changed ones depend on and the files that depend on them,
+ordered by what agents actually read when making changes (measured with `fp
+mine reads` on agent sessions): files linked to several of the changed files,
+files that both use and are used by one, files in the same package or
+directory, and large files come first; files only two edges away are left
+out, since agents seldom read them. In those sessions the order put about 40%
+of the files agents went on to read in the top five, against 12% for plain
+dependency order: top-5 precision on wicket's sessions, as `fp mine reads` prints
+it in its comparison of orderings; the same comparison on footprint's and
+microforge's sessions gave a larger gain, whose numbers were not recorded. For each file,
+"depends on" is what its code calls into, "used by" is what a change can break,
+and the reach is the upper bound. Its functions table points
+at the ones most entangled with other files (high imported/local) or hardest
+to follow (cognitive).
 
 **`fp check`** takes limits and prints each file or function past one, then
 exits 1 (0 when all are within, 2 on an error). When something can't be read

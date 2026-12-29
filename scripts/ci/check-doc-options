@@ -7,7 +7,7 @@ section gives that command's long options (`--name`; --help and --version are sk
 Nothing is kept by hand. It fails (exit 1) when the program is missing, when `fp --help` shows no
 option at all, or when an option is in no page.
 
-What it can't tell: it looks for the NAME only, in docs/*.md (not docs/research/, not README), so
+What it can't tell: it looks for the NAME only, in the .md files under docs/ (not docs/research/, not README), so
 `--dir` described for one command counts for every command that has a `--dir`; the list it prints
 says which commands have each missing name, but whether the right command's page describes it is
 for a reader. A name in a code block or in passing counts too. It can't see hidden options
@@ -75,7 +75,9 @@ def walk(fp, path=()):
 
 def documented(docs):
     names = set()
-    for p in sorted(glob.glob(os.path.join(docs, "*.md"))):
+    for p in sorted(glob.glob(os.path.join(docs, "**", "*.md"), recursive=True)):
+        if os.path.relpath(p, docs).split(os.sep)[0] == "research":
+            continue
         with open(p, encoding="utf-8") as f:
             names.update(re.findall(r"(?<![\w-])(--[a-z][a-z0-9-]*)", f.read()))
     return names

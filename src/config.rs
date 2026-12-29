@@ -166,7 +166,7 @@ pub struct Selection {
     pub ci: Vec<String>,
 }
 
-/// Which purposes decide `fp plan`'s and `fp review`'s verdicts (docs/decision-model.md): a
+/// Which purposes decide `fp plan`'s and `fp review`'s verdicts (docs/explanation/decision-model.md): a
 /// finding whose strength for one of them is confidently above zero calls for a refactor first.
 /// A purpose that isn't here only advises: its confident strength shows as a line of what the
 /// code costs, and never changes the verdict.

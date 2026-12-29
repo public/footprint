@@ -2,7 +2,7 @@
 
 footprint turns what a coding agent did into one record format, whatever the agent: Claude
 Code and pi transcripts, live hooks and published trajectories all write it. The records are
-JSON lines; [tests/fixtures/events/sample.jsonl](../tests/fixtures/events/sample.jsonl) is an
+JSON lines; [tests/fixtures/events/sample.jsonl](../../tests/fixtures/events/sample.jsonl) is an
 example session.
 
 Each record has a `kind` and a `session`. Records about one prompt also carry `task`, the
@@ -137,58 +137,5 @@ runs) for those sessions; its other records (sessions, task ends, checkouts, tok
 and the spill file in `DIR` instead of the default data directory (`$XDG_DATA_HOME/footprint`,
 else `~/.local/share/footprint`).
 
-## Transcripts from boxes and cloud sessions
-
-An agent in a box or a cloud session works in a path that doesn't exist here
-(`/workspace/app`). `fp mine sessions --map-path /workspace/app=/home/me/src/app`
-(repeatable) reads the transcripts' paths under the first as under the second. When
-a session's working directory is in no checkout (a box's `/workspace`, above its
-checkout), its repository is the mapped one its records name most. A harness's
-stream (`claude -p --output-format stream-json`) has no prompt record: such a session
-is one task, from its first record.
-
-### For agents
-
-Before changing files, `fp plan FILE...` says whether to consider refactoring them first,
-what else the change will likely need and where to test it, in a few lines; `--where` and
-`--why` drill down. Then `fp show <files>` says what to read first. The list is
-the files the changed ones depend on and the files that depend on them,
-ordered by what agents actually read when making changes (measured with `fp
-mine reads` on agent sessions): files linked to several of the changed files,
-files that both use and are used by one, files in the same package or
-directory, and large files come first; files only two edges away are left
-out, since agents seldom read them. In those sessions the order put about 40%
-of the files agents went on to read in the top five, against 12% for plain
-dependency order: top-5 precision on wicket's sessions, as `fp mine reads` prints
-it in its comparison of orderings; the same comparison on footprint's and
-microforge's sessions gave a larger gain, whose numbers were not recorded. For each file,
-"depends on" is what its code calls into, "used by" is what a change can break,
-and the reach is the upper bound. Its functions table points
-at the ones most entangled with other files (high imported/local) or hardest
-to follow (cognitive). `fp check` with the project's limits is a cheap gate
-before pushing.
-
-
-### Recording agent sessions as they happen
-
-`fp hook` turns Claude Code hook calls into the same records, adding what
-transcripts lack: the commit and dirty state when each task began, and the
-files each task changed. It prints nothing, always exits 0, and takes about
-20 ms. Records go to a SQLite database, `~/.local/share/footprint/footprint.db`
-(the records are described above; `fp db stats`, `fp db export`, or plain SQL). `fp db branches
-[--by-issue]` says what agents spent on each branch, or each issue (`[beads] branch` in [configuration.md](configuration.md)):
-model calls, tokens and edits, each charged to the branch its task was editing then. `fp db
-models` says the same per model, as main agent and as subagents. To turn it on
-for every session, add to `~/.claude/settings.json`:
-
-```json
-{
-  "hooks": {
-    "SessionStart":     [{ "hooks": [{ "type": "command", "command": "fp hook" }] }],
-    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "fp hook" }] }],
-    "PostToolUse":      [{ "matcher": "*", "hooks": [{ "type": "command", "command": "fp hook" }] }],
-    "Stop":             [{ "hooks": [{ "type": "command", "command": "fp hook" }] }],
-    "SessionEnd":       [{ "hooks": [{ "type": "command", "command": "fp hook" }] }]
-  }
-}
-```
+How to [record sessions as they happen](../how-to/record-agent-sessions.md) and how to
+[read transcripts from boxes and cloud sessions](../how-to/read-box-transcripts.md).

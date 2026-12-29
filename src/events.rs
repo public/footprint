@@ -6,7 +6,7 @@
 //! holds no source text and no command output: paths, line ranges, sizes and counts, plus the
 //! one free-text field a search's pattern. A command keeps only its program name, since a
 //! command line can carry secrets. Paths are relative to the repository root; activity outside
-//! the repository isn't recorded. See docs/events.md.
+//! the repository isn't recorded. See docs/reference/events.md.
 
 use crate::wrappers;
 use serde::{Deserialize, Serialize};

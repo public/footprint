@@ -13,8 +13,8 @@
 | `ripple` | Of the commits that changed this file, the share in which a file that depends on it changed too; high means changes here tend to spread, the history line flags files with 5 or more changes at 75% or more, and `-` means no file depends on it. | [findings.md](findings.md#what-each-finding-is-for) |
 | `modules changing together` | Module pairs whose code changed together in 5 or more commits covering at least half of the less changed module's changes. | [findings.md](findings.md#what-each-finding-is-for) |
 | `X of Y commits` | For a module pair, the commits that changed both modules, out of the less changed module's commits. | [findings.md](findings.md#what-each-finding-is-for) |
-| `clone groups` | Groups of two or more functions that are near copies of each other. | [research note 32](research/32-clone-detection.md) |
-| `match lines of a similar function elsewhere` | The percentage of code files' source lines that share tokens with a similar function elsewhere, and how many such lines there are; the number after the comma is the clone groups. | [research note 32](research/32-clone-detection.md) |
+| `clone groups` | Groups of two or more functions that are near copies of each other. | [research note 32](../research/32-clone-detection.md) |
+| `match lines of a similar function elsewhere` | The percentage of code files' source lines that share tokens with a similar function elsewhere, and how many such lines there are; the number after the comma is the clone groups. | [research note 32](../research/32-clone-detection.md) |
 | `near copies` | Functions that closely resemble other functions in the repository, with the counted changes to their files (a commit changing two of the files counts twice; shown with `[copies] advice` on). | [commands.md](commands.md) |
 | `agent sessions (tasks)` | The agent sessions and the tasks within them recorded for this repository (shown when records exist). | [events.md](events.md) |
 | `Agents read` | Per file, how many bytes of it agents read in their recorded sessions, and in how many tasks (shown when records exist). | [events.md](events.md) |
