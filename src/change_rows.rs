@@ -87,14 +87,23 @@ fn blob(blobs: &mut BlobReader, sha: Option<&String>) -> Result<Option<Vec<u8>>>
 pub fn measure_changes(
     repo: &Path,
     changes: &[(String, String)],
-    mut progress: impl FnMut(usize, usize),
+    progress: impl FnMut(usize, usize),
 ) -> Vec<Result<Change>> {
-    let mut state = ChangeState {
+    let state = ChangeState {
         cache: Arc::new(crate::walk::Cache::default()),
         tree: ReuseTree::default(),
         blobs: BlobReader::new(repo),
         scratch: LazyScratch::new("fp-change"),
     };
+    measure_changes_with(repo, changes, progress, state)
+}
+
+fn measure_changes_with(
+    repo: &Path,
+    changes: &[(String, String)],
+    mut progress: impl FnMut(usize, usize),
+    mut state: ChangeState,
+) -> Vec<Result<Change>> {
     let label = repo.to_string_lossy().into_owned();
     let mut out = Vec::with_capacity(changes.len());
     for (i, (commit, parent)) in changes.iter().enumerate() {
@@ -224,9 +233,9 @@ mod tests {
     use super::*;
     use crate::test_support::Scratch;
 
-    fn change_scratch_dirs() -> Vec<std::path::PathBuf> {
+    fn change_scratch_dirs(base: &Path) -> Vec<std::path::PathBuf> {
         let prefix = format!("fp-change-{}-", std::process::id());
-        let mut dirs: Vec<_> = std::fs::read_dir(std::env::temp_dir())
+        let mut dirs: Vec<_> = std::fs::read_dir(base)
             .unwrap()
             .filter_map(|e| e.ok().map(|e| e.path()))
             .filter(|p| {
@@ -241,16 +250,28 @@ mod tests {
 
     #[test]
     fn measure_changes_makes_its_scratch_folder_only_at_the_first_export() {
-        let _serial = crate::scratch::TEST_SCRATCH_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let before = change_scratch_dirs();
+        let base = std::env::temp_dir().join(format!("fp-change-lazy-base-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let _base_guard = Scratch::new(base.clone());
+        std::fs::create_dir_all(&base).unwrap();
+        let before = change_scratch_dirs(&base);
         let bad = "-bad".to_owned();
         let mut seen = Vec::new();
-        let out = measure_changes(Path::new("."), &[(bad.clone(), bad)], |i, _| {
-            assert_eq!(i, 1);
-            seen = change_scratch_dirs();
-        });
+        let state = ChangeState {
+            cache: Arc::new(crate::walk::Cache::default()),
+            tree: ReuseTree::default(),
+            blobs: BlobReader::new(Path::new(".")),
+            scratch: LazyScratch::in_dir("fp-change", base.clone()),
+        };
+        let out = measure_changes_with(
+            Path::new("."),
+            &[(bad.clone(), bad)],
+            |i, _| {
+                assert_eq!(i, 1);
+                seen = change_scratch_dirs(&base);
+            },
+            state,
+        );
         assert_eq!(out.len(), 1);
         let err = format!("{:#}", out[0].as_ref().unwrap_err());
         assert!(err.contains("refusing revision"), "{err}");
@@ -258,7 +279,7 @@ mod tests {
             seen, before,
             "a scratch folder appeared before the revision was refused"
         );
-        assert_eq!(change_scratch_dirs(), before);
+        assert_eq!(change_scratch_dirs(&base), before);
 
         let root = std::env::temp_dir().join(format!("fp-change-lazy-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -279,23 +300,27 @@ mod tests {
         std::fs::write(root.join("a.py"), "def f():\n    return 1\n").unwrap();
         git(&["add", "-A"]);
         git(&["commit", "-q", "-m", "base"]);
-        let base = git(&["rev-parse", "HEAD"]).trim().to_owned();
+        let base_commit = git(&["rev-parse", "HEAD"]).trim().to_owned();
         std::fs::write(root.join("a.py"), "def f():\n    return 2\n").unwrap();
         git(&["add", "-A"]);
         git(&["commit", "-q", "-m", "head"]);
         let head = git(&["rev-parse", "HEAD"]).trim().to_owned();
-        let existing = std::env::temp_dir().join(format!("fp-change-{}-0", std::process::id()));
-        let _ = std::fs::remove_dir_all(&existing);
-        let _existing_guard = Scratch::new(existing.clone());
+        let existing = base.join(format!("fp-change-{}-0", std::process::id()));
         std::fs::create_dir_all(&existing).unwrap();
         let marker = existing.join("keep.txt");
         std::fs::write(&marker, "x").unwrap();
-        let with_marker = change_scratch_dirs();
-        let out = measure_changes(&root, &[(head, base)], |_, _| {});
+        let with_marker = change_scratch_dirs(&base);
+        let state = ChangeState {
+            cache: Arc::new(crate::walk::Cache::default()),
+            tree: ReuseTree::default(),
+            blobs: BlobReader::new(&root),
+            scratch: LazyScratch::in_dir("fp-change", base.clone()),
+        };
+        let out = measure_changes_with(&root, &[(head, base_commit)], |_, _| {}, state);
         assert_eq!(out.len(), 1);
         assert!(out[0].is_ok(), "{:?}", out[0].as_ref().err());
         assert_eq!(
-            change_scratch_dirs(),
+            change_scratch_dirs(&base),
             with_marker,
             "a scratch folder was left behind or the existing one removed"
         );

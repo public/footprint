@@ -579,12 +579,21 @@ struct Thresholds {
 }
 
 impl Thresholds {
-    fn new() -> Thresholds {
+    fn with_scratch(scratch: LazyScratch) -> Thresholds {
         Thresholds {
             cache: std::sync::Arc::default(),
-            scratch: LazyScratch::new("fp-validate"),
+            scratch,
             done: BTreeMap::new(),
         }
+    }
+
+    fn new() -> Thresholds {
+        Self::with_scratch(LazyScratch::new("fp-validate"))
+    }
+
+    #[cfg(test)]
+    fn new_in(parent: std::path::PathBuf) -> Thresholds {
+        Self::with_scratch(LazyScratch::in_dir("fp-validate", parent))
     }
 
     /// The threshold from the code before `start`; the floor (10) before any code landed.
@@ -1071,9 +1080,9 @@ mod tests {
         code
     }
 
-    fn validate_scratch_dirs() -> Vec<std::path::PathBuf> {
+    fn validate_scratch_dirs(base: &Path) -> Vec<std::path::PathBuf> {
         let prefix = format!("fp-validate-{}-", std::process::id());
-        let mut dirs: Vec<_> = std::fs::read_dir(std::env::temp_dir())
+        let mut dirs: Vec<_> = std::fs::read_dir(base)
             .unwrap()
             .filter_map(|e| e.ok().map(|e| e.path()))
             .filter(|p| {
@@ -1137,13 +1146,15 @@ mod tests {
 
     #[test]
     fn thresholds_make_the_scratch_folder_only_at_the_first_export() {
-        let _serial = crate::scratch::TEST_SCRATCH_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let before = validate_scratch_dirs();
-        let mut thresholds = Thresholds::new();
+        let base =
+            std::env::temp_dir().join(format!("fp-validate-lazy-base-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let _base_guard = Scratch::new(base.clone());
+        std::fs::create_dir_all(&base).unwrap();
+        let before = validate_scratch_dirs(&base);
+        let mut thresholds = Thresholds::new_in(base.clone());
         assert_eq!(
-            validate_scratch_dirs(),
+            validate_scratch_dirs(&base),
             before,
             "Thresholds::new made a scratch folder"
         );
@@ -1152,15 +1163,13 @@ mod tests {
             10,
             "no landing gives the floor"
         );
-        assert_eq!(validate_scratch_dirs(), before);
+        assert_eq!(validate_scratch_dirs(&base), before);
 
-        let existing = std::env::temp_dir().join(format!("fp-validate-{}-0", std::process::id()));
-        let _ = std::fs::remove_dir_all(&existing);
-        let _existing_guard = Scratch::new(existing.clone());
+        let existing = base.join(format!("fp-validate-{}-0", std::process::id()));
         std::fs::create_dir_all(&existing).unwrap();
         let marker = existing.join("keep.txt");
         std::fs::write(&marker, "x").unwrap();
-        let with_marker = validate_scratch_dirs();
+        let with_marker = validate_scratch_dirs(&base);
 
         let dir = std::env::temp_dir().join(format!("fp-threshold-lazy-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1193,7 +1202,7 @@ mod tests {
             .unwrap_err();
         assert!(format!("{err:#}").contains("refusing revision"), "{err:#}");
         assert_eq!(
-            validate_scratch_dirs(),
+            validate_scratch_dirs(&base),
             with_marker,
             "a scratch folder appeared before the revision was refused"
         );
@@ -1205,7 +1214,7 @@ mod tests {
         assert!(marker.exists(), "the existing scratch folder was removed");
         drop(thresholds);
         assert_eq!(
-            validate_scratch_dirs(),
+            validate_scratch_dirs(&base),
             with_marker,
             "a scratch folder was left behind or the existing one removed"
         );

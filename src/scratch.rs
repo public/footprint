@@ -51,18 +51,39 @@ impl ScratchDir {
 /// again. Its folder is removed on drop, like [`ScratchDir`].
 pub(crate) struct LazyScratch {
     prefix: &'static str,
+    /// Where to make it; the shared temporary folder when `None`.
+    parent: Option<PathBuf>,
     dir: Option<ScratchDir>,
 }
 
 impl LazyScratch {
     pub(crate) fn new(prefix: &'static str) -> Self {
-        Self { prefix, dir: None }
+        Self {
+            prefix,
+            parent: None,
+            dir: None,
+        }
+    }
+
+    /// A scratch folder in `parent` instead of the shared temporary folder, so a test can
+    /// look only at the folders its own call made.
+    #[cfg(test)]
+    pub(crate) fn in_dir(prefix: &'static str, parent: PathBuf) -> Self {
+        Self {
+            prefix,
+            parent: Some(parent),
+            dir: None,
+        }
     }
 
     /// The folder, made on the first successful call.
     pub(crate) fn get(&mut self) -> Result<&ScratchDir> {
         if self.dir.is_none() {
-            self.dir = Some(ScratchDir::create(self.prefix)?);
+            let made = match &self.parent {
+                Some(parent) => ScratchDir::create_in(parent, self.prefix)?,
+                None => ScratchDir::create(self.prefix)?,
+            };
+            self.dir = Some(made);
         }
         Ok(self.dir.as_ref().expect("scratch folder made above"))
     }

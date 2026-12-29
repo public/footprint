@@ -655,6 +655,15 @@ pub fn measure_snapshots(
     dir_of: impl Fn(&str) -> Result<std::path::PathBuf>,
     progress: &mut impl FnMut(&str, usize, usize),
 ) -> (Vec<TaskCode>, usize) {
+    measure_snapshots_with(by_snapshot, dir_of, progress, SnapshotState::default())
+}
+
+fn measure_snapshots_with(
+    by_snapshot: &BTreeMap<(String, String), Vec<&Task>>,
+    dir_of: impl Fn(&str) -> Result<std::path::PathBuf>,
+    progress: &mut impl FnMut(&str, usize, usize),
+    mut state: SnapshotState,
+) -> (Vec<TaskCode>, usize) {
     // Tasks with a head commit are measured there first, by (repo, head commit).
     let mut by_head: BTreeMap<(String, String), Vec<&Task>> = BTreeMap::new();
     for ((repo, _), ts) in by_snapshot {
@@ -676,7 +685,6 @@ pub fn measure_snapshots(
             .count();
     let mut measured = Vec::new();
     let mut skipped = 0;
-    let mut state = SnapshotState::default();
     let mut at_base: BTreeMap<(String, String), Vec<&Task>> = BTreeMap::new();
     // Snapshots are visited oldest first within a repository, so that neighbours share the most
     // and the cache can drop what recent snapshots didn't use; results are put back in key
@@ -1624,9 +1632,9 @@ mod tests {
         assert_eq!(value("b"), 1.0);
     }
 
-    fn tokens_scratch_dirs() -> Vec<std::path::PathBuf> {
+    fn tokens_scratch_dirs(base: &Path) -> Vec<std::path::PathBuf> {
         let prefix = format!("fp-tokens-{}-", std::process::id());
-        let mut dirs: Vec<_> = std::fs::read_dir(std::env::temp_dir())
+        let mut dirs: Vec<_> = std::fs::read_dir(base)
             .unwrap()
             .filter_map(|e| e.ok().map(|e| e.path()))
             .filter(|p| {
@@ -1641,13 +1649,14 @@ mod tests {
 
     #[test]
     fn measure_snapshots_makes_one_scratch_folder_at_the_first_export() {
-        let _serial = crate::scratch::TEST_SCRATCH_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
         let root = std::env::temp_dir().join(format!("fp-tokens-lazy-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let _root_guard = Scratch::new(root.clone());
         std::fs::create_dir_all(&root).unwrap();
+        let base = std::env::temp_dir().join(format!("fp-tokens-lazy-base-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let _base_guard = Scratch::new(base.clone());
+        std::fs::create_dir_all(&base).unwrap();
         let git = |args: &[&str]| -> String {
             let out = std::process::Command::new("git")
                 .arg("-C")
@@ -1663,47 +1672,50 @@ mod tests {
         std::fs::write(root.join("a.py"), "def f():\n    return 1\n").unwrap();
         git(&["add", "-A"]);
         git(&["commit", "-q", "-m", "base"]);
-        let base = git(&["rev-parse", "HEAD"]).trim().to_owned();
+        let base_commit = git(&["rev-parse", "HEAD"]).trim().to_owned();
         std::fs::write(root.join("a.py"), "def f():\n    return 2\n").unwrap();
         git(&["add", "-A"]);
         git(&["commit", "-q", "-m", "head"]);
         let head = git(&["rev-parse", "HEAD"]).trim().to_owned();
-        let patch = git(&["diff", &base, &head]);
+        let patch = git(&["diff", &base_commit, &head]);
         let task = Task {
             instance_id: "t".into(),
             repo: "r".into(),
-            base_commit: base.clone(),
+            base_commit: base_commit.clone(),
             head_commit: Some(head),
             patch,
         };
         let mut by_snapshot: BTreeMap<(String, String), Vec<&Task>> = BTreeMap::new();
         by_snapshot
-            .entry(("r".into(), base))
+            .entry(("r".into(), base_commit))
             .or_default()
             .push(&task);
-        let existing = std::env::temp_dir().join(format!("fp-tokens-{}-0", std::process::id()));
-        let _ = std::fs::remove_dir_all(&existing);
-        let _existing_guard = Scratch::new(existing.clone());
+        let existing = base.join(format!("fp-tokens-{}-0", std::process::id()));
         std::fs::create_dir_all(&existing).unwrap();
         let marker = existing.join("keep.txt");
         std::fs::write(&marker, "x").unwrap();
-        let with_marker = tokens_scratch_dirs();
-        let (measured, skipped) = measure_snapshots(
+        let with_marker = tokens_scratch_dirs(&base);
+        let state = SnapshotState {
+            scratch: LazyScratch::in_dir("fp-tokens", base.clone()),
+            ..SnapshotState::default()
+        };
+        let (measured, skipped) = measure_snapshots_with(
             &by_snapshot,
             |_| {
                 assert_eq!(
-                    tokens_scratch_dirs(),
+                    tokens_scratch_dirs(&base),
                     with_marker,
                     "a scratch folder was made before the first export"
                 );
                 Ok(root.clone())
             },
             &mut |_, _, _| {},
+            state,
         );
         assert_eq!(skipped, 0);
         assert_eq!(measured.len(), 1);
         assert_eq!(
-            tokens_scratch_dirs(),
+            tokens_scratch_dirs(&base),
             with_marker,
             "a scratch folder was left behind or the existing one removed"
         );
