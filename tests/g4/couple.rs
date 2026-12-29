@@ -371,6 +371,12 @@ fn binary_mode_only_and_empty_new_files_are_changed_files() {
 
     branch(&dir, "bin-1", &[("bin.dat", "\0\x02")]);
     branch(&dir, "bin-2", &[("bin.dat", "\0\x03")]);
+    for name in ["del-1", "del-2"] {
+        git(&dir, &["checkout", "-q", "-b", name, "main"]);
+        git(&dir, &["rm", "-q", "bin.dat"]);
+        git(&dir, &["commit", "-q", "-m", name]);
+        git(&dir, &["checkout", "-q", "main"]);
+    }
 
     for name in ["mode-1", "mode-2"] {
         git(&dir, &["checkout", "-q", "-b", name, "main"]);
@@ -386,10 +392,21 @@ fn binary_mode_only_and_empty_new_files_are_changed_files() {
     branch(&dir, "empty-1", &[("blank.txt", "")]);
     branch(&dir, "empty-2", &[("blank.txt", "")]);
 
-    for (a, b, path) in [
-        ("bin-1", "bin-2", "bin.dat"),
-        ("mode-1", "mode-2", "tool.sh"),
-        ("empty-1", "empty-2", "blank.txt"),
+    for (a, b, path, reason) in [
+        (
+            "bin-1",
+            "bin-2",
+            "bin.dat",
+            "both change the binary file bin.dat",
+        ),
+        (
+            "mode-1",
+            "mode-2",
+            "tool.sh",
+            "both change the mode of tool.sh",
+        ),
+        ("empty-1", "empty-2", "blank.txt", "both add blank.txt"),
+        ("del-1", "del-2", "bin.dat", "both delete bin.dat"),
     ] {
         let v = couple(&dir, &[a, b]);
         for branch in v["branches"].as_array().unwrap() {
@@ -411,7 +428,7 @@ fn binary_mode_only_and_empty_new_files_are_changed_files() {
             kinds(&signals).contains(&"shared_files"),
             "{path} has no shared_files signal: {signals:?}"
         );
-        assert!(reasons(&signals, "shared_files")[0].contains(path));
+        assert_eq!(reasons(&signals, "shared_files"), [reason]);
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }

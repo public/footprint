@@ -98,7 +98,7 @@ fn database(repo: &Path) -> PathBuf {
         serde_json::json!({"type": role, "cwd": root, "sessionId": "inst",
             "timestamp": format!("2027-01-01T10:00:0{second}Z"),
             "message": {"id": format!("m{second}"), "model": "m",
-                "usage": {"input_tokens": 1, "output_tokens": 1}, "content": content}})
+                "usage": {"input_tokens": 1, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0, "output_tokens": 1}, "content": content}})
     };
     let mut ask = line("user", 0, "fix it".into());
     ask["origin"] = serde_json::json!({"kind": "human"});

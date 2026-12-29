@@ -49,6 +49,18 @@ pub struct Change {
     /// The commit it shares with the base.
     pub merge_base: String,
     pub files: BTreeMap<String, Vec<(usize, usize)>>,
+    /// What kind of change each file is, for files without line hunks.
+    kinds: BTreeMap<String, FileKind>,
+}
+
+/// What kind of change a file has, as far as its diff header tells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FileKind {
+    Text,
+    Add,
+    Delete,
+    Mode,
+    Binary,
 }
 
 /// One signal's part in a pair's score.
@@ -140,17 +152,35 @@ pub fn change_of(repo: &Path, base: &str, branch: &str) -> Result<Change> {
         .trim()
         .to_owned();
     let diff = git_diff(repo, &["-U0", "--no-renames", &merge_base, branch, "--"])?;
+    let parsed = parse_diff(&diff);
     Ok(Change {
         branch: branch.to_owned(),
         merge_base,
-        files: parse_diff(&diff),
+        files: parsed.files,
+        kinds: parsed.kinds,
     })
 }
 
 /// The files of a `git diff -U0` and, for each, the lines of its old version each hunk
-/// replaces. A file that is added or deleted has the hunk its whole self, or `(0, 0)`.
-fn parse_diff(diff: &str) -> BTreeMap<String, Vec<(usize, usize)>> {
+/// replaces, plus what kind of change each file is. A file that is added or deleted has the
+/// hunk its whole self, or `(0, 0)`.
+struct ParsedDiff {
+    files: BTreeMap<String, Vec<(usize, usize)>>,
+    kinds: BTreeMap<String, FileKind>,
+}
+
+#[derive(Default)]
+struct FileMeta {
+    added: bool,
+    deleted: bool,
+    mode: bool,
+    binary: bool,
+    hunk: bool,
+}
+
+fn parse_diff(diff: &str) -> ParsedDiff {
     let mut files: BTreeMap<String, Vec<(usize, usize)>> = BTreeMap::new();
+    let mut meta: BTreeMap<String, FileMeta> = BTreeMap::new();
     let mut current: Option<String> = None;
     let mut old: Option<String> = None;
     let mut reader = Reader::default();
@@ -164,19 +194,44 @@ fn parse_diff(diff: &str) -> BTreeMap<String, Vec<(usize, usize)>> {
                     current = crate::gitpath::diff_git_path(rest);
                     if let Some(f) = &current {
                         files.entry(f.clone()).or_default();
+                        meta.entry(f.clone()).or_default();
                     }
                 } else if let Some(rest) = line.strip_prefix("--- ") {
-                    old = crate::gitpath::header_path(rest, 'a');
+                    if crate::gitpath::header_path(rest, 'a').is_none() {
+                        if let Some(f) = &current {
+                            meta.entry(f.clone()).or_default().added = true;
+                        }
+                    } else {
+                        old = crate::gitpath::header_path(rest, 'a');
+                    }
                 } else if let Some(rest) = line.strip_prefix("+++ ") {
                     // `/dev/null` on the new side: a deleted file, named by the old side.
-                    current = crate::gitpath::header_path(rest, 'b').or(old.take());
+                    let path = crate::gitpath::header_path(rest, 'b');
+                    let deleted = path.is_none();
+                    current = path.or(old.take());
                     if let Some(f) = &current {
                         files.entry(f.clone()).or_default();
+                        let m = meta.entry(f.clone()).or_default();
+                        if deleted {
+                            m.deleted = true;
+                        }
+                    }
+                } else if let Some(f) = &current {
+                    let m = meta.entry(f.clone()).or_default();
+                    if line.starts_with("new file mode ") {
+                        m.added = true;
+                    } else if line.starts_with("deleted file mode ") {
+                        m.deleted = true;
+                    } else if line.starts_with("old mode ") || line.starts_with("new mode ") {
+                        m.mode = true;
+                    } else if line.starts_with("Binary files ") || line == "GIT binary patch" {
+                        m.binary = true;
                     }
                 }
             }
             Line::Hunk(hunk) => {
                 if let Some(file) = &current {
+                    meta.entry(file.clone()).or_default().hunk = true;
                     let (start, len) = (hunk.old_start, hunk.old_len);
                     // The lines replaced, inclusive; an insertion (length 0, after line
                     // `start`) is the line it goes after.
@@ -189,7 +244,24 @@ fn parse_diff(diff: &str) -> BTreeMap<String, Vec<(usize, usize)>> {
     }
     // A file with no hunks (a mode change, a binary file, an empty new file): changed, in no
     // known lines.
-    files
+    let kinds = meta
+        .into_iter()
+        .map(|(path, m)| {
+            let kind = if m.added {
+                FileKind::Add
+            } else if m.deleted {
+                FileKind::Delete
+            } else if m.binary {
+                FileKind::Binary
+            } else if m.mode && !m.hunk {
+                FileKind::Mode
+            } else {
+                FileKind::Text
+            };
+            (path, kind)
+        })
+        .collect();
+    ParsedDiff { files, kinds }
 }
 
 /// A hunk of the base branch's own changes between two commits, from its `-U0` diff.
@@ -504,6 +576,18 @@ fn overlap(a: &[(usize, usize)], b: &[(usize, usize)]) -> Option<(usize, usize)>
     })
 }
 
+/// The reason for two branches changing a file with no line hunks to compare, saying what
+/// each actually did to it.
+fn no_hunk_reason(path: &str, a: FileKind, b: FileKind) -> String {
+    match (a, b) {
+        (FileKind::Add, FileKind::Add) => format!("both add {path}"),
+        (FileKind::Delete, FileKind::Delete) => format!("both delete {path}"),
+        (FileKind::Mode, FileKind::Mode) => format!("both change the mode of {path}"),
+        (FileKind::Binary, FileKind::Binary) => format!("both change the binary file {path}"),
+        _ => format!("both change {path} without common line changes"),
+    }
+}
+
 /// Signal 1: files both change.
 fn shared_files(a: &Change, b: &Change, globals: &Globals) -> Option<Signal> {
     let mut shared = Vec::new();
@@ -515,6 +599,8 @@ fn shared_files(a: &Change, b: &Change, globals: &Globals) -> Option<Signal> {
         if globals.is_global(path) {
             continue;
         }
+        let kind_a = a.kinds.get(path).copied().unwrap_or(FileKind::Text);
+        let kind_b = b.kinds.get(path).copied().unwrap_or(FileKind::Text);
         match overlap(hunks_a, hunks_b) {
             Some((raw_s, raw_e)) if raw_s > 0 => {
                 let s = reason_line(raw_s);
@@ -525,9 +611,10 @@ fn shared_files(a: &Change, b: &Change, globals: &Globals) -> Option<Signal> {
                     clashes.push(format!("both change line {s} of {path}"));
                 }
             }
-            // No lines to compare: a file both add, or change without a hunk.
+            // No lines to compare: a file both add, delete, change mode or binary, or
+            // change without a hunk.
             _ if hunks_a.is_empty() || hunks_b.is_empty() || hunks_a == &[(0, 0)] => {
-                clashes.push(format!("both add or replace {path}"));
+                clashes.push(no_hunk_reason(path, kind_a, kind_b));
             }
             _ => shared.push(path.clone()),
         }
@@ -906,18 +993,32 @@ mod tests {
     #[test]
     fn hunks_and_files_of_a_diff() {
         let diff = "diff --git a/src/a.rs b/src/a.rs\nindex 1..2 100644\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -3,2 +3,3 @@ fn x\n-a\n-b\n+c\n+d\n+e\n@@ -10 +11 @@\n-x\n+y\ndiff --git a/new.rs b/new.rs\nnew file mode 100644\n--- /dev/null\n+++ b/new.rs\n@@ -0,0 +1,2 @@\n+a\n+b\ndiff --git a/gone.rs b/gone.rs\ndeleted file mode 100644\n--- a/gone.rs\n+++ /dev/null\n@@ -1,3 +0,0 @@\n-a\n-b\n-c\n";
-        let files = parse_diff(diff);
-        assert_eq!(files["src/a.rs"], [(3, 4), (10, 10)]);
-        assert_eq!(files["new.rs"], [(0, 0)]);
-        assert_eq!(files["gone.rs"], [(1, 3)]);
+        let parsed = parse_diff(diff);
+        assert_eq!(parsed.files["src/a.rs"], [(3, 4), (10, 10)]);
+        assert_eq!(parsed.files["new.rs"], [(0, 0)]);
+        assert_eq!(parsed.files["gone.rs"], [(1, 3)]);
+        assert_eq!(parsed.kinds["src/a.rs"], FileKind::Text);
+        assert_eq!(parsed.kinds["new.rs"], FileKind::Add);
+        assert_eq!(parsed.kinds["gone.rs"], FileKind::Delete);
+    }
+
+    #[test]
+    fn files_without_hunks_keep_the_kind_of_change_they_are() {
+        let diff = "diff --git a/bin.dat b/bin.dat\nindex 1..2 100644\nBinary files a/bin.dat and b/bin.dat differ\ndiff --git a/tool.sh b/tool.sh\nold mode 100644\nnew mode 100755\ndiff --git a/blank.txt b/blank.txt\nnew file mode 100644\nindex 0..1\ndiff --git a/gone.dat b/gone.dat\ndeleted file mode 100644\nindex 1..0\nBinary files a/gone.dat and /dev/null differ\n";
+        let parsed = parse_diff(diff);
+        assert_eq!(parsed.kinds["bin.dat"], FileKind::Binary);
+        assert_eq!(parsed.kinds["tool.sh"], FileKind::Mode);
+        assert_eq!(parsed.kinds["blank.txt"], FileKind::Add);
+        assert_eq!(parsed.kinds["gone.dat"], FileKind::Delete);
+        assert!(parsed.files.values().all(Vec::is_empty));
     }
 
     #[test]
     fn diff_headers_keep_non_ascii_and_space_names() {
         let diff = "diff --git a/caf\u{e9}.py b/caf\u{e9}.py\n--- a/caf\u{e9}.py\n+++ b/caf\u{e9}.py\n@@ -0,0 +1 @@\n+x\ndiff --git a/with space.py b/with space.py\n--- a/with space.py\t\n+++ b/with space.py\t\n@@ -0,0 +1 @@\n+y\n";
-        let files = parse_diff(diff);
-        assert_eq!(files["caf\u{e9}.py"], [(0, 0)]);
-        assert_eq!(files["with space.py"], [(0, 0)]);
+        let parsed = parse_diff(diff);
+        assert_eq!(parsed.files["caf\u{e9}.py"], [(0, 0)]);
+        assert_eq!(parsed.files["with space.py"], [(0, 0)]);
     }
 
     #[test]
@@ -1022,16 +1123,16 @@ mod tests {
 
     #[test]
     fn lines_that_look_like_headers_are_a_hunks_content() {
-        let files = parse_diff(crate::diff_text::scratch::DIFF);
-        assert_eq!(files["a.py"], [(2, 2), (8, 8)]);
-        assert_eq!(files.keys().collect::<Vec<_>>(), ["a.py", "b.py"]);
+        let parsed = parse_diff(crate::diff_text::scratch::DIFF);
+        assert_eq!(parsed.files["a.py"], [(2, 2), (8, 8)]);
+        assert_eq!(parsed.files.keys().collect::<Vec<_>>(), ["a.py", "b.py"]);
     }
 
     #[test]
     fn a_hunk_near_the_top_of_the_number_range_does_not_overflow() {
         let big = usize::MAX;
         let diff = format!("--- a/x\n+++ b/x\n@@ -{big},1 +{big},1 @@\n-a\n+b\n");
-        assert_eq!(parse_diff(&diff)["x"], [(big, big)]);
+        assert_eq!(parse_diff(&diff).files["x"], [(big, big)]);
     }
 
     #[test]

@@ -84,7 +84,8 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent: Option<String>,
         /// What the call was for, when it wasn't a reply of the agent: `compaction` (pi's
-        /// summary of its conversation). Absent on every other record.
+        /// summary of its conversation), `branch_summary` (its summary of a branch it left) or
+        /// `cache_warm` (a cache-warming usage entry). Absent on every other record.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         purpose: Option<String>,
     },

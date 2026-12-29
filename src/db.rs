@@ -166,7 +166,7 @@ pub fn open(path: &Path, busy: Duration) -> Result<Connection> {
         // edit (a failed edit attempt and its error's kind), version 8 `cost` and
         // `cost_from_provider` on a token record, version 9 `omitted` on a task end (changed
         // files past its cap) and the index by repo, version 10 `purpose` on a token record
-        // (a compaction).
+        // (`compaction`, `branch_summary` or `cache_warm`).
         let mut add = String::new();
         for (column, kind) in [
             ("lines", "TEXT"),

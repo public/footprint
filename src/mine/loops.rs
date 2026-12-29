@@ -490,14 +490,14 @@ mod tests {
         let file = |n: &str| format!("{cwd}/src/{n}");
         let main = [
             serde_json::json!({"type":"user","cwd":cwd,"timestamp":"2026-12-05T10:00:00Z","origin":{"kind":"human"},"message":{"content":"fix it"}}),
-            serde_json::json!({"type":"assistant","cwd":cwd,"timestamp":"2026-12-05T10:00:01Z","message":{"id":"m1","usage":{"input_tokens":1,"output_tokens":1},"content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":file("a.rs")}}]}}),
+            serde_json::json!({"type":"assistant","cwd":cwd,"timestamp":"2026-12-05T10:00:01Z","message":{"id":"m1","usage":{"input_tokens":1,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":1},"content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":file("a.rs")}}]}}),
             serde_json::json!({"type":"user","cwd":cwd,"timestamp":"2026-12-05T10:00:02Z","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"x"}]}}),
-            serde_json::json!({"type":"assistant","cwd":cwd,"timestamp":"2026-12-05T10:00:08Z","message":{"id":"m3","usage":{"input_tokens":1,"output_tokens":1},"content":[{"type":"tool_use","id":"t3","name":"Read","input":{"file_path":file("b.rs")}}]}}),
+            serde_json::json!({"type":"assistant","cwd":cwd,"timestamp":"2026-12-05T10:00:08Z","message":{"id":"m3","usage":{"input_tokens":1,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":1},"content":[{"type":"tool_use","id":"t3","name":"Read","input":{"file_path":file("b.rs")}}]}}),
             serde_json::json!({"type":"user","cwd":cwd,"timestamp":"2026-12-05T10:00:09Z","message":{"content":[{"type":"tool_result","tool_use_id":"t3","content":"x"}]}}),
         ];
         let sub = [
             serde_json::json!({"type":"user","agentId":"a1","cwd":cwd,"timestamp":"2026-12-05T10:00:03Z","message":{"content":"edit a.rs"}}),
-            serde_json::json!({"type":"assistant","agentId":"a1","cwd":cwd,"timestamp":"2026-12-05T10:00:04Z","message":{"id":"m2","usage":{"input_tokens":1,"output_tokens":1},"content":[{"type":"tool_use","id":"t2","name":"Edit","input":{"file_path":file("a.rs")}}]}}),
+            serde_json::json!({"type":"assistant","agentId":"a1","cwd":cwd,"timestamp":"2026-12-05T10:00:04Z","message":{"id":"m2","usage":{"input_tokens":1,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":1},"content":[{"type":"tool_use","id":"t2","name":"Edit","input":{"file_path":file("a.rs")}}]}}),
             serde_json::json!({"type":"user","agentId":"a1","cwd":cwd,"timestamp":"2026-12-05T10:00:05Z","message":{"content":[{"type":"tool_result","tool_use_id":"t2","content":"ok"}]}}),
         ];
         let write = |path: &std::path::Path, lines: &[serde_json::Value]| {
