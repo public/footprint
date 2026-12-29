@@ -96,6 +96,17 @@ pub struct Use {
     pub form: Form,
 }
 
+/// A Python class base as written, before any subscription (`Generic[T]` is `Generic`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PyBase {
+    /// The dotted path of identifiers as written, e.g. `layer.Layer` or `urllib.request.Request`.
+    pub path: String,
+    /// Its last identifier (`Layer`, `Request`).
+    pub last: String,
+    /// Whether it was written dotted.
+    pub dotted: bool,
+}
+
 /// One definition in a file.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Def {
@@ -125,9 +136,9 @@ pub struct Def {
     /// The type an `impl` block (inherent or of a trait) around it is for: it belongs to that
     /// type, and is one finding with it when the type is dead.
     pub impl_of: Option<String>,
-    /// The names of a class's bases as written (the last name of a dotted one), and whether it
+    /// The bases of a class as written: the whole dotted path, its last name, and whether it
     /// was written dotted (so from another module).
-    pub bases: Vec<(String, bool)>,
+    pub bases: Vec<PyBase>,
     /// What it uses, once each; not what a definition inside it uses.
     pub uses: Vec<Use>,
     /// Its lines that hold code (filled once the file's lines are known).
@@ -164,6 +175,9 @@ pub struct Facts {
     pub mods: Vec<(String, bool)>,
     /// `import x as y` / `use a::x as y`: (alias, original), for the whole project to follow.
     pub aliases: Vec<(String, String)>,
+    /// Python imports with their module path: (bound local name, module path, imported name
+    /// for `from module import name`, leading dots for a relative import).
+    pub py_imports: Vec<(String, String, Option<String>, u8)>,
     /// How many lines of the file hold code (filled once the file's lines are known).
     pub code_lines: u32,
 }

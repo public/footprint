@@ -3,7 +3,7 @@
 
 use big_code_analysis::tree_sitter::Node;
 
-use super::{Def, Facts, Form, Kind, Use};
+use super::{Def, Facts, Form, Kind, PyBase, Use};
 use crate::lang::Language;
 use crate::passes::{At, Visitor};
 
@@ -98,6 +98,8 @@ pub struct DeadPass<'a> {
     /// `import x as y` / `use a::x as y`: (alias, original). A use of the alias is a use of the
     /// original; an import alone is not a use.
     aliases: Vec<(String, String)>,
+    /// Python imports with module paths (see [`Facts::py_imports`]).
+    py_imports: Vec<(String, String, Option<String>, u8)>,
     /// The names the uses hold, one allocation each.
     names: std::collections::HashMap<String, super::Name>,
     impl_kind_id: Option<u16>,
@@ -263,6 +265,7 @@ impl<'a> DeadPass<'a> {
             impls: Vec::new(),
             macros: Vec::new(),
             aliases: Vec::new(),
+            py_imports: Vec::new(),
             names: std::collections::HashMap::new(),
         }
     }
@@ -323,6 +326,9 @@ impl<'a> DeadPass<'a> {
         self.build_names.dedup();
         self.build_names.shrink_to_fit();
         self.pub_use_names.shrink_to_fit();
+        self.py_imports.sort();
+        self.py_imports.dedup();
+        self.py_imports.shrink_to_fit();
         Facts {
             defs: self.defs,
             module_uses: self.module_uses,
@@ -336,6 +342,7 @@ impl<'a> DeadPass<'a> {
             pub_globs: self.pub_globs,
             mods: self.mods,
             aliases: self.aliases,
+            py_imports: self.py_imports,
             code_lines: 0,
         }
     }
@@ -446,6 +453,11 @@ impl<'a> DeadPass<'a> {
         let n = at.node;
         match n.kind() {
             "import_statement" | "import_from_statement" | "future_import_statement" => {
+                if n.kind() == "import_statement" {
+                    self.py_import_statement(n);
+                } else if n.kind() == "import_from_statement" {
+                    self.py_import_from(n);
+                }
                 let mut stack = vec![n];
                 while let Some(x) = stack.pop() {
                     if x.kind() == "dotted_name" {
@@ -587,27 +599,140 @@ impl<'a> DeadPass<'a> {
         d.bases = bases;
     }
 
-    fn py_bases(&self, class: Node<'_>) -> Vec<(String, bool)> {
+    fn py_import_statement(&mut self, n: Node<'_>) {
+        let mut cur = n.walk();
+        for c in n.named_children(&mut cur) {
+            match c.kind() {
+                "dotted_name" => {
+                    let text = self.text(c).trim();
+                    if let Some(first) = text.split('.').next()
+                        && is_identifier(first)
+                    {
+                        self.py_imports
+                            .push((first.to_owned(), first.to_owned(), None, 0));
+                    }
+                }
+                "aliased_import" => {
+                    let (Some(name), Some(alias)) = (
+                        c.child_by_field_name("name"),
+                        c.child_by_field_name("alias"),
+                    ) else {
+                        continue;
+                    };
+                    let module = self.text(name).trim();
+                    let local = self.text(alias).trim();
+                    if is_identifier(local) && module.split('.').all(is_identifier) {
+                        self.py_imports
+                            .push((local.to_owned(), module.to_owned(), None, 0));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn py_import_from(&mut self, n: Node<'_>) {
+        let Some(module_node) = n.child_by_field_name("module_name") else {
+            return;
+        };
+        let (module, level) = if module_node.kind() == "relative_import" {
+            let mut dots = 0u8;
+            let mut suffix = String::new();
+            let mut cur = module_node.walk();
+            for c in module_node.named_children(&mut cur) {
+                match c.kind() {
+                    "import_prefix" => {
+                        dots = self.text(c).chars().filter(|&ch| ch == '.').count() as u8;
+                    }
+                    "dotted_name" => suffix = self.text(c).trim().to_owned(),
+                    _ => {}
+                }
+            }
+            (suffix, dots)
+        } else {
+            (self.text(module_node).trim().to_owned(), 0)
+        };
+        if module.split('.').any(|part| !is_identifier(part)) {
+            return;
+        }
+        let module_id = module_node.id();
+        let mut cur = n.walk();
+        for c in n.named_children(&mut cur) {
+            if c.id() == module_id {
+                continue;
+            }
+            match c.kind() {
+                "dotted_name" => {
+                    let name = self.text(c).trim();
+                    if is_identifier(name) {
+                        self.py_imports.push((
+                            name.to_owned(),
+                            module.clone(),
+                            Some(name.to_owned()),
+                            level,
+                        ));
+                    }
+                }
+                "aliased_import" => {
+                    let (Some(name), Some(alias)) = (
+                        c.child_by_field_name("name"),
+                        c.child_by_field_name("alias"),
+                    ) else {
+                        continue;
+                    };
+                    let original = self.text(name).trim();
+                    let local = self.text(alias).trim();
+                    if is_identifier(original) && is_identifier(local) {
+                        self.py_imports.push((
+                            local.to_owned(),
+                            module.clone(),
+                            Some(original.to_owned()),
+                            level,
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// A base written as a name or a path of names, without the whitespace and comments
+    /// around the dots (`foo . Bar`, `foo.\n    Bar`).
+    fn py_base_path(&self, n: Node<'_>) -> Option<String> {
+        match n.kind() {
+            "identifier" => {
+                let t = self.text(n);
+                is_identifier(t).then(|| t.to_owned())
+            }
+            "attribute" => {
+                let base = self.py_base_path(n.child_by_field_name("object")?)?;
+                let field = self.text(n.child_by_field_name("attribute")?);
+                if !is_identifier(field) {
+                    return None;
+                }
+                Some(format!("{base}.{field}"))
+            }
+            // `Generic[T]`, `metaclass=M`: the name in front, if any.
+            "subscript" => self.py_base_path(n.child_by_field_name("value")?),
+            // A call (`make_base()`) is not read as a base.
+            _ => None,
+        }
+    }
+
+    fn py_bases(&self, class: Node<'_>) -> Vec<PyBase> {
         let mut out = Vec::new();
         if let Some(sup) = class.child_by_field_name("superclasses") {
             let mut cur = sup.walk();
             for b in sup.named_children(&mut cur) {
-                match b.kind() {
-                    "identifier" => out.push((self.text(b).to_owned(), false)),
-                    "attribute" => {
-                        let last = b
-                            .child_by_field_name("attribute")
-                            .map_or("", |a| self.text(a));
-                        out.push((last.to_owned(), true));
-                    }
-                    // `Generic[T]`, `metaclass=M`: the name in front, if any.
-                    "subscript" => {
-                        let v = b.child_by_field_name("value").map_or("", |a| self.text(a));
-                        let last = v.rsplit('.').next().unwrap_or(v);
-                        out.push((last.to_owned(), v.contains('.')));
-                    }
-                    _ => {}
-                }
+                let Some(path) = self.py_base_path(b) else {
+                    continue;
+                };
+                let last = path.rsplit('.').next().unwrap_or("").to_owned();
+                out.push(PyBase {
+                    dotted: path.contains('.'),
+                    path,
+                    last,
+                });
             }
         }
         out

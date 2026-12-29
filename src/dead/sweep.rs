@@ -857,14 +857,208 @@ pub fn sweep(
             .or_default()
             .push(o.as_str());
     }
-    // The names a Python class's bases stand for: each as written, always, and besides it what
-    // the class's own file renames to it (`import ... as`, `from ... import X as Y`, every branch
-    // of an `if` or a `try`). A name the file defines as a class at its top level stands for
-    // itself and nothing else; one it does neither with (a star import, say) is asked of the
-    // project's aliases. What an original stands for in turn goes by the project's aliases, by
-    // name alone, so a name that can't be told stays among the answers: this errs towards "used",
-    // and no base has fewer names than its written one. Every rule that goes by a base's name
-    // asks these.
+
+    // Python modules and packages of the project: their module paths, files, top-level classes
+    // and the names their imports bind (with module paths, across relative imports).
+    let py_module: Vec<Option<String>> = (0..files.len())
+        .map(|fi| {
+            let f = files[fi];
+            if lang_of(f) != Language::Python || f.dead_facts.is_none() {
+                return None;
+            }
+            let raw = from_base[fi]
+                .as_deref()
+                .map(norm)
+                .unwrap_or_else(|| norm(&f.path));
+            let stripped = raw.strip_suffix(".py")?;
+            let mut parts: Vec<&str> = stripped
+                .split('/')
+                .filter(|part| !part.is_empty())
+                .collect();
+            if parts.last() == Some(&"__init__") {
+                parts.pop();
+            }
+            Some(parts.join("."))
+        })
+        .collect();
+    let py_package: Vec<Option<String>> = (0..files.len())
+        .map(|fi| {
+            let module = py_module[fi].as_deref()?;
+            let is_init = norm(&files[fi].path).ends_with("__init__.py");
+            if is_init {
+                Some(module.to_owned())
+            } else {
+                Some(module.rsplit_once('.').map_or("", |(p, _)| p).to_owned())
+            }
+        })
+        .collect();
+    let mut module_files: HashMap<String, Vec<usize>> = HashMap::new();
+    for (fi, module) in py_module.iter().enumerate() {
+        if let Some(m) = module {
+            module_files.entry(m.clone()).or_default().push(fi);
+        }
+    }
+    let join_module = |base: &str, part: &str| -> String {
+        if base.is_empty() {
+            part.to_owned()
+        } else if part.is_empty() {
+            base.to_owned()
+        } else {
+            format!("{base}.{part}")
+        }
+    };
+    #[derive(Clone)]
+    struct BoundImport {
+        module: Option<String>,
+        name: Option<String>,
+    }
+    let file_bindings: Vec<Vec<(String, BoundImport)>> = (0..files.len())
+        .map(|fi| {
+            let Some(facts) = files[fi].dead_facts.as_ref() else {
+                return Vec::new();
+            };
+            let mut out = Vec::new();
+            for (local, module, name, level) in &facts.py_imports {
+                let resolved = if *level == 0 {
+                    Some(module.clone())
+                } else {
+                    let Some(package) = py_package[fi].as_deref() else {
+                        continue;
+                    };
+                    let mut parts: Vec<&str> =
+                        package.split('.').filter(|part| !part.is_empty()).collect();
+                    let up = usize::from(level.saturating_sub(1));
+                    if up > parts.len() {
+                        None
+                    } else {
+                        parts.truncate(parts.len() - up);
+                        let base = parts.join(".");
+                        Some(if module.is_empty() {
+                            base
+                        } else {
+                            join_module(&base, module)
+                        })
+                    }
+                };
+                out.push((
+                    local.clone(),
+                    BoundImport {
+                        module: resolved,
+                        name: name.clone(),
+                    },
+                ));
+            }
+            out
+        })
+        .collect();
+    let mut top_classes: HashMap<(usize, &str), Vec<Gid>> = HashMap::new();
+    for g in 0..n {
+        let d = world.def(g);
+        if d.kind == DefKind::Class && world.language(g) == Language::Python && d.owner.is_none() {
+            let fi = world.at[g].0;
+            top_classes
+                .entry((fi, d.name.as_str()))
+                .or_default()
+                .push(g);
+        }
+    }
+    let resolve_class = |module: &str, name: &str| -> Vec<Gid> {
+        let mut out = Vec::new();
+        let mut seen: HashSet<(usize, String)> = HashSet::new();
+        let mut stack: Vec<(usize, String)> = Vec::new();
+        for &fi in module_files.get(module).into_iter().flatten() {
+            stack.push((fi, name.to_owned()));
+        }
+        while let Some((fi, want)) = stack.pop() {
+            if !seen.insert((fi, want.clone())) {
+                continue;
+            }
+            if let Some(gs) = top_classes.get(&(fi, want.as_str())) {
+                for &g in gs {
+                    if !out.contains(&g) {
+                        out.push(g);
+                    }
+                }
+                continue;
+            }
+            for (local, bound) in &file_bindings[fi] {
+                if local != &want {
+                    continue;
+                }
+                let (Some(target), Some(target_module)) = (&bound.name, &bound.module) else {
+                    continue;
+                };
+                for &tfi in module_files.get(target_module).into_iter().flatten() {
+                    stack.push((tfi, target.clone()));
+                }
+            }
+        }
+        out
+    };
+    let resolve_bare = |fi: usize, local: &str| -> (Vec<Gid>, bool, bool) {
+        let mut found = Vec::new();
+        let mut has_binding = false;
+        let mut outside = false;
+        for (name, bound) in &file_bindings[fi] {
+            if name != local {
+                continue;
+            }
+            has_binding = true;
+            let classes = match (&bound.name, &bound.module) {
+                (Some(target), Some(module)) => resolve_class(module, target),
+                _ => Vec::new(),
+            };
+            if classes.is_empty() {
+                outside = true;
+            } else {
+                for g in classes {
+                    if !found.contains(&g) {
+                        found.push(g);
+                    }
+                }
+            }
+        }
+        (found, has_binding, outside)
+    };
+    let resolve_dotted = |fi: usize, path: &str| -> Vec<Gid> {
+        let parts: Vec<&str> = path.split('.').collect();
+        if parts.len() < 2 {
+            return Vec::new();
+        }
+        let first = parts[0];
+        let class_name = parts[parts.len() - 1];
+        let middle = &parts[1..parts.len() - 1];
+        let mut out = Vec::new();
+        for (local, bound) in &file_bindings[fi] {
+            if local != first {
+                continue;
+            }
+            let Some(base) = &bound.module else {
+                continue;
+            };
+            let mut module = base.clone();
+            if let Some(imported) = &bound.name {
+                module = join_module(&module, imported);
+            }
+            for segment in middle {
+                module = join_module(&module, segment);
+            }
+            for g in resolve_class(&module, class_name) {
+                if !out.contains(&g) {
+                    out.push(g);
+                }
+            }
+        }
+        out
+    };
+
+    // The names a Python class's bases stand for: each bare base as written, always, and
+    // besides it what the class's own file renames to it (`import ... as`, `from ... import X as
+    // Y`, every branch of an `if` or a `try`), or what the project's aliases name by name. A
+    // dotted base is resolved through the file's imports to a project module or package that
+    // defines the class; if it doesn't, it stays outside and names no project class. A name the
+    // file defines as a class at its top level stands for itself and nothing else. Every rule
+    // that goes by a base's name asks these.
     let mut closure: HashMap<&str, Vec<&str>> = HashMap::new();
     let mut base_names: Vec<Vec<&str>> = vec![Vec::new(); n];
     // Per file: what it renames to each name, and the classes it defines at its top level.
@@ -889,8 +1083,17 @@ pub fn sweep(
         });
         let mut names: Vec<&str> = Vec::new();
         let mut seen: HashSet<&str> = HashSet::new();
-        for (b, _) in &d.bases {
-            let b = b.as_str();
+        for base in &d.bases {
+            if base.dotted {
+                for x in resolve_dotted(fi, &base.path) {
+                    let name = world.def(x).name.as_str();
+                    if seen.insert(name) {
+                        names.push(name);
+                    }
+                }
+                continue;
+            }
+            let b = base.last.as_str();
             if seen.insert(b) {
                 names.push(b);
             }
@@ -929,25 +1132,53 @@ pub fn sweep(
                     }
                 }
             }
+            for x in resolve_bare(fi, b).0 {
+                let name = world.def(x).name.as_str();
+                if seen.insert(name) {
+                    names.push(name);
+                }
+            }
         }
         *slot = names;
     }
     // Python classes that something outside can subclass or call into: a base the project
-    // doesn't define (or is written dotted), or a project class that has one.
+    // doesn't define, or a project class that has one. A dotted base is project only when its
+    // import and project module resolve to a project class; a bare imported base is project
+    // only when its import resolves to one. `object` is not an outside base.
     let mut extensible: Vec<bool> = vec![false; n];
     for (g, ext) in extensible.iter_mut().enumerate() {
         let d = world.def(g);
-        if d.kind == DefKind::Class && world.language(g) == Language::Python {
-            *ext = d.bases.iter().any(|(b, dotted)| {
-                *dotted
-                    || (b != "object"
-                        && !world
-                            .by_name
-                            .get(&(Language::Python, b.as_str()))
-                            .is_some_and(|v| {
-                                v.iter().any(|&x| world.def(x).kind == DefKind::Class)
-                            }))
-            });
+        if d.kind != DefKind::Class || world.language(g) != Language::Python {
+            continue;
+        }
+        let fi = world.at[g].0;
+        for base in &d.bases {
+            if base.last == "object" && !base.dotted {
+                continue;
+            }
+            if base.dotted {
+                if resolve_dotted(fi, &base.path).is_empty() {
+                    *ext = true;
+                    break;
+                }
+                continue;
+            }
+            let (found, has_binding, outside) = resolve_bare(fi, &base.last);
+            if has_binding {
+                if outside || found.is_empty() {
+                    *ext = true;
+                    break;
+                }
+                continue;
+            }
+            let project = world
+                .by_name
+                .get(&(Language::Python, base.last.as_str()))
+                .is_some_and(|v| v.iter().any(|&x| world.def(x).kind == DefKind::Class));
+            if !project {
+                *ext = true;
+                break;
+            }
         }
     }
     loop {
@@ -1040,8 +1271,9 @@ pub fn sweep(
                 continue;
             }
             // A base may be imported under another name: follow the aliases.
-            let is = d.bases.iter().any(|(b, _)| {
-                let mut seen = vec![b.as_str()];
+            let is = d.bases.iter().any(|base| {
+                let b = base.last.as_str();
+                let mut seen = vec![b];
                 let mut i = 0;
                 while i < seen.len() {
                     for &o in alias_of

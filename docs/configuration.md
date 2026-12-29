@@ -129,8 +129,8 @@ a mitmproxy addon's `request(self, flow)` or `response(...)` is called because o
 rule for any one project's hooks; the project says which files they are in.
 
 A Python class derived from a class with an `__init_subclass__` hook that is reached counts as
-reached. A subclass written through an alias import (`from base import Base as B`) or under a base
-outside the project isn't seen: list it under `roots`.
+reached. A subclass whose base fp can't follow to a class of the project (a base outside the
+project, a name from `import *`, or a base written as a call) isn't seen: list it under `roots`.
 
 ## Vendored and generated files
 

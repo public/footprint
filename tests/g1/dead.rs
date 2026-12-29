@@ -2392,3 +2392,167 @@ fn python_a_base_imported_plainly_and_renamed_inside_a_function_keeps_its_own_na
     let d = go("py-alias-fn", &[("app.py", app), ("mid.py", &mid)]);
     assert!(d.is_empty(), "{d:?}");
 }
+
+#[test]
+fn python_a_dotted_base_through_a_project_module_is_a_project_base() {
+    let layer = "class Layer:\n    def debug_only(self):\n        return 1\n";
+    let app = "import layer\n\n\nclass Sub(layer.Layer):\n    pass\n\n\nif __name__ == \"__main__\":\n    Sub()\n";
+    let d = go(
+        "py-dotted-project-base",
+        &[("app.py", app), ("layer.py", layer)],
+    );
+    assert!(d.iter().any(|x| x.starts_with("debug_only:")), "{d:?}");
+}
+
+#[test]
+fn python_dotted_bases_resolve_through_the_three_import_forms() {
+    let layer = "class Layer:\n    def debug_only(self):\n        return 1\n";
+    for (tag, app) in [
+        (
+            "py-dotted-import",
+            "import pkg.layer\n\n\nclass Sub(pkg.layer.Layer):\n    pass\n\n\nif __name__ == \"__main__\":\n    Sub()\n",
+        ),
+        (
+            "py-dotted-import-as",
+            "import pkg.layer as mod\n\n\nclass Sub(mod.Layer):\n    pass\n\n\nif __name__ == \"__main__\":\n    Sub()\n",
+        ),
+        (
+            "py-dotted-from-import",
+            "from pkg import layer\n\n\nclass Sub(layer.Layer):\n    pass\n\n\nif __name__ == \"__main__\":\n    Sub()\n",
+        ),
+    ] {
+        let d = go(
+            tag,
+            &[
+                ("app.py", app),
+                ("pkg/__init__.py", ""),
+                ("pkg/layer.py", layer),
+            ],
+        );
+        assert!(
+            d.iter().any(|x| x.starts_with("debug_only:")),
+            "{tag}: {d:?}"
+        );
+    }
+}
+
+#[test]
+fn python_a_dotted_foreign_base_with_a_project_namesake_stays_outside() {
+    let request = "class Request:\n    def debug_only(self):\n        return 1\n";
+    let app = "import urllib.request\nfrom request import Request as ProjectRequest\n\n\nclass Sub(urllib.request.Request):\n    pass\n\n\ndef main():\n    Sub()\n    ProjectRequest()\n\n\nif __name__ == \"__main__\":\n    main()\n";
+    let d = go(
+        "py-dotted-foreign-namesake",
+        &[("app.py", app), ("request.py", request)],
+    );
+    assert!(d.iter().any(|x| x.starts_with("debug_only:")), "{d:?}");
+}
+
+#[test]
+fn python_a_dotted_base_with_whitespace_around_its_dots_is_still_read() {
+    for (tag, base) in [
+        ("py-dotted-space", "foo . Bar"),
+        ("py-dotted-break", "foo.\n    Bar"),
+    ] {
+        let app = format!(
+            "import foo\n\n\nclass Sub({base}):\n    def hook(self):\n        return 1\n\n\nif __name__ == \"__main__\":\n    Sub()\n"
+        );
+        let d = go(tag, &[("app.py", &app)]);
+        assert!(
+            !d.iter().any(|x| x.starts_with("hook:")),
+            "{tag}: an outside dotted base keeps its method live: {d:?}"
+        );
+    }
+    let layer = "class Layer:\n    def debug_only(self):\n        return 1\n";
+    let app = "import layer\n\n\nclass Sub(layer . Layer):\n    pass\n\n\nif __name__ == \"__main__\":\n    Sub()\n";
+    let d = go(
+        "py-dotted-space-project",
+        &[("app.py", app), ("layer.py", layer)],
+    );
+    assert!(
+        d.iter().any(|x| x.starts_with("debug_only:")),
+        "a project dotted base still resolves with spaces: {d:?}"
+    );
+}
+
+#[test]
+fn python_an_outside_base_imported_under_a_project_classes_name_is_outside() {
+    for (tag, import, base) in [
+        (
+            "py-outside-alias",
+            "from urllib.request import HTTPHandler as Handler",
+            "Handler",
+        ),
+        (
+            "py-outside-plain",
+            "from urllib.request import HTTPHandler",
+            "HTTPHandler",
+        ),
+    ] {
+        let handlers = format!("class {base}:\n    pass\n");
+        let app = format!(
+            "{import}\n\n\nclass A({base}):\n    def do_open(self):\n        return 1\n\n\nif __name__ == \"__main__\":\n    A()\n"
+        );
+        let d = go(tag, &[("app.py", &app), ("handlers.py", &handlers)]);
+        assert!(!d.iter().any(|x| x.starts_with("do_open:")), "{tag}: {d:?}");
+    }
+}
+
+#[test]
+fn python_an_unused_method_of_a_project_base_imported_under_another_name_is_dead() {
+    let base = "class Base:\n    def unused(self):\n        return 1\n";
+    let app = "from base import Base as B\n\n\nclass A(B):\n    pass\n\n\nif __name__ == \"__main__\":\n    A()\n";
+    let d = go(
+        "py-project-base-alias",
+        &[("app.py", app), ("base.py", base)],
+    );
+    assert!(
+        d.iter().any(|x| x.starts_with("unused:")),
+        "unused method of a project base: {d:?}"
+    );
+}
+
+#[test]
+fn python_an_outside_alias_keeps_a_project_namesake_kept() {
+    let handler = "class HTTPHandler:\n    def do_open(self):\n        return 1\n";
+    let app = "from urllib.request import HTTPHandler as H\n\n\nclass A(H):\n    pass\n\n\nif __name__ == \"__main__\":\n    A()\n";
+    let d = go(
+        "py-outside-alias-opposite",
+        &[("app.py", app), ("handlers.py", handler)],
+    );
+    assert!(
+        !d.iter().any(|x| x.starts_with("do_open:")),
+        "the project namesake stays kept: {d:?}"
+    );
+}
+
+#[test]
+fn python_a_mixin_reached_in_production_and_by_a_test_is_not_test_only() {
+    let app = "import urllib.request\n\n\nclass Guard:\n    def do_open(self):\n        return 1\n\n\nclass Prod(Guard, urllib.request.HTTPHandler):\n    pass\n\n\nif __name__ == \"__main__\":\n    Prod()\n";
+    let test = "from app import Guard, Prod\n\n\nclass TestSub(Guard, urllib.request.HTTPHandler):\n    pass\n\n\ndef test_it():\n    assert Prod()\n    TestSub()\n";
+    let (dead, test_only) = run(
+        "py-mixin-shared-pass",
+        &[("app.py", app), ("test_app.py", test)],
+        dead::Config::default(),
+    );
+    assert!(dead.is_empty(), "{dead:?}");
+    assert!(
+        !test_only.iter().any(|x| x == "Guard" || x == "do_open"),
+        "a mixin production reaches is not test-only: {test_only:?}"
+    );
+}
+
+#[test]
+fn python_a_test_class_base_is_not_reached_by_a_outside_subclass_in_production() {
+    let app = "import urllib.request\nfrom test_guard import Guard\n\n\nclass ProdBase:\n    def do_open(self):\n        return 1\n\n\nclass Prod(Guard, urllib.request.HTTPHandler):\n    pass\n\n\nif __name__ == \"__main__\":\n    Prod()\n";
+    let guard = "from app import ProdBase\n\n\nclass Guard(ProdBase):\n    pass\n";
+    let (dead, test_only) = run(
+        "py-outside-test-base",
+        &[("app.py", app), ("test_guard.py", guard)],
+        dead::Config::default(),
+    );
+    assert!(dead.is_empty(), "{dead:?}");
+    assert!(
+        test_only.iter().any(|x| x == "do_open"),
+        "a production method reached only through a test class is test-only: {test_only:?}"
+    );
+}

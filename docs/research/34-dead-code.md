@@ -49,7 +49,10 @@ what they use (entry points); they are not measured and have no file entry. Dund
 implementation's methods and a class with a base from outside are reached when their type is.
 The methods of the project bases of such a class (a mixin) are reached too, at any depth and all
 of them, since the outside base may call any: this errs towards "not dead". Bases are found by
-name, as everything here.
+name, as everything here; a dotted base is resolved through the file's imports to a project
+module or package that defines the class, and any base that is not a class the project defines
+counts as outside (for example Exception, Enum, ABC, Protocol, NamedTuple, dict or Generic;
+object does not). A base written as a call (`make_base()`) isn't read.
 
 Links are **by name**, not resolved to the definition: a bare call reaches functions, classes and
 constants of that name anywhere (not methods); `x.f` reaches methods and, in Python, any of that
@@ -281,13 +284,13 @@ class of the project (so the item is low, and low items are not counted).
 Known limits of the two rules (the reviewer's, none a fault of the figures): both are Python's, so
 only Python strings, files and classes take part; a class is matched by its name, so two classes of
 one name count as one; a base reached through an alias import (`from base import Base as B`, through any number of
-renames) is followed by the rules that go by a base's name, by name alone, so a name that can't be told
-is kept (the written name always counts; the class's own file adds what it renames to that name, else, when it defines a class of that name itself, nothing; otherwise the project's aliases are asked); an outside base, a metaclass or a decorator does not reach its subclasses (they stay dead); which
+renames) is followed by the rules that go by a base's name; a dotted base is resolved through the file's imports to a project module or package that defines the class, and a name that can't be told
+is kept (the written name always counts for a bare base; the class's own file adds what it renames to that name, else, when it defines a class of that name itself, nothing; otherwise the project's aliases are asked); an outside base, a metaclass or a decorator does not reach its subclasses (they stay dead); which
 directories a string can name is decided from the project's top (its repository's root, else the
 root measured), the nearest top of a file when several roots are named, so a repository inside a
 root named too is a top of its own and one not named is a directory below the outer one's top.
 
-Two limits of the alias rule, both for want of the module a name comes from: an unused method of a project base imported under another name is hidden when a class derived from it is reached (the base's name is a project class, so the rule keeps all its methods); and live methods can be reported when an outside class is imported under the name of a project class (`from urllib.request import HTTPHandler as Handler` beside a project `Handler`: the written name is taken for the project's).
+A bare base imported from an outside module still keeps a project class of that name, which errs towards "not dead"; a dotted base that does not resolve through the file's imports to a project module or package defining the class stays outside.
 
 **The developer who wrote the rules judged the items**, alone, one line each with the place that
 decides it (`docs/research/34-third-draw/verdicts.txt`, sha256 in `verdicts.sha256`, committed
