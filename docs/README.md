@@ -19,7 +19,7 @@
 - [Configuration](reference/configuration.md)
 - [Findings](reference/findings.md)
 - [What fp measures](reference/metrics.md)
-- [Agent activity records](reference/events.md)
+- [Agent activity records](reference/events.md) and [published summaries](reference/activity.md)
 - [JSON output](reference/json.md)
 - [Research commands](reference/research-commands.md)
 
@@ -30,10 +30,8 @@
 - [Why turns](explanation/why-turns.md)
 - [Limits of the numbers](explanation/limits.md)
 
-## Research and our own setup
+## Research
 
 - [Research notes](research/)
 - [Datasets](datasets.md)
 - [Comparing models](compare-models.md)
-- [The data loop](data-loop.md)
-- [Our own setup](our-setup.md)

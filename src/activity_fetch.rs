@@ -1,10 +1,10 @@
-//! Reading the published activity summary in a box with no database (docs/data-loop.md,
-//! section 5): the repository's own package `fp-activity-NAME`, fetched with `mf`, cached for a
+//! Reading the published activity summary without a database: the repository's own package
+//! `fp-activity-NAME`, fetched with `mf`, cached for a
 //! day, and used only while it is at most a week old. Every failure is silent and quick: fp
 //! runs inside hooks, so a missing `mf`, a 403, a bad hash or a slow forge changes nothing.
 //!
-//! fp is not only run in our boxes, and `mf` is also other programs' name, so it is started only
-//! where the forge is set up: `MF_URL` is set and `origin` is a repository on it.
+//! `mf` is also other programs' name, so it is started only where the forge is set up:
+//! `MF_URL` is set and `origin` is a repository on it.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};

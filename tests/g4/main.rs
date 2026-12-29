@@ -8,7 +8,6 @@ mod common;
 mod couple;
 mod file_cache_roundtrip;
 mod literals_graph;
-mod loop_out;
 mod mine_subdir;
 mod model_findings;
 mod non_ascii;

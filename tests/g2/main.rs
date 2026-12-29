@@ -6,7 +6,6 @@ mod clones;
 #[path = "../common/mod.rs"]
 mod common;
 mod config_globs;
-mod data_loop_in;
 mod exclude;
 #[path = "../common/fence.rs"]
 mod fence;
@@ -14,6 +13,7 @@ mod file_cache;
 mod generated_named;
 mod global_sharing;
 mod hook;
+mod mine_sources;
 mod missing_path;
 mod names_graph;
 mod overview;

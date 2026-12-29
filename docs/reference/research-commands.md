@@ -66,6 +66,7 @@ one-line help is in `fp mine COMMAND --help`.
   `activity.json` and `activity.manifest.json` (nothing is written when there was no activity), and
   **`--today YYYY-MM-DD`**, the day the window ends before (default: today, UTC): the summary covers
   the `--days` (90) days up to yesterday, so a rerun with the same `--today` gives the same window.
+  See [activity summaries](activity.md) for the format, publishing and reading rules.
 
 **CI counts and minutes** (`mine waste`, `mine outcomes`). A failed CI run (`fail`) counts as
 failed on the code unless every failed job of it ended because its box ended without a status (out

@@ -1,5 +1,5 @@
 //! `fp mine sessions --source`: each session once across the copies of its transcript that
-//! several runs of one agent leave behind (docs/data-loop.md, section 2).
+//! several runs of one agent leave behind.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -7,7 +7,7 @@ use std::process::Command;
 use serde_json::{Value, json};
 
 fn temp(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("fp-loop-in-{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fp-mine-sources-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir

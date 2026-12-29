@@ -1,7 +1,6 @@
 //! Which sessions have been mined, and how far: the table `mined` of the database, so a
 //! session counts once however many copies of its transcript turn up (an agent that sleeps and
-//! wakes has the same session file in each run's state, each possibly longer; see
-//! docs/data-loop.md, section 2).
+//! wakes can have the same session file in each run's state, each possibly longer).
 //!
 //! A copy is judged by its complete lines (a last line without its newline is a write in
 //! progress and is left for the next, longer copy): the ledger holds how many lines were mined

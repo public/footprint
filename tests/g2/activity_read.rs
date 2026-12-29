@@ -1,5 +1,5 @@
 //! fp in a box with no database: the repository's published activity summary gives the agent
-//! findings, with its age; without one fp's output is what it was (docs/data-loop.md, section 5).
+//! findings, with its age; without one fp's output is what it was.
 
 use crate::runnable_helper as runnable;
 

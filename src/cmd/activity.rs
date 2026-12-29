@@ -1,5 +1,4 @@
-//! `fp activity`: the per-repository summary of agents' work, for boxes with no database
-//! (docs/data-loop.md).
+//! `fp activity`: the per-repository summary of agents' work, for environments with no database.
 
 use std::collections::HashSet;
 use std::io::Write;

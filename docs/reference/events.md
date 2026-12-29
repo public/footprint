@@ -100,7 +100,11 @@ kept (a resolved one when there is one); `--all-runs` keeps them all.
 ## What is never stored
 
 No source text, no command output, no full command lines (they can carry secrets). The one
-free-text field is a search's `pattern`, which is the agent's query. Paths are relative to the
+free-text field is a search's `pattern`, which is the agent's query. When mining sessions into
+its database with `--source NAME`, fp drops search patterns too. It tracks copies of a session:
+unchanged and older copies are skipped, extensions replace the stored rows, and conflicting
+copies are reported rather than merged. A partial final line waits for a later complete copy.
+Paths are relative to the
 git checkout they are in. When that isn't the session's repository, a `read`, `search` or
 `edit` carries `repo`, the other repository's root (a worktree counts as the repository it
 belongs to), so a session started in one repository and working in another loses nothing.

@@ -1,5 +1,5 @@
 //! The per-repository summary of what agents did, for boxes that have no database
-//! (`fp activity export`; docs/data-loop.md, section 4): per file, counts only, over a rolling
+//! (`fp activity export`): per file, counts only, over a rolling
 //! window of days. No contents, arguments, patterns, errors, session ids or models.
 
 use std::collections::BTreeMap;

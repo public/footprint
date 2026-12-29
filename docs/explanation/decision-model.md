@@ -20,8 +20,7 @@ today, where that falls short, and the model they should move to.
 **Inputs** are metrics of the code a change touches, per file or per change: size, complexity,
 the dependency graph (reach, dependents, cycles), history (churn, co-change), hazards (discarded
 errors, I/O, configuration gates, paired operations), names, and breadth (code files, packages,
-hunks, symbols changed). About 80 in all; fp keeps measuring metrics whatever their evidence
-("measure everything", Alex 2026-12-10 and 2026-12-12).
+hunks, symbols changed). About 80 in all; fp keeps measuring metrics whatever their evidence.
 
 **Controls** keep a metric from standing in for size: the change's code files and lines always,
 its date where outcomes accumulate over time (a later change has had less time to be fixed),
