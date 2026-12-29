@@ -228,6 +228,8 @@ mod tests {
             test_tokens: 0,
             vocabulary: 0,
             name_uses: 0,
+            opaque_name_share: None,
+            name_scope_weight: 0,
             is_test: false,
             parse_error: None,
             test_regions: Vec::new(),

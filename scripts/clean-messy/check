@@ -73,14 +73,14 @@ def extract_god_functions(report):
 
 
 def extract_bad_names(report):
-    """Share of code files whose main item matches the file name (name_matches is true)."""
-    files = code_files(report)
-    if not files:
+    """Combine the scope-weighted short-name measures over code files."""
+    files = [f for f in code_files(report) if f.get("opaque_name_share") is not None]
+    total = sum(f.get("name_scope_weight", 0) for f in files)
+    if not total:
         return None
-    matched = sum(1 for f in files if f.get("hazards", {}).get("name_matches") is True)
-    total = len(files)
-    share = matched / total
-    return Measurement(share, f"{matched}/{total} ({share:.1%})")
+    opaque = sum(f["opaque_name_share"] * f["name_scope_weight"] for f in files)
+    share = opaque / total
+    return Measurement(share, f"{round(opaque)}/{total} ({share:.1%})")
 
 
 def extract_cycles(report):
@@ -174,8 +174,8 @@ EXPECTATIONS = [
     ),
     Row(
         "bad names",
-        "code files whose main name matches (name_matches)",
-        "lower",
+        "scope-weighted short non-conventional identifier uses",
+        "higher",
         {"small": "worse", "large": "worse"},
         extract_bad_names,
     ),

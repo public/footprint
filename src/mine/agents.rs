@@ -101,6 +101,7 @@ const METRICS: &[(&str, Extract)] = &[
     ("uses_generated", |f| {
         Some(f64::from(u8::from(f.m.hazards.uses_generated)))
     }),
+    ("opaque_name_share", |f| f.m.opaque_name_share),
     ("vocabulary", |f| Some(f.m.vocabulary as f64)),
     ("name_diversity", |f| {
         (f.m.name_uses > 0).then(|| 100.0 * f.m.vocabulary as f64 / f.m.name_uses as f64)

@@ -210,6 +210,13 @@ pub fn text(s: &Shown<'_>) -> String {
         f.test_tokens,
         f.functions.len() + s.functions_omitted
     );
+    if let Some(share) = f.opaque_name_share {
+        let _ = writeln!(
+            out,
+            "  names       {:.1}% of scope-weighted identifier uses are short and non-conventional",
+            100.0 * share
+        );
+    }
     let _ = writeln!(
         out,
         "  complexity  highest cognitive complexity of a function {}, most branches {}, deepest nesting {}",

@@ -35,6 +35,12 @@ pub struct FileMetrics {
     pub vocabulary: usize,
     #[serde(default)]
     pub name_uses: usize,
+    /// Share of short, non-conventional identifier uses, weighted by their scope.
+    #[serde(default)]
+    pub opaque_name_share: Option<f64>,
+    /// The denominator of `opaque_name_share`, for combining file measures.
+    #[serde(default)]
+    pub name_scope_weight: u64,
     /// Whether it is a test file by its language's conventions.
     pub is_test: bool,
     /// The lines its inline tests span (1-based, inclusive), for a file that isn't a test file.
@@ -365,6 +371,9 @@ pub struct FunctionMetrics {
     pub external_ratio: Option<f64>,
     /// Mean lines from the function to the top-level definitions of the local names it uses.
     pub definition_span: Option<f64>,
+    /// Share of short, non-conventional identifier uses in this function.
+    #[serde(default)]
+    pub opaque_name_share: Option<f64>,
     /// Comment lines per code line in the function's span, as `Hazards::comment_density` has
     /// it for the file (`None` without code lines in the span).
     #[serde(default)]
@@ -695,6 +704,11 @@ fn measure_file_inner(
     facts.used = used.into_iter().collect();
     facts.globals = globals;
     for f in &mut functions {
+        let start = uses.partition_point(|(line, _)| *line < f.start_line);
+        let end = uses.partition_point(|(line, _)| *line <= f.end_line);
+        let (opaque, total) =
+            name_weights(uses[start..end].iter().map(|(_, name)| (name.as_str(), 1)));
+        f.opaque_name_share = (total > 0).then(|| opaque as f64 / total as f64);
         f.comment_density = crate::hazards::comment_density(&lines, f.start_line, f.end_line);
         f.typing = crate::typing::TypeCounts::over(&lines, f.start_line, f.end_line);
         if let Some(d) = dofs
@@ -717,6 +731,36 @@ fn measure_file_inner(
         .map(|(_, n)| n.as_str())
         .collect();
     let name_uses = outside.len();
+    // Weight occurrences outside function spans more heavily, including class bodies. This is
+    // the lexical location of a use, not a resolved binding or a measure of its visibility.
+    // Sized by the functions themselves: a file that is not UTF-8 has no `lines`.
+    let last = functions.iter().map(|f| f.end_line).max().unwrap_or(0);
+    let mut changes = vec![0i32; last + 2];
+    for f in &functions {
+        let start = f.start_line.min(last);
+        let end = f.end_line + 1;
+        changes[start] += 1;
+        changes[end] -= 1;
+    }
+    let mut inside = 0;
+    for change in &mut changes {
+        inside += *change;
+        *change = inside;
+    }
+    let (opaque, name_scope_weight) = name_weights(
+        uses.iter()
+            .filter(|(line, _)| !in_inline(line))
+            .map(|(line, name)| {
+                let weight = if changes.get(*line).is_some_and(|n| *n > 0) {
+                    1
+                } else {
+                    3
+                };
+                (name.as_str(), weight)
+            }),
+    );
+    let opaque_name_share =
+        (name_scope_weight > 0).then(|| opaque as f64 / name_scope_weight as f64);
     let vocabulary = outside
         .iter()
         .collect::<std::collections::HashSet<_>>()
@@ -739,6 +783,8 @@ fn measure_file_inner(
             test_tokens,
             vocabulary,
             name_uses,
+            opaque_name_share,
+            name_scope_weight,
             is_test,
             test_regions: inline.regions,
             max_cognitive,
@@ -925,6 +971,27 @@ pub fn operation_pairs<'a>(names: impl Iterator<Item = &'a str>) -> Vec<(String,
     pairs
 }
 
+/// Sum identifier-use weights and the part carried by short, non-conventional names.
+fn name_weights<'a>(names: impl Iterator<Item = (&'a str, u64)>) -> (u64, u64) {
+    const CONVENTIONAL: &[&str] = &[
+        "i", "j", "k", "x", "y", "z", "id", "db", "os", "sys", "re", "io", "ui", "ip", "ok", "on",
+        "to", "of", "in", "as", "if", "is", "at", "or", "no", "up", "do",
+    ];
+    let mut opaque = 0;
+    let mut total = 0;
+    for (name, weight) in names {
+        let name = name.trim_matches('_').to_lowercase();
+        if name.is_empty() || matches!(name.as_str(), "self" | "cls") {
+            continue;
+        }
+        total += weight;
+        if name.chars().count() <= 2 && !CONVENTIONAL.contains(&name.as_str()) {
+            opaque += weight;
+        }
+    }
+    (opaque, total)
+}
+
 /// Walk the space tree, recording every function with its enclosing names.
 fn collect_functions<'a>(
     space: &'a FuncSpace,
@@ -952,6 +1019,7 @@ fn collect_functions<'a>(
             local_names: 0,
             external_ratio: None,
             definition_span: None,
+            opaque_name_share: None,
             comment_density: None,
             typing: crate::typing::TypeCounts::default(),
             interface_dof: 0,

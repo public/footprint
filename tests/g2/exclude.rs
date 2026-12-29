@@ -118,6 +118,69 @@ fn in_history(repo: &Path, exclude: &[&str]) -> BTreeSet<String> {
         .collect()
 }
 
+#[test]
+fn name_share_is_in_show_and_join_rows() {
+    let dir = repository("name-share");
+    write(
+        &dir,
+        "sample.py",
+        "def calculate(ab):\n    return ab + ab\n",
+    );
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-q", "-m", "first"]);
+    write(
+        &dir,
+        "sample.py",
+        "def calculate(ab):\n    return ab + ab + 1\n",
+    );
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-q", "-m", "second"]);
+    let project = Project::load(
+        std::slice::from_ref(&dir),
+        &project::Options {
+            history: false,
+            agents_db: None,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let id = project
+        .files
+        .iter()
+        .position(|f| f.path.ends_with("sample.py"))
+        .unwrap();
+    let text = footprint::show::text(&footprint::show::shown(&project.files, &project.graph, id));
+    assert!(text.contains("scope-weighted identifier uses"), "{text}");
+    let commits = mine(
+        &dir,
+        &Options {
+            max_files: 50,
+            exclude: vec![],
+            log_args: vec![],
+        },
+    )
+    .unwrap();
+    let rows = join::join(
+        &dir,
+        &commits,
+        &join::Options {
+            sample: 1,
+            exclude: vec![],
+            hops: 2,
+            include_bots: false,
+        },
+        |_, _| {},
+    )
+    .unwrap();
+    let row = rows.iter().find(|r| r.path == "sample.py").unwrap();
+    let json = serde_json::to_value(row).unwrap();
+    assert!(
+        json["metrics"]["opaque_name_share"].as_f64().is_some(),
+        "{json}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn set(paths: &[&str]) -> BTreeSet<String> {
     paths.iter().map(|s| (*s).to_owned()).collect()
 }

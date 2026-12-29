@@ -442,7 +442,10 @@ these first**: the files to read before the change, best first, with why
 findings about it, its size, complexity, coupling and git history, the files it depends on and the files that depend on it, every
 other file within reach, and its functions with their cognitive and
 cyclomatic complexity, tokens, imported/local names and definition span.
-`--json` gives the same for a program.
+`--json` gives the same for a program. The name measure is the share of short,
+non-conventional identifier uses, weighted by their location inside or outside functions. It
+is a lexical proxy rather than resolved visibility or a finding; see the
+[name-quality trial](../research/38-name-quality.md) for its limits.
 
 The **read these first** list of `fp show` is
 the files the changed ones depend on and the files that depend on them,

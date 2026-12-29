@@ -55,6 +55,19 @@ fn files_are_measured_as_before_the_passes_shared_a_walk() {
             env!("CARGO_MANIFEST_DIR")
         ))
         .unwrap();
-        assert_eq!(String::from_utf8(out.stdout).unwrap(), golden, "{name}");
+        // The golden predates the name measure; the pre-existing fields must still match.
+        // Its own tests check the new file and function values separately.
+        let mut actual: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let file = actual["file"].as_object_mut().unwrap();
+        file.remove("opaque_name_share");
+        file.remove("name_scope_weight");
+        for function in file["functions"].as_array_mut().unwrap() {
+            function
+                .as_object_mut()
+                .unwrap()
+                .remove("opaque_name_share");
+        }
+        let golden: serde_json::Value = serde_json::from_str(&golden).unwrap();
+        assert_eq!(actual, golden, "{name}");
     }
 }

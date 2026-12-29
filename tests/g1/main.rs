@@ -15,3 +15,7 @@ mod review_pointer;
 mod test_links;
 mod test_reach;
 mod validate;
+
+mod opaque_names;
+
+mod name_null;
