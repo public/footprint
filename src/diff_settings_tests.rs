@@ -137,8 +137,8 @@ fn readings(repo: &Repo) -> Vec<(&'static str, String)> {
         )
     };
     let diff = |args: &[&str]| format!("{:?}", git_diff(dir, args));
-    // Measured::load makes the shared fp-tokens-PID-N scratch folders its siblings inspect
-    // under TEST_SCRATCH_LOCK; take it here too.
+    // Measured::load makes a scratch folder in the shared temporary folder; take
+    // TEST_SCRATCH_LOCK like the other tests that call it.
     let measured = {
         let _serial = crate::scratch::TEST_SCRATCH_LOCK
             .lock()

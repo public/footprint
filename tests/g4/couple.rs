@@ -364,6 +364,7 @@ fn binary_mode_only_and_empty_new_files_are_changed_files() {
         &[
             ("bin.dat", "\0\x01"),
             ("tool.sh", "echo hi\n"),
+            ("link.txt", ""),
             ("seed.py", "S = 1\n"),
         ],
         "initial",
@@ -392,6 +393,15 @@ fn binary_mode_only_and_empty_new_files_are_changed_files() {
     branch(&dir, "empty-1", &[("blank.txt", "")]);
     branch(&dir, "empty-2", &[("blank.txt", "")]);
 
+    for name in ["link-1", "link-2"] {
+        git(&dir, &["checkout", "-q", "-b", name, "main"]);
+        std::fs::remove_file(dir.join("link.txt")).unwrap();
+        std::os::unix::fs::symlink("target", dir.join("link.txt")).unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-q", "-m", name]);
+        git(&dir, &["checkout", "-q", "main"]);
+    }
+
     for (a, b, path, reason) in [
         (
             "bin-1",
@@ -406,6 +416,7 @@ fn binary_mode_only_and_empty_new_files_are_changed_files() {
             "both change the mode of tool.sh",
         ),
         ("empty-1", "empty-2", "blank.txt", "both add blank.txt"),
+        ("link-1", "link-2", "link.txt", "both replace link.txt"),
         ("del-1", "del-2", "bin.dat", "both delete bin.dat"),
     ] {
         let v = couple(&dir, &[a, b]);

@@ -662,7 +662,7 @@ fn coauthor_email(value: &str) -> Option<String> {
     } else {
         value.split_whitespace().find(|word| word.contains('@'))?
     };
-    (!email.is_empty()).then(|| email.to_owned())
+    (!email.is_empty() && email.contains('@')).then(|| email.to_owned())
 }
 
 /// Bots by their address: `…[bot]@…`, `bot@…`, `…-bot@…`, `noreply` service accounts.
@@ -961,6 +961,7 @@ mod tests {
             Some("bare@example.com")
         );
         assert_eq!(coauthor_email("no address"), None);
+        assert_eq!(coauthor_email("Junk <not-an-email>"), None);
         assert_eq!(coauthor_email(""), None);
     }
 

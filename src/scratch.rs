@@ -89,8 +89,8 @@ impl LazyScratch {
     }
 }
 
-/// Serializes unit tests that look at folders with one of fp's scratch prefixes in the shared
-/// temporary folder (or that create them while another test looks).
+/// Serializes unit tests whose code makes fp's scratch folders in the shared temporary folder,
+/// so those folders don't overlap between tests.
 #[cfg(test)]
 pub(crate) static TEST_SCRATCH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 

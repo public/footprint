@@ -13,7 +13,10 @@ fn git(dir: &Path, args: &[&str]) {
     let ok = Command::new("git")
         .arg("-C")
         .arg(dir)
-        .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+        .env("GIT_AUTHOR_NAME", "T")
+        .env("GIT_AUTHOR_EMAIL", "t@example.com")
+        .env("GIT_COMMITTER_NAME", "T")
+        .env("GIT_COMMITTER_EMAIL", "t@example.com")
         .args(args)
         .status()
         .unwrap()
@@ -222,17 +225,29 @@ fn co_authors_in_the_trailer_block_count_as_authors() {
         &[("a.py", "X = 4\n")],
         "4\n\nCo-authored-by: Outside <outside@example.com>\n\nNot a trailer block.\n",
     );
+    // A bracketed value without an @ names nobody: it is not an author.
+    commit(
+        &dir,
+        &[("a.py", "X = 5\n")],
+        "5\n\nCo-authored-by: Junk <not-an-email>\n",
+    );
     // A commit whose author looks like a bot stays a bot's commit, even with a human co-author.
-    std::fs::write(dir.join("a.py"), "X = 5\n").unwrap();
+    std::fs::write(dir.join("a.py"), "X = 6\n").unwrap();
     git(&dir, &["add", "-A"]);
     let bot = Command::new("git")
         .arg("-C")
         .arg(&dir)
+        .env("GIT_AUTHOR_NAME", "Bot")
+        .env(
+            "GIT_AUTHOR_EMAIL",
+            "dependabot[bot]@users.noreply.github.com",
+        )
+        .env("GIT_COMMITTER_NAME", "Bot")
+        .env(
+            "GIT_COMMITTER_EMAIL",
+            "dependabot[bot]@users.noreply.github.com",
+        )
         .args([
-            "-c",
-            "user.name=Bot",
-            "-c",
-            "user.email=dependabot[bot]@users.noreply.github.com",
             "commit",
             "-q",
             "-m",

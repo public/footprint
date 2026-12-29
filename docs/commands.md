@@ -110,11 +110,12 @@ A file left out of measuring still counts in the pairs of modules that change to
 towards the limit on the files in one commit.
 
 **The history cache.** Reading history is most of a warm run, so fp keeps what `git log` said about
-each commit in `fp/commits-v2.jsonl` inside the repository's git directory (shared by worktrees,
+each commit in `fp/commits-v3.jsonl` inside the repository's git directory (shared by worktrees,
 never committed), and asks git only for commits not in it. Commits are keyed by id, which is a hash
 of their content, and fp's own rules (modules, excludes, skipped and bot commits) are applied after
 loading, so the cache never goes stale. It is safe to delete at any time; a damaged file is ignored.
-A `fp/commits-v1.jsonl` an earlier fp wrote stays beside it until you delete it, which is safe.
+Cache files earlier fp versions wrote (`fp/commits-v1.jsonl`, `fp/commits-v2.jsonl`) stay beside
+it until you delete them, which is safe.
 `FP_CACHE_DIR=DIR` puts it elsewhere and `FP_CACHE_DIR=off` turns it off.
 
 **The measurement cache.** `fp review` (without `--json`), `check`, `couple` and `plan` without the
@@ -144,7 +145,7 @@ blame's ignored revisions and the like) at git's own defaults, and where it meas
 from a `git archive` export, `core.autocrlf` and `core.eol`. Not held, so these can still move a
 figure: `diff.<driver>.binary`, which like a `binary` attribute makes git count a file as binary;
 `submodule.<name>.ignore`, which can hide a submodule's change (the history cache keeps what was
-counted under it, so after changing it delete `fp/commits-v2.jsonl`); and what your own setup leaves
+counted under it, so after changing it delete `fp/commits-v3.jsonl`); and what your own setup leaves
 out of files or rewrites in them. Files your `core.excludesFile` ignores aren't measured, and in
 those exports your `export-ignore` attributes leave files out and your filters change their bytes.
 

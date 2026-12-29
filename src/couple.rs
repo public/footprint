@@ -49,7 +49,7 @@ pub struct Change {
     /// The commit it shares with the base.
     pub merge_base: String,
     pub files: BTreeMap<String, Vec<(usize, usize)>>,
-    /// What kind of change each file is, for files without line hunks.
+    /// What kind of change each file is; every changed file is in it, with line hunks or without.
     kinds: BTreeMap<String, FileKind>,
 }
 
@@ -59,6 +59,7 @@ enum FileKind {
     Text,
     Add,
     Delete,
+    Replace,
     Mode,
     Binary,
 }
@@ -247,7 +248,9 @@ fn parse_diff(diff: &str) -> ParsedDiff {
     let kinds = meta
         .into_iter()
         .map(|(path, m)| {
-            let kind = if m.added {
+            let kind = if m.added && m.deleted {
+                FileKind::Replace
+            } else if m.added {
                 FileKind::Add
             } else if m.deleted {
                 FileKind::Delete
@@ -582,6 +585,7 @@ fn no_hunk_reason(path: &str, a: FileKind, b: FileKind) -> String {
     match (a, b) {
         (FileKind::Add, FileKind::Add) => format!("both add {path}"),
         (FileKind::Delete, FileKind::Delete) => format!("both delete {path}"),
+        (FileKind::Replace, FileKind::Replace) => format!("both replace {path}"),
         (FileKind::Mode, FileKind::Mode) => format!("both change the mode of {path}"),
         (FileKind::Binary, FileKind::Binary) => format!("both change the binary file {path}"),
         _ => format!("both change {path} without common line changes"),
@@ -611,8 +615,8 @@ fn shared_files(a: &Change, b: &Change, globals: &Globals) -> Option<Signal> {
                     clashes.push(format!("both change line {s} of {path}"));
                 }
             }
-            // No lines to compare: a file both add, delete, change mode or binary, or
-            // change without a hunk.
+            // No lines to compare: a file both add, delete, replace, change mode or binary,
+            // or change without a hunk.
             _ if hunks_a.is_empty() || hunks_b.is_empty() || hunks_a == &[(0, 0)] => {
                 clashes.push(no_hunk_reason(path, kind_a, kind_b));
             }
@@ -1004,13 +1008,17 @@ mod tests {
 
     #[test]
     fn files_without_hunks_keep_the_kind_of_change_they_are() {
-        let diff = "diff --git a/bin.dat b/bin.dat\nindex 1..2 100644\nBinary files a/bin.dat and b/bin.dat differ\ndiff --git a/tool.sh b/tool.sh\nold mode 100644\nnew mode 100755\ndiff --git a/blank.txt b/blank.txt\nnew file mode 100644\nindex 0..1\ndiff --git a/gone.dat b/gone.dat\ndeleted file mode 100644\nindex 1..0\nBinary files a/gone.dat and /dev/null differ\n";
+        let diff = "diff --git a/bin.dat b/bin.dat\nindex 1..2 100644\nBinary files a/bin.dat and b/bin.dat differ\ndiff --git a/tool.sh b/tool.sh\nold mode 100644\nnew mode 100755\ndiff --git a/blank.txt b/blank.txt\nnew file mode 100644\nindex 0..1\ndiff --git a/gone.dat b/gone.dat\ndeleted file mode 100644\nindex 1..0\nBinary files a/gone.dat and /dev/null differ\ndiff --git a/link.txt b/link.txt\ndeleted file mode 100644\nindex 0..0\ndiff --git a/link.txt b/link.txt\nnew file mode 120000\nindex 0..1\n--- /dev/null\n+++ b/link.txt\n@@ -0,0 +1 @@\n+target\n";
         let parsed = parse_diff(diff);
         assert_eq!(parsed.kinds["bin.dat"], FileKind::Binary);
         assert_eq!(parsed.kinds["tool.sh"], FileKind::Mode);
         assert_eq!(parsed.kinds["blank.txt"], FileKind::Add);
         assert_eq!(parsed.kinds["gone.dat"], FileKind::Delete);
-        assert!(parsed.files.values().all(Vec::is_empty));
+        assert_eq!(parsed.kinds["link.txt"], FileKind::Replace);
+        for name in ["bin.dat", "tool.sh", "blank.txt", "gone.dat"] {
+            assert!(parsed.files[name].is_empty(), "{name}");
+        }
+        assert_eq!(parsed.files["link.txt"], [(0, 0)]);
     }
 
     #[test]

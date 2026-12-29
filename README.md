@@ -150,7 +150,7 @@ Details: [docs/events.md](docs/events.md).
   `footprint.calibration.json` at the repository root (and `--dump FILE`), `fp validate` its
   `--json FILE`, `fp install-hooks` the hooks `.git/hooks/pre-commit` and `post-checkout` (an
   existing hook with another interpreter is moved to `<hook>.fp-chained`; `--uninstall` puts it
-  back). On its own, in the repository's git directory: `fp/commits-v2.jsonl`, a cache of what
+  back). On its own, in the repository's git directory: `fp/commits-v3.jsonl`, a cache of what
   `git log` said, and, from `fp plan --pickup` (which the post-checkout hook runs; you never type it), the file `fp-pickup-hinted`, the branches it has
   already hinted about. Under `$XDG_CACHE_HOME/footprint` (else `~/.cache/footprint`): the spans
   of functions per file version (`spans/`) and, with a forge, its summary of what agents did.
