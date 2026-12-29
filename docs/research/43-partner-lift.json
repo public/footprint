@@ -1,0 +1,156 @@
+{
+  "bootstrap_replicates": 2000,
+  "projects": {
+    "footprint": {
+      "all": {
+        "alternative_hits": 108,
+        "alternative_precision": 0.6033519553072626,
+        "baseline_hits": 109,
+        "baseline_precision": 0.6089385474860335,
+        "bootstrap95": [
+          -0.03910614525139665,
+          0.029411764705882353
+        ],
+        "commits": 77,
+        "difference": -0.00558659217877095,
+        "named_each": 179,
+        "overlap": 166,
+        "queries": 133
+      },
+      "head": "5a61027f488f71675d18850ea389b0dae67fe020",
+      "newer": {
+        "alternative_hits": 65,
+        "alternative_precision": 0.6190476190476191,
+        "baseline_hits": 67,
+        "baseline_precision": 0.638095238095238,
+        "bootstrap95": [
+          -0.057692307692307696,
+          0.014705882352941176
+        ],
+        "commits": 44,
+        "difference": -0.01904761904761905,
+        "named_each": 105,
+        "overlap": 97,
+        "queries": 81
+      },
+      "nonmerge_commits": 349,
+      "older": {
+        "alternative_hits": 43,
+        "alternative_precision": 0.581081081081081,
+        "baseline_hits": 42,
+        "baseline_precision": 0.5675675675675675,
+        "bootstrap95": [
+          -0.03896103896103896,
+          0.08333333333333333
+        ],
+        "commits": 33,
+        "difference": 0.013513513513513514,
+        "named_each": 74,
+        "overlap": 69,
+        "queries": 52
+      },
+      "skipped_over_50": 4
+    },
+    "microforge": {
+      "all": {
+        "alternative_hits": 319,
+        "alternative_precision": 0.5547826086956522,
+        "baseline_hits": 367,
+        "baseline_precision": 0.6382608695652174,
+        "bootstrap95": [
+          -0.11056910569105691,
+          -0.05704697986577181
+        ],
+        "commits": 228,
+        "difference": -0.08347826086956522,
+        "named_each": 575,
+        "overlap": 407,
+        "queries": 392
+      },
+      "head": "f771d4594625d20b3f4c875fb9153ceb88855d20",
+      "newer": {
+        "alternative_hits": 140,
+        "alternative_precision": 0.5204460966542751,
+        "baseline_hits": 171,
+        "baseline_precision": 0.6356877323420075,
+        "bootstrap95": [
+          -0.15953307392996108,
+          -0.06985294117647059
+        ],
+        "commits": 120,
+        "difference": -0.11524163568773234,
+        "named_each": 269,
+        "overlap": 174,
+        "queries": 207
+      },
+      "nonmerge_commits": 672,
+      "older": {
+        "alternative_hits": 179,
+        "alternative_precision": 0.5849673202614379,
+        "baseline_hits": 196,
+        "baseline_precision": 0.6405228758169934,
+        "bootstrap95": [
+          -0.08955223880597014,
+          -0.02616279069767442
+        ],
+        "commits": 108,
+        "difference": -0.05555555555555555,
+        "named_each": 306,
+        "overlap": 233,
+        "queries": 185
+      },
+      "skipped_over_50": 0
+    },
+    "wicket": {
+      "all": {
+        "alternative_hits": 344,
+        "alternative_precision": 0.5134328358208955,
+        "baseline_hits": 450,
+        "baseline_precision": 0.6716417910447762,
+        "bootstrap95": [
+          -0.18931297709923664,
+          -0.1248097412480974
+        ],
+        "commits": 357,
+        "difference": -0.1582089552238806,
+        "named_each": 670,
+        "overlap": 430,
+        "queries": 556
+      },
+      "head": "df6649304d714ed51ceb591e0e77f51f0f192b4c",
+      "newer": {
+        "alternative_hits": 316,
+        "alternative_precision": 0.5553602811950791,
+        "baseline_hits": 407,
+        "baseline_precision": 0.7152899824253075,
+        "bootstrap95": [
+          -0.19725557461406518,
+          -0.12173913043478261
+        ],
+        "commits": 279,
+        "difference": -0.15992970123022848,
+        "named_each": 569,
+        "overlap": 369,
+        "queries": 471
+      },
+      "nonmerge_commits": 2356,
+      "older": {
+        "alternative_hits": 28,
+        "alternative_precision": 0.27722772277227725,
+        "baseline_hits": 43,
+        "baseline_precision": 0.42574257425742573,
+        "bootstrap95": [
+          -0.23529411764705882,
+          -0.06593406593406594
+        ],
+        "commits": 78,
+        "difference": -0.1485148514851485,
+        "named_each": 101,
+        "overlap": 61,
+        "queries": 85
+      },
+      "skipped_over_50": 30
+    }
+  },
+  "seed": 20261229
+}
