@@ -1,0 +1,138 @@
+[
+  {
+    "run": "cursor__run-0__HKUDS__nanobot-4048",
+    "start": 56
+  },
+  {
+    "run": "fable-5__run-0__HKUDS__nanobot-4048",
+    "start": 0
+  },
+  {
+    "run": "opus-5__run-0__HKUDS__nanobot-4129",
+    "start": 8
+  },
+  {
+    "run": "qwen3.6-35b-a3b__run-0__HKUDS__nanobot-4129",
+    "start": 48
+  },
+  {
+    "run": "opus-5__run-0__HKUDS__nanobot-4274",
+    "start": 16
+  },
+  {
+    "run": "deepseek-v4-pro__run-0__HKUDS__nanobot-4274",
+    "start": 0
+  },
+  {
+    "run": "qwen3.5-35b-a3b__run-0__Soju06__codex-lb-744",
+    "start": 32
+  },
+  {
+    "run": "qwen3.6-35b-a3b__run-0__Soju06__codex-lb-744",
+    "start": 0
+  },
+  {
+    "run": "qwen3.5-35b-a3b__run-0__agno-agi__agno-8148",
+    "start": 56
+  },
+  {
+    "run": "fable-5__run-0__agno-agi__agno-8148",
+    "start": 64
+  },
+  {
+    "run": "e5094ea6-4289-4d8b-953d-d3ab9c99b168",
+    "start": 72
+  },
+  {
+    "run": "7d3c2c1e-5465-40ce-8e62-ec224320b8d7",
+    "start": 0
+  },
+  {
+    "run": "a0b770fc-e6eb-45be-909c-a53e70066f99",
+    "start": 24
+  },
+  {
+    "run": "a626aa65-018e-4553-9955-9b724a8ab4f4",
+    "start": 184
+  },
+  {
+    "run": "cursor__run-0__harbor-framework__harbor-1764",
+    "start": 16
+  },
+  {
+    "run": "qwen3.5-35b-a3b__run-0__harbor-framework__harbor-1764",
+    "start": 96
+  },
+  {
+    "run": "a31f89a3-c1c0-4fa5-b9b1-031f01012067",
+    "start": 96
+  },
+  {
+    "run": "fcec8cd9-36fa-414d-b934-635451d332dc",
+    "start": 64
+  },
+  {
+    "run": "eee2bd87-fc6d-477b-858f-75203c1da507",
+    "start": 128
+  },
+  {
+    "run": "swan-cli-normalized-r2--claude-code--run-1--hiero-ledger__hiero-sdk-python-1914_interface",
+    "start": 32
+  },
+  {
+    "run": "minimax-m3__run-0__kestra-io__kestra-16450",
+    "start": 144
+  },
+  {
+    "run": "mimo-v2.5-pro__run-0__kestra-io__kestra-16450",
+    "start": 120
+  },
+  {
+    "run": "glm-5.2__run-0__langchain-ai__deepagents-3866",
+    "start": 16
+  },
+  {
+    "run": "codex__run-0__langchain-ai__deepagents-3866",
+    "start": 8
+  },
+  {
+    "run": "deepseek-v4-pro__run-0__langchain4j__langchain4j-5315",
+    "start": 56
+  },
+  {
+    "run": "glm-5.2__run-0__langchain4j__langchain4j-5315",
+    "start": 0
+  },
+  {
+    "run": "sonnet-5__run-0__langchain4j__langchain4j-5328",
+    "start": 128
+  },
+  {
+    "run": "claude-code__run-0__langchain4j__langchain4j-5328",
+    "start": 32
+  },
+  {
+    "run": "gpt-5.6-luna__run-0__langchain4j__langchain4j-5367",
+    "start": 8
+  },
+  {
+    "run": "deepseek-v4-pro__run-0__langchain4j__langchain4j-5367",
+    "start": 112
+  },
+  {
+    "run": "minimax-m3__run-0__livekit__agents-5944",
+    "start": 96
+  },
+  {
+    "run": "qwen3.6-27b__run-0__livekit__agents-5944",
+    "start": 56
+  },
+  {
+    "run": "qwen3.6-27b__run-0__openrewrite__rewrite-7784",
+    "start": 128
+  },
+  {
+    "run": "fable-5__run-0__openrewrite__rewrite-7784",
+    "start": 0
+  }
+]
