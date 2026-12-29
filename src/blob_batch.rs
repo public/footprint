@@ -1,12 +1,26 @@
 //! One lazy, long-lived `git cat-file --batch` reader for the object ids and paths a command
 //! asks about, with a one-by-one `git cat-file blob` fallback when the batch can't answer.
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 /// The most `answers` reserves before the bytes of an object have arrived.
 const FIRST_RESERVE: usize = 1 << 20;
+
+/// A name whose blob exists in the tree (`<rev>:<path>`) or object id that git could not read,
+/// as opposed to one that is not there at all.
+#[derive(Debug)]
+pub(crate) struct Unreadable(pub(crate) String);
+
+impl std::fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unreadable {}
 
 /// What `git cat-file --batch` answered (`stdout`) for each of `specs`, as the reader expects
 /// it: `Some` where git gave an answer, `None` for the whole batch where an answer isn't as
@@ -76,6 +90,9 @@ pub(crate) struct BlobReader {
     git: PathBuf,
     child: Option<BatchChild>,
     dead: bool,
+    /// Blob paths (`<rev>` -> path -> is a blob) in trees already looked at to tell a path
+    /// that isn't there from a blob git can't read.
+    trees: HashMap<String, HashMap<Vec<u8>, bool>>,
 }
 
 impl BlobReader {
@@ -89,6 +106,7 @@ impl BlobReader {
             git,
             child: None,
             dead: false,
+            trees: HashMap::new(),
         }
     }
 
@@ -168,9 +186,102 @@ impl BlobReader {
 
     /// The blob's text, lossy as `git show <rev>:<path>` printed it, or `None` when it isn't
     /// there.
+    #[cfg(test)]
     pub(crate) fn text(&mut self, spec: &str) -> Option<String> {
         self.bytes(spec)
             .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// The blob's bytes, or `None` when git has no file at that path (absent, a tree or a
+    /// submodule); `Err` when a blob is there in the tree but git can't read it.
+    pub(crate) fn checked_bytes(&mut self, spec: &str) -> Result<Option<Vec<u8>>, Unreadable> {
+        if let Some(bytes) = self.bytes(spec) {
+            return Ok(Some(bytes));
+        }
+        let is_blob = match spec.split_once(':') {
+            Some((rev, path)) if !rev.is_empty() => self
+                .tree_entry_is_blob(rev, path)
+                .map_err(|why| Unreadable(format!("git cat-file blob {spec}: {why}")))?,
+            // A bare object id that gave no bytes is an unreadable object; an index path has
+            // no tree here to tell it apart.
+            None => true,
+            Some(_) => true,
+        };
+        if is_blob {
+            Err(self.unreadable(spec))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// The blob's checked text, lossy as git prints it; see [`Self::checked_bytes`].
+    pub(crate) fn checked_text(&mut self, spec: &str) -> Result<Option<String>, Unreadable> {
+        Ok(self
+            .checked_bytes(spec)?
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))
+    }
+
+    /// Whether `path` is a blob in `rev`'s tree. A directory or submodule is not a file.
+    fn tree_entry_is_blob(&mut self, rev: &str, path: &str) -> Result<bool, String> {
+        if !self.trees.contains_key(rev) {
+            let out = Command::new(&self.git)
+                .arg("-C")
+                .arg(&self.repo)
+                .args(["ls-tree", "-r", "-z", "--full-tree", rev])
+                .output()
+                .map_err(|e| format!("git ls-tree {rev}: {e}"))?;
+            if !out.status.success() {
+                return Err(format!(
+                    "git ls-tree {rev}: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ));
+            }
+            let mut entries = HashMap::new();
+            for record in out.stdout.split(|&b| b == 0) {
+                if record.is_empty() {
+                    continue;
+                }
+                let Some(tab) = record.iter().position(|&b| b == b'\t') else {
+                    return Err(format!("git ls-tree {rev}: unexpected record"));
+                };
+                let mut fields = record[..tab].split(|&b| b == b' ');
+                let _mode = fields.next();
+                let kind = fields.next().unwrap_or_default();
+                entries.insert(record[tab + 1..].to_vec(), kind == b"blob");
+            }
+            if self.trees.len() >= 4 {
+                self.trees.clear();
+            }
+            self.trees.insert(rev.to_owned(), entries);
+        }
+        Ok(self
+            .trees
+            .get(rev)
+            .and_then(|entries| entries.get(path.as_bytes()))
+            .copied()
+            .unwrap_or(false))
+    }
+
+    /// The reason git gives for a blob it can't read.
+    fn unreadable(&self, spec: &str) -> Unreadable {
+        let why = match Command::new(&self.git)
+            .arg("-C")
+            .arg(&self.repo)
+            .args(["cat-file", "blob", spec])
+            .output()
+        {
+            Ok(out) if !out.status.success() => {
+                let text = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+                if text.is_empty() {
+                    "object unavailable".to_owned()
+                } else {
+                    text
+                }
+            }
+            Ok(_) => "object unavailable".to_owned(),
+            Err(e) => e.to_string(),
+        };
+        Unreadable(format!("git cat-file blob {spec}: {why}"))
     }
 }
 
@@ -400,6 +511,57 @@ exec git \"$@\"\n",
         let calls = calls(&log);
         assert_eq!(calls.len(), 1, "one batch for every request: {calls:?}");
         assert!(calls[0].iter().any(|a| a == "--batch"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn checked_tells_a_missing_file_from_a_blob_git_cant_read() {
+        within(
+            "checked_tells_a_missing_file_from_a_blob_git_cant_read",
+            checked_tells_a_missing_file_from_a_blob_git_cant_read_body,
+        );
+    }
+
+    #[cfg(unix)]
+    fn checked_tells_a_missing_file_from_a_blob_git_cant_read_body() {
+        let root = git_repo(
+            "checked",
+            &[("a.py", "one\n"), ("dir.py/inner.py", "x = 1\n")],
+        );
+        let blob = run_git(&root, &["rev-parse", "HEAD:a.py"]);
+        let mut reader = BlobReader::new(&root);
+        assert_eq!(
+            reader.checked_text("HEAD:a.py").unwrap().as_deref(),
+            Some("one\n")
+        );
+        assert_eq!(reader.checked_bytes("HEAD:absent.py").unwrap(), None);
+        assert_eq!(
+            reader.checked_bytes("HEAD:dir.py").unwrap(),
+            None,
+            "a tree is no file"
+        );
+        std::fs::remove_file(
+            root.join(".git")
+                .join("objects")
+                .join(&blob[..2])
+                .join(&blob[2..]),
+        )
+        .unwrap();
+        let mut reader = BlobReader::new(&root);
+        let err = reader.checked_bytes("HEAD:a.py").unwrap_err();
+        let text = err.to_string();
+        assert!(text.starts_with("git cat-file blob HEAD:a.py: "), "{text}");
+        assert!(text.contains("bad file"), "git's reason is kept: {text}");
+        assert_eq!(
+            reader.checked_bytes("HEAD:absent.py").unwrap(),
+            None,
+            "a missing path is still no file beside a lost blob"
+        );
+        assert_eq!(
+            reader.checked_bytes("HEAD:dir.py").unwrap(),
+            None,
+            "a tree is still no file beside a lost blob"
+        );
     }
 
     #[cfg(unix)]

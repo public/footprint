@@ -189,7 +189,7 @@ fn placement_and_symbols(
     code: &[usize],
     relative: &dyn Fn(&str) -> Option<String>,
     v: &mut BTreeMap<&'static str, f64>,
-) {
+) -> Result<(), String> {
     let hunks = patch_hunks(&task.patch);
     let lines = patch_lines_by_file(&task.patch);
     let (mut n, mut span, mut gap, mut rel) = (0usize, 0usize, 0usize, 0.0f64);
@@ -219,7 +219,7 @@ fn placement_and_symbols(
         }
         if let Some((all, added)) = lines.get(&path) {
             changed.extend(crate::symbols::identifiers(f.language, all));
-            let known: BTreeSet<String> = before(&path)
+            let known: BTreeSet<String> = before(&path)?
                 .map(|t| {
                     crate::symbols::identifiers(f.language, &t)
                         .into_iter()
@@ -250,6 +250,7 @@ fn placement_and_symbols(
     if let Some(share) = comment_share(comments, added_total) {
         v.insert("comment_share_added", share);
     }
+    Ok(())
 }
 
 /// The share of a change's added code lines that are comment-only: `None` when it adds no
@@ -424,9 +425,15 @@ enum Side {
 }
 
 /// A file's text before the change: the identifiers it already used.
-type Before<'a> = &'a mut dyn FnMut(&str) -> Option<String>;
+type Before<'a> = &'a mut dyn FnMut(&str) -> Result<Option<String>, String>;
 
-fn measure(p: &Project, repo_dir: &Path, task: &Task, side: Side, before: Before) -> TaskCode {
+fn measure(
+    p: &Project,
+    repo_dir: &Path,
+    task: &Task,
+    side: Side,
+    before: Before,
+) -> Result<TaskCode, String> {
     let relative = crate::overview::relative_to(&p.base);
     let index: HashMap<String, usize> = p
         .files
@@ -538,7 +545,7 @@ fn measure(p: &Project, repo_dir: &Path, task: &Task, side: Side, before: Before
         .map(|path| modules.of(path))
         .collect();
     v.insert("modules_spanned", mods.len() as f64);
-    placement_and_symbols(p, before, task, &code, &relative, &mut v);
+    placement_and_symbols(p, before, task, &code, &relative, &mut v)?;
     let files = code
         .iter()
         .filter_map(|&i| {
@@ -550,11 +557,11 @@ fn measure(p: &Project, repo_dir: &Path, task: &Task, side: Side, before: Before
             Some((relative(&p.files[i].path)?, per_file))
         })
         .collect();
-    TaskCode {
+    Ok(TaskCode {
         instance_id: task.instance_id.clone(),
         values: v,
         files,
-    }
+    })
 }
 
 /// Each outcome's per-task score: the median of an agent configuration's runs (a model in a
@@ -887,12 +894,19 @@ fn measure_at<'a>(
             return ts.len();
         }
     };
+    let mut skipped = 0;
     match side {
         Side::Base => {
             for &t in ts {
-                let mut before = |path: &str| std::fs::read_to_string(tree.join(path)).ok();
-                let m = measure(&p, &tree, t, side, &mut before);
-                out.push((t, m));
+                let mut before =
+                    |path: &str| Ok::<_, String>(std::fs::read_to_string(tree.join(path)).ok());
+                match measure(&p, &tree, t, side, &mut before) {
+                    Ok(m) => out.push((t, m)),
+                    Err(e) => {
+                        crate::sanitize::eprintln(format_args!("\nfp: {repo} {commit}: {e}"));
+                        skipped += 1;
+                    }
+                }
             }
         }
         Side::Head => {
@@ -903,13 +917,22 @@ fn measure_at<'a>(
                 .1;
             for &t in ts {
                 let base = &t.base_commit;
-                let mut before = |path: &str| blobs.text(&format!("{base}:{path}"));
-                let m = measure(&p, &tree, t, side, &mut before);
-                out.push((t, m));
+                let mut before = |path: &str| {
+                    blobs
+                        .checked_text(&format!("{base}:{path}"))
+                        .map_err(|e| e.0)
+                };
+                match measure(&p, &tree, t, side, &mut before) {
+                    Ok(m) => out.push((t, m)),
+                    Err(e) => {
+                        crate::sanitize::eprintln(format_args!("\nfp: {repo} {commit}: {e}"));
+                        skipped += 1;
+                    }
+                }
             }
         }
     }
-    0
+    skipped
 }
 
 pub fn analyse(
@@ -1685,5 +1708,77 @@ mod tests {
             "a scratch folder was left behind or the existing one removed"
         );
         assert!(marker.exists(), "the existing scratch folder was removed");
+    }
+
+    #[test]
+    fn a_lost_base_blob_leaves_the_head_change_out_as_unmeasured() {
+        within(
+            "a_lost_base_blob_leaves_the_head_change_out_as_unmeasured",
+            a_lost_base_blob_leaves_the_head_change_out_as_unmeasured_body,
+        );
+    }
+
+    fn a_lost_base_blob_leaves_the_head_change_out_as_unmeasured_body() {
+        let _serial = crate::scratch::TEST_SCRATCH_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let root = std::env::temp_dir().join(format!("fp-tokens-lost-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let _scratch = Scratch::new(root.clone());
+        let git = |args: &[&str]| -> String {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {:?}", out.stderr);
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        git(&["init", "-q"]);
+        std::fs::write(root.join("a.py"), "def kept():\n    return kept_value\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "base"]);
+        let base = git(&["rev-parse", "HEAD"]).trim().to_owned();
+        let lost = git(&["rev-parse", &format!("{base}:a.py")])
+            .trim()
+            .to_owned();
+        std::fs::write(
+            root.join("a.py"),
+            "def kept():\n    return kept_value + fresh_value\n",
+        )
+        .unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "head"]);
+        let head = git(&["rev-parse", "HEAD"]).trim().to_owned();
+        let patch = git(&["diff", &base, &head]);
+        let object = root
+            .join(".git")
+            .join("objects")
+            .join(&lost[..2])
+            .join(&lost[2..]);
+        std::fs::remove_file(object).unwrap();
+        let task = Task {
+            instance_id: "lost".into(),
+            repo: "lost".into(),
+            base_commit: base.clone(),
+            head_commit: Some(head),
+            patch,
+        };
+        let mut by_snapshot: BTreeMap<(String, String), Vec<&Task>> = BTreeMap::new();
+        by_snapshot
+            .entry(("lost".into(), base))
+            .or_default()
+            .push(&task);
+        let repo = root.clone();
+        let (measured, skipped) =
+            measure_snapshots(&by_snapshot, |_| Ok(repo.clone()), &mut |_, _, _| {});
+        assert_eq!(skipped, 1);
+        assert!(
+            measured.is_empty(),
+            "a change with a lost base blob is left out"
+        );
     }
 }

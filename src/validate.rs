@@ -460,6 +460,7 @@ pub fn validate(
     let mut periods = Vec::new();
     let mut skipped = Vec::new();
     let mut changes: Vec<ChangeRow> = Vec::new();
+    let mut unreadable = 0usize;
     let mut blobs = crate::blob_batch::BlobReader::new(repo);
     for (i, &start) in starts.iter().enumerate() {
         progress("validating", i + 1, starts.len());
@@ -499,7 +500,15 @@ pub fn validate(
             if !observed(change.time, measured.head_time, window) {
                 continue;
             }
-            let changed = changed_files(repo, &change.parent, &change.commit, &mut blobs)?;
+            let changed = match changed_files(repo, &change.parent, &change.commit, &mut blobs) {
+                Ok(changed) => changed,
+                Err(e) if e.downcast_ref::<crate::blob_batch::Unreadable>().is_some() => {
+                    crate::sanitize::eprintln(format_args!("\nfp: this {}: {e}", change.commit));
+                    unreadable += 1;
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
             let added = review::added_of(repo, &tests, complex, &changed);
             let fixed_later = measured.fixed_within(change, window);
             rows.push(change_row(
@@ -543,11 +552,11 @@ pub fn validate(
             from: date_of(measured.span_from),
             to: date_of(measured.head_time),
             changes: measured.span_changes,
-            measured: measured.changes.len(),
+            measured: measured.changes.len().saturating_sub(unreadable),
         },
         periods,
         skipped,
-        changes_not_measured: measured.not_measured,
+        changes_not_measured: measured.not_measured + unreadable,
         total,
         changes,
     })
@@ -845,8 +854,12 @@ fn changed_files(
         if crate::lang::Language::of(Path::new(&name)).is_none() {
             continue;
         }
-        let before = blobs.bytes(&format!("{parent}:{name}"));
-        let after = blobs.bytes(&format!("{commit}:{name}"));
+        let before = blobs
+            .checked_bytes(&format!("{parent}:{name}"))
+            .map_err(anyhow::Error::new)?;
+        let after = blobs
+            .checked_bytes(&format!("{commit}:{name}"))
+            .map_err(anyhow::Error::new)?;
         out.push((name, before, after));
     }
     Ok(out)
@@ -1363,6 +1376,85 @@ mod tests {
         assert_eq!(
             file_to_dir["d.py/inner.py"],
             (None, Some(b"x = 1\n".to_vec()))
+        );
+    }
+
+    #[test]
+    fn a_lost_blob_on_either_side_is_an_error_in_changed_files() {
+        within(
+            "a_lost_blob_on_either_side_is_an_error_in_changed_files",
+            a_lost_blob_on_either_side_is_an_error_in_changed_files_body,
+        );
+    }
+
+    fn a_lost_blob_on_either_side_is_an_error_in_changed_files_body() {
+        let repo = std::env::temp_dir().join(format!("fp-validate-lost-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        std::fs::create_dir_all(&repo).unwrap();
+        let _scratch = Scratch::new(repo.clone());
+        let git = |args: &[&str]| -> String {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {:?}", out.stderr);
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        let remove_blob = |oid: &str| {
+            let path = repo
+                .join(".git")
+                .join("objects")
+                .join(&oid[..2])
+                .join(&oid[2..]);
+            std::fs::remove_file(path).unwrap();
+        };
+        git(&["init", "-q"]);
+        std::fs::write(repo.join("old.py"), "x = 1\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "a"]);
+        let a = git(&["rev-parse", "HEAD"]).trim().to_owned();
+        std::fs::write(repo.join("old.py"), "x = 1\ny = 2\n").unwrap();
+        std::fs::write(repo.join("fresh.py"), "z = 3\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "b"]);
+        let b = git(&["rev-parse", "HEAD"]).trim().to_owned();
+        let old_base = git(&["rev-parse", &format!("{a}:old.py")])
+            .trim()
+            .to_owned();
+        // A file missing at the parent and present at the commit is not an error.
+        let empty = git(&["hash-object", "-t", "tree", "/dev/null"])
+            .trim()
+            .to_owned();
+        let mut blobs = crate::blob_batch::BlobReader::new(&repo);
+        let added = changed_files(&repo, &empty, &b, &mut blobs).unwrap();
+        assert!(added.iter().any(|(name, before, after)| {
+            name == "fresh.py" && before.is_none() && after.as_deref() == Some(b"z = 3\n")
+        }));
+        remove_blob(&old_base);
+        let mut blobs = crate::blob_batch::BlobReader::new(&repo);
+        let err = changed_files(&repo, &a, &b, &mut blobs).unwrap_err();
+        let text = format!("{err:#}");
+        assert!(
+            text.contains(&format!("git cat-file blob {a}:old.py")),
+            "{text}"
+        );
+        std::fs::write(repo.join("tail.py"), "w = 4\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "c"]);
+        let c = git(&["rev-parse", "HEAD"]).trim().to_owned();
+        let lost = git(&["rev-parse", &format!("{c}:tail.py")])
+            .trim()
+            .to_owned();
+        remove_blob(&lost);
+        let mut blobs = crate::blob_batch::BlobReader::new(&repo);
+        let err = changed_files(&repo, &b, &c, &mut blobs).unwrap_err();
+        let text = format!("{err:#}");
+        assert!(
+            text.contains(&format!("git cat-file blob {c}:tail.py")),
+            "{text}"
         );
     }
 }
