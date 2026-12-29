@@ -18,7 +18,8 @@
 //!   file that defines it, as for Rust.
 //! - A script (a file outside any package) finds modules beside it, as Python puts its
 //!   directory first on the import path; and when several files share a module name, the one
-//!   beside the importer is preferred.
+//!   beside the importer or in its project is preferred, and none is linked when that does
+//!   not tell them apart.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -213,23 +214,41 @@ impl<'a> Scoped<'a> {
             .any(|d| d.join(second).is_dir() || self.by_stem.contains_key(&d.join(second)))
     }
 
-    /// The files that are `module`. When several are (loose scripts with the same name and no
-    /// project root to tell them apart), the one beside the importer if there is one.
+    /// The files that are `module`. When several are, the one beside the importer if there is
+    /// exactly one, else the one in the importer's project if there is exactly one; when
+    /// neither tells them apart, none (no guessed link).
     fn exact(&self, file: FileId, module: &str) -> Option<Vec<FileId>> {
         let found = self.modules.get(module.trim_matches('.'));
-        if found.len() > 1
-            && let Some(place) = self.places.get(&file)
-        {
-            let beside: Vec<FileId> = found
-                .iter()
-                .copied()
-                .filter(|f| self.places.get(f).is_some_and(|p| p.dir == place.dir))
-                .collect();
-            if beside.len() == 1 {
-                return Some(beside);
+        match found.len() {
+            0 => None,
+            1 => Some(found),
+            _ => {
+                let place = self.places.get(&file)?;
+                let beside: Vec<FileId> = found
+                    .iter()
+                    .copied()
+                    .filter(|f| self.places.get(f).is_some_and(|p| p.dir == place.dir))
+                    .collect();
+                if beside.len() == 1 {
+                    return Some(beside);
+                }
+                if let Some(root) = &place.import_root {
+                    let same: Vec<FileId> = found
+                        .iter()
+                        .copied()
+                        .filter(|f| {
+                            self.places
+                                .get(f)
+                                .is_some_and(|p| p.import_root.as_ref() == Some(root))
+                        })
+                        .collect();
+                    if same.len() == 1 {
+                        return Some(same);
+                    }
+                }
+                None
             }
         }
-        (!found.is_empty()).then_some(found)
     }
 
     /// For a file outside any package (a script), the module beside it: `import helper` from

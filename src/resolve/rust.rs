@@ -70,19 +70,52 @@ impl<'a> Scoped<'a> {
             let Some(location) = packages.locate(Path::new(&file.path)) else {
                 continue;
             };
-            modules.add(key(&location.krate, &location.module), id);
-            // A file directly in `tests/` (or `benches/`, `examples/`, `src/bin/`) is a crate
-            // root, and also a module the other roots there can declare (`mod common;`).
-            if location.module.is_empty()
-                && ["#src/bin", "#tests", "#benches", "#examples"]
-                    .iter()
-                    .any(|r| location.krate.ends_with(r))
-                && let Some(stem) = Path::new(&file.path).file_stem().and_then(|s| s.to_str())
-                && stem != "main"
-            {
-                modules.add(key(&location.krate, stem), id);
-            }
             locations.insert(id, location);
+        }
+        let shared_trees: HashSet<String> = locations
+            .values()
+            .filter_map(|l| l.shared.clone())
+            .collect();
+        let mut shared_modules: HashMap<String, Vec<(String, FileId)>> = HashMap::new();
+        for (&id, location) in &locations {
+            modules.add(key(&location.krate, &location.module), id);
+            if let Some(base) = &location.shared {
+                // A file directly in a target directory (`tests/`, `benches/`,
+                // `examples/`, `src/bin/`) is a crate root, and also a module the sibling
+                // roots there can declare (`mod common;`).
+                if location.module.is_empty()
+                    && let Some(stem) = Path::new(&files[id].path)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                    && stem != "main"
+                {
+                    modules.add(key(base, stem), id);
+                    shared_modules
+                        .entry(base.clone())
+                        .or_default()
+                        .push((stem.to_owned(), id));
+                }
+            }
+        }
+        for (&id, location) in &locations {
+            if shared_trees.contains(&location.krate) && !location.module.is_empty() {
+                shared_modules
+                    .entry(location.krate.clone())
+                    .or_default()
+                    .push((location.module.clone(), id));
+            }
+        }
+        // Each direct root has its own crate tree, holding the shared directory's helper
+        // modules and sibling roots.
+        for location in locations.values() {
+            let Some(base) = &location.shared else {
+                continue;
+            };
+            if let Some(entries) = shared_modules.get(base) {
+                for (module, id) in entries {
+                    modules.add(key(&location.krate, module), *id);
+                }
+            }
         }
         let placed = Placed::new(files, &by_path, &mut locations, &mut modules);
         let known = locations.values().map(|l| l.krate.clone()).collect();

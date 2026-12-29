@@ -19,6 +19,10 @@ pub(super) struct Location {
     pub edition_2015: bool,
     /// The package's directory, as `Packages` knows it.
     pub package: PathBuf,
+    /// For a file directly in a target directory (`src/bin`, `tests`, `benches`,
+    /// `examples`), the key of that directory's shared module tree. The file's own crate
+    /// root is separate; it can still declare the shared helper modules and sibling roots.
+    pub shared: Option<String>,
 }
 
 /// A dependency of a package, as its manifest declares it.
@@ -165,19 +169,44 @@ fn place(
         module,
         edition_2015: package.edition_2015,
         package: dir.to_path_buf(),
+        shared: None,
     };
     let target = |root: &str, rest: &[&str]| {
-        let module = match rest {
-            [] | [_] => String::new(),
-            [dir, inner @ ..] if is_target_dir(&format!("{root}/{dir}")) => module_of(inner),
-            _ => module_of(rest),
+        let location = |key: String, module: String, shared: Option<String>| Location {
+            krate: crate_key(dir, &key),
+            module,
+            edition_2015: package.edition_2015,
+            package: dir.to_path_buf(),
+            shared,
         };
-        at(root, module)
+        match rest {
+            [] => at(root, String::new()),
+            // A file directly in a target directory is its own crate root. Its sibling
+            // files and helper modules live in the directory's shared module tree.
+            [file] => location(
+                format!("{root}/{file}"),
+                String::new(),
+                Some(crate_key(dir, root)),
+            ),
+            // A subdirectory with `main.rs` is its own crate: everything under it is that
+            // crate's module tree, not the directory's shared one.
+            [name, inner @ ..] if is_target_dir(&format!("{root}/{name}")) => {
+                location(format!("{root}/{name}"), module_of(inner), None)
+            }
+            _ => at(root, module_of(rest)),
+        }
     };
     let rel = parts.join("/");
     let roots = || std::iter::once(&package.lib_path).chain(&package.bin_paths);
     if roots().any(|r| *r == rel) {
-        return at(parent(&rel), String::new());
+        // Targets named in the manifest normally share their directory's tree (a library
+        // and binary in `src`), except under the target directories, where each target has
+        // its own tree as Cargo discovers them.
+        return match parts {
+            ["src", "bin", rest @ ..] => target("src/bin", rest),
+            [dir @ ("tests" | "benches" | "examples"), rest @ ..] => target(dir, rest),
+            _ => at(parent(&rel), String::new()),
+        };
     }
     match parts {
         ["src", "bin", rest @ ..] => return target("src/bin", rest),
@@ -371,13 +400,35 @@ mod tests {
             module: module.into(),
             edition_2015: false,
             package: dir.into(),
+            shared: None,
         };
         assert_eq!(p(&["src", "lib.rs"]), loc("pkg#src", ""));
         assert_eq!(p(&["src", "a", "b.rs"]), loc("pkg#src", "a::b"));
         assert_eq!(p(&["src", "bin", "tool.rs"]).module, "");
+        assert_eq!(p(&["src", "bin", "tool.rs"]).krate, "pkg#src/bin/tool.rs");
+        assert_eq!(
+            p(&["src", "bin", "tool.rs"]).shared.as_deref(),
+            Some("pkg#src/bin")
+        );
+        assert_ne!(
+            p(&["src", "bin", "one.rs"]).krate,
+            p(&["src", "bin", "two.rs"]).krate
+        );
+        assert_eq!(
+            p(&["src", "bin", "tool", "main.rs"]).krate,
+            "pkg#src/bin/tool"
+        );
         assert_eq!(p(&["src", "bin", "tool", "main.rs"]).module, "");
+        assert_eq!(p(&["src", "bin", "tool", "main.rs"]).shared, None);
+        assert_eq!(
+            p(&["src", "bin", "tool", "cli.rs"]).krate,
+            "pkg#src/bin/tool"
+        );
         assert_eq!(p(&["src", "bin", "tool", "cli.rs"]).module, "cli");
-        assert_eq!(p(&["tests", "it.rs"]), loc("pkg#tests", ""));
+        assert_eq!(p(&["tests", "it.rs"]).krate, "pkg#tests/it.rs");
+        assert_eq!(p(&["tests", "it.rs"]).module, "");
+        assert_eq!(p(&["tests", "it.rs"]).shared.as_deref(), Some("pkg#tests"));
+        assert_eq!(p(&["tests", "common", "mod.rs"]).krate, "pkg#tests");
         assert_eq!(p(&["tests", "common", "mod.rs"]).module, "common");
         assert_eq!(p(&["build.rs"]), loc("pkg#build.rs", ""));
     }
@@ -397,7 +448,8 @@ mod tests {
         assert_eq!(p(&["src", "gen_main.rs"]).krate, "odd#src");
         assert_eq!(p(&["src", "local.rs"]).module, "local");
         assert_eq!(p(&["build.rs"]).krate, "odd#build.rs");
-        assert_eq!(p(&["tests", "t.rs"]).krate, "odd#tests");
+        assert_eq!(p(&["tests", "t.rs"]).krate, "odd#tests/t.rs");
+        assert_eq!(p(&["tests", "t.rs"]).shared.as_deref(), Some("odd#tests"));
         assert_eq!(pkg.lib_dir(), ".");
     }
 

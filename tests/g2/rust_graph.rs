@@ -361,3 +361,18 @@ fn a_change_to_a_test_import_selects_the_importing_tests_and_goes_no_further() {
         ]
     );
 }
+
+#[test]
+fn binaries_in_src_bin_have_their_own_module_trees() {
+    // Two binaries in the same package each declare their own `util` module with the same
+    // item; neither reaches the other's `util`.
+    let fx = Fixture::load("rust_bins");
+    assert_eq!(
+        fx.edges(),
+        BTreeSet::from([
+            edge("src/bin/one/main.rs", "src/bin/one/util.rs"),
+            edge("src/bin/two/main.rs", "src/bin/two/util.rs"),
+        ])
+    );
+    assert!(fx.undeclared().is_empty(), "{:?}", fx.undeclared());
+}

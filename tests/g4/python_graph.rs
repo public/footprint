@@ -194,3 +194,21 @@ fn a_files_interface_and_what_others_use_of_it() {
     let models = fx.file("src/app/models.py");
     assert_eq!((models.exported_items, models.used_items), (1, 1));
 }
+
+/// Two packages named `pkg` in two project roots of one repository: an import inside a
+/// project finds its own `pkg`, and an import outside both finds neither.
+#[test]
+fn same_named_packages_in_different_roots_do_not_link_to_each_other() {
+    let fx = Fixture::load("python_monorepo");
+    assert_eq!(
+        fx.edges(),
+        BTreeSet::from([
+            edge("one/use.py", "one/pkg/__init__.py"),
+            edge("two/use.py", "two/pkg/__init__.py"),
+        ])
+    );
+    assert!(fx.file("one/use.py").libraries.is_empty());
+    assert!(fx.file("two/use.py").libraries.is_empty());
+    assert_eq!(fx.file("root.py").unresolved, 1);
+    assert!(fx.file("root.py").libraries.is_empty());
+}
