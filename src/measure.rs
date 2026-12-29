@@ -578,8 +578,9 @@ pub fn measure_file(
     Ok(measure_file_inner(path, role_path, code, inputs, false)?.0)
 }
 
-/// Like [`measure_file`], and also the hazard spots whose code is outside the file's inline
-/// tests, from the same parse: measuring and spotting a side costs one syntax tree.
+/// Like [`measure_file`], and also the hazard spots from the same parse: measuring and
+/// spotting a side costs one syntax tree. In a non-test file, spots exclude inline tests; in a
+/// test file they may include them, but the caller does not use those spots.
 pub fn measure_file_with_spots(
     path: &Path,
     role_path: &Path,

@@ -511,6 +511,73 @@ fn rust_a_bin_target_finds_its_modules_beside_it() {
 }
 
 #[test]
+fn rust_shared_test_helper_links_to_its_tests_and_production() {
+    let dir = std::env::temp_dir().join(format!("fp-dead-shared-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (path, text) in [
+        (
+            "Cargo.toml",
+            "[package]\nname = \"sample\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        ),
+        ("src/lib.rs", "pub fn reached() {}\nfn unused() {}\n"),
+        (
+            "tests/common/mod.rs",
+            "use sample::reached;\npub fn helper() { reached(); }\n",
+        ),
+        (
+            "tests/first.rs",
+            "mod common;\n#[test] fn first() { common::helper(); }\n",
+        ),
+        (
+            "tests/second.rs",
+            "mod common;\n#[test] fn second() { common::helper(); }\n",
+        ),
+    ] {
+        let path = dir.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let (mut files, skipped) = measure_all(
+        std::slice::from_ref(&dir),
+        &[],
+        &footprint::testcode::TestRules::default(),
+    )
+    .unwrap();
+    assert!(skipped.is_empty(), "{skipped:?}");
+    let index = |suffix: &str| files.iter().position(|f| f.path.ends_with(suffix)).unwrap();
+    let common = index("tests/common/mod.rs");
+    let first = index("tests/first.rs");
+    let second = index("tests/second.rs");
+    let lib = index("src/lib.rs");
+    let graph = footprint::graph::build(&files, 2, &footprint::config::Config::default().tests);
+    assert!(graph.files[first].dependencies.contains(&common));
+    assert!(graph.files[second].dependencies.contains(&common));
+    assert!(graph.files[common].dependencies.contains(&lib));
+    let cfg = dead::Config {
+        kind: Some("application".into()),
+        roots: vec![],
+    };
+    dead::find(&mut files, &cfg, &Packaging::read(&dir));
+    assert_eq!(
+        files[lib]
+            .dead
+            .iter()
+            .map(|d| d.name.as_str())
+            .collect::<Vec<_>>(),
+        ["unused"]
+    );
+    assert_eq!(
+        files[lib]
+            .test_only
+            .iter()
+            .map(|d| d.name.as_str())
+            .collect::<Vec<_>>(),
+        ["reached"]
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn python_names_of_the_roots_all_are_roots_in_an_application_too() {
     let files = [
         (

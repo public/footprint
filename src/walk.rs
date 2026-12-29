@@ -1030,7 +1030,11 @@ mod tests {
         .unwrap();
         cache.begin_snapshot();
         cache.reuse_paths(&[PathBuf::from("changed.py")]);
+        // A sentinel change that is deliberately absent from the diff proves the path hit
+        // avoids reading same.py, rather than merely finding the same content in the cache.
+        std::fs::write(root.join("same.py"), "def sentinel():\n    return 99\n").unwrap();
         let second = cached();
+        std::fs::write(root.join("same.py"), "def f(x):\n    return x\n").unwrap();
         assert_eq!(format!("{second:?}"), format!("{:?}", plain()));
         // A tree exported afresh starts afresh even though same.py is not listed: it is read.
         std::fs::write(

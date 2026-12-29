@@ -114,7 +114,7 @@ the metric, replaces the fixed top 5% for the findings measured per file (swallo
 and the overview's floors still apply. Where every band is too thin, or none clears, the finding keeps
 the top 5% and the calibration says which. A change's metric is its worst changed file's, so the
 cutoff is a value a file must reach, applied as it was measured; it is no longer
-a percentile of the repository's files (a calibration file without a cutoff still reads as that share). footprint's own 121 changes leave most bands thin.
+a percentile of the repository's files (a calibration file without a cutoff still reads as that share). footprint's own 125 changes leave most bands thin.
 
 **One expected cost, in turns.** Outcomes add up once
 each is in agent turns: a later fix costs the fixing change's turns, a send-back an extra
