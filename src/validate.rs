@@ -1,4 +1,4 @@
-//! `fp validate`: a walk-forward check that fp's verdicts predict outcomes (fp-7ow.10).
+//! `fp validate`: a walk-forward check that fp's verdicts predict outcomes.
 //!
 //! The question: on changes fp has not seen, do the ones it says *consider refactoring first*
 //! get fixed later more often than the ones it says are *fine*? The repository's first-parent

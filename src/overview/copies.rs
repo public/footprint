@@ -1,4 +1,4 @@
-//! Groups of copies for the overview (fp-gnk): the advised pairs (`clones::advice::Advice`),
+//! Groups of copies for the overview: the advised pairs (`clones::advice::Advice`),
 //! joined where they share a function, ordered by how often their files change. A fact about the
 //! code: no outcome measured says a copy costs anything. Never among the findings, so it can't
 //! take a place from one that rests on measured strength.

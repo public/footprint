@@ -500,7 +500,7 @@ fn pool_summaries(parts: &[(f64, f64)]) -> Option<(f64, f64)> {
 /// A finding's strength for a purpose here: its research for the purpose's outcomes, and, where
 /// the purpose includes later fixes and this repository is calibrated, its own later fixes
 /// combined into that part by precision (`combined`). Later fixes are the only outcome fp
-/// calibrates (fp-7ow.3), so the rest is the research alone.
+/// calibrates, so the rest is the research alone.
 pub fn purpose_in(
     kind: &str,
     purpose: Purpose,

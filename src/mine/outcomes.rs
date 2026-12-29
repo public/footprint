@@ -9,8 +9,8 @@
 //! on (`previous_main`), as `fp mine tokens` measures a task's. `--into-db` keeps the rows in a
 //! table, replaced on each run.
 //!
-//! Not yet: branches that never merged (they need the forge's outcome history, microforge's
-//! mf-em5; the command says they're left out).
+//! Not yet: branches that never merged (they need the forge's outcome history;
+//! the command says they're left out).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;

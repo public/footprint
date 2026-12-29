@@ -38,8 +38,8 @@ pub struct ValidateArgs {
     max_changes: Option<usize>,
     /// Leave a prior source out of the research and combined verdicts, so the project can be
     /// validated out of sample when it supplied priors: any source in priors.toml whose name
-    /// contains this text, ignoring case ("note 19", "Beads"). Repeat for more. An unknown
-    /// name is an error.
+    /// contains this text, ignoring case (for example, "note 19"). Source names in priors.toml
+    /// identify the studies; repeat for more than one source. An unknown name is an error.
     #[arg(long = "exclude-source", value_name = "SOURCE")]
     exclude_source: Vec<String>,
     /// Write the whole report to this file as JSON: every validated change, its period, its

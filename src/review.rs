@@ -1169,7 +1169,7 @@ impl NewNames {
         let whose = if p75.is_some() {
             "this repository's"
         } else {
-            "wicket's"
+            "a studied Rust project's"
         };
         out.push(Added {
             kind: "new_symbols",

@@ -1,5 +1,5 @@
 //! `fp license`: print fp's licence and THIRD-PARTY-NOTICES.md, compiled into the binary so a
-//! copy without the repository still has them (fp-8h5). Needs no repository.
+//! copy without the repository still has them. Needs no repository.
 
 use std::io::Write;
 

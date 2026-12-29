@@ -65,6 +65,11 @@ diff = 'PathKeyedMap|path\.resolve\('   # regex over added lines
 # always = true                      # fires for every file list or change
 ```
 
+The default `[beads] branch` pattern is `agent/{id}-`, so a different branch naming
+convention needs its own pattern. For example, set `branch = "feature/{id}/"` under
+`[beads]` to match a branch such as `feature/abc-123/fix`. The issue id must still use
+the Beads format.
+
 ## Test directories
 
 A file under a directory that `[tests] dirs` names is test code. The directories are counted from

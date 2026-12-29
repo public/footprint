@@ -596,7 +596,7 @@ evidence = [
   { source = "note 15: SWE-rebench", study = "token study, 243 tasks", estimate = 0.14, n = 243 },
 ]
 
-# --- what each outcome costs an agent, in turns (docs/research/27, fp-7ow.11) ---
+# --- what each outcome costs an agent, in turns (docs/research/27) ---
 #
 # turns: the extra agent turns (model calls) the outcome costs; lo and hi: the range they could
 # be, judged (the spread of the medians read, or a chosen bound, as each source says), not a

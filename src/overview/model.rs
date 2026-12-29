@@ -108,7 +108,7 @@ pub fn basis(kind: &str) -> (Purpose, &'static str) {
         ),
         "wide_reach" => (
             Purpose::Reading,
-            "agents read within a change's dependencies and dependents, fp's reading list (44-92% of code reads per SWE-Gym repository, 95% on wicket); reach also predicts how far changes spread; on wicket a change cost more tokens the more dependencies its files had (+0.19, beyond its size)",
+            "agents read within a change's dependencies and dependents, fp's reading list (44-92% of code reads per SWE-Gym repository, 95% on the Rust project wicket); reach also predicts how far changes spread; on the Rust project wicket a change cost more tokens the more dependencies its files had (+0.19, beyond its size)",
         ),
         "unfocused_reads" => (
             Purpose::Reading,
@@ -116,11 +116,11 @@ pub fn basis(kind: &str) -> (Purpose, &'static str) {
         ),
         "module_co_change" => (
             Purpose::Spread,
-            "this repository's history; changes spanning more modules cost agents more turns and more reading after the first edit (wicket, beyond files and edits)",
+            "this repository's history; changes spanning more modules cost agents more turns and more reading after the first edit (the Rust project wicket, beyond files and edits)",
         ),
         "over_selection" => (
             Purpose::Testing,
-            "the repository's test selection as fp models it from its CI (it agreed with wicket's own selection on 150 of 150 files), against the tests a change can affect by fp's static graph: imports, #[path] modules, cfg gates, include_str! and the like, impl blocks through their module, crate roots through their crate's users, build scripts; it doesn't see files read at run time or other packages' binaries a test runs, so check before restructuring",
+            "the repository's test selection as fp models it from its CI (it agreed with the Rust project wicket's own selection on 150 of 150 files), against the tests a change can affect by fp's static graph: imports, #[path] modules, cfg gates, include_str! and the like, impl blocks through their module, crate roots through their crate's users, build scripts; it doesn't see files read at run time or other packages' binaries a test runs, so check before restructuring",
         ),
         "split_point" => (
             Purpose::Reading,
@@ -128,7 +128,7 @@ pub fn basis(kind: &str) -> (Purpose, &'static str) {
         ),
         "two_way" => (
             Purpose::Reading,
-            "agents read two-way neighbours of a changed file more often than its direct dependencies (9 of 11 SWE-Gym repositories, typically 2-4 times; wicket 3.7 times); on wicket a change cost more tokens the more two-way neighbours its files had (+0.28, beyond its size)",
+            "agents read two-way neighbours of a changed file more often than its direct dependencies (9 of 11 SWE-Gym repositories, typically 2-4 times; the Rust project wicket 3.7 times); on the Rust project wicket a change cost more tokens the more two-way neighbours its files had (+0.28, beyond its size)",
         ),
         "large" => (
             Purpose::Reading,
@@ -144,12 +144,12 @@ pub fn basis(kind: &str) -> (Purpose, &'static str) {
         ),
         "co_change" => (
             Purpose::Spread,
-            "this repository's history; changes spanning more modules cost agents more turns (+0.26) and more reading after the first edit (+0.22) on wicket, beyond files and edits; more files in one module didn't",
+            "this repository's history; changes spanning more modules cost agents more turns (+0.26) and more reading after the first edit (+0.22) on the Rust project wicket, beyond files and edits; more files in one module didn't",
         ),
         "ripple" => (Purpose::Spread, "this repository's history"),
         "hub" => (
             Purpose::Spread,
-            "dependents didn't predict change spread or SWE-Gym agents' cost; on wicket alone a change cost more tokens the more dependents its files had (+0.26, beyond its size)",
+            "dependents didn't predict change spread or SWE-Gym agents' cost; on the Rust project wicket alone a change cost more tokens the more dependents its files had (+0.26, beyond its size)",
         ),
         "cycle" => (
             Purpose::Spread,
@@ -158,11 +158,11 @@ pub fn basis(kind: &str) -> (Purpose, &'static str) {
         "churn" => (Purpose::Rework, "this repository's history"),
         "untested" => (
             Purpose::Rework,
-            "files with more test code were fixed later less often (wicket)",
+            "files with more test code were fixed later less often (the Rust project wicket)",
         ),
         "complex_function" => (
             Purpose::Reading,
-            "tasks changing functions with more branches for their length took more turns and tokens, beyond the functions' length and the task's and repository's size (SWE-rebench, 243 tasks; within noise in the Python ones); and on wicket such changes were more often fixed later by a bug fix (+0.21, beyond the change's size); cognitive complexity and exit points didn't predict cost once length was held; in Beads, the changed functions' cognitive complexity predicted later fixes (+0.14 beyond the change's size and date, note 20), in the craft workspaces barely",
+            "tasks changing functions with more branches for their length took more turns and tokens, beyond the functions' length and the task's and repository's size (SWE-rebench, 243 tasks; within noise in the Python ones); and on the Rust project wicket such changes were more often fixed later by a bug fix (+0.21, beyond the change's size); cognitive complexity and exit points didn't predict cost once length was held; in Beads, the changed functions' cognitive complexity predicted later fixes (+0.14 beyond the change's size and date, note 20), in five agent-built Rust workspaces barely",
         ),
         "paired_state" => (
             Purpose::Rework,
@@ -170,19 +170,19 @@ pub fn basis(kind: &str) -> (Purpose, &'static str) {
         ),
         "swallowed_errors" => (
             Purpose::Rework,
-            "changes to files that discard errors were fixed later more often: Beads +0.16 beyond the change's size and date (835 merged pull requests, note 20), the craft workspaces +0.06 (note 19); in bun they drew more review-bot findings (+0.10, note 21)",
+            "changes to files that discard errors were fixed later more often: Beads +0.16 beyond the change's size and date (835 merged pull requests, note 20), five agent-built Rust workspaces +0.06 (note 19); in bun they drew more review-bot findings (+0.10, note 21)",
         ),
         "config_gates" => (
             Purpose::Rework,
-            "changes to files with more configuration or feature gates were fixed later more often: Beads +0.18 beyond the change's size and date (note 20), the craft workspaces +0.05 (note 19); in bun they drew more review-bot findings (+0.07, note 21)",
+            "changes to files with more configuration or feature gates were fixed later more often: Beads +0.18 beyond the change's size and date (note 20), five agent-built Rust workspaces +0.05 (note 19); in bun they drew more review-bot findings (+0.07, note 21)",
         ),
         "external_io" => (
             Purpose::Rework,
-            "changes to files with more calls to databases, processes, the network or files were fixed later more often in Beads (+0.14 beyond the change's size and date, note 20) but not in the craft workspaces or bun (+0.01 each, notes 19 and 21); pooled, too mixed to decide fp plan's or fp review's verdicts (priors.toml)",
+            "changes to files with more calls to databases, processes, the network or files were fixed later more often in Beads (+0.14 beyond the change's size and date, note 20) but not in five agent-built Rust workspaces or bun (+0.01 each, notes 19 and 21); pooled, too mixed to decide fp plan's or fp review's verdicts (priors.toml)",
         ),
         "wide_change" => (
             Purpose::Rework,
-            "a change touching more code files fails and is fixed more often: SWE-bench agents fail 42% of one-file fixes, 72% of two-file and 85% of three-or-more, also with lines held (note 18); later fixes and review findings follow code files in the craft workspaces, Beads and bun (notes 19-21) and AIDev's review rounds (note 18); the packages a change spans add nothing once its files are held; per line, larger changes cost less, so the advice is to know the files a change needs, not to split it",
+            "a change touching more code files fails and is fixed more often: SWE-bench agents fail 42% of one-file fixes, 72% of two-file and 85% of three-or-more, also with lines held (note 18); later fixes and review findings follow code files in five agent-built Rust workspaces, Beads and bun (notes 19-21) and AIDev's review rounds (note 18); the packages a change spans add nothing once its files are held; per line, larger changes cost less, so the advice is to know the files a change needs, not to split it",
         ),
         _ => (Purpose::Health, "a fact about the code"),
     }

@@ -40,7 +40,7 @@ pub struct Local {
     pub estimate: f64,
     /// Its standard error, about 1/sqrt(changes).
     pub se: f64,
-    /// Its strength where the metric is at or above each percentile band's start (fp-7ow.8).
+    /// Its strength where the metric is at or above each percentile band's start.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bands: Vec<Band>,
     /// Where fp flags the finding, from `bands`.
@@ -286,7 +286,7 @@ pub struct Calibration {
     /// measured here (docs/research/27).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub costs: Vec<crate::priors::OutcomeCost>,
-    /// Each configured guidance block's outcome ratio over these changes (fp-k19.2).
+    /// Each configured guidance block's outcome ratio over these changes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub guidance: Vec<BlockRatio>,
 }
@@ -2487,7 +2487,7 @@ mod tests {
 
     #[test]
     fn an_old_calibration_file_without_the_window_fields_still_loads() {
-        // As committed before fp-7ow.9: no window, no delays, no unobserved count.
+        // An older file: no window, no delays, no unobserved count.
         let old = r#"{
             "fp": "0.1.0",
             "head": "31a3cc25943c3dce2795fb00d82fbe314f842193",

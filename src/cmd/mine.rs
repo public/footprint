@@ -1232,7 +1232,7 @@ fn outcomes(args: OutcomesArgs, out: &mut impl Write) -> Result<()> {
     }
     footprint::sanitize::eprintln(format_args!(
         "fp: only branches that merged have rows; branches that never merged are left out until \
-         the forge records them (mf-em5)"
+         the forge records them"
     ));
     Ok(())
 }

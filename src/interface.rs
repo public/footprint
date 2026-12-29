@@ -1,4 +1,4 @@
-//! Degrees of freedom in a file's exported interface (fp-8sv.19): how many independent
+//! Degrees of freedom in a file's exported interface: how many independent
 //! choices a caller must make, or can get wrong, to use each exported function or method, and
 //! to construct each exported struct/class/options object.
 //!

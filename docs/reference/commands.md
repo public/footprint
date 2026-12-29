@@ -245,7 +245,7 @@ branches or grown by 5 or more past it, and new paired operations decide it; new
 new configuration gates, files that usually change with a changed file but aren't in this
 change, how many code files it spans, and a change bringing in more names its files didn't use
 than the repository's changes usually do for their size (the 75th percentile per changed line
-from `fp calibrate`, else wicket's; research note 22) are notes. `--staged` reviews what `git commit`
+from `fp calibrate`, else a studied Rust project's; research note 22) are notes. `--staged` reviews what `git commit`
 would record; otherwise the working tree, new files included, against its merge base with
 `--base` (default `HEAD`; `origin/main` for a whole branch). Its text comes in two tiers, as `fp plan`'s: *act on
 this*, what decides the verdict and the cost lines; *for reference*, the notes as counts per
@@ -289,7 +289,7 @@ own rate of change in nearby commits that touched neither file, and against a fi
 change count: a left-out partner is changed soon after only 2 to 5 points more often than that
 control at 50% or more and at 70% or more (at 50% or more: +0.04, 95% interval +0.02 to +0.06; later
 in the same issue 5% against 1%), and more only at 90% or more (+0.07 and +0.12, 47 and 25 cases,
-too few to tell), where the rule fixed beforehand asked for 10 and an interval above zero in wicket and
+too few to tell), where the rule fixed beforehand asked for 10 and an interval above zero in the Rust project wicket and
 microforge too. No share did, so none is a cut-off. [Research note 31](../research/31-partner-cutoff.md).
 
 **`fp install-hooks`** puts both into the repository's git hooks, where git looks for them

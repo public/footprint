@@ -1221,7 +1221,7 @@ mod tests {
         std::fs::create_dir_all(repo.join("src")).unwrap();
         std::fs::write(repo.join("src/a.rs"), "fn a() {}\n").unwrap();
         // As a box's harness writes it: cwd above the checkout, no prompt record. The box's root is a
-        // name no machine has: in a CI job a box's own workspace directory is a repository (fp-td9q).
+        // name no machine has: in a CI job a box's own workspace directory is a repository.
         let lines = [
             serde_json::json!({"type":"system","subtype":"init","cwd":"/fp-box-root","session_id":"s"}),
             serde_json::json!({"type":"assistant","timestamp":"2026-12-05T10:00:00Z","message":{"id":"m1","model":"x","usage":{"input_tokens":1,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":1},"content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"/fp-box-root/app/src/a.rs"}}]}}),

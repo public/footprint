@@ -511,6 +511,10 @@ fn fp_review_reports_what_a_staged_change_added_and_never_fails() {
         names.contains("brings in 7 names its files didn't use (alpha, beta, delta"),
         "{names}"
     );
+    assert!(
+        names.contains("past a studied Rust project's usual 0.13"),
+        "{names}"
+    );
     // Python: the research behind the deciding checks measured Rust and Go, and this repository
     // isn't calibrated, so finding none of them isn't something fp vouches for.
     assert!(
