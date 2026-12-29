@@ -180,6 +180,20 @@ pub fn measure_tree(
     })
 }
 
+/// The walk's answer for `root` under `options` and `config` (for commands that read a
+/// change's files without measuring the whole tree). Uses the walk's own rules, not a list of
+/// its own.
+pub(crate) fn visible(
+    root: &Path,
+    config: &crate::config::Config,
+    options: &Options,
+) -> Result<crate::walk::Visible> {
+    let roots = [root.to_path_buf()];
+    let anchor = crate::globs::Base::new(Some(root), &roots);
+    let (exclude, left_out) = exclusions(options, config, anchor)?;
+    crate::walk::Visible::new(root, &exclude, left_out)
+}
+
 /// What a measurement leaves out: the globs that count from each path measured (`--exclude`
 /// and the vendored directories), and what the project says, which counts from `anchor`.
 fn exclusions(

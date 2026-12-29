@@ -387,6 +387,7 @@ pub fn validate(
     mut progress: impl FnMut(&str, usize, usize),
 ) -> Result<Report> {
     let config = crate::config::Config::load(repo, None)?;
+    let visible = crate::project::visible(repo, &config, &crate::project::Options::default())?;
     let tests = crate::testcode::TestRules::new(&config.tests)?
         .with_typing(&config.typing)?
         .with_clone_tokens(false);
@@ -500,15 +501,19 @@ pub fn validate(
             if !observed(change.time, measured.head_time, window) {
                 continue;
             }
-            let changed = match changed_files(repo, &change.parent, &change.commit, &mut blobs) {
-                Ok(changed) => changed,
-                Err(e) if e.downcast_ref::<crate::blob_batch::Unreadable>().is_some() => {
-                    crate::sanitize::eprintln(format_args!("\nfp: this {}: {e}", change.commit));
-                    unreadable += 1;
-                    continue;
-                }
-                Err(e) => return Err(e),
-            };
+            let changed =
+                match changed_files(repo, &change.parent, &change.commit, &mut blobs, &visible) {
+                    Ok(changed) => changed,
+                    Err(e) if e.downcast_ref::<crate::blob_batch::Unreadable>().is_some() => {
+                        crate::sanitize::eprintln(format_args!(
+                            "\nfp: this {}: {e}",
+                            change.commit
+                        ));
+                        unreadable += 1;
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                };
             let added = review::added_of(repo, &tests, complex, &changed);
             let fixed_later = measured.fixed_within(change, window);
             rows.push(change_row(
@@ -849,6 +854,7 @@ fn changed_files(
     parent: &str,
     commit: &str,
     blobs: &mut crate::blob_batch::BlobReader,
+    visible: &crate::walk::Visible,
 ) -> Result<Vec<review::ChangedFile>> {
     let names = git(
         repo,
@@ -863,13 +869,21 @@ fn changed_files(
         if crate::lang::Language::of(Path::new(&name)).is_none() {
             continue;
         }
+        let rel = Path::new(&name);
+        if visible.keep(rel, Some(Vec::new())).is_none() {
+            continue;
+        }
         let before = blobs
             .checked_bytes(&format!("{parent}:{name}"))
             .map_err(anyhow::Error::new)?;
         let after = blobs
             .checked_bytes(&format!("{commit}:{name}"))
             .map_err(anyhow::Error::new)?;
-        out.push((name, before, after));
+        let before = visible.keep(rel, before);
+        let after = visible.keep(rel, after);
+        if before.is_some() || after.is_some() {
+            out.push((name, before, after));
+        }
     }
     Ok(out)
 }
@@ -1078,6 +1092,11 @@ mod tests {
         }
         code.push_str("    return -1\n");
         code
+    }
+
+    fn visible(repo: &Path) -> crate::walk::Visible {
+        let config = crate::config::Config::load(repo, None).unwrap();
+        crate::project::visible(repo, &config, &crate::project::Options::default()).unwrap()
     }
 
     fn validate_scratch_dirs(base: &Path) -> Vec<std::path::PathBuf> {
@@ -1368,7 +1387,8 @@ mod tests {
                 .map(|(name, before, after)| (name, (before, after)))
                 .collect::<BTreeMap<_, _>>()
         };
-        let dir_to_file = by_name(changed_files(&repo, &a, &b, &mut blobs).unwrap());
+        let visible = visible(&repo);
+        let dir_to_file = by_name(changed_files(&repo, &a, &b, &mut blobs, &visible).unwrap());
         assert_eq!(
             dir_to_file["d.py"],
             (None, Some(b"def inner():\n    return inner_val\n".to_vec()))
@@ -1377,7 +1397,7 @@ mod tests {
             dir_to_file["d.py/inner.py"],
             (Some(b"q = 1\n".to_vec()), None)
         );
-        let file_to_dir = by_name(changed_files(&repo, &b, &c, &mut blobs).unwrap());
+        let file_to_dir = by_name(changed_files(&repo, &b, &c, &mut blobs, &visible).unwrap());
         assert_eq!(
             file_to_dir["d.py"],
             (Some(b"def inner():\n    return inner_val\n".to_vec()), None)
@@ -1438,13 +1458,14 @@ mod tests {
             .trim()
             .to_owned();
         let mut blobs = crate::blob_batch::BlobReader::new(&repo);
-        let added = changed_files(&repo, &empty, &b, &mut blobs).unwrap();
+        let visible = visible(&repo);
+        let added = changed_files(&repo, &empty, &b, &mut blobs, &visible).unwrap();
         assert!(added.iter().any(|(name, before, after)| {
             name == "fresh.py" && before.is_none() && after.as_deref() == Some(b"z = 3\n")
         }));
         remove_blob(&old_base);
         let mut blobs = crate::blob_batch::BlobReader::new(&repo);
-        let err = changed_files(&repo, &a, &b, &mut blobs).unwrap_err();
+        let err = changed_files(&repo, &a, &b, &mut blobs, &visible).unwrap_err();
         let text = format!("{err:#}");
         assert!(
             text.contains(&format!("git cat-file blob {a}:old.py")),
@@ -1459,11 +1480,76 @@ mod tests {
             .to_owned();
         remove_blob(&lost);
         let mut blobs = crate::blob_batch::BlobReader::new(&repo);
-        let err = changed_files(&repo, &b, &c, &mut blobs).unwrap_err();
+        let err = changed_files(&repo, &b, &c, &mut blobs, &visible).unwrap_err();
         let text = format!("{err:#}");
         assert!(
             text.contains(&format!("git cat-file blob {c}:tail.py")),
             "{text}"
         );
+    }
+    #[test]
+    fn changed_files_leaves_out_what_the_walk_leaves_out() {
+        within(
+            "changed_files_leaves_out_what_the_walk_leaves_out",
+            changed_files_leaves_out_what_the_walk_leaves_out_body,
+        );
+    }
+
+    fn changed_files_leaves_out_what_the_walk_leaves_out_body() {
+        let repo = std::env::temp_dir().join(format!("fp-validate-visible-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        std::fs::create_dir_all(&repo).unwrap();
+        let _scratch = Scratch::new(repo.clone());
+        let git = |args: &[&str]| -> String {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {:?}", out.stderr);
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        let write = |path: &str, text: &str| {
+            let path = repo.join(path);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(path, text).unwrap();
+        };
+        git(&["init", "-q"]);
+        write("own.py", "def own():\n    return 0\n");
+        write("gone.py", "def gone():\n    return 0\n");
+        write(
+            "goneheader.py",
+            "# Code generated by a tool. DO NOT EDIT.\ndef gone():\n    return 0\n",
+        );
+        write("footprint.toml", "[paths]\nexclude = [\"skip/\"]\n");
+        write(".gitattributes", "marked/** linguist-generated\n");
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "base"]);
+        let a = git(&["rev-parse", "HEAD"]).trim().to_owned();
+        write("own.py", "def own():\n    return 1\n");
+        for path in ["gone.py", "goneheader.py"] {
+            std::fs::remove_file(repo.join(path)).unwrap();
+        }
+        for path in ["vendor/v.py", "skip/s.py", "marked/m.py"] {
+            write(path, "def f():\n    return 1\n");
+        }
+        write(
+            "header.py",
+            "# Code generated by a tool. DO NOT EDIT.\ndef g():\n    return 1\n",
+        );
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "change"]);
+        let b = git(&["rev-parse", "HEAD"]).trim().to_owned();
+        let mut blobs = crate::blob_batch::BlobReader::new(&repo);
+        let visible = visible(&repo);
+        let files = changed_files(&repo, &a, &b, &mut blobs, &visible).unwrap();
+        let names: Vec<&str> = files.iter().map(|(name, _, _)| name.as_str()).collect();
+        assert_eq!(names, ["gone.py", "own.py"]);
+        let gone = files.iter().find(|(name, _, _)| name == "gone.py").unwrap();
+        assert!(gone.1.is_some() && gone.2.is_none(), "{gone:?}");
     }
 }

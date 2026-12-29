@@ -80,6 +80,12 @@ Changes fixed later, by verdict, with 95% Wilson intervals:
 
 ## Limits
 
+- **Samples before the walk's visibility rules do not compare change by change**: older
+  `fp validate` and `fp calibrate` runs picked changed files by code language alone, so a commit
+  touching only files the walk leaves out (`vendor/`, `[paths] exclude`, `.gitattributes` marks
+  or generated headers) could be sampled, and those files could count in its findings. Those
+  files and commits are now left out; a rerun can sample fewer changes, so compare how each
+  sample was drawn rather than comparing old and new rows one for one.
 - **Six projects validated nothing**: Prefect, MLflow, Bun, VS Code, VectorCraft and SolidCraft.
   Their 1,000 most recent changes span weeks (VS Code: 3), while the fix window is months (VS Code
   191 days, Prefect 217, Bun 177), so no week had changes old enough to judge. fp-7ow.13 makes

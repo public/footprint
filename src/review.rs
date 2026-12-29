@@ -521,6 +521,49 @@ impl ChangeAnswers {
         self.old_extra.get(name).cloned().flatten()
     }
 
+    /// The bytes of `name`'s side the walk should judge: the after side when there is one,
+    /// otherwise the before side. Code bytes were already read by `gather`; other files are
+    /// read here from the index or working tree, and from the base for a deletion.
+    fn visible_bytes(
+        &self,
+        repo: &Path,
+        name: &str,
+        blobs: &mut crate::blob_batch::BlobReader,
+    ) -> Option<Vec<u8>> {
+        if let Some((_, before, after)) = self.code_change(name) {
+            return after.clone().or_else(|| before.clone());
+        }
+        let entry = self.entries.get(name)?;
+        let after = match &self.against {
+            Against::WorkingTree(_) => {
+                let path = repo.join(name);
+                (path.symlink_metadata().is_ok()).then(|| std::fs::read(path).unwrap_or_default())
+            }
+            Against::Staged if entry.status == b'U' => Some(Vec::new()),
+            Against::Staged if mode_is_blob(entry.new_mode) => {
+                if zero_oid(&entry.new_oid) {
+                    Some(Vec::new())
+                } else {
+                    match blobs.checked_bytes(&entry.new_oid) {
+                        Ok(Some(bytes)) => Some(bytes),
+                        Ok(None) | Err(_) => Some(Vec::new()),
+                    }
+                }
+            }
+            Against::Staged => None,
+        };
+        if after.is_some() {
+            return after;
+        }
+        if !entry.valid_utf8 || !mode_is_blob(entry.old_mode) {
+            return None;
+        }
+        match blobs.checked_bytes(&format!("{}:{name}", self.base())) {
+            Ok(Some(bytes)) => Some(bytes),
+            Ok(None) | Err(_) => Some(Vec::new()),
+        }
+    }
+
     /// Whether `name`'s base side is a blob whose bytes git could not give: missing data, not
     /// "not there".
     fn base_lost(&self, name: &str) -> bool {
@@ -638,7 +681,10 @@ fn added_lines_for_guidance(
         }
     }
     if let Against::WorkingTree(_) = against {
-        for name in untracked.iter().filter(|l| !l.is_empty()) {
+        for name in untracked
+            .iter()
+            .filter(|l| !l.is_empty() && !under(unread, l))
+        {
             if let Ok(bytes) = std::fs::read(repo.join(name)) {
                 let text = String::from_utf8_lossy(&bytes);
                 lines.extend(text.lines().map(str::to_owned));
@@ -1190,19 +1236,30 @@ pub fn review_with_answers(
     let tests = crate::testcode::TestRules::new(&config.tests)?
         .with_typing(&config.typing)?
         .with_clone_tokens(true);
-    let guidance_paths = answers.names();
     let unread = &answers.unread;
     // To be named: those the walk's rules don't leave out anyway.
     let visible = crate::walk::Visible::new(repo, &project.exclude, project.left_out.clone())?;
-    let unreadable: BTreeSet<String> = unreadable_in(
-        repo,
-        against,
-        guidance_paths
-            .iter()
-            .filter(|n| visible.keep(Path::new(n), Some(Vec::new())).is_some()),
-    );
-    let guidance_lines = added_lines_for_guidance(repo, against, unread, &answers.untracked)?;
-    let guidance = project.guidance.fired(guidance_paths, &guidance_lines);
+    let mut blobs = crate::blob_batch::BlobReader::new(repo);
+    let mut guidance_paths = Vec::new();
+    for name in answers.names() {
+        let bytes = answers
+            .visible_bytes(repo, name, &mut blobs)
+            .unwrap_or_default();
+        if visible.keep(Path::new(name), Some(bytes)).is_some() {
+            guidance_paths.push(name.clone());
+        }
+    }
+    let hidden: BTreeSet<String> = answers
+        .names()
+        .iter()
+        .filter(|n| !guidance_paths.contains(n))
+        .cloned()
+        .collect();
+    let mut leave = unread.clone();
+    leave.extend(hidden);
+    let unreadable: BTreeSet<String> = unreadable_in(repo, against, &guidance_paths);
+    let guidance_lines = added_lines_for_guidance(repo, against, &leave, &answers.untracked)?;
+    let guidance = project.guidance.fired(&guidance_paths, &guidance_lines);
     let not_measured: Vec<String> = guidance_paths
         .iter()
         .filter(|n| crate::lang::Language::of(Path::new(n)).is_none())
@@ -1214,14 +1271,22 @@ pub fn review_with_answers(
         (Vec::new(), Vec::new(), BTreeSet::new(), 0);
     // Each code file read, with its language and first syntax error; and those fp couldn't.
     let (mut checked, mut unvouched) = (Vec::new(), Vec::new());
+    let code: Vec<Change> = answers
+        .code
+        .iter()
+        .filter_map(|(name, before, after)| {
+            let rel = Path::new(name);
+            let before = visible.keep(rel, before.clone());
+            let after = visible.keep(rel, after.clone());
+            (before.is_some() || after.is_some()).then(|| (name.clone(), before, after))
+        })
+        .collect();
     // Each changed file's sides are read in parallel (the work of one file doesn't touch
     // another's); the results come back in the files' order and are used one after another.
     let read: Vec<Read<'_>> = {
         use rayon::prelude::*;
         let tests = &tests;
-        answers
-            .code
-            .par_iter()
+        code.par_iter()
             .map(|(name, before, after)| {
                 let Some(after) = after.as_deref() else {
                     return Read::Deleted;
@@ -1294,7 +1359,7 @@ pub fn review_with_answers(
         }
     }
     // Per changed line of the whole change, every file included, as the research measured it.
-    names.changed_lines = changed_lines(repo, against, unread);
+    names.changed_lines = changed_lines(repo, against, &leave);
     names.note(
         crate::calibrate::load(repo).and_then(|c| c.new_names_per_line_p75),
         &mut added,

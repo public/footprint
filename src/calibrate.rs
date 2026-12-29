@@ -684,17 +684,23 @@ fn read_until_mark(
 /// One `git diff-tree --stdin` for names and one for patches, started on first use.
 struct ChangeLoader<'a> {
     repo: &'a Path,
+    visible: crate::walk::Visible,
+    blobs: crate::blob_batch::BlobReader,
     names: Option<StdinDiff>,
     patches: Option<StdinDiff>,
 }
 
 impl<'a> ChangeLoader<'a> {
-    fn new(repo: &'a Path) -> ChangeLoader<'a> {
-        ChangeLoader {
+    fn new(repo: &'a Path) -> Result<ChangeLoader<'a>> {
+        let config = crate::config::Config::load(repo, None)?;
+        let visible = crate::project::visible(repo, &config, &crate::project::Options::default())?;
+        Ok(ChangeLoader {
             repo,
+            visible,
+            blobs: crate::blob_batch::BlobReader::new(repo),
             names: None,
             patches: None,
-        }
+        })
     }
 
     fn read_names(&mut self, change: &Change) -> Result<Vec<String>> {
@@ -732,7 +738,26 @@ impl<'a> ChangeLoader<'a> {
     fn reads_change(&mut self, change: &Change, max_files: usize) -> Result<bool> {
         let files = self.read_names(change)?;
         let n = files.len();
-        let reads = |f: &str| crate::lang::Language::of(Path::new(f)).is_some();
+        let visible = &self.visible;
+        let blobs = &mut self.blobs;
+        let mut reads = |f: &str| {
+            let rel = Path::new(f);
+            if crate::lang::Language::of(rel).is_none()
+                || visible.keep(rel, Some(Vec::new())).is_none()
+            {
+                return false;
+            }
+            match blobs.checked_bytes(&format!("{}:{f}", change.commit)) {
+                Ok(Some(bytes)) => visible.keep(rel, Some(bytes)).is_some(),
+                // A deleted file is judged by its parent's bytes; an unreadable one is still
+                // read here, and later measuring says what happened to it.
+                Ok(None) => match blobs.checked_bytes(&format!("{}:{f}", change.parent)) {
+                    Ok(Some(bytes)) => visible.keep(rel, Some(bytes)).is_some(),
+                    _ => true,
+                },
+                Err(_) => true,
+            }
+        };
         Ok(n > 0 && n <= max_files && files.iter().any(|f| reads(f)))
     }
 
@@ -817,7 +842,7 @@ impl<'a> ChangeLoader<'a> {
 /// settings tests (not measurement).
 #[cfg(test)]
 pub(crate) fn stream_readings(repo: &Path) -> Result<Vec<String>> {
-    let mut loader = ChangeLoader::new(repo);
+    let mut loader = ChangeLoader::new(repo)?;
     let mut out = Vec::new();
     for change in &first_parent_changes_detailed(repo)? {
         let names = loader.read_names(change)?;
@@ -1154,7 +1179,7 @@ impl Measured {
         let pairs = fix_pairs(repo, progress)?;
         let all = first_parent_changes_detailed(repo)?;
         let history_from = all.last().map_or(head_time, |c| c.time);
-        let mut loader = ChangeLoader::new(repo);
+        let mut loader = ChangeLoader::new(repo)?;
         let mut tasks: Vec<(Task, Vec<String>, i64)> = Vec::new();
         let mut span_from = head_time;
         for c in &all {
@@ -1210,7 +1235,7 @@ impl Measured {
         let pairs = fix_pairs(repo, progress)?;
         let all = first_parent_changes_detailed(repo)?;
         let history_from = all.last().map_or(head_time, |c| c.time);
-        let mut loader = ChangeLoader::new(repo);
+        let mut loader = ChangeLoader::new(repo)?;
         let mut reads: Vec<Option<bool>> = vec![None; all.len()];
         let since = match since {
             Some(t) => t,
@@ -2101,7 +2126,7 @@ mod tests {
         run(&["add", "."]);
         run(&["commit", "-q", "-m", "three"]);
         let all = first_parent_changes_detailed(&dir).unwrap();
-        let mut loader = ChangeLoader::new(&dir);
+        let mut loader = ChangeLoader::new(&dir).unwrap();
         let tasks: Vec<_> = all
             .iter()
             .map(|c| loader.task_for_code(c).unwrap())
@@ -2196,7 +2221,7 @@ mod tests {
         run(&["add", "."]);
         run(&["commit", "-q", "-m", "two"]);
         let all = first_parent_changes_detailed(&dir).unwrap();
-        let mut loader = ChangeLoader::new(&dir);
+        let mut loader = ChangeLoader::new(&dir).unwrap();
         let tasks: Vec<_> = all
             .iter()
             .map(|c| loader.task_for_code(c).unwrap())
@@ -2546,7 +2571,7 @@ mod tests {
             merge: false,
         };
         let patch = || {
-            let mut loader = ChangeLoader::new(repo.path());
+            let mut loader = ChangeLoader::new(repo.path()).unwrap();
             let patch = loader.task_for_code(&change).unwrap().0.patch;
             loader.finish().unwrap();
             patch
@@ -2657,7 +2682,7 @@ mod tests {
         let all = first_parent_changes_detailed(&dir).unwrap();
         assert!(!all.iter().any(|c| c.commit == root));
         let change = |sha: &str| all.iter().find(|c| c.commit == sha).unwrap().clone();
-        let mut loader = ChangeLoader::new(&dir);
+        let mut loader = ChangeLoader::new(&dir).unwrap();
         let edit_change = change(&edit);
         assert_eq!(edit_change.own_commits(&dir).unwrap(), vec![edit.clone()]);
         assert!(loader.reads_change(&edit_change, 100).unwrap());
@@ -2797,7 +2822,7 @@ mod tests {
         let next = end_mark_commit(&dir, "next");
         let change = end_mark_change(&dir, &change);
         let next_change = end_mark_change(&dir, &next);
-        let mut loader = ChangeLoader::new(&dir);
+        let mut loader = ChangeLoader::new(&dir).unwrap();
         let patch = loader.read_patch(&change).unwrap();
         assert!(patch.contains("context = 1 //end"), "{patch}");
         assert!(patch.contains("value = 2 //end"), "{patch}");
@@ -2828,7 +2853,7 @@ mod tests {
         let next = end_mark_commit(&dir, "next");
         let change = end_mark_change(&dir, &change);
         let next_change = end_mark_change(&dir, &next);
-        let mut loader = ChangeLoader::new(&dir);
+        let mut loader = ChangeLoader::new(&dir).unwrap();
         let patch = loader.read_patch(&change).unwrap();
         assert!(patch.contains("+//end"), "{patch}");
         assert!(patch.contains("+more = 1"), "{patch}");
@@ -2861,7 +2886,7 @@ mod tests {
         let next = end_mark_commit(&dir, "next");
         let change = end_mark_change(&dir, &change);
         let next_change = end_mark_change(&dir, &next);
-        let mut loader = ChangeLoader::new(&dir);
+        let mut loader = ChangeLoader::new(&dir).unwrap();
         let patch = loader.read_patch(&change).unwrap();
         assert!(patch.ends_with("+//end\n"), "{patch:?}");
         assert_eq!(patch, expected_patch(&dir, &change));
@@ -2893,7 +2918,7 @@ mod tests {
         let next = end_mark_commit(&dir, "next");
         let change = end_mark_change(&dir, &change);
         let next_change = end_mark_change(&dir, &next);
-        let mut loader = ChangeLoader::new(&dir);
+        let mut loader = ChangeLoader::new(&dir).unwrap();
         let patch = loader.read_patch(&change).unwrap();
         assert!(patch.contains("+//end\n"), "{patch:?}");
         assert!(patch.contains("No newline at end of file"), "{patch:?}");
@@ -2933,7 +2958,7 @@ mod tests {
         let next_change = end_mark_change(&dir, &next);
         let expected = expected_patch(&dir, &change);
         assert!(expected.len() > 64 * 1024, "{}", expected.len());
-        let mut loader = ChangeLoader::new(&dir);
+        let mut loader = ChangeLoader::new(&dir).unwrap();
         let patch = loader.read_patch(&change).unwrap();
         assert_eq!(patch, expected);
         assert_eq!(
@@ -3072,5 +3097,68 @@ mod tests {
         };
         let ratios = guidance_ratios(repo.path(), &rules, &[(&change, false)]).unwrap();
         assert_eq!(ratios[0].fired, 1);
+    }
+    #[test]
+    fn sampled_changes_leave_out_files_the_walk_leaves_out() {
+        let _serial = crate::scratch::TEST_SCRATCH_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("fp-calibrate-visible-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = |args: &[&str]| {
+            git(
+                &dir,
+                &[&["-c", "user.name=t", "-c", "user.email=t@t"], args].concat(),
+            )
+            .unwrap()
+        };
+        let write = |path: &str, text: &str| {
+            let path = dir.join(path);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(path, text).unwrap();
+        };
+        let commit = |path: &str, text: &str, message: &str| {
+            write(path, text);
+            run(&["add", "-A"]);
+            run(&["commit", "-q", "-m", message]);
+            run(&["rev-parse", "HEAD"]).trim().to_owned()
+        };
+        run(&["init", "-q"]);
+        write("own.py", "def own():\n    return 0\n");
+        write("gone.py", "def gone():\n    return 0\n");
+        write("footprint.toml", "[paths]\nexclude = [\"skip/\"]\n");
+        write(".gitattributes", "marked/** linguist-generated\n");
+        run(&["add", "-A"]);
+        run(&["commit", "-q", "-m", "base"]);
+        let own = commit("own.py", "def own():\n    return 1\n", "own change");
+        commit("vendor/v.py", "def vend():\n    return 1\n", "vendor only");
+        commit("skip/s.py", "def skip():\n    return 1\n", "excluded only");
+        commit(
+            "marked/m.py",
+            "def marked():\n    return 1\n",
+            "marked only",
+        );
+        commit(
+            "header.py",
+            "# Code generated by a tool. DO NOT EDIT.\ndef h():\n    return 1\n",
+            "generated header only",
+        );
+        std::fs::remove_file(dir.join("header.py")).unwrap();
+        run(&["add", "-A"]);
+        run(&["commit", "-q", "-m", "generated header deletion"]);
+        std::fs::remove_file(dir.join("gone.py")).unwrap();
+        run(&["add", "-A"]);
+        run(&["commit", "-q", "-m", "normal deletion"]);
+        let gone = run(&["rev-parse", "HEAD"]).trim().to_owned();
+        let measured = Measured::load(&dir, 100, 50, &mut |_, _, _| {}).unwrap();
+        let commits: Vec<&str> = measured.changes.iter().map(|c| c.commit.as_str()).collect();
+        assert_eq!(commits.len(), 2, "{commits:?}");
+        assert!(commits.contains(&own.as_str()), "{commits:?}");
+        assert!(commits.contains(&gone.as_str()), "{commits:?}");
+        assert_eq!(measured.span_changes, 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
