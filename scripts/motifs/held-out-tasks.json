@@ -1,0 +1,12 @@
+{
+  "method": "sha256 fp-6v1.9/holdout/ + task, first ceil(25%)",
+  "tasks": 17,
+  "holdout": [
+    "HKUDS__nanobot-4048",
+    "langchain-ai__deepagents-3866",
+    "harbor-framework__harbor-1764",
+    "graphistry__pygraphistry-1277",
+    "langchain4j__langchain4j-5328"
+  ],
+  "input_sha256": "c28d3bcd889155020ec9a4b4cff913d68d24f28441f53e36a0fbd221dd425bd6"
+}

@@ -1,0 +1,9 @@
+{
+  "input": "step-labels 2026-12-23",
+  "frozen_sha256": "f34e357855fc8c0c57e0d409423859f27055fe4728228edb814bdbd5f90002e8",
+  "raw_sha256": "16aaf6618e5e2c2c1cad267ab80013dd58c1d01a6d239b189d1879d6d81c7f3e",
+  "training_tasks": 12,
+  "training_runs": 202,
+  "candidate_count": 143,
+  "note": "Frozen and committed before outcome inspection or confirmation. Raw candidate stream and model parameters are included with the results package."
+}
