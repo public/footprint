@@ -65,5 +65,6 @@ python3 -I scripts/partner-lift/test_partner.py
 python3 -I scripts/partner-lift/partner.py FOOTPRINT_REPO WICKET_REPO MICROFORGE_REPO
 ```
 
-The clones must contain the exact commits listed in the plan; the script reads
-git history and trees, not repository code.
+Use full, non-shallow clones containing the exact commits listed in the plan;
+the script does not reject incomplete history. It reads git history and trees,
+not repository code.

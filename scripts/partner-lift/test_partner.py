@@ -51,5 +51,40 @@ class PartnerTests(unittest.TestCase):
         commits += [['f.py', 'a.py']]
         self.assertEqual(partner.score_commits(head, commits), [])
 
+    def test_summary_bootstrap_and_unavailable(self):
+        cases = [dict(commit_index=i, baseline=['a', 'b'], alternative=['b', 'c'],
+                      baseline_hits=1, alternative_hits=2)
+                 for i in range(2) for _ in range(10)]
+        result = partner.summarize(cases)
+        self.assertEqual((result['queries'], result['commits'], result['named_each'], result['overlap']),
+                         (20, 2, 40, 20))
+        self.assertEqual((result['baseline_hits'], result['alternative_hits']), (20, 40))
+        self.assertEqual((result['baseline_precision'], result['alternative_precision'], result['difference']),
+                         (0.5, 1.0, 0.5))
+        self.assertEqual(result['bootstrap95'], [0.5, 0.5])
+        self.assertIn('unavailable', partner.summarize(cases[:10] * 2))  # 40 names, one commit
+        self.assertIn('unavailable', partner.summarize(cases[:2] + cases[10:12]))  # two commits, eight names
+
+    def test_main_splits_on_commit_midpoint(self):
+        import contextlib
+        import io
+        import json
+        from unittest.mock import patch
+        cases = [dict(commit_index=i, baseline=['a', 'b'], alternative=['c', 'd'],
+                      baseline_hits=int(i < 2), alternative_hits=int(i >= 2))
+                 for i in range(4) for _ in range(8)]
+        output = io.StringIO()
+        with patch.object(partner, 'HEADS', {'sample': 'rev'}), \
+             patch.object(partner, 'history', return_value=(set(), [[], [], [], []])), \
+             patch.object(partner, 'score_commits', return_value=cases), \
+             contextlib.redirect_stdout(output):
+            partner.main(['repo'])
+        project = json.loads(output.getvalue())['projects']['sample']
+        self.assertEqual(project['nonmerge_commits'], 4)
+        self.assertEqual(project['older']['difference'], -0.5)
+        self.assertEqual(project['newer']['difference'], 0.5)
+        self.assertEqual(project['all']['difference'], 0.0)
+        self.assertEqual((project['older']['named_each'], project['newer']['named_each']), (32, 32))
+
 if __name__ == '__main__':
     unittest.main()

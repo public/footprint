@@ -53,7 +53,8 @@ COMMANDS = {
     "clippy": ["cargo clippy --offline --locked --all-targets -- -D warnings"],
     "tests": ["cargo test --offline --locked --no-fail-fast"],
     "research": [PY + "github-prs/join --self-test", PY + "github-prs/lint-rules --self-test",
-                 PY + "name-quality/mismatch-trial --self-test"],
+                 PY + "name-quality/mismatch-trial --self-test",
+                 "python3 -I -B scripts/partner-lift/test_partner.py"],
 }
 assert list(COMMANDS) == steps, "COMMANDS must list every step, in order"
 

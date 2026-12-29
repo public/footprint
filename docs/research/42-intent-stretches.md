@@ -23,8 +23,13 @@ reproduce, fix, circling or uncertain, without the run outcome, task/run
 identifiers, or either algorithm's prediction. These are manual annotations by
 an agent, **not human labels**; the annotator also specified the rules, so
 expectation bias remains possible. No new agent or language-model calls were
-made. Uncertain cases were retained and reported but excluded from scoring,
-which can affect the comparison.
+made. The view renderer truncates each text, output and string argument to
+its first 200 characters and omits exit/ok; it can hide the end of a test
+output. Paths can reveal repository names despite hiding task and run IDs.
+Uncertain cases were retained and reported but excluded from scoring. This
+choice can reverse the comparison: if three uncertain windows whose candidate
+and baseline predictions disagree were all labelled fix, the figures would be
+22/28 versus 23/28; labelling them reproduce instead gives 25/28 versus 20/28.
 
 The baseline follows the `fp mine loops` phase state machine: orientation before
 an edit maps to locate, editing to fix, and a fix loop after a failed check to
@@ -38,9 +43,11 @@ command.
 
 The candidate is a fixed, non-learned window rule: two or more failed checks
 mean circling; otherwise an edit/write means fix; otherwise a check means
-reproduce; otherwise locate. It uses no run outcome. This simple rule is not
-an intent-reading model and verification checks can be mistaken for attempts
-to reproduce a bug.
+reproduce; otherwise locate. It uses no run outcome. Unlike the corrected
+baseline, it counts unapplied edits as edits: 109 full-sample windows were
+classified fix only because of such edits. This follows the original rule and
+was not changed after scoring. The rule is not an intent-reading model and
+verification checks can be mistaken for attempts to reproduce a bug.
 
 After the first score, we noticed that the baseline adaptation counted failed
 edits although the original database query excludes them. Correcting that
@@ -82,6 +89,9 @@ and the source manifest. The archive SHA-256 is
 It carries the source dataset's terms and is not for publication.
 `scripts/motifs/stretch_score.py` reproduces
 the blind comparison and `write_stretches.py` refuses to emit full labels if
-the candidate does not beat the baseline and verifies the source step and
-label hashes. Synthetic tests cover the phase transitions, including failed
-edits, sampling, scoring, class support and the no-win gate.
+the supplied report does not show the candidate beating the baseline; it
+checks source step and label hashes against the supplied manifest, not an
+independently pinned manifest hash. Thus this is a guard against accidental
+no-win runs, not protection against altered inputs or reports. Synthetic tests
+cover the phase transitions, including failed edits, sampling, scoring, class
+support and the no-win gate; they are not run by CI.

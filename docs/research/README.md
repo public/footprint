@@ -71,3 +71,4 @@ instead of a pooled estimate. See the [decision model](../explanation/decision-m
 | 37 | [Advice on copies](37-advice-on-copies.md), [readings](37-reading/) | Hand reading copy advice |
 | 38 | [Name quality](38-name-quality.md) | Lexical short-name trial |
 | 39 | [External summary](39-external-summary.md) | Unverified outside summary and ideas |
+| 43 | [Partner lift](43-partner-lift.md) | Equal-volume partner-ranking backtest |

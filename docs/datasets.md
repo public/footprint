@@ -38,6 +38,8 @@ versions they used.
 | `pi-lens-text` | 2026-12-19, 2026-12-19-parquet | apmantza/pi-lens's text: 3,500 pull requests, 2,862 issues, 18,715 conversation comments, 6,293 inline review comments and 3,454 reviews (every review), with titles, descriptions and bodies (GitHub REST API). `scripts/github-prs/text` | note 25 |
 | `dataset-survey` | 2026-12-06 | Metadata of the candidate trajectory datasets surveyed | choosing datasets |
 | `clean-vs-messy` | 2026-12-17 | zguesmi/clean-vs-messy-code-for-ai-agents at a06816e5, Apache-2.0: one Python invoicing app in two sizes, each clean and messy, with tasks, runner and the results of 200 published runs plus a first try of 30 | notes 32, 35 |
+| `single-degradations` | 2026-12-29 | Clean and original messy large invoicing trees, five independently derived single-degradation variants, source licence, tasks and isolated-check evidence. A separately patched Python 3.11 compatibility copy of the messy tree passed the stated behavioral checks with API and checker qualifications. | note 40; fp-78w.6 |
+| `single-degradations-evidence` | 2026-12-29 | Complete raw isolated compatibility-check evidence for the original messy tree, including failed attempts and reported checks. | note 40; fp-78w.6 |
 
 Derived results used in the research notes include:
 

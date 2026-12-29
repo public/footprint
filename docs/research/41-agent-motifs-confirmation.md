@@ -41,8 +41,10 @@ guaranteed convergence flag. Convergence or Hessian warnings make a fit
 unestimable; other warnings were not retained, a departure from the plan to
 report warnings. We also report Mantel–Haenszel
 checks by task and task × configuration, and within-configuration fits where
-estimable. Unestimable hypotheses counted as p=1 in Benjamini–Hochberg across
-all 143. The preregistered gate was q <= 0.05 and at least four informative
+estimable. Each of the 202 discovery task × configuration cells held only one
+run, so no task × configuration stratum was informative and no
+within-configuration fit was estimable for any candidate. Unestimable
+hypotheses counted as p=1 in Benjamini–Hochberg across all 143. The preregistered gate was q <= 0.05 and at least four informative
 task strata. There were 141 fits passing the numerical proxy, two unestimable,
 and the smallest adjusted q was **0.684**. Thus zero advanced.
 
@@ -66,8 +68,8 @@ and held-out configuration folds **within the 12 discovery tasks**; rows on
 just one held-out side were omitted. The five separately locked holdout tasks
 were in none of these AUCs. Each fold mined its own candidate motifs and HMM
 and chose its role vocabulary using its training rows only. The minimum support
-of four tasks means that one fold with five training tasks required four of
-those five. The HMM and predictor use the external `hmmlearn` and
+of four tasks means that one task fold, with five training tasks in each of
+its three configuration folds, required four of those five. The HMM and predictor use the external `hmmlearn` and
 `scikit-learn` implementations, not custom substitutes. Attributions are permutation changes
 in test-fold ROC AUC, ten repeats; all per-fold candidates and importances are
 in the results package. They are exploratory, not effect estimates.
@@ -114,8 +116,9 @@ run ID; this must be resolved before any future run-level confirmation, rather
 than silently treating them as independent. Its package description's 2,251
 runs does not match the converted row count. Existing rule labels marked 41,432
 steps for further labelling and none had cached labels. Across all 300 runs in
-the first sample, 13,315 steps needed cached labels and all 13,315 had them. For example, the
-rule labelled 2,064/33,436 steps as tests in the first sample and 77/124,905 in
+the first sample, 13,315 steps needed cached labels and all 13,315 had them.
+As planned, the analysis used cached labels only for thought steps, not the 242
+cached labels on run or other commands. For example, the rule labelled 2,064/33,436 steps as tests in the first sample and 77/124,905 in
 SWE-Gym. This difference can reflect harness and parsing differences, not just
 behavior; without equivalent cached labels the two mappings are not fully
 comparable. No new labels were generated to fill the gap.
