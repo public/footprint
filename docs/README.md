@@ -1,8 +1,15 @@
 # Documentation
 
+## Tutorial
+
+- [From an overview to a review](tutorial/first-review.md)
+
 ## How-to
 
 - [Use fp with an agent](how-to/use-fp-with-an-agent.md)
+- [Set limits in CI](how-to/set-limits-in-ci.md)
+- [Calibrate on your history](how-to/calibrate-on-your-history.md)
+- [Configure paths and tests](how-to/configure.md)
 - [Record agent sessions as they happen](how-to/record-agent-sessions.md)
 - [Read transcripts from boxes and cloud sessions](how-to/read-box-transcripts.md)
 

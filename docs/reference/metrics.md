@@ -21,6 +21,8 @@
 
 ## What it measures today
 
+See also the [limits of the numbers](../explanation/limits.md).
+
 fp honours `.gitignore`, reads files in parallel, and parses each file once
 (tree-sitter, through [big-code-analysis](https://crates.io/crates/big-code-analysis)).
 Its design follows [ast-metrics](https://github.com/Halleck45/ast-metrics):

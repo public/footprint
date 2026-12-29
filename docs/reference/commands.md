@@ -270,6 +270,16 @@ for these. The result is the working tree (the index for `--staged`), the parent
 with each changed file as the base had it; it is left out, with a line on stderr, when it could
 not be measured.
 
+`COMMIT AS IS` means the change adds nothing fp would ask you to fix first. It can still come
+with `not vouched for` (in `fp plan`, `unvouched`): fp can't stand behind a clean result for a
+file with a line fp's parser couldn't make sense of (findings past it may be missing), or, until
+`fp calibrate` has measured your repository, for Python and TypeScript files, because the
+research behind the deciding findings is of Rust and Go. fp then says so: the repository isn't
+calibrated, and to "run fp calibrate before trusting a clean result here"; when this clone's
+first-parent history has fewer changes than the 30 `fp calibrate` needs, it says the repository
+"can't be calibrated for it yet", how many changes its history has at most (which may be none),
+and "don't take a clean result here as an all-clear".
+
 **Partners left out.** `--all` names the usual partners (at least half of a changed file's changes,
 the rest as for `fp plan`) the change left out; by default they are not printed and don't keep a
 clean change from reading as clean. Measured out of sample on five repositories (about 9,600 left-out
@@ -306,21 +316,6 @@ hook is left alone, and fp says what to do. If a non-shell hook would overwrite 
 `<hook>.fp-chained`, or fp's markers don't pair up, fp refuses with what to do and changes
 neither hook.
 
-`COMMIT AS IS` means the change adds nothing fp would ask you to fix first. It can still come
-with `not vouched for` (in `fp plan`, `unvouched`): fp can't stand behind a clean result for a
-file with a line fp's parser couldn't make sense of (findings past it may be missing), or, until
-`fp calibrate` has measured your repository, for Python and TypeScript files, because the
-research behind the deciding findings is of Rust and Go. fp then says so: the repository isn't
-calibrated, and to "run fp calibrate before trusting a clean result here"; when this clone's
-first-parent history has fewer changes than the 30 `fp calibrate` needs, it says the repository
-"can't be calibrated for it yet", how many changes its history has at most (which may be none),
-and "don't take a clean result here as an all-clear".
-
-`fp calibrate` needs at least 30 changes with code old enough to have been fixed later.
-`--window none` leaves the age requirement out. With fewer changes it stops with
-`only N changes with code to calibrate from: too few` (exit 2). On a long history it can take
-minutes: 1,000 changes on psf/requests took 6m38s in one measurement.
-
 **`fp calibrate`** tunes those priors to the repository: it runs the research's study on the
 repository's own history (the most recent 1,000 changes on its default branch, each against its
 first parent, so a merged or squashed pull request is one change; the changed files measured at
@@ -339,6 +334,11 @@ date and outcome as JSON lines for research on metrics the priors don't cover (c
 inside the window are kept with `fixed_later` null and `observed` false); a dump with zero
 judged changes fails with a non-zero exit and says so. What a dump row holds about
 duplication and dead code: [JSON output](json.md#the-rows-of-fp-calibrate---dump).
+
+`fp calibrate` needs at least 30 changes with code old enough to have been fixed later.
+`--window none` leaves the age requirement out. With fewer changes it stops with
+`only N changes with code to calibrate from: too few` (exit 2). On a long history it can take
+minutes: 1,000 changes on psf/requests took 6m38s in one measurement.
 
 A change needs time to be fixed, so each gets the same window of it: `--window` (default `auto`) is
 the 75th percentile of the history's own fix delays in days (the median would drop half of all fixes

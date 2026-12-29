@@ -1,8 +1,12 @@
 # Use fp with an agent
 
-Before changing files, `fp plan FILE...` says whether to consider refactoring them first,
-what else the change will likely need and where to test it, in a few lines; `--where` and
-`--why` drill down. Then `fp show <files>` says what to read first. `fp check` with the project's limits is a cheap gate
-before pushing.
+Ask the agent to run `fp plan` on the files it expects to change before editing, then
+read its reasons and suggested tests. `fp show` can help it choose what to read first.
+After staging the change, ask it to run `fp review --staged` and consider the advice.
+The [tutorial](../tutorial/first-review.md) walks through a concrete plan and review.
+
+For a repeatable reminder, `fp install-hooks` adds advice to git hooks. The hooks do not
+change git's result. For a gate before pushing, choose limits and use
+[`fp check`](set-limits-in-ci.md).
 
 What each command does, and how `fp show` orders what to read: [commands](../reference/commands.md).

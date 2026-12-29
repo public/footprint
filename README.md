@@ -13,7 +13,8 @@ cargo install --path . --locked
 ```
 
 (Or `cargo install --git https://github.com/public/footprint --locked footprint`.)
-Put `~/.cargo/bin` on your PATH. There are no public prebuilt binaries.
+Put `~/.cargo/bin` on your PATH. There are no public prebuilt binaries. The first build
+downloads crates from crates.io; one fresh installation took about four minutes.
 
 ## One result
 
@@ -65,11 +66,13 @@ Before committing, run fp review --staged and consider its advice.
 
 fp never changes your code. It opens no connection itself, though it can run other programs
 that do. It reads Rust, Go, Python, TypeScript and JavaScript. `fp plan`'s estimate of extra agent
-turns is a ranking, not a forecast. A clean result is not an all-clear: fp may not be able to vouch for it,
+turns (one model reply and its tool calls) is a ranking, not a forecast. A clean result is not an all-clear: fp may not be able to vouch for it,
 especially before calibration. See [commands](docs/reference/commands.md) for what fp reads and writes,
 connections, calibration and unvouched results, and [metrics](docs/reference/metrics.md) for measurement limits.
 
 ## More
+
+[Documentation index](docs/README.md): tutorial, how-tos, reference and explanation.
 
 - [Configuration](docs/reference/configuration.md), [verdicts](docs/explanation/decision-model.md),
   [agents and hooks](docs/reference/events.md), and [research commands](docs/reference/research-commands.md)
