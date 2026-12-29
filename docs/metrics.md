@@ -155,8 +155,10 @@ arms has depth 1.
 Per file, from git history (whenever the path is in a git repository, in
 `fp --json` and `fp show`): how many commits changed it, how many files changed with it in at
 least two commits (and how many of those are in other modules), and when it
-changed, how often a file depending on it changed too. Also its distinct authors (by
-email, bots left out: where agents commit under one person's name this says nothing), the days
+changed, how often a file depending on it changed too. Also its distinct authors: the
+commit author and every `Co-authored-by` trailer in the message's trailer block, by email
+case-insensitively, bots left out (where agents commit under one person's name with no
+trailer this says nothing), the days
 since its first and last change, and how scattered its co-change partners are (the entropy, in
 bits, of its co-changes over them: 0 for one partner). And the code files it changes with
 (in at least two commits) that no path in the dependency graph links it to, either way:

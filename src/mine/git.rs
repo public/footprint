@@ -6,8 +6,9 @@
 //! are kept but marked `skipped` with the reason: merges, and commits touching more files
 //! than `max_files` (sweeping reformats, imports, mass renames). Files that aren't anyone's
 //! edit are dropped from every commit: lockfiles, and generated or vendored paths (built-in
-//! patterns plus the caller's `--exclude` globs). Authors aren't stored; a commit whose
-//! author looks like a bot is marked so it can be left out.
+//! patterns plus the caller's `--exclude` globs). Addresses aren't written out; a commit
+//! whose author looks like a bot is marked so it can be left out, and co-authors named in
+//! trailer lines are kept internally to count them as authors.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -70,6 +71,9 @@ pub struct CommitRecord {
     /// The author's email, to count distinct authors; never written out.
     #[serde(skip)]
     pub author: String,
+    /// Emails of co-authors in the message's trailer block; never written out.
+    #[serde(skip)]
+    pub co_authors: Vec<String>,
     /// Why the commit doesn't stand for one change, if it doesn't.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skipped: Option<&'static str>,
@@ -233,7 +237,7 @@ pub struct Options {
 
 /// A commit's header as NUL-separated fields behind a marker. Git commit messages can't hold
 /// NUL, so message bytes can't end a field or start a record.
-const LOG_FORMAT: &str = "--format=%x00fp-commit%x00%H%x00%P%x00%at%x00%ae%x00%s%x00%b%x00";
+const LOG_FORMAT: &str = "--format=%x00fp-commit%x00%H%x00%P%x00%at%x00%ae%x00%s%x00%b%x00%(trailers:key=Co-authored-by,valueonly,separator=%x1f)%x00";
 const MARKER: &str = "fp-commit";
 
 /// A full object id: 40 (SHA-1) or 64 (SHA-256) lowercase hex digits.
@@ -248,6 +252,7 @@ struct RawCommit {
     email: String,
     subject: String,
     body: String,
+    co_authors: Vec<String>,
     changes: Vec<FileChange>,
 }
 
@@ -267,6 +272,7 @@ fn parse_log(text: &str) -> Vec<RawCommit> {
         let email = field().to_owned();
         let subject = field().to_owned();
         let body = field().to_owned();
+        let co_authors = field().split('\x1f').filter_map(coauthor_email).collect();
         let changes = numstat_entries(&mut tokens);
         if !is_object_id(&commit) || !parents.iter().all(|p| is_object_id(p)) {
             continue;
@@ -278,6 +284,7 @@ fn parse_log(text: &str) -> Vec<RawCommit> {
             email,
             subject,
             body,
+            co_authors,
             changes,
         });
     }
@@ -300,6 +307,7 @@ struct StoredCommit {
     email: String,
     subject: String,
     body: String,
+    co_authors: Vec<String>,
     /// (path, renamed from, added, deleted)
     changes: Vec<StoredChange>,
 }
@@ -308,7 +316,7 @@ struct StoredCommit {
 type StoredChange = (String, Option<String>, Option<u64>, Option<u64>);
 
 /// Bump when what `git log` is asked for, or how it is read into a `StoredCommit`, changes.
-const STORE_VERSION: u32 = 2;
+const STORE_VERSION: u32 = 3;
 
 impl From<&RawCommit> for StoredCommit {
     fn from(r: &RawCommit) -> Self {
@@ -319,6 +327,7 @@ impl From<&RawCommit> for StoredCommit {
             email: r.email.clone(),
             subject: r.subject.clone(),
             body: r.body.clone(),
+            co_authors: r.co_authors.clone(),
             changes: r
                 .changes
                 .iter()
@@ -337,6 +346,7 @@ impl From<StoredCommit> for RawCommit {
             email: s.email,
             subject: s.subject,
             body: s.body,
+            co_authors: s.co_authors,
             changes: s
                 .changes
                 .into_iter()
@@ -539,6 +549,7 @@ pub fn mine_cached_in(
             email,
             subject,
             body,
+            co_authors,
             changes,
         } = raw;
         let (subject, body, email) = (subject.as_str(), body.as_str(), email.as_str());
@@ -571,6 +582,7 @@ pub fn mine_cached_in(
             parent: parents.first().cloned().unwrap_or_default(),
             time,
             author: email.to_owned(),
+            co_authors,
             skipped,
             bot: looks_like_bot(email),
             message: message(subject, body),
@@ -641,8 +653,20 @@ fn is_ignored(path: &str, ignored: &GlobSet) -> bool {
     LOCKFILES.contains(&name) || ignored.is_match(path)
 }
 
+/// The email in a Co-authored-by trailer's value: `Name <email>`, or a bare address.
+fn coauthor_email(value: &str) -> Option<String> {
+    let value = value.trim();
+    let email = if let Some(start) = value.rfind('<') {
+        let rest = &value[start + 1..];
+        rest.split_once('>')?.0.trim()
+    } else {
+        value.split_whitespace().find(|word| word.contains('@'))?
+    };
+    (!email.is_empty()).then(|| email.to_owned())
+}
+
 /// Bots by their address: `…[bot]@…`, `bot@…`, `…-bot@…`, `noreply` service accounts.
-fn looks_like_bot(email: &str) -> bool {
+pub(crate) fn looks_like_bot(email: &str) -> bool {
     let local = email.split('@').next().unwrap_or("").to_ascii_lowercase();
     local.contains("[bot]") || local == "bot" || local.ends_with("-bot") || local.ends_with("bot]")
 }
@@ -778,7 +802,8 @@ mod tests {
 
     #[test]
     fn records_with_bad_ids_are_dropped() {
-        let rec = |c: &str, p: &str| format!("\0{MARKER}\0{c}\0{p}\01\0e@x\0s\0b\0\n1\t0\ta.rs\0");
+        let rec =
+            |c: &str, p: &str| format!("\0{MARKER}\0{c}\0{p}\01\0e@x\0s\0b\0\0\n1\t0\ta.rs\0");
         let text = [rec(A, B), rec("../../x", B), rec(A, "../../x"), rec(B, "")].concat();
         let got = parse_log(&text);
         let ids: Vec<&str> = got.iter().map(|c| c.commit.as_str()).collect();
@@ -790,7 +815,7 @@ mod tests {
     fn message_bytes_cannot_make_records_and_a_path_cannot_make_a_header() {
         let msg = format!("hi\x1e{B}\x1f../../x\x1f1\x1fe\x1fs\x1fb\x1f");
         let text =
-            format!("\0{MARKER}\0{A}\0\01\0e@x\0{msg}\0{msg}\0\n2\t0\t\0{MARKER}\0{MARKER}\0\0");
+            format!("\0{MARKER}\0{A}\0\01\0e@x\0{msg}\0{msg}\0\0\n2\t0\t\0{MARKER}\0{MARKER}\0\0");
         let got = parse_log(&text);
         assert_eq!(got.len(), 1);
         assert_eq!((got[0].commit.as_str(), got[0].parents.len()), (A, 0));
@@ -923,6 +948,20 @@ mod tests {
         assert!(!is_ignored("src/_vendor.py", &set));
         assert!(!is_ignored("src/_vendor.rs", &set));
         assert!(!is_ignored("src/myvendor/copied.py", &set));
+    }
+
+    #[test]
+    fn coauthor_emails_are_read_from_angle_brackets_or_bare() {
+        assert_eq!(
+            coauthor_email("One <one@example.com>").as_deref(),
+            Some("one@example.com")
+        );
+        assert_eq!(
+            coauthor_email(" bare@example.com ").as_deref(),
+            Some("bare@example.com")
+        );
+        assert_eq!(coauthor_email("no address"), None);
+        assert_eq!(coauthor_email(""), None);
     }
 
     #[test]

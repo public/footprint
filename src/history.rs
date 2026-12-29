@@ -14,7 +14,7 @@ use serde::Serialize;
 
 use crate::graph::Graph;
 use crate::measure::FileMetrics;
-use crate::mine::git::CommitRecord;
+use crate::mine::git::{CommitRecord, looks_like_bot};
 
 /// Co-changes below this count are coincidence, not coupling.
 pub const MIN_SUPPORT: u32 = 2;
@@ -40,8 +40,10 @@ pub struct FileHistory {
     /// most first, at most 5: (file index, commits together, in another module).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub partners: Vec<(usize, u32, bool)>,
-    /// Distinct authors of the commits that changed it (by email; bots left out). Where agents
-    /// commit under one person's name, as on wicket, this is about 1 and says nothing.
+    /// Distinct authors of the commits that changed it: the commit author and every
+    /// Co-authored-by trailer in the message's trailer block, by email case-insensitively;
+    /// bots left out. Where agents commit under one person's name with no trailer, this is
+    /// about 1 and says nothing.
     pub authors: u32,
     /// Days from its first change, and from its last, to the newest commit in the history.
     /// `None` when it never changed.
@@ -86,7 +88,7 @@ pub fn analyse(
     let mut pairs: HashMap<(usize, usize), u32> = HashMap::new();
     let mut module_of: HashMap<usize, String> = HashMap::new();
     let mut rippled = vec![0u32; files.len()];
-    let mut authors: Vec<std::collections::HashSet<&str>> =
+    let mut authors: Vec<std::collections::HashSet<String>> =
         vec![std::collections::HashSet::new(); files.len()];
     let mut first: Vec<Option<i64>> = vec![None; files.len()];
     let mut last: Vec<Option<i64>> = vec![None; files.len()];
@@ -127,7 +129,12 @@ pub fn analyse(
             continue;
         }
         for &id in &ids {
-            authors[id].insert(commit.author.as_str());
+            authors[id].insert(commit.author.to_lowercase());
+            for coauthor in &commit.co_authors {
+                if !looks_like_bot(coauthor) {
+                    authors[id].insert(coauthor.to_lowercase());
+                }
+            }
         }
         for (i, &a) in ids.iter().enumerate() {
             out[a].changes += 1;

@@ -179,6 +179,7 @@ fn modules_that_change_together() {
         parent: "p".into(),
         time: 0,
         author: String::new(),
+        co_authors: Vec::new(),
         skipped: None,
         bot: false,
         message: Message::default(),
@@ -193,4 +194,70 @@ fn modules_that_change_together() {
     let p = &pairs[0];
     assert_eq!((p.a.as_str(), p.b.as_str(), p.together), ("a", "b", 5));
     assert_eq!((p.a_changes, p.b_changes), (6, 5));
+}
+
+/// Co-authors named in the trailer block at the end of a commit message count as authors of
+/// the files the commit changed, alongside the commit author.
+#[test]
+fn co_authors_in_the_trailer_block_count_as_authors() {
+    let dir = std::env::temp_dir().join(format!("fp-history-coauthors-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    git(&dir, &["init", "-q"]);
+    commit(&dir, &[("a.py", "X = 1\n")], "1");
+    commit(
+        &dir,
+        &[("a.py", "X = 2\n")],
+        "2\n\nCo-authored-by: One <one@example.com>\nCo-authored-by: Two <two@example.com>\n",
+    );
+    // A different case of an existing address is the same author; a bot and the commit author
+    // are not extra authors. A trailer outside the final trailer block is not a trailer.
+    commit(
+        &dir,
+        &[("a.py", "X = 3\n")],
+        "3\n\nCo-authored-by: ONE <ONE@EXAMPLE.COM>\nCo-authored-by: Bot <dependabot[bot]@users.noreply.github.com>\nCo-authored-by: Three <three@example.com>\nCo-authored-by: T <T@EXAMPLE.COM>\n",
+    );
+    commit(
+        &dir,
+        &[("a.py", "X = 4\n")],
+        "4\n\nCo-authored-by: Outside <outside@example.com>\n\nNot a trailer block.\n",
+    );
+    // A commit whose author looks like a bot stays a bot's commit, even with a human co-author.
+    std::fs::write(dir.join("a.py"), "X = 5\n").unwrap();
+    git(&dir, &["add", "-A"]);
+    let bot = Command::new("git")
+        .arg("-C")
+        .arg(&dir)
+        .args([
+            "-c",
+            "user.name=Bot",
+            "-c",
+            "user.email=dependabot[bot]@users.noreply.github.com",
+            "commit",
+            "-q",
+            "-m",
+            "5\n\nCo-authored-by: Human <human@example.com>\n",
+        ])
+        .status()
+        .unwrap();
+    assert!(bot.success());
+
+    let (files, _) = measure_all(
+        std::slice::from_ref(&dir),
+        &[],
+        &footprint::testcode::TestRules::default(),
+    )
+    .unwrap();
+    let graph = graph::build(&files, 2, &footprint::config::Config::default().tests);
+    let options = Options {
+        max_files: 50,
+        exclude: Vec::new(),
+        log_args: Vec::new(),
+    };
+    let commits = mine(&dir, &options).unwrap();
+    let hist = history::analyse(&files, &graph, &dir, &commits);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let a = files.iter().position(|f| f.path.ends_with("a.py")).unwrap();
+    assert_eq!(hist[a].authors, 4);
 }

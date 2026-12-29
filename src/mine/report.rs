@@ -377,6 +377,7 @@ mod tests {
             parent: "p".into(),
             time,
             author: String::new(),
+            co_authors: Vec::new(),
             skipped: None,
             bot: false,
             message: Message::default(),
