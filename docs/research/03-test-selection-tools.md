@@ -15,7 +15,7 @@ The note's fixtures were local scratch projects, not kept here (fixtures `fixtur
 of wicket's determinator in `det-target/`, comparison script `scripts/compare.py`, downloaded sources
 in `src/`).
 
-## 0. What is installed locally (home1, 2026-12-05)
+## 0. What is installed locally (2026-12-05)
 
 | tool | state |
 |---|---|

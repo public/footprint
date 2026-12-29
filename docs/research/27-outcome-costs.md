@@ -30,8 +30,9 @@ What was missing, and what would replace each proxy:
 
 - **A later fix's turns.** The fixing change's session, found by its branch (`fp mine waste
   --costs` ties changes to sessions by the `checkout` records). Wicket's records of this exist
-  on home1; they are not in a developer box, and footprint's own agents' sessions were not
-  recorded here. The proxy takes a typical change's calls. Fixes may well be smaller, which would make it
+  in a private store; they were not in the environment used for this study, and footprint's own
+  agents' sessions were not recorded here. The proxy takes a typical change's calls. Fixes may
+  well be smaller, which would make it
   high; that is a guess, not measured, and the lower end of the range allows for it.
 - **A send-back's extra round and a CI failure's repair turns.** Both need the turns between the
   failing verdict or run and the next passing push on the same branch: the fix loops of

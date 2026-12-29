@@ -75,7 +75,7 @@ were sent back, were fixed later), `wicket-control/src/nodecall.rs` (half later 
 failed CI, 24% later fixed; mf-3s4 proposes cutting its dependency on `ci.rs`),
 `src/merge_queue.rs` (31% failed CI).
 
-**What the changes cost agents** (`fp mine waste --costs`). Claude Code transcripts on home1
+**What the changes cost agents** (`fp mine waste --costs`). Claude Code transcripts
 record where each edit landed; a worktree's branch comes from the `git worktree add -b` or
 `git switch -c` that made it, else its `HEAD`. Each model call is charged to the branch the task
 was last editing (calls before its first edit, to the branch it then edits), so a coordinator

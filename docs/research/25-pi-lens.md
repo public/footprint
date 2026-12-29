@@ -7,7 +7,7 @@
 against later fixes is fp-2bz.14, and its own pull requests are being collected as a twelfth
 `*-text` project.*
 
-**Question (Alex).** pi-lens checks agents' code as they write it. What does it do that fp
+**Question.** pi-lens checks agents' code as they write it. What does it do that fp
 doesn't, what has evidence behind it, and what should fp take?
 
 ## What pi-lens is

@@ -3,7 +3,7 @@ PAIR 1 DONE (files /workspace/dres/pair1; binaries /workspace/dres/bin/fp-{main,
 
 ROUND3 #3: run3 (commit 70bf8c5 build): dump new peak 594MB vs main 490 = 1.21 OK (cpu 1.63/wall 1.89 noisy: main dump wall 571 s vs 369 pair1 = box disturbed); review json new 34-40 s wall vs text 15-18 (old json 37-44); phase2 (wall) showed cm part serial: fresh-measure of changed files 12 s, parent files measured 4.3 s, entries+kept 4.1 s. FIX amended into local commit (new hash see git log): reuse project's measurement for changed files (review.rs), parallel parent-version + kept-token measuring (change.rs measure_core). Box go_10 build4 (fp-new2) + go_11 run5 (review json/text new vs main x3 alternating, dump main then new) => out5/. Dump content verified equal to pair-1 branch dump apart from new lists (44 pairs listed =44 counted, 6 dead listed).
 
-ROUND3 #7: KEEP_SNAPSHOTS result: K3 peaks 620.7/614.4 (start 13:47:58 end ~14:01; 14:12:09 end ~14:24), K2 612.1/621.7 (14:01:08 end ~14:12; 14:24:21 end ~14:40:46) mean fall 0.7 MB <15 => keep 3. No CPU needed. dumps in /workspace/dres/r6. Waiting 'home1 open' to push; local head 1c49405.
+ROUND3 #7: KEEP_SNAPSHOTS result: K3 peaks 620.7/614.4 (start 13:47:58 end ~14:01; 14:12:09 end ~14:24), K2 612.1/621.7 (14:01:08 end ~14:12; 14:24:21 end ~14:40:46) mean fall 0.7 MB <15 => keep 3. No CPU needed. dumps in /workspace/dres/r6. Waiting 'forge open' to push; local head 1c49405.
 
 ROUND3 #8: coordinator: only FOUR K3 peaks (594,601,620.7,614.4); paired ratios 1.21,1.26 only; 1.30 leave out. KEEP_SNAPSHOTS=3 verified in head.
 

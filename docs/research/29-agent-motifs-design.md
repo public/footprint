@@ -4,7 +4,7 @@
 parts of fp it builds on, and where LLMs and learned models help and where they don't. For
 review before it becomes beads.*
 
-**Question (Alex).** Agents fall into habits: search, read, search again, an edit that fails
+**Question.** Agents fall into habits: search, read, search again, an edit that fails
 to apply, a test loop. Which of these go with a task failing, or costing more, once the task's
 difficulty is allowed for? Do they happen more on some kinds of code? And can a run that has
 started on a failing pattern be spotted early enough to help?

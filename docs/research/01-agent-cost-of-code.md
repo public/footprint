@@ -1,5 +1,5 @@
-> **Status: inspiration and future research direction, not a plan.** Alex's research notes,
-> kept here as written on 2026-12-05. They frame what footprint might measure later; nothing
+> **Status: inspiration and future research direction, not a plan.** Research notes,
+> dated 2026-12-05. They frame what footprint might measure later; nothing
 > in them is committed work.
 
 # Measuring code quality by what it costs coding agents

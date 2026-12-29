@@ -12,7 +12,7 @@ were fixed in every language. Did the claims survive?
 
 - SWE-Gym's OpenHands runs (2,251, 11 repositories), re-mined: the same runs, so differences are
   fp's. Reads rose 7% (10,221 to 10,898); edits are the same.
-- Claude Code sessions on home1, re-mined from their transcripts into a copy of the database:
+- Claude Code sessions, re-mined from their transcripts into a copy of the database:
   reads 2,035 to 14,624, edits 591 to 3,524, and 1,526 checks recorded for the first time. Some
   transcripts were rewritten since the first mining, so these numbers mix fp's changes with the
   data's.

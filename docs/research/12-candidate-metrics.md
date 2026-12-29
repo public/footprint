@@ -1,6 +1,6 @@
 # 12: Candidate metrics, brainstormed
 
-*Research note, 2026-12-09. A deliberately speculative brainstorm (Alex asked for one) of code
+*Research note, 2026-12-09. A deliberately speculative brainstorm of code
 metrics that might predict what changes cost agents: tokens, turns and time, and difficulty (CI
 failures, send-backs, later fixes). Nothing here is measured. It is a list to draw from, each
 with why it might matter to an agent (which reads through tools with limited context, finds

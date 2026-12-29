@@ -44,5 +44,5 @@ Moodle. Outside the books: Cassandra, HBase, CPython, Redis.
 ## Data needed
 
 Merges and rejections come from git (`refs/pull/*/head`, squash subjects naming `#N`); reviews,
-review comments, labels, linked issues and CI need GitHub's API (a read-only token on home1).
+review comments, labels, linked issues and CI need GitHub's API (using a read-only token).
 Each project's download becomes a pinned mf package (docs/datasets.md).

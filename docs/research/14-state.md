@@ -1,6 +1,6 @@
 # 14: Measuring state, what exists
 
-*Research note, 2026-12-10. A literature and tool survey, prompted by Alex noticing agents make
+*Research note, 2026-12-10. A literature and tool survey, prompted by agents making
 mistakes around code that depends on existing state, after fp's first state metrics (fp-8sv.15
 to .17) showed only a weak link to mistakes. Sources at the end; several were read through
 abstracts and secondary summaries, as marked.*
@@ -15,7 +15,7 @@ noise, and not consistently.
 
 ## What exists
 
-**The name.** In design literature the order dependence Alex describes is *sequential coupling*:
+**The name.** In design literature the order dependence described above is *sequential coupling*:
 a class whose methods must be called in a particular order [1]. CodeScene's "temporal coupling"
 is something else: files that change together in history [2], which fp already measures as
 co-change. fp's metric should be called sequential coupling to avoid the clash.

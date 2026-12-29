@@ -1,7 +1,7 @@
 # 32: Clone detection for fp: what the literature says, and a first trial
 
-*Design note, 2026-12-24, for fp's duplication metrics (fp-78w). Alex asked for the literature
-review. Its findings reached this note as a summary: **nobody has yet checked the citations or
+*Design note, 2026-12-24, for fp's duplication metrics (fp-78w). The literature review was
+requested for this study. Its findings reached this note as a summary: **nobody has yet checked the citations or
 the figures below marked (review) against the papers**, which could not be reached from where the
 note was written. The trial figures are footprint's own.*
 

@@ -32,7 +32,7 @@ support. Read the later-fix cells as six projects (Prefect alone independent), n
 per-project counts judged come with the rerun, fp-7ow.14. Wicket's later-fix cells are one
 project (282 changes).
 
-**Question (Alex).** People claim agents' comments make code worse ("slop"). Does commented
+**Question.** People claim agents' comments make code worse ("slop"). Does commented
 code cost agents more or go wrong more, and do changes that add comments?
 
 ## Metrics

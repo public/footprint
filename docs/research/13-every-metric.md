@@ -23,7 +23,7 @@ against wicket's agent records alone. Which hold across datasets?
   waste, the task's and repository's size and the changed files' size for tokens.
 - About fifty metrics per outcome means two or three cross the noise line by chance in every
   column. One significant cell is not evidence; agreement across independent datasets is.
-- Wicket's reads, re-reads and per-change cost come from the same home1 sessions: they are one
+- Wicket's reads, re-reads and per-change cost come from the same sessions: they are one
   source, not three. The independent sources are wicket, microforge and the token study's
   repositories. Per-file rows aren't independent either (files share tasks).
 - footprint's, ma's and microforge's per-file samples and microforge's costs are too small to

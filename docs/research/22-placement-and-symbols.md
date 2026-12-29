@@ -6,7 +6,7 @@ sample (441 agent pull requests touching code; outcome: review rounds asking for
 package `aidev-sample` 2026-12-11) and wicket's history (791 changes on main, 331 fixed later;
 `fp calibrate --dump`). Exploratory.*
 
-**Question (Alex).** Does it matter how far apart a change's edits are within a file? And how
+**Question.** Does it matter how far apart a change's edits are within a file? And how
 many distinct names a change, or the files it touches, involves: are more diverse files harder,
 and do more diverse changes go wrong more?
 
