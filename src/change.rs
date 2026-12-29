@@ -1503,7 +1503,12 @@ fn dead_change(
     changed: &[Changed],
     setup: &Setup,
 ) -> Result<Option<DeadChange>> {
-    let reads = |l: Language| matches!(l, Language::Python | Language::Rust);
+    let reads = |l: Language| {
+        matches!(
+            l.family(),
+            Language::Python | Language::Rust | Language::TypeScript | Language::Go
+        )
+    };
     if !changed.iter().any(|c| reads(c.language)) {
         return Ok(None);
     }
@@ -1535,7 +1540,12 @@ fn dead_change(
         .1
         .iter()
         .any(|(p, lib)| was_kinds.1.get(p).is_some_and(|w| w != lib));
-    if (was_kinds.0 != now_kinds.0 && any(Language::Python)) || rust_moved {
+    let ts_moved = setup.dead.kind.is_none()
+        && setup.result_pack.ts_package != setup.parent_pack.ts_package
+        && changed
+            .iter()
+            .any(|c| c.language.family() == Language::TypeScript);
+    if (was_kinds.0 != now_kinds.0 && any(Language::Python)) || rust_moved || ts_moved {
         return Ok(None);
     }
     // Which definition at the parent each definition of the changed files is: the same kind and
@@ -1635,8 +1645,9 @@ fn dead_change(
 }
 
 /// The packaging at the parent, from the result's: the same, unless the change touched a
-/// metadata file (`pyproject.toml`, `setup.py`, `setup.cfg`) or a file without an extension
-/// (maybe a script), which `changed` lists with their bytes at the parent (`None`: not there).
+/// metadata file (`pyproject.toml`, `setup.py`, `setup.cfg`, `package.json`) or a file without
+/// an extension (maybe a script), which `changed` lists with their bytes at the parent (`None`:
+/// not there).
 /// Those are read again from a scratch directory holding the parent's versions. A project that
 /// is itself a Python package keeps the result's packaging.
 pub fn parent_packaging(
@@ -1646,7 +1657,7 @@ pub fn parent_packaging(
     changed: &[(String, Option<Vec<u8>>)],
     scratch: &Path,
 ) -> Result<Packaging> {
-    let meta = ["pyproject.toml", "setup.py", "setup.cfg"];
+    let meta = ["pyproject.toml", "setup.py", "setup.cfg", "package.json"];
     let named = |rel: &str, n: &str| rel == n;
     let touches_meta = changed
         .iter()
@@ -1675,11 +1686,13 @@ pub fn parent_packaging(
                     .with_context(|| format!("writing the parent's {m}"))?;
             }
         }
-        pack = Packaging::read(&dir);
+        pack = Packaging::read_with(&dir, Some((&result_pack.base, root)));
     } else {
         pack.python_distribution = result_pack.python_distribution;
         pack.python_scripts = result_pack.python_scripts;
         pack.python_entries = result_pack.python_entries.clone();
+        pack.ts_package = result_pack.ts_package;
+        pack.ts_entries = result_pack.ts_entries.clone();
     }
     let mut scripts: Vec<PathBuf> = Vec::new();
     if touches_bare {

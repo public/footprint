@@ -151,7 +151,10 @@ fn one(
     for d in differing(repo, parent, commit)? {
         let rel = Path::new(&d.path);
         let is_code = crate::lang::Language::of(rel).is_some();
-        let metadata = matches!(d.path.as_str(), "pyproject.toml" | "setup.py" | "setup.cfg");
+        let metadata = matches!(
+            d.path.as_str(),
+            "pyproject.toml" | "setup.py" | "setup.cfg" | "package.json"
+        );
         let bare = rel.extension().is_none();
         // Only what is read: code, the packaging files, files that may be scripts.
         if !is_code && !metadata && !bare {

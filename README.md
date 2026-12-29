@@ -6,7 +6,7 @@ Its command is `fp`. It reads Python, TypeScript (and JavaScript), Rust and Go, 
 size and complexity per file and per function, each file's place in the dependency graph
 (coupling, cycles, how much code it reaches, so how much context a change asks of whoever makes
 it), its git history, and, when you have them, records of what coding agents did there. Its JSON
-also counts duplicated code and, for Python and Rust, definitions nothing reaches.
+also counts duplicated code and, for Python, TypeScript (including JavaScript), Rust and Go, definitions nothing reaches.
 
 It lists the files that need attention. Each comes with *findings*: a statement, the numbers
 behind it, and a suggested action; `fp` never changes your code, and `fp check` fails (exit 1) when

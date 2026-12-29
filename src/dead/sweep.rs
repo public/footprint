@@ -112,16 +112,29 @@ pub struct Packaging {
     /// The tops of the run's other roots (`fp REPO PLAIN`): each root's repository, else the
     /// directory itself, as `root` is for the first.
     pub other_roots: Vec<PathBuf>,
+    /// TypeScript: package.json names at least one entry point (`main`, `exports`, `types`,
+    /// `bin`).
+    pub ts_package: bool,
+    /// TypeScript: the entry files named by package.json, from the repository root.
+    pub ts_entries: HashSet<String>,
 }
 
 impl Packaging {
     /// Reads the metadata files in `dir` (and its parent when `dir` is itself a package).
     pub fn read(dir: &Path) -> Packaging {
+        Self::read_with(dir, None)
+    }
+
+    /// Reads them in `dir` as `read` does, with the base and project root of another packaging
+    /// (a parent's metadata read in a scratch tree, whose paths are relative to the project).
+    pub fn read_with(dir: &Path, at: Option<(&crate::globs::Base, &Path)>) -> Packaging {
         let mut p = Packaging {
-            base: crate::globs::Base::new(
-                crate::history::repo_of(dir).as_deref(),
-                &[dir.to_path_buf()],
-            ),
+            base: at.map(|(b, _)| b.clone()).unwrap_or_else(|| {
+                crate::globs::Base::new(
+                    crate::history::repo_of(dir).as_deref(),
+                    &[dir.to_path_buf()],
+                )
+            }),
             root: Some(
                 crate::history::repo_of(dir).unwrap_or_else(|| crate::history::spelled(dir)),
             ),
@@ -193,8 +206,71 @@ impl Packaging {
                     }
                 }
             }
+            if let Ok(t) = std::fs::read_to_string(d.join("package.json"))
+                && let Ok(v) = serde_json::from_str::<serde_json::Value>(&t)
+            {
+                let prefix = match at {
+                    Some((_, root)) => p.base.relative(root).unwrap_or_default(),
+                    None => p.base.relative(&d).unwrap_or_default(),
+                };
+                let mut entries = Vec::new();
+                let mut present = false;
+                let strings = |v: &serde_json::Value, out: &mut Vec<String>| match v {
+                    serde_json::Value::String(s) => out.push(s.clone()),
+                    serde_json::Value::Array(a) => {
+                        for x in a {
+                            collect_json_strings(x, out);
+                        }
+                    }
+                    serde_json::Value::Object(o) => {
+                        for x in o.values() {
+                            collect_json_strings(x, out);
+                        }
+                    }
+                    _ => {}
+                };
+                for key in ["main", "exports", "types", "bin"] {
+                    if let Some(v) = v.get(key) {
+                        present = true;
+                        strings(v, &mut entries);
+                    }
+                }
+                if present {
+                    p.ts_package = true;
+                }
+                for e in entries {
+                    let e = e.trim();
+                    if e.is_empty() || e.starts_with('/') {
+                        continue;
+                    }
+                    let e = e.trim_start_matches("./");
+                    let full = if prefix.is_empty() {
+                        e.to_owned()
+                    } else {
+                        format!("{prefix}/{e}")
+                    };
+                    p.ts_entries.insert(norm(&full));
+                }
+            }
         }
         p
+    }
+}
+
+fn collect_json_strings(v: &serde_json::Value, out: &mut Vec<String>) {
+    match v {
+        serde_json::Value::String(s) => out.push(s.clone()),
+        serde_json::Value::Array(a) => {
+            for x in a {
+                collect_json_strings(x, out);
+            }
+        }
+        serde_json::Value::Object(o) => {
+            for x in o.values() {
+                collect_json_strings(x, out);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -613,6 +689,57 @@ pub fn find_with_reach(
 /// Per file, per definition, whether it is live and live without tests (see [`find_with_reach`]).
 type Reach = Vec<Vec<(bool, bool)>>;
 
+/// A TypeScript module written relative (`./x`, `../y`) in `from`, resolved to one of the
+/// project's files in `known` (relative paths): the file itself, with a TypeScript or
+/// JavaScript extension, or an `index` file in a directory.
+fn ts_relative_target(from: &str, module: &str, known: &HashMap<&str, usize>) -> Option<usize> {
+    if !module.starts_with('.') {
+        return None;
+    }
+    let dir = from.rsplit_once('/').map_or("", |(d, _)| d);
+    let mut parts: Vec<&str> = Vec::new();
+    for part in dir.split('/').chain(module.split('/')) {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            p => parts.push(p),
+        }
+    }
+    let base = parts.join("/");
+    if let Some(&i) = known.get(base.as_str()) {
+        return Some(i);
+    }
+    const EXTS: [&str; 9] = [
+        ".ts", ".tsx", ".d.ts", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs",
+    ];
+    let mut stems = vec![base.clone()];
+    for ext in [
+        ".ts", ".tsx", ".d.ts", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs",
+    ] {
+        if let Some(stem) = base.strip_suffix(ext) {
+            stems.push(stem.to_owned());
+            break;
+        }
+    }
+    for stem in &stems {
+        for ext in EXTS {
+            let p = format!("{stem}{ext}");
+            if let Some(&i) = known.get(p.as_str()) {
+                return Some(i);
+            }
+        }
+        for ext in EXTS {
+            let p = format!("{stem}/index{ext}");
+            if let Some(&i) = known.get(p.as_str()) {
+                return Some(i);
+            }
+        }
+    }
+    None
+}
+
 /// The sweep itself, on files it only reads: the reach, and per file with facts what it found.
 pub fn sweep(
     files: &[&FileMetrics],
@@ -621,6 +748,11 @@ pub fn sweep(
 ) -> (Reach, Vec<Option<Swept>>) {
     let forced = forced_kind(config);
     let py_kind = forced.unwrap_or_else(|| python_kind(files, pack));
+    let ts_kind = forced.unwrap_or(if pack.ts_package {
+        Kind::Library
+    } else {
+        Kind::Application
+    });
     let crates = rust_crates(files);
     let rust_kind_of = |i: usize| -> Kind { rust_kind(forced, &crates[i]) };
 
@@ -856,6 +988,51 @@ pub fn sweep(
             .entry((Language::Python, a.as_str()))
             .or_default()
             .push(o.as_str());
+    }
+    // TypeScript default imports: a local name bound to the default export's declared name
+    // in the file a relative module names.
+    let has_ts = files.iter().any(|f| lang_of(f) == Language::TypeScript);
+    let mut ts_files: HashMap<&str, usize> = HashMap::new();
+    let ts_path: Vec<String> = if has_ts {
+        (0..files.len())
+            .map(|fi| {
+                from_base[fi]
+                    .as_deref()
+                    .map(norm)
+                    .unwrap_or_else(|| norm(&files[fi].path))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if has_ts {
+        for (fi, key) in ts_path.iter().enumerate() {
+            if lang_of(files[fi]) == Language::TypeScript {
+                ts_files.entry(key.as_str()).or_insert(fi);
+            }
+        }
+        for (fi, f) in files.iter().enumerate() {
+            let Some(d) = f.dead_facts.as_ref() else {
+                continue;
+            };
+            if lang_of(f) != Language::TypeScript {
+                continue;
+            }
+            for (local, module) in &d.ts_default_imports {
+                let Some(tfi) = ts_relative_target(&ts_path[fi], module, &ts_files) else {
+                    continue;
+                };
+                let Some(target) = files[tfi].dead_facts.as_ref() else {
+                    continue;
+                };
+                if let Some(name) = target.ts_default_export.as_deref() {
+                    alias_of
+                        .entry((Language::TypeScript, local.as_str()))
+                        .or_default()
+                        .push(name);
+                }
+            }
+        }
     }
 
     // Python modules and packages of the project: their module paths, files, top-level classes
@@ -1319,6 +1496,44 @@ pub fn sweep(
         }
         false
     };
+    // TypeScript: the entry files package.json names, the names they export, and what a
+    // wildcard `export * from` brings in.
+    let mut ts_api_names: HashSet<String> = HashSet::new();
+    if has_ts {
+        let mut ts_api_queue: Vec<usize> = Vec::new();
+        for fi in 0..files.len() {
+            let f = &files[fi];
+            if lang_of(f) != Language::TypeScript || f.dead_facts.is_none() {
+                continue;
+            }
+            let Some(path) = from_base[fi].as_deref().map(norm) else {
+                continue;
+            };
+            if pack.ts_entries.contains(&path) {
+                ts_api_queue.push(fi);
+            }
+        }
+        let mut ts_api_seen: HashSet<usize> = HashSet::new();
+        while let Some(fi) = ts_api_queue.pop() {
+            if !ts_api_seen.insert(fi) {
+                continue;
+            }
+            let facts = world.facts(fi);
+            ts_api_names.extend(facts.exported_names.iter().cloned());
+            ts_api_names.extend(
+                facts
+                    .defs
+                    .iter()
+                    .filter(|d| d.owner.is_none() && d.public)
+                    .map(|d| d.name.clone()),
+            );
+            for module in &facts.ts_export_stars {
+                if let Some(tfi) = ts_relative_target(&ts_path[fi], module, &ts_files) {
+                    ts_api_queue.push(tfi);
+                }
+            }
+        }
+    }
     let api = |g: Gid| -> bool {
         let (fi, _) = world.at[g];
         let d = world.def(g);
@@ -1383,6 +1598,34 @@ pub fn sweep(
                     // A public item of an `impl` of a type the crate re-exports.
                     || d.impl_of.as_deref().is_some_and(|t| pub_use.contains(t))
                     || (!c.lib && !c.bin)
+            }
+            Language::TypeScript => {
+                if ts_kind != Kind::Library || !d.public {
+                    return false;
+                }
+                if d.owner.is_none() {
+                    return ts_api_names.contains(d.name.as_str());
+                }
+                owner_g(g).is_some_and(|o| {
+                    let od = world.def(o);
+                    od.owner.is_none()
+                        && od.kind == DefKind::Class
+                        && od.public
+                        && ts_api_names.contains(od.name.as_str())
+                })
+            }
+            Language::Go => {
+                if forced == Some(Kind::Application) {
+                    return false;
+                }
+                let path = from_base[fi]
+                    .as_deref()
+                    .map(norm)
+                    .unwrap_or_else(|| norm(&f.path));
+                if path.split('/').any(|c| c == "internal") {
+                    return false;
+                }
+                world.facts(fi).go_package.as_deref() != Some("main") && d.public
             }
             _ => false,
         }
@@ -1686,9 +1929,16 @@ pub fn sweep(
     for g in 0..n {
         let (fi, _) = world.at[g];
         let d = world.def(g);
-        let lib = match lang_of(files[fi]) {
+        let lang = lang_of(files[fi]);
+        let lib = match lang {
             Language::Python => py_kind == Kind::Library,
-            _ => rust_kind_of(fi) == Kind::Library,
+            Language::Rust => rust_kind_of(fi) == Kind::Library,
+            Language::TypeScript => ts_kind == Kind::Library,
+            Language::Go => {
+                forced != Some(Kind::Application)
+                    && world.facts(fi).go_package.as_deref() != Some("main")
+            }
+            _ => false,
         };
         if is_test_def(g) {
             continue;
@@ -1724,7 +1974,8 @@ pub fn sweep(
                 || (world.language(g) == Language::Python && dotted_names.contains(d.name.as_str()))
             {
                 Confidence::Low
-            } else if (!lib && d.public)
+            } else if (matches!(lang, Language::TypeScript | Language::Go) && d.public)
+                || (!lib && d.public)
                 || used_names.contains(&(world.language(g), d.name.as_str()))
             {
                 Confidence::Medium

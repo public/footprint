@@ -3,8 +3,8 @@
 //! Mark and sweep, not counting: two dead functions that call each other are both dead. A file's
 //! definitions and the names each uses are read in the one walk of its tree ([`facts`]); once
 //! every file is measured, [`find`] marks what the roots reach across the project ([`sweep`]) and
-//! reports the rest per file, by confidence. Python and Rust; the other languages leave the
-//! measures out (they are missing, not 0).
+//! reports the rest per file, by confidence. Python, Rust, TypeScript (including JavaScript) and
+//! Go; the other languages leave the measures out (they are missing, not 0).
 //!
 //! Matching is by name wherever fp does not resolve a use to its definition, and every such
 //! case errs toward "not dead": a name used anywhere in live code keeps every definition of that
@@ -178,6 +178,16 @@ pub struct Facts {
     /// Python imports with their module path: (bound local name, module path, imported name
     /// for `from module import name`, leading dots for a relative import).
     pub py_imports: Vec<(String, String, Option<String>, u8)>,
+    /// TypeScript: the names this file exports (declarations, specifiers and their aliases).
+    pub exported_names: Vec<String>,
+    /// TypeScript: the name a default export declares, when it has one.
+    pub ts_default_export: Option<String>,
+    /// TypeScript: modules a wildcard `export * from` names, as written.
+    pub ts_export_stars: Vec<String>,
+    /// TypeScript: default imports: (local name, module as written).
+    pub ts_default_imports: Vec<(String, String)>,
+    /// Go: the package name written in the file.
+    pub go_package: Option<String>,
     /// How many lines of the file hold code (filled once the file's lines are known).
     pub code_lines: u32,
 }

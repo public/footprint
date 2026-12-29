@@ -506,7 +506,15 @@ fn walk_once(
         crate::hazards::HazardPass::new(language, code, regions.clone(), &exported)
             .with_typing(typing);
     let mut clone_pass = crate::clones::tokens::Tokenise::new(language, code);
-    let dead_on = clone_tokens && matches!(language, Language::Python | Language::Rust);
+    let dead_on = clone_tokens
+        && matches!(
+            language,
+            Language::Python
+                | Language::Rust
+                | Language::TypeScript
+                | Language::JavaScript
+                | Language::Go
+        );
     let mut dead_pass = crate::dead::facts::DeadPass::new(language, code);
     let mut visitors: Vec<&mut dyn Visitor<'_>> = vec![
         &mut import_pass,

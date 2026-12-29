@@ -304,8 +304,10 @@ fn base_mode(repo: &Path, base: &str, name: &str) -> Result<Option<u32>> {
 /// Whether a changed path is one `change_measures` reads at the base: a packaging file at the
 /// repository's root, or a file without an extension.
 fn packaging_candidate(name: &str) -> bool {
-    matches!(name, "pyproject.toml" | "setup.py" | "setup.cfg")
-        || Path::new(name).extension().is_none()
+    matches!(
+        name,
+        "pyproject.toml" | "setup.py" | "setup.cfg" | "package.json"
+    ) || Path::new(name).extension().is_none()
 }
 
 /// The answers to git's questions about one change, asked once: the changed paths with their
@@ -1553,7 +1555,10 @@ pub fn change_measures_with_answers(
     // Packaging files and scripts that changed, with their bytes at the base.
     let mut packaging: Vec<(String, Option<Vec<u8>>)> = Vec::new();
     for name in answers.packaging_names() {
-        let metadata = matches!(name.as_str(), "pyproject.toml" | "setup.py" | "setup.cfg");
+        let metadata = matches!(
+            name.as_str(),
+            "pyproject.toml" | "setup.py" | "setup.cfg" | "package.json"
+        );
         let bare = Path::new(&name).extension().is_none();
         if !metadata && !bare {
             continue;

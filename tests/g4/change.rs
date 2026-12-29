@@ -448,6 +448,25 @@ fn dead(parent: &[(&str, &str)], result: &[(&str, &str)]) -> footprint::change::
 const USED: &str = "def used(x):\n    return x + 1\n";
 
 #[test]
+fn a_dead_typescript_function_added_is_counted() {
+    let parent = "function main() {\n    return 1;\n}\nmain();\n";
+    let result =
+        "function extra() {\n    return 2;\n}\nfunction main() {\n    return 1;\n}\nmain();\n";
+    let d = dead(&[("app.ts", parent)], &[("app.ts", result)]);
+    assert_eq!((d.added, d.orphaned), (1, 0), "{d:?}");
+    assert_eq!(d.added_defs[0].name, "extra");
+}
+
+#[test]
+fn a_dead_go_function_added_is_counted() {
+    let parent = "package main\n\nfunc main() {}\n";
+    let result = "package main\n\nfunc extra() {}\n\nfunc main() {}\n";
+    let d = dead(&[("main.go", parent)], &[("main.go", result)]);
+    assert_eq!((d.added, d.orphaned), (1, 0), "{d:?}");
+    assert_eq!(d.added_defs[0].name, "extra");
+}
+
+#[test]
 fn a_dead_definition_added_is_counted() {
     let parent = app(USED);
     let result = app(&format!("{USED}\ndef unused(x):\n    return x * 2\n"));
@@ -536,13 +555,8 @@ fn a_dead_definition_moved_or_renamed_is_not_added() {
 }
 
 #[test]
-fn a_change_without_python_or_rust_has_no_dead_measure() {
-    let c = change::between(
-        &[("a.ts", "export const a = 1;\n")],
-        &[("a.ts", "export const a = 2;\n")],
-        None,
-    )
-    .unwrap();
+fn a_change_without_code_has_no_dead_measure() {
+    let c = change::between(&[("README.md", "one\n")], &[("README.md", "two\n")], None).unwrap();
     assert_eq!(c.dead, None);
 }
 
@@ -1102,6 +1116,52 @@ fn the_packaging_at_the_parent_is_read_from_the_files_as_they_were() {
     assert_eq!(parent.scripts.count, 1);
     assert!(!parent.python_scripts);
     assert_eq!(parent.root, result.root);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn the_parent_package_json_is_read_from_the_file_as_it_was() {
+    use footprint::dead::sweep::Packaging;
+    // Outside any repository, so the project root itself is the packaging's base.
+    let root = std::env::temp_dir().join(format!("fp-change-package-json-{}", std::process::id()));
+    let scratch = root.join("scratch");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&scratch).unwrap();
+    std::fs::write(
+        root.join("package.json"),
+        "{\"main\": \"dist/index.js\", \"bin\": {\"x\": \"dist/cli.js\"}}",
+    )
+    .unwrap();
+    let result = Packaging::read(&root);
+    assert!(result.ts_package);
+    assert_eq!(result.ts_entries.len(), 2);
+    assert!(
+        result.ts_entries.contains("dist/index.js"),
+        "{:?}",
+        result.ts_entries
+    );
+    assert!(
+        result.ts_entries.contains("dist/cli.js"),
+        "{:?}",
+        result.ts_entries
+    );
+    let same =
+        change::parent_packaging(&root, &[], &result, &[("a.ts".into(), None)], &scratch).unwrap();
+    assert_eq!(same.ts_package, result.ts_package);
+    assert_eq!(same.ts_entries, result.ts_entries);
+    let parent = change::parent_packaging(
+        &root,
+        &[],
+        &result,
+        &[(
+            "package.json".to_owned(),
+            Some(b"{\"name\": \"x\"}".to_vec()),
+        )],
+        &scratch,
+    )
+    .unwrap();
+    assert!(!parent.ts_package);
+    assert!(parent.ts_entries.is_empty());
     std::fs::remove_dir_all(&root).ok();
 }
 

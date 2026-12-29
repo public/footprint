@@ -432,3 +432,36 @@ fn review_json_has_a_repeated_rule_edited_in_only_some_places() {
     assert_eq!(m["repeat_places_left_out"][0]["function"], "g", "{m}");
     assert_eq!(m["repeat_places_left_out"][0]["path"], "main.py", "{m}");
 }
+
+#[test]
+fn a_change_to_package_json_keeps_the_parents_typescript_entry_files() {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("review-package-json-ts");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    std::fs::write(root.join("package.json"), "{\"main\":\"src/index.ts\"}\n").unwrap();
+    std::fs::write(
+        root.join("src/index.ts"),
+        "export function api() { return 1; }\nexport function other() { return 2; }\n",
+    )
+    .unwrap();
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-q", "-m", "base"]);
+    // The change makes `other` unexported and also edits package.json.
+    std::fs::write(
+        root.join("src/index.ts"),
+        "export function api() { return 1; }\nfunction other() { return 2; }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("package.json"),
+        "{\"main\":\"src/index.ts\",\"version\":\"1.0.0\"}\n",
+    )
+    .unwrap();
+    let (json, _) = fp(&root, &["--json"]);
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let d = &v["change_measures"]["dead"];
+    assert_eq!(d["orphaned"], 1, "{d}");
+    assert_eq!(d["orphaned_defs"][0]["name"], "other", "{d}");
+    let _ = std::fs::remove_dir_all(&root);
+}

@@ -1,5 +1,7 @@
 //! A file's definitions and the names each one uses, read in the one walk of its tree
-//! ([`crate::passes`]). Python and Rust.
+//! ([`crate::passes`]). Python, Rust, TypeScript (and JavaScript) and Go.
+
+use std::collections::HashSet;
 
 use big_code_analysis::tree_sitter::Node;
 
@@ -100,8 +102,24 @@ pub struct DeadPass<'a> {
     aliases: Vec<(String, String)>,
     /// Python imports with module paths (see [`Facts::py_imports`]).
     py_imports: Vec<(String, String, Option<String>, u8)>,
+    /// TypeScript exported names (see [`Facts::exported_names`]).
+    exported_names: Vec<String>,
+    /// TypeScript: the name a default export declares, when it has one.
+    ts_default_export: Option<String>,
+    /// TypeScript: modules a wildcard `export * from` names, as written.
+    ts_export_stars: Vec<String>,
+    /// TypeScript: default imports: (local name, module as written).
+    ts_default_imports: Vec<(String, String)>,
+    /// TypeScript namespace imports (`import * as ns`): `ns.member` is a use of `member`.
+    ts_namespaces: HashSet<String>,
+    /// Go package name (see [`Facts::go_package`]).
+    go_package: Option<String>,
+    /// Go imported package names, including aliases: `pkg.Name` is a use of `Name`.
+    go_packages: HashSet<String>,
     /// The names the uses hold, one allocation each.
     names: std::collections::HashMap<String, super::Name>,
+    /// The kinds this file looks at, by kind id, set on its first node.
+    kinds: Option<&'static [bool]>,
     impl_kind_id: Option<u16>,
 }
 
@@ -157,13 +175,22 @@ fn is_literal(n: Node<'_>) -> bool {
     }
 }
 
-/// The kinds a pass looks at, by kind id (built once per language).
+/// The kinds a pass looks at, by kind id (built once per grammar).
 fn interesting(n: Node<'_>, language: Language) -> &'static [bool] {
-    use std::sync::OnceLock;
+    use std::sync::{Mutex, OnceLock};
     static PY: OnceLock<Vec<bool>> = OnceLock::new();
     static RS: OnceLock<Vec<bool>> = OnceLock::new();
-    let (cell, names): (_, &[&str]) = match language {
-        Language::Python => (
+    static GO: OnceLock<Vec<bool>> = OnceLock::new();
+    // `.ts` uses the TypeScript grammar; `.js`, `.jsx` and `.tsx` use the TSX grammar, and their
+    // kind ids differ: one table for both would read the wrong kinds.
+    static TS: OnceLock<
+        Mutex<std::collections::HashMap<big_code_analysis::tree_sitter::Language, &'static [bool]>>,
+    > = OnceLock::new();
+    let table = |cell: &'static OnceLock<Vec<bool>>, names: &[&str]| -> &'static [bool] {
+        cell.get_or_init(|| kinds_for(n, names)).as_slice()
+    };
+    match language {
+        Language::Python => table(
             &PY,
             &[
                 "import_statement",
@@ -180,7 +207,7 @@ fn interesting(n: Node<'_>, language: Language) -> &'static [bool] {
                 "identifier",
             ],
         ),
-        _ => (
+        Language::Rust => table(
             &RS,
             &[
                 "use_declaration",
@@ -206,25 +233,120 @@ fn interesting(n: Node<'_>, language: Language) -> &'static [bool] {
                 "field_identifier",
             ],
         ),
-    };
-    cell.get_or_init(|| {
-        let lang = n.language();
-        let mut t = vec![false; lang.node_kind_count() + 1];
-        for name in names {
-            for named in [true, false] {
-                let id = lang.id_for_node_kind(name, named) as usize;
-                if id != 0 && id < t.len() {
-                    t[id] = true;
-                }
+        Language::Go => table(
+            &GO,
+            &[
+                "package_clause",
+                "import_declaration",
+                "import_spec",
+                "function_declaration",
+                "method_declaration",
+                "type_declaration",
+                "type_spec",
+                "type_alias",
+                "const_declaration",
+                "const_spec",
+                "var_declaration",
+                "var_spec",
+                "selector_expression",
+                "keyed_element",
+                "field_declaration",
+                "method_elem",
+                "parameter_declaration",
+                "variadic_parameter_declaration",
+                "type_parameter_declaration",
+                "short_var_declaration",
+                "assignment_statement",
+                "range_clause",
+                "interpreted_string_literal",
+                "raw_string_literal",
+                "identifier",
+                "type_identifier",
+                "field_identifier",
+                "package_identifier",
+            ],
+        ),
+        Language::TypeScript | Language::JavaScript => {
+            let names = &[
+                "import_statement",
+                "export_statement",
+                "export_clause",
+                "export_specifier",
+                "import_specifier",
+                "namespace_import",
+                "function_declaration",
+                "generator_function_declaration",
+                "class_declaration",
+                "abstract_class_declaration",
+                "method_definition",
+                "lexical_declaration",
+                "variable_declaration",
+                "variable_declarator",
+                "public_field_definition",
+                "interface_declaration",
+                "type_alias_declaration",
+                "enum_declaration",
+                "decorator",
+                "method_signature",
+                "property_signature",
+                "pair",
+                "required_parameter",
+                "optional_parameter",
+                "rest_pattern",
+                "object_pattern",
+                "array_pattern",
+                "type_parameter",
+                "jsx_opening_element",
+                "jsx_self_closing_element",
+                "jsx_attribute",
+                "jsx_namespace_name",
+                "string",
+                "template_string",
+                "identifier",
+                "type_identifier",
+                "property_identifier",
+                "private_property_identifier",
+                "shorthand_property_identifier",
+                "member_expression",
+                "subscript_expression",
+            ];
+            let grammar = (*n.language()).clone();
+            let map = TS.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+            let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(&t) = guard.get(&grammar) {
+                return t;
+            }
+            let t: &'static [bool] = Box::leak(kinds_for(n, names).into_boxed_slice());
+            guard.insert(grammar, t);
+            t
+        }
+    }
+}
+
+fn kinds_for(n: Node<'_>, names: &[&str]) -> Vec<bool> {
+    let lang = n.language();
+    let mut t = vec![false; lang.node_kind_count() + 1];
+    for name in names {
+        for named in [true, false] {
+            let id = lang.id_for_node_kind(name, named) as usize;
+            if id != 0 && id < t.len() {
+                t[id] = true;
             }
         }
-        t
-    })
+    }
+    t
 }
 
 impl<'a> DeadPass<'a> {
     fn wanted(&mut self, at: &At<'_>) -> bool {
-        let t = interesting(at.node, self.language);
+        let t = match self.kinds {
+            Some(t) => t,
+            None => {
+                let t = interesting(at.node, self.language);
+                self.kinds = Some(t);
+                t
+            }
+        };
         if t.get(at.node.kind_id() as usize).copied().unwrap_or(true) {
             return true;
         }
@@ -266,7 +388,15 @@ impl<'a> DeadPass<'a> {
             macros: Vec::new(),
             aliases: Vec::new(),
             py_imports: Vec::new(),
+            exported_names: Vec::new(),
+            ts_default_export: None,
+            ts_export_stars: Vec::new(),
+            ts_default_imports: Vec::new(),
+            ts_namespaces: HashSet::new(),
+            go_package: None,
+            go_packages: HashSet::new(),
             names: std::collections::HashMap::new(),
+            kinds: None,
         }
     }
 
@@ -329,6 +459,25 @@ impl<'a> DeadPass<'a> {
         self.py_imports.sort();
         self.py_imports.dedup();
         self.py_imports.shrink_to_fit();
+        self.exported_names.sort();
+        self.exported_names.dedup();
+        self.exported_names.shrink_to_fit();
+        if matches!(self.language, Language::TypeScript | Language::JavaScript)
+            && !self.exported_names.is_empty()
+        {
+            let exported: HashSet<&str> = self.exported_names.iter().map(String::as_str).collect();
+            for d in &mut self.defs {
+                if d.owner.is_none() && exported.contains(d.name.as_str()) {
+                    d.public = true;
+                }
+            }
+        }
+        self.ts_export_stars.sort();
+        self.ts_export_stars.dedup();
+        self.ts_export_stars.shrink_to_fit();
+        self.ts_default_imports.sort();
+        self.ts_default_imports.dedup();
+        self.ts_default_imports.shrink_to_fit();
         Facts {
             defs: self.defs,
             module_uses: self.module_uses,
@@ -343,6 +492,11 @@ impl<'a> DeadPass<'a> {
             mods: self.mods,
             aliases: self.aliases,
             py_imports: self.py_imports,
+            exported_names: self.exported_names,
+            ts_default_export: self.ts_default_export,
+            ts_export_stars: self.ts_export_stars,
+            ts_default_imports: self.ts_default_imports,
+            go_package: self.go_package,
             code_lines: 0,
         }
     }
@@ -390,16 +544,42 @@ impl<'a> DeadPass<'a> {
         (from <= n.start_byte() && n.start_byte() < to).then_some(owner)
     }
 
-    fn push_def(&mut self, node: Node<'_>, span: Node<'_>, name: &str, kind: Kind) -> usize {
+    fn add_def(
+        &mut self,
+        frame_id: usize,
+        node: Node<'_>,
+        span: Node<'_>,
+        name: &str,
+        kind: Kind,
+    ) -> usize {
         let owner = self.frames.last().map(|f| f.1);
         let idx = self.defs.len();
-        self.sig_ranges
-            .push(match node.child_by_field_name("body") {
-                Some(b) if matches!(node.kind(), "function_definition" | "class_definition") => {
-                    (node.start_byte(), b.start_byte())
-                }
-                _ => (0, 0),
-            });
+        let body_before = match node.child_by_field_name("body") {
+            Some(b)
+                if matches!(
+                    node.kind(),
+                    "function_definition"
+                        | "class_definition"
+                        | "function_declaration"
+                        | "generator_function_declaration"
+                        | "class_declaration"
+                        | "abstract_class_declaration"
+                        | "method_definition"
+                        | "function_item"
+                        | "method_declaration"
+                        | "type_spec"
+                        | "interface_declaration"
+                        | "type_alias_declaration"
+                        | "enum_declaration"
+                        | "variable_declarator"
+                ) =>
+            {
+                (node.start_byte(), b.start_byte())
+            }
+            _ => (0, 0),
+        };
+        let _ = frame_id;
+        self.sig_ranges.push(body_before);
         self.defs.push(Def {
             name: name.to_owned(),
             kind,
@@ -418,6 +598,11 @@ impl<'a> DeadPass<'a> {
             uses: Vec::new(),
             code_lines: 0,
         });
+        idx
+    }
+
+    fn push_def(&mut self, node: Node<'_>, span: Node<'_>, name: &str, kind: Kind) -> usize {
+        let idx = self.add_def(node.id(), node, span, name, kind);
         self.frames.push((node.id(), idx as u32));
         idx
     }
@@ -1377,6 +1562,648 @@ impl<'a> DeadPass<'a> {
         };
         self.add_use(name, form);
     }
+
+    // ---- TypeScript (and JavaScript, read with the TypeScript grammar) ----
+
+    fn ts_exported_parent(n: Node<'_>) -> bool {
+        n.parent().is_some_and(|p| p.kind() == "export_statement")
+    }
+
+    fn ts_var_top(n: Node<'_>) -> Option<Node<'_>> {
+        let p = n.parent()?;
+        if !matches!(p.kind(), "lexical_declaration" | "variable_declaration") {
+            return None;
+        }
+        let up = p.parent()?;
+        (up.kind() == "program" || up.kind() == "export_statement").then_some(up)
+    }
+
+    fn ts_has_decorator(n: Node<'_>) -> bool {
+        let mut cur = n.walk();
+        n.named_children(&mut cur).any(|c| c.kind() == "decorator")
+    }
+
+    fn ts_public_name(n: &str) -> bool {
+        !n.starts_with('#')
+    }
+
+    fn text_unquoted(&self, n: Node<'_>) -> String {
+        let t = self.text(n).trim();
+        let t = if t.len() >= 2
+            && ((t.starts_with('"') && t.ends_with('"'))
+                || (t.starts_with('\'') && t.ends_with('\''))
+                || (t.starts_with('`') && t.ends_with('`')))
+        {
+            &t[1..t.len() - 1]
+        } else {
+            t
+        };
+        t.to_owned()
+    }
+
+    fn is_in_field(&self, p: Node<'_>, n: Node<'_>, field: &str) -> bool {
+        let mut cur = p.walk();
+        p.children_by_field_name(field, &mut cur)
+            .any(|c| c.id() == n.id())
+    }
+
+    fn ts_starts_word(t: &str, word: &str) -> bool {
+        let t = t.trim_start();
+        t.strip_prefix(word)
+            .is_some_and(|r| r.is_empty() || r.chars().next().is_some_and(char::is_whitespace))
+    }
+
+    fn ts_type_only_import(&self, n: Node<'_>) -> bool {
+        let t = self.text(n).trim_start();
+        t.strip_prefix("import")
+            .is_some_and(|r| Self::ts_starts_word(r, "type"))
+    }
+
+    fn ts_is_default_export(&self, n: Node<'_>) -> bool {
+        let t = self.text(n).trim_start();
+        t.strip_prefix("export")
+            .is_some_and(|r| Self::ts_starts_word(r, "default"))
+    }
+
+    fn ts_import(&mut self, n: Node<'_>) {
+        let type_only = self.ts_type_only_import(n);
+        let source = n
+            .child_by_field_name("source")
+            .map(|s| self.text_unquoted(s))
+            .unwrap_or_default();
+        let mut stack = vec![n];
+        while let Some(x) = stack.pop() {
+            match x.kind() {
+                "import_specifier" => {
+                    let spec_type = type_only || Self::ts_starts_word(self.text(x), "type");
+                    let name = x.child_by_field_name("name").map(|c| self.text_unquoted(c));
+                    let alias = x
+                        .child_by_field_name("alias")
+                        .map(|c| self.text_unquoted(c));
+                    if let Some(name) = name {
+                        let local = alias.clone().unwrap_or_else(|| name.clone());
+                        if !local.is_empty() && local != name {
+                            self.aliases.push((local, name.clone()));
+                        }
+                        if !spec_type && !name.is_empty() {
+                            self.add_use(&name, Form::Bare);
+                        }
+                    }
+                }
+                "import_clause" => {
+                    let mut cur = x.walk();
+                    for c in x.named_children(&mut cur) {
+                        if c.kind() == "identifier" {
+                            let local = self.text(c).to_owned();
+                            if !source.is_empty() {
+                                self.ts_default_imports
+                                    .push((local.clone(), source.clone()));
+                            }
+                            if !type_only {
+                                self.add_use(&local, Form::Bare);
+                            }
+                        }
+                    }
+                }
+                "namespace_import" => {
+                    if let Some(id) = x.named_child(0) {
+                        self.ts_namespaces.insert(self.text(id).to_owned());
+                    }
+                }
+                _ => {}
+            }
+            let mut cur = x.walk();
+            stack.extend(x.named_children(&mut cur));
+        }
+    }
+
+    fn ts_export(&mut self, n: Node<'_>) {
+        let mut cur = n.walk();
+        for c in n.named_children(&mut cur) {
+            if c.kind() == "export_clause" {
+                let mut cc = c.walk();
+                for spec in c.named_children(&mut cc) {
+                    if spec.kind() != "export_specifier" {
+                        continue;
+                    }
+                    if let Some(name) = spec.child_by_field_name("name") {
+                        let t = self.text_unquoted(name);
+                        if !t.is_empty() {
+                            self.exported_names.push(t);
+                        }
+                    }
+                    if let Some(alias) = spec.child_by_field_name("alias") {
+                        let t = self.text_unquoted(alias);
+                        if !t.is_empty() {
+                            self.exported_names.push(t);
+                        }
+                    }
+                }
+            }
+        }
+        let lead = self.text(n).trim_start();
+        if let Some(r) = lead.strip_prefix("export")
+            && let Some(r) = r.trim_start().strip_prefix('*')
+            && !r.trim_start().starts_with("as")
+            && let Some(src) = n.child_by_field_name("source")
+        {
+            let source = self.text_unquoted(src);
+            if !source.is_empty() {
+                self.ts_export_stars.push(source);
+            }
+        }
+        // `export default foo;` names the value it exports.
+        if self.ts_is_default_export(n)
+            && let Some(v) = n.child_by_field_name("value")
+            && matches!(v.kind(), "identifier" | "type_identifier")
+        {
+            let t = self.text(v).to_owned();
+            if !t.is_empty() {
+                self.ts_default_export = Some(t.clone());
+                self.exported_names.push(t);
+            }
+        }
+    }
+
+    fn ts_add_exported(&mut self, name: &str) {
+        if !name.is_empty() {
+            self.exported_names.push(name.to_owned());
+        }
+    }
+
+    fn ts_member_bare(&self, p: Node<'_>, name: &str) -> bool {
+        let _ = name;
+        if let Some(obj) = p.child_by_field_name("object")
+            && obj.kind() == "identifier"
+            && self.ts_namespaces.contains(self.text(obj))
+        {
+            return true;
+        }
+        p.parent().is_some_and(|up| {
+            matches!(
+                up.kind(),
+                "jsx_opening_element" | "jsx_self_closing_element"
+            ) && up.child_by_field_name("name") == Some(p)
+        })
+    }
+
+    fn ts_name(&mut self, at: &At<'_>) {
+        let n = at.node;
+        let name = self.text(n);
+        let Some(p) = at.parent else {
+            self.add_use(name, Form::Bare);
+            return;
+        };
+        let pk = p.kind();
+        match n.kind() {
+            "property_identifier" | "private_property_identifier" => {
+                if matches!(
+                    pk,
+                    "method_definition"
+                        | "public_field_definition"
+                        | "method_signature"
+                        | "property_signature"
+                        | "pair"
+                        | "jsx_attribute"
+                        | "jsx_namespace_name"
+                        | "enum_assignment"
+                ) {
+                    return;
+                }
+                if pk == "member_expression" && self.is_in_field(p, n, "property") {
+                    let form = if self.ts_member_bare(p, name) {
+                        Form::Bare
+                    } else {
+                        Form::Member
+                    };
+                    self.add_use(name, form);
+                }
+            }
+            "shorthand_property_identifier" | "shorthand_property_identifier_pattern" => {
+                self.add_use(name, Form::Bare);
+            }
+            "type_identifier" => {
+                if matches!(
+                    pk,
+                    "class_declaration"
+                        | "abstract_class_declaration"
+                        | "interface_declaration"
+                        | "type_alias_declaration"
+                        | "type_parameter"
+                ) && self.is_in_field(p, n, "name")
+                {
+                    return;
+                }
+                self.add_use(name, Form::Bare);
+            }
+            "identifier" => {
+                match pk {
+                    "function_declaration"
+                    | "generator_function_declaration"
+                    | "class_declaration"
+                    | "abstract_class_declaration"
+                    | "interface_declaration"
+                    | "type_alias_declaration"
+                    | "enum_declaration"
+                        if self.is_in_field(p, n, "name") =>
+                    {
+                        return;
+                    }
+                    "variable_declarator" if self.is_in_field(p, n, "name") => return,
+                    "required_parameter" | "optional_parameter"
+                        if self.is_in_field(p, n, "name") || self.is_in_field(p, n, "pattern") =>
+                    {
+                        return;
+                    }
+                    "rest_pattern"
+                    | "object_pattern"
+                    | "array_pattern"
+                    | "pair_pattern"
+                    | "object_assignment_pattern" => return,
+                    "import_statement" | "import_clause" | "import_specifier"
+                    | "namespace_import" | "named_imports" | "export_specifier"
+                    | "export_clause" => return,
+                    "export_statement" if self.is_in_field(p, n, "value") => return,
+                    "pair" if self.is_in_field(p, n, "key") => return,
+                    "labeled_statement" | "break_statement" | "continue_statement" => return,
+                    "jsx_attribute" | "jsx_namespace_name" => return,
+                    "method_definition"
+                    | "public_field_definition"
+                    | "method_signature"
+                    | "property_signature"
+                        if self.is_in_field(p, n, "name") =>
+                    {
+                        return;
+                    }
+                    "member_expression" if self.is_in_field(p, n, "property") => {
+                        let form = if self.ts_member_bare(p, name) {
+                            Form::Bare
+                        } else {
+                            Form::Member
+                        };
+                        self.add_use(name, form);
+                        return;
+                    }
+                    _ => {}
+                }
+                self.add_use(name, Form::Bare);
+            }
+            _ => {}
+        }
+    }
+
+    fn typescript(&mut self, at: &At<'_>) -> bool {
+        let n = at.node;
+        match n.kind() {
+            "import_statement" => {
+                self.ts_import(n);
+                return false;
+            }
+            "export_statement" => {
+                self.ts_export(n);
+                return true;
+            }
+            "function_declaration" | "generator_function_declaration" => {
+                let Some(name) = self.name_of(n).map(str::to_owned) else {
+                    return true;
+                };
+                let idx = self.push_def(n, n, &name, Kind::Function);
+                let exported = Self::ts_exported_parent(n);
+                self.defs[idx].public = exported;
+                if exported {
+                    self.ts_add_exported(&name);
+                    if n.parent().is_some_and(|p| self.ts_is_default_export(p)) {
+                        self.ts_default_export = Some(name.clone());
+                    }
+                }
+                return true;
+            }
+            "class_declaration" | "abstract_class_declaration" => {
+                let Some(name) = self.name_of(n).map(str::to_owned) else {
+                    return true;
+                };
+                let idx = self.push_def(n, n, &name, Kind::Class);
+                let exported = Self::ts_exported_parent(n);
+                self.defs[idx].public = exported;
+                if exported {
+                    self.ts_add_exported(&name);
+                    if n.parent().is_some_and(|p| self.ts_is_default_export(p)) {
+                        self.ts_default_export = Some(name.clone());
+                    }
+                }
+                if Self::ts_has_decorator(n) {
+                    self.defs[idx].hook = true;
+                }
+                return true;
+            }
+            "interface_declaration" | "type_alias_declaration" | "enum_declaration" => {
+                let Some(name) = self.name_of(n).map(str::to_owned) else {
+                    return true;
+                };
+                let idx = self.push_def(n, n, &name, Kind::Class);
+                let exported = Self::ts_exported_parent(n);
+                self.defs[idx].public = exported;
+                if exported {
+                    self.ts_add_exported(&name);
+                }
+                return true;
+            }
+            "method_definition" => {
+                let Some(name) = self.name_of(n).map(str::to_owned) else {
+                    return true;
+                };
+                if name == "constructor" {
+                    let idx = self.push_def(n, n, &name, Kind::Method);
+                    self.defs[idx].public = false;
+                    self.defs[idx].hook = true;
+                    return true;
+                }
+                let idx = self.push_def(n, n, &name, Kind::Method);
+                let mut cur = n.walk();
+                let private = name.starts_with('#')
+                    || n.named_children(&mut cur)
+                        .any(|c| c.kind() == "accessibility_modifier" && self.text(c) == "private");
+                let mut cur = n.walk();
+                let override_ = n
+                    .named_children(&mut cur)
+                    .any(|c| c.kind() == "override_modifier");
+                self.defs[idx].public = !private && Self::ts_public_name(&name);
+                self.defs[idx].hook = override_ || Self::ts_has_decorator(n);
+                return true;
+            }
+            "variable_declarator" => {
+                let up = Self::ts_var_top(n);
+                let Some(up) = up else {
+                    return true;
+                };
+                let Some(name_node) = n.child_by_field_name("name") else {
+                    return true;
+                };
+                if name_node.kind() != "identifier" {
+                    return true;
+                }
+                let name = self.text(name_node).to_owned();
+                let kind = match n.child_by_field_name("value").map(|v| v.kind()) {
+                    Some("arrow_function" | "function_expression" | "function") => Kind::Function,
+                    Some("class") => Kind::Class,
+                    _ => Kind::Constant,
+                };
+                let idx = self.push_def(n, n, &name, kind);
+                let exported = up.kind() == "export_statement";
+                self.defs[idx].public = exported;
+                if exported {
+                    self.ts_add_exported(&name);
+                }
+                return true;
+            }
+            "string" => {
+                let pk = at.parent.map(|p| p.kind());
+                if matches!(
+                    pk,
+                    Some(
+                        "import_statement"
+                            | "export_statement"
+                            | "import_specifier"
+                            | "export_specifier"
+                    )
+                ) {
+                    return true;
+                }
+                let inner = self.text_unquoted(n);
+                self.whole_name(&inner);
+                return true;
+            }
+            "template_string" => {
+                if n.named_child_count() == 0 {
+                    let inner = self.text_unquoted(n);
+                    self.whole_name(&inner);
+                }
+                return true;
+            }
+            _ => {}
+        }
+        if matches!(
+            n.kind(),
+            "identifier"
+                | "type_identifier"
+                | "property_identifier"
+                | "private_property_identifier"
+                | "shorthand_property_identifier"
+        ) {
+            self.ts_name(at);
+        }
+        true
+    }
+
+    // ---- Go ----
+
+    fn go_public(name: &str) -> bool {
+        name.chars().next().is_some_and(|c| c.is_uppercase())
+    }
+
+    fn go_receiver_type(&self, n: Node<'_>) -> Option<String> {
+        let mut stack = vec![n];
+        while let Some(x) = stack.pop() {
+            if x.kind() == "type_identifier" {
+                return Some(self.text(x).trim().to_owned());
+            }
+            let mut cur = x.walk();
+            let children: Vec<_> = x.named_children(&mut cur).collect();
+            for c in children.into_iter().rev() {
+                stack.push(c);
+            }
+        }
+        None
+    }
+
+    fn go_import(&mut self, n: Node<'_>) {
+        let mut stack = vec![n];
+        while let Some(x) = stack.pop() {
+            if x.kind() == "import_spec" {
+                let alias = x
+                    .child_by_field_name("name")
+                    .map(|c| self.text(c).to_owned());
+                let path = x
+                    .child_by_field_name("path")
+                    .map(|c| self.text_unquoted(c))
+                    .unwrap_or_default();
+                let local = match alias.as_deref() {
+                    Some("_") | Some(".") => None,
+                    Some(a) => Some(a.to_owned()),
+                    None => path.rsplit('/').next().map(str::to_owned),
+                };
+                if let Some(local) = local
+                    && !local.is_empty()
+                {
+                    self.go_packages.insert(local);
+                }
+                continue;
+            }
+            let mut cur = x.walk();
+            stack.extend(x.named_children(&mut cur));
+        }
+    }
+
+    fn go_top(n: Node<'_>) -> bool {
+        n.parent().is_some_and(|p| p.kind() == "source_file")
+    }
+
+    fn go_exported(&mut self, idx: usize, name: &str) {
+        self.defs[idx].public = Self::go_public(name);
+    }
+
+    fn go_name(&mut self, at: &At<'_>) {
+        let n = at.node;
+        let name = self.text(n);
+        let Some(p) = at.parent else {
+            self.add_use(name, Form::Bare);
+            return;
+        };
+        let pk = p.kind();
+        match n.kind() {
+            "package_identifier" => {}
+            "type_identifier" => {
+                if matches!(
+                    pk,
+                    "type_spec" | "type_alias" | "type_parameter_declaration"
+                ) && self.is_in_field(p, n, "name")
+                {
+                    return;
+                }
+                self.add_use(name, Form::Bare);
+            }
+            "field_identifier" => {
+                if pk == "selector_expression" && self.is_in_field(p, n, "field") {
+                    let bare = p.child_by_field_name("operand").is_some_and(|o| {
+                        o.kind() == "identifier" && self.go_packages.contains(self.text(o))
+                    });
+                    self.add_use(name, if bare { Form::Bare } else { Form::Member });
+                }
+            }
+            "identifier" => {
+                match pk {
+                    "function_declaration" if self.is_in_field(p, n, "name") => return,
+                    "parameter_declaration" | "variadic_parameter_declaration"
+                        if self.is_in_field(p, n, "name") =>
+                    {
+                        return;
+                    }
+                    "const_spec" | "var_spec" if self.is_in_field(p, n, "name") => return,
+                    "short_var_declaration" | "assignment_statement" | "range_clause"
+                        if self.is_in_field(p, n, "left") =>
+                    {
+                        return;
+                    }
+                    "type_parameter_declaration" if self.is_in_field(p, n, "name") => return,
+                    "selector_expression" if self.is_in_field(p, n, "operand") => {
+                        if self.go_packages.contains(name) {
+                            return;
+                        }
+                    }
+                    "keyed_element" if self.is_in_field(p, n, "key") => return,
+                    _ => {}
+                }
+                self.add_use(name, Form::Bare);
+            }
+            _ => {}
+        }
+    }
+
+    fn go(&mut self, at: &At<'_>) -> bool {
+        let n = at.node;
+        match n.kind() {
+            "package_clause" => {
+                let mut cur = n.walk();
+                if let Some(id) = n.named_children(&mut cur).next() {
+                    self.go_package = Some(self.text(id).to_owned());
+                }
+                return false;
+            }
+            "import_declaration" => {
+                self.go_import(n);
+                return false;
+            }
+            "function_declaration" => {
+                let Some(name) = self.name_of(n).map(str::to_owned) else {
+                    return true;
+                };
+                let idx = self.push_def(n, n, &name, Kind::Function);
+                self.go_exported(idx, &name);
+                self.defs[idx].entry = name == "init"
+                    || (name == "main" && self.go_package.as_deref() == Some("main"));
+                return true;
+            }
+            "method_declaration" => {
+                let Some(name) = self.name_of(n).map(str::to_owned) else {
+                    return true;
+                };
+                let idx = self.push_def(n, n, &name, Kind::Method);
+                self.go_exported(idx, &name);
+                if let Some(recv) = n.child_by_field_name("receiver")
+                    && let Some(t) = self.go_receiver_type(recv)
+                    && !t.is_empty()
+                {
+                    self.defs[idx].impl_of = Some(t);
+                }
+                return true;
+            }
+            "type_spec" | "type_alias" => {
+                let Some(name_node) = n.child_by_field_name("name") else {
+                    return true;
+                };
+                let name = self.text(name_node).to_owned();
+                let idx = self.push_def(n, n, &name, Kind::Class);
+                self.go_exported(idx, &name);
+                return true;
+            }
+            "const_spec" | "var_spec" => {
+                let Some(decl) = n.parent() else {
+                    return true;
+                };
+                if !Self::go_top(decl) {
+                    return true;
+                }
+                let names: Vec<String> = {
+                    let mut cur = n.walk();
+                    n.children_by_field_name("name", &mut cur)
+                        .filter_map(|c| {
+                            let name = self.text(c);
+                            (name != "_").then(|| name.to_owned())
+                        })
+                        .collect()
+                };
+                if names.is_empty() {
+                    return true;
+                }
+                let mut first = None;
+                for name in &names {
+                    let idx = self.add_def(n.id(), n, n, name, Kind::Constant);
+                    if first.is_none() {
+                        first = Some(idx as u32);
+                    }
+                    self.go_exported(idx, name);
+                }
+                self.frames.push((n.id(), first.unwrap()));
+                return true;
+            }
+            "interpreted_string_literal" | "raw_string_literal" => {
+                if at.parent.is_some_and(|p| p.kind() == "import_spec") {
+                    return true;
+                }
+                let inner = self.text_unquoted(n);
+                self.whole_name(&inner);
+                return true;
+            }
+            _ => {}
+        }
+        if matches!(
+            n.kind(),
+            "identifier" | "type_identifier" | "field_identifier" | "package_identifier"
+        ) {
+            self.go_name(at);
+        }
+        true
+    }
 }
 
 impl<'t> Visitor<'t> for DeadPass<'_> {
@@ -1388,7 +2215,8 @@ impl<'t> Visitor<'t> for DeadPass<'_> {
         match self.language {
             Language::Python => self.python(at),
             Language::Rust => self.rust(at),
-            _ => false,
+            Language::TypeScript | Language::JavaScript => self.typescript(at),
+            Language::Go => self.go(at),
         }
     }
 
@@ -1407,5 +2235,42 @@ impl<'t> Visitor<'t> for DeadPass<'_> {
         if self.macros.last() == Some(&id) {
             self.macros.pop();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typescript_and_tsx_node_kind_tables_are_separate() {
+        use big_code_analysis::prelude::{Ast, Source};
+        fn find<'t>(n: Node<'t>, kind: &str) -> Option<Node<'t>> {
+            if n.kind() == kind {
+                return Some(n);
+            }
+            let mut cur = n.walk();
+            for c in n.named_children(&mut cur) {
+                if let Some(found) = find(c, kind) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        let ts = Ast::parse(Source::new(
+            big_code_analysis::LANG::Typescript,
+            b"function f() { return 1; }\n",
+        ))
+        .unwrap();
+        let tsx = Ast::parse(Source::new(
+            big_code_analysis::LANG::Tsx,
+            b"function g() { return <div />; }\n",
+        ))
+        .unwrap();
+        let ts_fn = find(ts.as_tree_sitter().root_node(), "function_declaration").unwrap();
+        let tsx_fn = find(tsx.as_tree_sitter().root_node(), "function_declaration").unwrap();
+        // TypeScript first (as a `.ts` file can be walked first), then TSX.
+        assert!(interesting(ts_fn, Language::TypeScript)[ts_fn.kind_id() as usize]);
+        assert!(interesting(tsx_fn, Language::TypeScript)[tsx_fn.kind_id() as usize]);
     }
 }

@@ -37,7 +37,24 @@ fn run_from(
     assert!(skipped.is_empty(), "{skipped:?}");
     let sources = files
         .iter()
-        .filter(|(n, _)| n.ends_with(".py") || n.ends_with(".rs"))
+        .filter(|(n, _)| {
+            matches!(
+                PathBuf::from(n).extension().and_then(|e| e.to_str()),
+                Some(
+                    "py" | "pyi"
+                        | "rs"
+                        | "ts"
+                        | "tsx"
+                        | "mts"
+                        | "cts"
+                        | "js"
+                        | "jsx"
+                        | "mjs"
+                        | "cjs"
+                        | "go"
+                )
+            )
+        })
         .count();
     assert_eq!(m.len(), sources);
     if inside {
@@ -2555,4 +2572,334 @@ fn python_a_test_class_base_is_not_reached_by_a_outside_subclass_in_production()
         test_only.iter().any(|x| x == "do_open"),
         "a production method reached only through a test class is test-only: {test_only:?}"
     );
+}
+
+// ---- TypeScript ----
+
+#[test]
+fn ts_two_dead_functions_calling_each_other_are_both_dead() {
+    let src = "function a(): number { return b(); }\nfunction b(): number { return a(); }\nfunction main(): number { return 1; }\nmain();\n";
+    assert_eq!(go("ts-cycle", &[("app.ts", src)]), ["a:high", "b:high"]);
+}
+
+#[test]
+fn ts_method_is_not_reached_by_a_bare_call_of_its_name() {
+    let src = "class C { go() { return 1; } }\nfunction go() { return 2; }\nfunction main() { new C(); return go(); }\nmain();\n";
+    assert_eq!(go("ts-meth", &[("app.ts", src)]), ["go:medium"]);
+}
+
+#[test]
+fn ts_public_api_is_what_entry_files_export() {
+    let files = [
+        ("package.json", "{\"main\":\"src/index.ts\"}"),
+        (
+            "src/index.ts",
+            "export function api() { return 1; }\nexport class Public { method() { return 2; } }\nexport { hidden } from \"./impl\";\n",
+        ),
+        (
+            "src/impl.ts",
+            "export function hidden() { return 3; }\nexport function unused() { return 4; }\n",
+        ),
+    ];
+    assert_eq!(go("ts-api", &files), ["unused:medium"]);
+}
+
+#[test]
+fn ts_bin_entry_point_exports_are_api() {
+    let files = [
+        ("package.json", "{\"bin\":{\"x\":\"src/cli.ts\"}}"),
+        (
+            "src/cli.ts",
+            "export function run() { return 1; }\nfunction helper() { return 2; }\n",
+        ),
+    ];
+    assert_eq!(go("ts-bin", &files), ["helper:high"]);
+}
+
+#[test]
+fn ts_decorated_class_is_a_root_and_plain_one_is_not() {
+    let src = "function deco(target: unknown) { return target; }\n@deco\nclass Widget {}\nclass Plain {}\n";
+    assert_eq!(go("ts-deco", &[("app.ts", src)]), ["Plain:high"]);
+}
+
+#[test]
+fn ts_override_is_reached_with_a_member_call() {
+    let src = "class Base { run() { return 1; } }\nclass Child extends Base { override run() { return 2; } }\nfunction main() { const c = new Child(); return c.run(); }\nfunction deadHelper() { return 3; }\nmain();\n";
+    assert_eq!(go("ts-over", &[("app.ts", src)]), ["deadHelper:high"]);
+}
+
+#[test]
+fn ts_dynamic_access_makes_a_name_low() {
+    let src = "function hidden() { return 1; }\nfunction main() { const n = \"hidden\"; return (globalThis as any)[n](); }\nmain();\n";
+    assert_eq!(go("ts-dyn", &[("app.ts", src)]), ["hidden:low"]);
+}
+
+#[test]
+fn ts_tests_reach_but_do_not_keep_alive() {
+    let files = [
+        (
+            "app.ts",
+            "export function onlyTests() { return 1; }\nexport function main() { return 2; }\nmain();\n",
+        ),
+        (
+            "app.test.ts",
+            "import { onlyTests } from \"./app\";\nonlyTests();\n",
+        ),
+    ];
+    let (d, t) = run("ts-test", &files, dead::Config::default());
+    assert!(d.is_empty(), "{d:?}");
+    assert_eq!(t, ["onlyTests"]);
+}
+
+#[test]
+fn ts_public_method_is_medium_and_private_or_hash_is_high() {
+    let src = "class Thing {\n  toString() { return \"thing\"; }\n  #secret() { return 1; }\n  private hidden() { return 2; }\n}\nfunction main() { const t = new Thing(); return t; }\nmain();\n";
+    assert_eq!(
+        go("ts-iface", &[("app.ts", src)]),
+        ["#secret:high", "hidden:high", "toString:medium"]
+    );
+}
+
+#[test]
+fn ts_value_import_is_a_use_but_a_type_only_import_is_not() {
+    let files = [
+        (
+            "src/a.ts",
+            "export function Imported() { return 1; }\nexport function TypeOnly() { return 2; }\n",
+        ),
+        (
+            "src/main.ts",
+            "import { Imported } from \"./a\";\nimport type { TypeOnly } from \"./a\";\n",
+        ),
+    ];
+    assert_eq!(go("ts-import-use", &files), ["TypeOnly:medium"]);
+}
+
+#[test]
+fn ts_default_import_reaches_the_default_export_under_another_name() {
+    let files = [
+        (
+            "src/widget.ts",
+            "export default function Widget() { return 1; }\nexport function Unused() { return 2; }\n",
+        ),
+        (
+            "src/main.ts",
+            "import W from \"./widget\";\nexport function run() { return W(); }\n",
+        ),
+    ];
+    let cfg = dead::Config {
+        roots: vec!["src/main.ts::run".into()],
+        kind: None,
+    };
+    assert_eq!(run("ts-default-import", &files, cfg).0, ["Unused:medium"]);
+}
+
+#[test]
+fn ts_default_export_identifier_unused_is_dead() {
+    let files = [(
+        "src/page.ts",
+        "function Page() { return 1; }\nexport default Page;\n",
+    )];
+    assert_eq!(go("ts-default-value", &files), ["Page:medium"]);
+}
+
+#[test]
+fn ts_default_export_not_imported_stays_dead_even_beside_one_that_is() {
+    let files = [
+        (
+            "src/page.ts",
+            "export default function Page() { return 1; }\n",
+        ),
+        (
+            "src/other.ts",
+            "export default function Used() { return 2; }\n",
+        ),
+        ("src/main.ts", "import Used from \"./other\";\nUsed();\n"),
+    ];
+    assert_eq!(go("ts-default-unused", &files), ["Page:medium"]);
+}
+
+#[test]
+fn ts_type_only_import_is_no_use_but_type_and_jsx_are() {
+    let files = [
+        (
+            "src/a.ts",
+            "export type Shape = { x: number };\nexport function Comp() { return 1; }\nexport function Typed() { return 2; }\nexport function OnlyTypeImport() { return 3; }\n",
+        ),
+        (
+            "src/app.tsx",
+            "import type { OnlyTypeImport } from \"./a\";\nimport { Comp, Shape } from \"./a\";\nconst value: Shape = { x: 1 };\nconst view = <Comp />;\nexport function main() { return [value, view]; }\nmain();\n",
+        ),
+    ];
+    assert_eq!(
+        go("ts-types", &files),
+        ["OnlyTypeImport:medium", "Typed:medium"]
+    );
+}
+
+#[test]
+fn ts_roots_config_keeps_a_default_export() {
+    let files = [(
+        "src/page.ts",
+        "export default function page() { return 1; }\n",
+    )];
+    assert_eq!(
+        run("ts-default", &files, dead::Config::default()).0,
+        ["page:medium"]
+    );
+    let cfg = dead::Config {
+        roots: vec!["src/page.ts".into()],
+        kind: None,
+    };
+    assert!(run("ts-default-root", &files, cfg).0.is_empty());
+}
+
+// ---- Go ----
+
+#[test]
+fn go_two_dead_functions_calling_each_other_are_both_dead() {
+    let src = "package main\nfunc a() { b() }\nfunc b() { a() }\nfunc main() {}\n";
+    assert_eq!(go("go-cycle", &[("main.go", src)]), ["a:high", "b:high"]);
+}
+
+#[test]
+fn go_method_is_not_reached_by_a_bare_call_of_its_name() {
+    let src = "package main\ntype C struct{}\nfunc (c C) run() {}\nfunc run() {}\nfunc main() { var c C; _ = c; run() }\n";
+    assert_eq!(go("go-meth", &[("main.go", src)]), ["run:medium"]);
+}
+
+#[test]
+fn go_public_api_is_exported_names_outside_internal_and_main() {
+    let files = [
+        (
+            "pkg/lib.go",
+            "package lib\nfunc Exported() {}\nfunc hidden() {}\n",
+        ),
+        (
+            "internal/secret/secret.go",
+            "package secret\nfunc Secret() {}\nfunc hidden2() {}\n",
+        ),
+        (
+            "cmd/app/main.go",
+            "package main\nfunc main() {}\nfunc ExportedInMain() {}\n",
+        ),
+    ];
+    assert_eq!(
+        go("go-api", &files),
+        [
+            "ExportedInMain:medium",
+            "Secret:medium",
+            "hidden2:high",
+            "hidden:high"
+        ]
+    );
+}
+
+#[test]
+fn go_main_and_init_are_entry_roots() {
+    let src = "package main\nfunc main() { helper() }\nfunc init() {}\nfunc helper() {}\nfunc unused() {}\n";
+    assert_eq!(go("go-entry", &[("main.go", src)]), ["unused:high"]);
+}
+
+#[test]
+fn go_embedded_override_is_reached_with_a_member_call() {
+    let src = "package main\ntype Base struct{}\nfunc (Base) Run() {}\ntype Child struct{ Base }\nfunc (Child) Run() {}\nfunc unused() {}\nfunc main() { var c Child; c.Run() }\n";
+    assert_eq!(go("go-over", &[("main.go", src)]), ["unused:high"]);
+}
+
+#[test]
+fn go_dynamic_access_makes_a_name_low() {
+    let src = "package main\nfunc hidden() {}\nfunc main() { name := \"hidden\"; _ = name }\n";
+    assert_eq!(go("go-dyn", &[("main.go", src)]), ["hidden:low"]);
+}
+
+#[test]
+fn go_tests_reach_but_do_not_keep_alive() {
+    let files = [
+        (
+            "app.go",
+            "package main\nfunc OnlyTests() {}\nfunc main() {}\n",
+        ),
+        (
+            "app_test.go",
+            "package main\nimport \"testing\"\nfunc TestOnly(t *testing.T) { OnlyTests() }\n",
+        ),
+    ];
+    let (d, t) = run("go-test", &files, dead::Config::default());
+    assert!(d.is_empty(), "{d:?}");
+    assert_eq!(t, ["OnlyTests"]);
+}
+
+#[test]
+fn ts_js_jsx_and_tsx_files_use_their_own_grammars() {
+    let ts = "function used() { return 1; }\nfunction neverTs() { return 4; }\nused();\n";
+    let js = "function used() { return 1; }\nfunction neverJs() { return 2; }\nused();\n";
+    let jsx = "function used() { return 1; }\nfunction neverJsx() { return <div />; }\nused();\n";
+    let tsx = "function used() { return 1; }\nfunction neverTsx() { return 3; }\nused();\n";
+    let expected = [
+        "neverJs:high",
+        "neverJsx:high",
+        "neverTs:high",
+        "neverTsx:high",
+    ];
+    let first = go(
+        "ts-grammars-ts-first",
+        &[("a.ts", ts), ("b.js", js), ("c.jsx", jsx), ("d.tsx", tsx)],
+    );
+    assert_eq!(first, expected);
+    let last = go(
+        "ts-grammars-ts-last",
+        &[("a.js", js), ("b.jsx", jsx), ("c.tsx", tsx), ("z.ts", ts)],
+    );
+    assert_eq!(last, expected);
+}
+
+#[test]
+fn go_public_method_satisfying_outside_interface_is_medium_lowercase_is_high() {
+    let src = "package main\ntype Thing struct{}\nfunc (Thing) String() string { return \"thing\" }\nfunc (Thing) helper() {}\nfunc main() { var t Thing; _ = t }\n";
+    assert_eq!(
+        go("go-iface", &[("main.go", src)]),
+        ["String:medium", "helper:high"]
+    );
+}
+
+#[test]
+fn go_package_constants_and_unexported_vars() {
+    let src =
+        "package main\nconst Used = 1\nconst Unused = 2\nvar gone = 3\nfunc main() { _ = Used }\n";
+    assert_eq!(
+        go("go-const", &[("main.go", src)]),
+        ["Unused:medium", "gone:high"]
+    );
+}
+
+#[test]
+fn go_blank_identifier_declarations_add_no_dead_definitions() {
+    let src = "package main\n\nimport \"net/http\"\n\ntype T struct{}\n\nfunc (T) ServeHTTP(http.ResponseWriter, *http.Request) {}\n\nvar _ http.Handler = T{}\nvar _ http.Handler = (*T)(nil)\n\nfunc main() {}\n";
+    assert_eq!(go("go-blank", &[("main.go", src)]), ["ServeHTTP:medium"]);
+}
+
+#[test]
+fn ts_export_star_entry_exports_are_api() {
+    let files = [
+        ("package.json", "{\"main\":\"src/index.ts\"}"),
+        ("src/index.ts", "export * from \"./impl\";\n"),
+        (
+            "src/impl.ts",
+            "export function api() { return 1; }\nexport function alsoApi() { return 2; }\nfunction dead() { return 3; }\n",
+        ),
+    ];
+    assert_eq!(go("ts-star-api", &files), ["dead:high"]);
+}
+
+#[test]
+fn ts_type_only_default_import_under_another_name_is_used_by_a_type_position() {
+    let files = [
+        ("src/widget.ts", "export default class Widget {}\n"),
+        (
+            "src/main.ts",
+            "import type W from \"./widget\";\nfunction main() { let x: W | null = null; return x; }\nmain();\n",
+        ),
+    ];
+    assert_eq!(go("ts-type-default", &files), Vec::<String>::new());
 }

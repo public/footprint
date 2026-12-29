@@ -356,8 +356,9 @@ lists up to 20 of the places left out. A place counts as edited when its rule ex
 from the matched result function or has another literal text there; a group with no unchanged place
 left, or one changed only by deleting the function, is not missed. `dead` has `added` and `orphaned` (definitions now dead that were
 new, or reached before), `became_test_only`, and `added_low` and `orphaned_low` for those whose
-name also appears in a string; it is `null` when the change touches no Python or Rust file or
-turns a package or crate from application into library or back (the roots move). Names come
+name also appears in a string; it is `null` when the change touches no Python, TypeScript,
+JavaScript, Rust or Go file or turns a package or crate from application into library or back
+(the roots move). Names come
 with the counts, at most 20 of each list (the counts are the whole): `pairs_added`, the pairs
 `clone_pairs_added` counts as `new` (the function the change wrote or edited) and `like` (the
 one it resembles), each `{path, name, line}`, with `similarity`, `run` (the most tokens of an

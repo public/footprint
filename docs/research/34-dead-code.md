@@ -1,6 +1,6 @@
 # 34. Dead code: mark and sweep from roots
 
-*2026-12-25. fp-78w.4. Python and Rust; TypeScript and Go are fp-78w.16. Measured only: no finding, no advice.*
+*2026-12-25. fp-78w.4. Python, TypeScript (including JavaScript), Rust and Go (TypeScript and Go added in fp-78w.16). Measured only: no finding, no advice.*
 
 ## Library or application (written before the rule was run on any of the pairs)
 
@@ -10,12 +10,15 @@ Per language, first the line that fits:
 2. **Application** when the project has an entry point: Python: a `__main__.py`, a module (not a test)
    with an `if __name__ == "__main__":` block, or a `[project.scripts]` / `console_scripts` entry in
    `pyproject.toml`, `setup.py` or `setup.cfg`. Rust: no `src/lib.rs` (only `src/main.rs` and
-   `src/bin/`).
+   `src/bin/`). TypeScript: no root `package.json` with `main`, `exports`, `types` or `bin`. Go:
+   `package main`.
 3. **Library** when it has none and offers an API: Python: a package-root `__init__.py` with
    `__all__`, or packaging metadata (`[project]` or `[tool.poetry]` in `pyproject.toml`, a
    `setup.py` or `setup.cfg`) at the root. Rust: a `src/lib.rs` (a crate with both a lib and a bin is
    a library for the files its `lib.rs` reaches, and an application for the files only `main.rs`
-   reaches).
+   reaches). TypeScript: a root `package.json` with `main`, `exports`, `types` or `bin`. Go: a
+   file whose package is not `main` (an `internal/` package is a library too, though its exported
+   names are not API).
 4. Otherwise **application**.
 
 Having an `__init__.py` is not a reason by itself.
@@ -25,13 +28,20 @@ it has one (then no other name is API, whatever its spelling: the module paths i
 internal), else every top-level name without a leading underscore; and the public methods and
 properties of an exported class. Rust: `pub` items of a module that is public all the way from
 `lib.rs` (`pub mod`), and of a private module only when a `pub use` names them; where that can't be
-told, the item is API. In an application nothing is API, but `__all__` is still read as a statement
-of what is meant to be used.
+told, the item is API. TypeScript: what the entry files named by the root `package.json`'s `main`,
+`exports`, `types` and `bin` export (every string under those keys, at any depth of `exports`,
+resolved from the package root; a wildcard `export * from` in an entry file follows the relative
+module and brings its exports into the API), and the public methods of exported classes there; a default
+export of a file a framework loads by path is not API by itself: list its file or path in `[dead]
+roots` of `footprint.toml`. Go: the capitalised names of a package that is not `main` and whose
+path has no `internal` directory component. In an application nothing is API, but `__all__` is
+still read as a statement of what is meant to be used.
 
 ## What is measured
 
-Python and Rust files; TypeScript and Go give the measures *missing* (not 0) until fp-78w.16. Per file:
-`dead_definitions` (functions, methods, classes/structs/enums/traits, constants, macros that no root
+Python, TypeScript (including JavaScript), Rust and Go files; a language fp does not read has no
+file entry. Per file: `dead_definitions` (functions, methods, classes/structs/enums/traits,
+interfaces and type aliases, constants, macros that no root
 reaches; a dead definition inside a dead one counts once, as the outer one; **high and medium only**:
 a low item, whose name a string also spells, is listed in `dead` and `fp show`, marked low, and counted
 in `dead_low` alone, since in the reviewer's draw 1 of 14 low items was really dead), `dead_density` (the
@@ -44,7 +54,7 @@ each other are both dead. Roots: the API of a library (above), entry points (`ma
 guard), decorators and attributes that register something (`property`, `staticmethod`, `dataclass`,
 `derive`, `inline`, `cfg`, `allow` do not; `no_mangle`, `export_name`, `used` and any other do),
 build scripts, benches and examples, `[dead] roots` of footprint.toml, test code, and the names in
-Python's `__all__`, the entry points the packaging files name (`[project.scripts]`, `[project.gui-scripts]`, `[project.entry-points.*]`, poetry's scripts and plugins, setup.cfg's `entry_points`, setup.py's `entry_points=` argument: its strings that read `name = module:attr`, also those of a name assigned elsewhere in the file, but not an argument passed through `**kwargs` or built by a helper function (an accepted gap: such an entry point is not a root); the names after the colon, by name), a module's own `__getattr__`/`__dir__`, and the module-level names (constants and variables, not functions or classes) of a Python file that nothing imports and that has no main guard (a tool outside reads them: Sphinx's `conf.py`, a PyInstaller hook, a server's configuration). Python classes with a `TestCase` or `IsolatedAsyncioTestCase` base (or a base that is one in the project) are test code. A Rust `pub use module::*` in the public API makes the `pub` items of that module API, through further globs of such modules (a plain `use module::*` or a glob in a module the crate does not export does not). Scripts without an extension whose first line is a Python shebang are read for
+Python's `__all__`, the entry points the packaging files name (`[project.scripts]`, `[project.gui-scripts]`, `[project.entry-points.*]`, poetry's scripts and plugins, setup.cfg's `entry_points`, setup.py's `entry_points=` argument: its strings that read `name = module:attr`, also those of a name assigned elsewhere in the file, but not an argument passed through `**kwargs` or built by a helper function (an accepted gap: such an entry point is not a root); the names after the colon, by name), a module's own `__getattr__`/`__dir__`, and the module-level names (constants and variables, not functions or classes) of a Python file that nothing imports and that has no main guard (a tool outside reads them: Sphinx's `conf.py`, a PyInstaller hook, a server's configuration). Python classes with a `TestCase` or `IsolatedAsyncioTestCase` base (or a base that is one in the project) are test code. A Rust `pub use module::*` in the public API makes the `pub` items of that module API, through further globs of such modules (a plain `use module::*` or a glob in a module the crate does not export does not). TypeScript decorated classes and methods, and methods written with `override`, are roots (a decorator registers something; an override may be called through the base's type); names used in JSX and in type positions are uses, and a value import is a use of the imported name while `import type` is not a use by itself. Go `main` and `init` functions are roots, and test functions (`Test*`, `Benchmark*`, `Example*`, `Fuzz*` in `_test.go` files) are roots with the rest of the test code. Scripts without an extension whose first line is a Python shebang are read for
 what they use (entry points); they are not measured and have no file entry. Dunder methods, a trait
 implementation's methods and a class with a base from outside are reached when their type is.
 The methods of the project bases of such a class (a mixin) are reached too, at any depth and all
@@ -56,11 +66,19 @@ object does not). A base written as a call (`make_base()`) isn't read.
 
 Links are **by name**, not resolved to the definition: a bare call reaches functions, classes and
 constants of that name anywhere (not methods); `x.f` reaches methods and, in Python, any of that
-name; `a::f` and a name inside a macro reach any. Every approximation errs toward "not dead".
+name; `a::f` and a name inside a macro reach any. In TypeScript an aliased import is followed, a
+namespace import's `ns.member` is a use of `member`, and a default import is followed through a
+relative module to the default export's declared name (else by its local name). In Go a use
+`pkg.Name` where `pkg` is an imported package's name (its alias, else the last segment of its
+import path) is a bare use of `Name`, while `x.Name` is a member use reaching methods; a method is
+grouped with its receiver's type name. Every approximation errs toward "not dead".
 Confidence: *low* when the name is also a whole string somewhere (it may be reached by name at run
-time); *medium* when the name is public in an application, or is used in live code but only in a
-form that doesn't reach this definition (a bare call of a method's name); *high* otherwise: private
-and its name found nowhere live. Format strings (`{WIDTH}`, `{x:w$}`), the strings and arguments of
+time); *medium* when the name is public in an application, or is any public TypeScript or Go
+definition (both languages match interfaces by shape, so a public method nothing calls can still
+satisfy an outside interface such as Go's `String()` or `ServeHTTP`), or is used in live code but
+only in a form that doesn't reach this definition (a bare call of a method's name); *high*
+otherwise: private or unexported and its name found nowhere live (a TypeScript definition not
+exported, a `private` or `#member`, or a Go name starting lower case). Format strings (`{WIDTH}`, `{x:w$}`), the strings and arguments of
 attributes (`serde(default = "f")`, `#[error("{}", f(.0))]`) and macro tokens count as uses.
 `test_only_definitions` is the definitions that only tests reach, found by a second sweep without
 test roots.
@@ -90,10 +108,29 @@ test roots.
 - A Rust `pub use super::*;` (a glob of `self`, `super` or `crate`) is not followed; `pub(crate) use` makes nothing API.
 - The rule for files nothing imports compares by module name: a file counts as imported when any import names its last name (`import conf`, `from docs import conf`, `from a.conf import x`), so an unrelated module of the same name hides it; that errs toward reporting (its constants are then not roots). The constants of a module that nobody imports and that is entirely dead are missed (they are roots). The rule is about module-level names; in a library, public functions and classes of such a file are API by the library rule like any public name (they are reported only in an application or when private).
 - A Python file that looks names up at run time (`getattr(x, name)`, `setattr`/`hasattr`/`delattr` with a second argument that is not a string literal, `globals()`/`vars()`/`locals()` subscripted or `.get` with such a key) counts every identifier word of its strings (docstrings left out) as a string name, so a definition named like one of them is *low* instead of medium or high (it is still reported; the confidence says it may be reached by name), and in such a file ordinary words (`get`, `name`, a one-letter `A`) in strings make low of what would be medium. An f-string with a field is not a literal.
-- Scope: definitions are functions, methods, classes, and module-level constants/variables written as a
-  statement directly in the module (Python) or `const`/`static` items (Rust). Not definitions: local
-  variables and parameters, attributes (`self.probe`, class attributes such as `protocol_version`),
-  a module-level variable set inside a loop or `if`, enum variants and struct fields.
+- TypeScript's default-import resolution follows relative modules only (with extension and `index`
+  fallbacks); a bare package name, a tsconfig path alias or a re-export chain is not followed, so a
+  default export imported under another name through one of those can be reported. Package entry
+  files are matched to measured files by the exact path written in package.json: a built or
+  generated path such as `dist/index.js` matches no measured source file, so its source is not an
+  entry file unless package.json or `[dead] roots` names it. TypeScript
+  path aliases are likewise not resolved for dead code; the TSX grammar is used for `.tsx`/`.jsx`
+  and JSX in a `.ts` file is a parse error. Decorators on classes and methods, and `override`, are
+  roots; other decorator-like registration is not seen. A type-only import is not a use by itself;
+  a value import is. A function or method declared in a `.d.ts` file is a signature and counted as
+  a definition, so ambient declarations can be reported.
+- Go package names are taken from an import's alias or the last segment of its path; a version
+  suffix (`/v2`) or a path whose package name differs can make `pkg.Name` a member use, hiding a
+  package function from the sweep. Exported names of `package main` and of paths with an `internal`
+  directory component are not API. Interfaces are matched by shape only through the confidence cap:
+  a public method nothing calls is reported at most *medium*, never *high*. Go build tags other
+  than the test naming conventions are not read for dead code.
+- Scope: definitions are functions, methods, classes, interfaces and type aliases, and top-level
+  constants/variables written as a statement directly in the module (Python), `const`/`static`
+  items (Rust), top-level `const`/`var` items (Go), and top-level declarations in TypeScript. Not
+  definitions: local variables and parameters, attributes (`self.probe`, class attributes such as
+  `protocol_version`), a module-level variable set inside a loop or `if`, enum variants and struct
+  fields.
 - Dead code inside a script without an extension is not reported (it is read for what it uses, not
   measured): `scripts/repeats/sample` had one such constant (removed in this branch).
 
@@ -143,6 +180,35 @@ function): rustc warns on 8 items; fp reports 7 of them (high) and the allowed f
 `allowed`); the trait with an impl is the one rustc finds that fp does not (known limit above). The
 live const used in `format!("{PLANT_LIVE}")` and the live method are reported by neither. On footprint's own code
 both report nothing.
+
+## TypeScript and Go (fp-78w.16)
+
+The same mark and sweep reads TypeScript (JavaScript reads as TypeScript) and Go. The tests
+(`tests/g1/dead.rs`) cover in both languages: two dead functions calling each other; a method and
+a function of one name; public API and an entry point; an override; dynamic access through a
+string; test-only reach; and a public method that may satisfy an outside interface by shape. They
+also cover TypeScript decorators, JSX and type-position uses, type-only against value imports,
+default exports and roots, and Go `init`/`main`, `internal/`, `package main`, and top-level
+constants. TypeScript and Go public definitions are at most *medium* (never *high*), and their
+unexported/private definitions are *high* unless used.
+
+Knip reports unused exports, files, dependencies and (with its option) class members; fp reports
+definitions not reached from roots. On our TypeScript fixtures (`tests/fixtures/typescript`,
+`tests/fixtures/ts_cases`) knip was not run in the box; the expected disagreements from its rules are:
+
+- `tests/fixtures/typescript` has no root `package.json` entry (`main`, `exports`, `types` or
+  `bin`), so fp measures it as an application and reports `src/c.ts: c` and `src/legacy.ts: h` at
+  *medium*; knip reports the two unimported files rather than their export definitions. Both see
+  the same unused code, in different item shapes (knip file/export, fp definition).
+- fp links uses by name across files and errs toward "not dead", so an export whose name appears
+  in live code elsewhere is not reported; knip resolves symbols and can report it. fp also reports
+  unexported dead functions and private methods, which knip does not list (its scope is exports).
+- fp follows a default import only through a relative module to the file's declared default
+  export; knip follows package exports, workspace paths and tsconfig paths. A default export
+  imported under another name through a bare package path can be reported by fp and not by knip.
+- fp caps public TypeScript definitions at *medium* for interfaces matched by shape, and reports
+  dead class methods; knip reports unused class members only when asked.
+- knip reports unused files and dependencies; fp has no such items and no finding for them.
 
 ## The published pairs (clean-vs-messy 2026-12-17, `scripts/clean-messy/check`, by name against `ground-truth.json`)
 
