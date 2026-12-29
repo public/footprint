@@ -382,6 +382,12 @@ pub fn tidy(path: &Path) -> PathBuf {
 /// the repository's root), on whether its header may leave it out (not with `--include-vendored`
 /// or when the file itself is named) and on the project's test configuration. All but the last
 /// are in the key; the cache empties itself when that one changes (`scope`).
+///
+/// A caller loading a reused snapshot tree (`mine::snapshot_tree`) also tells the cache when
+/// the tree was exported afresh (`start_fresh_paths`) or updated in place with the paths
+/// `git diff-tree` says changed (`reuse_paths`). Only then is a file that was not listed as
+/// changed served by its path without reading and hashing it; every full export reads every
+/// file afresh.
 #[derive(Default)]
 pub struct Cache {
     /// The measurements kept on disk between runs, when this cache is one for them: it then
@@ -389,6 +395,13 @@ pub struct Cache {
     disk: Option<std::sync::Arc<crate::filecache::Store>>,
     scope: std::sync::Mutex<String>,
     files: std::sync::Mutex<std::collections::HashMap<CacheKey, Entry>>,
+    /// Where each path of the last reused tree's file is in `files`, by role, test flag and
+    /// header flag; filled only when a caller tracks paths for a reused tree.
+    paths: std::sync::Mutex<std::collections::HashMap<PathKey, PathEntry>>,
+    /// Whether a caller has started tracking paths for reused trees.
+    path_tracking: std::sync::atomic::AtomicBool,
+    /// Whether the current load may serve paths not listed as changed from `paths`.
+    path_reuse: std::sync::atomic::AtomicBool,
     /// The number of the snapshot being loaded (`begin_snapshot` counts them).
     snapshot: std::sync::atomic::AtomicU64,
 }
@@ -399,9 +412,20 @@ struct Entry {
     used: u64,
 }
 
+/// A file's path within a reused tree and the snapshot that last used it, pointing at its
+/// content-keyed measurement in `files` without holding a second copy of it.
+struct PathEntry {
+    len: usize,
+    hash: u64,
+    used: u64,
+}
+
 /// A file's path within its root, the length and hash of its contents, whether it is a test, and
 /// whether its header may leave it out.
 type CacheKey = (PathBuf, usize, u64, bool, bool);
+
+/// A file's path within its root, whether it is a test, and whether its header may leave it out.
+type PathKey = (PathBuf, bool, bool);
 
 impl std::fmt::Debug for Cache {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -424,6 +448,12 @@ impl Cache {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clear();
+            self.paths
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clear();
+            self.path_reuse
+                .store(false, std::sync::atomic::Ordering::Relaxed);
         }
     }
 
@@ -440,6 +470,10 @@ impl Cache {
     pub fn evict_unused(&self, keep: u64) {
         let now = self.snapshot.load(std::sync::atomic::Ordering::Relaxed);
         self.files
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|_, e| e.used.saturating_add(keep) > now);
+        self.paths
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .retain(|_, e| e.used.saturating_add(keep) > now);
@@ -504,6 +538,92 @@ impl Cache {
                 key,
                 Entry {
                     measured: measured.clone(),
+                    used,
+                },
+            );
+    }
+
+    /// Starts paths afresh for a tree exported in full: forgets every path measurement from
+    /// earlier trees and reads every file of this load, while keeping its paths for a later
+    /// in-place update.
+    pub(crate) fn start_fresh_paths(&self) {
+        self.paths
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        self.path_tracking
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        self.path_reuse
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Tells the cache that the reused tree is the next version of the one last loaded, and
+    /// that only `changed` (the paths `git diff-tree` listed) differ: every other path may be
+    /// served from the last load without reading and hashing it.
+    pub(crate) fn reuse_paths(&self, changed: &[PathBuf]) {
+        let changed: std::collections::HashSet<&Path> =
+            changed.iter().map(PathBuf::as_path).collect();
+        let mut paths = self
+            .paths
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !changed.is_empty() {
+            paths.retain(|(role, _, _), _| !changed.contains(role.as_path()));
+        }
+        drop(paths);
+        self.path_tracking
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        self.path_reuse
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn tracks_paths(&self) -> bool {
+        self.disk.is_none()
+            && self
+                .path_tracking
+                .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn get_path(&self, key: &PathKey, path: &Path) -> Option<Result<FileMetrics, Skipped>> {
+        if !self.path_reuse.load(std::sync::atomic::Ordering::Relaxed) {
+            return None;
+        }
+        let now = self.snapshot.load(std::sync::atomic::Ordering::Relaxed);
+        let (len, hash) = {
+            let mut paths = self
+                .paths
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let entry = paths.get_mut(key)?;
+            entry.used = now;
+            (entry.len, entry.hash)
+        };
+        let content = (key.0.clone(), len, hash, key.1, key.2);
+        let found = {
+            let mut files = self
+                .files
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let entry = files.get_mut(&content)?;
+            entry.used = now;
+            entry.measured.clone()
+        };
+        Some(relabel(found, path))
+    }
+
+    fn put_path(&self, key: PathKey, content: &CacheKey) {
+        if !self.tracks_paths() {
+            return;
+        }
+        let used = self.snapshot.load(std::sync::atomic::Ordering::Relaxed);
+        self.paths
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(
+                key,
+                PathEntry {
+                    len: content.1,
+                    hash: content.2,
                     used,
                 },
             );
@@ -580,17 +700,39 @@ pub fn measure_all_and_bare_without(
     let results: Vec<(Result<FileMetrics, Skipped>, bool)> = walked
         .files
         .into_par_iter()
-        .map(|f| match std::fs::read(&f.path) {
-            Ok(code) => {
-                let header_counts = !(left_out.keep_generated || f.named);
-                (measure_path(&f, &code, header_counts, tests, cache), false)
+        .map(|f| {
+            let header_counts = !(left_out.keep_generated || f.named);
+            let path_key = match cache {
+                Some(c) if c.tracks_paths() => {
+                    let is_test = tests
+                        .inputs(f.language, f.grammar, &f.role, &f.path, header_counts)
+                        .is_test;
+                    Some((f.role.clone(), is_test, header_counts))
+                }
+                _ => None,
+            };
+            if let (Some(cache), Some(key)) = (cache, path_key.as_ref())
+                && let Some(found) = cache.get_path(key, &f.path)
+            {
+                return (found, false);
             }
-            Err(e) => {
-                let skipped = Skipped {
-                    path: f.path.to_string_lossy().into_owned(),
-                    reason: e.to_string(),
-                };
-                (Err(skipped), cannot_read(&e))
+            match std::fs::read(&f.path) {
+                Ok(code) => {
+                    let (measured, content) = measure_path(&f, &code, header_counts, tests, cache);
+                    if let (Some(cache), Some(key), Some(content)) =
+                        (cache, path_key.as_ref(), content.as_ref())
+                    {
+                        cache.put_path(key.clone(), content);
+                    }
+                    (measured, false)
+                }
+                Err(e) => {
+                    let skipped = Skipped {
+                        path: f.path.to_string_lossy().into_owned(),
+                        reason: e.to_string(),
+                    };
+                    (Err(skipped), cannot_read(&e))
+                }
             }
         })
         .collect();
@@ -650,38 +792,43 @@ fn too_long(code: &[u8]) -> Option<&'static str> {
     (code.len() / lines > 300 || long * 2 > code.len()).then_some(TOO_LONG)
 }
 
+/// Measures `code` as `file`, and says which entry of an in-memory `cache` it came from (or
+/// was stored in); a disk cache and no cache return `None`.
 fn measure_path(
     file: &SourceFile,
     code: &[u8],
     header_counts: bool,
     tests: &crate::testcode::TestRules,
     cache: Option<&Cache>,
-) -> Result<FileMetrics, Skipped> {
+) -> (Result<FileMetrics, Skipped>, Option<CacheKey>) {
     let (path, role) = (&file.path, &file.role);
     let Some(cache) = cache else {
-        return measure_code(
-            file,
-            &tests.inputs(file.language, file.grammar, &file.role, path, header_counts),
-            code,
+        return (
+            measure_code(
+                file,
+                &tests.inputs(file.language, file.grammar, &file.role, path, header_counts),
+                code,
+            ),
+            None,
         );
     };
     let inputs = tests.inputs(file.language, file.grammar, role, path, header_counts);
     if let Some(disk) = &cache.disk {
         let key = crate::filecache::Store::key(role, code, &inputs);
         if let Some(found) = disk.get(&key) {
-            return relabel(found, path);
+            return (relabel(found, path), None);
         }
         let measured = measure_code(file, &inputs, code);
         disk.put(&key, &measured);
-        return measured;
+        return (measured, None);
     }
     let key = Cache::key(role, code, inputs.is_test, header_counts);
     if let Some(found) = cache.get(&key, path) {
-        return found;
+        return (found, Some(key));
     }
     let measured = measure_code(file, &inputs, code);
-    cache.put(key, &measured);
-    measured
+    cache.put(key.clone(), &measured);
+    (measured, Some(key))
 }
 
 fn measure_code(
@@ -843,8 +990,58 @@ mod tests {
         assert_eq!(show(&first), show(&plain(&a)));
         assert_eq!(show(&second), show(&plain(&b)));
         assert!(second.iter().all(|f| f.path.contains("/b/")));
+        assert!(cache.paths.lock().unwrap().is_empty());
         cache.scope("other tests");
         assert!(cache.files.lock().unwrap().is_empty());
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn path_cache_reads_listed_changed_paths_and_a_fresh_tree_starts_afresh() {
+        let tmp = std::env::temp_dir().join(format!("fp-walk-paths-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let root = tmp.join("r");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("same.py"), "def f(x):\n    return x\n").unwrap();
+        std::fs::write(root.join("changed.py"), "def g():\n    return 1\n").unwrap();
+        let rules = crate::testcode::TestRules::default();
+        let cache = Cache::default();
+        let plain = || {
+            measure_all(std::slice::from_ref(&root), &[], &rules)
+                .unwrap()
+                .0
+        };
+        let cached = || {
+            measure_all_cached(std::slice::from_ref(&root), &[], &rules, Some(&cache))
+                .unwrap()
+                .0
+        };
+        cache.begin_snapshot();
+        cache.start_fresh_paths();
+        let first = cached();
+        assert_eq!(format!("{first:?}"), format!("{:?}", plain()));
+        assert_eq!(cache.paths.lock().unwrap().len(), 2);
+        // The reused tree lists only changed.py as changed: it is read again, while same.py is
+        // served from its path.
+        std::fs::write(
+            root.join("changed.py"),
+            "def g():\n    return 1\n\ndef h():\n    return 2\n",
+        )
+        .unwrap();
+        cache.begin_snapshot();
+        cache.reuse_paths(&[PathBuf::from("changed.py")]);
+        let second = cached();
+        assert_eq!(format!("{second:?}"), format!("{:?}", plain()));
+        // A tree exported afresh starts afresh even though same.py is not listed: it is read.
+        std::fs::write(
+            root.join("same.py"),
+            "def f(x):\n    if x:\n        return x\n    return 0\n",
+        )
+        .unwrap();
+        cache.begin_snapshot();
+        cache.start_fresh_paths();
+        let third = cached();
+        assert_eq!(format!("{third:?}"), format!("{:?}", plain()));
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 

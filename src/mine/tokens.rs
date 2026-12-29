@@ -868,10 +868,10 @@ fn measure_at<'a>(
     let prepared = (|| {
         crate::mine::join::check_revision(commit)?;
         let SnapshotState { tree, scratch, .. } = state;
-        tree.prepare(scratch.get()?.path(), repo, &dir, commit)
+        tree.prepare_tracked(scratch.get()?.path(), repo, &dir, commit)
     })();
-    let tree = match prepared {
-        Ok(tree) => tree,
+    let (tree, changed) = match prepared {
+        Ok(prepared) => (prepared.path, prepared.changed),
         Err(e) => {
             crate::sanitize::eprintln(format_args!("\nfp: {repo} {commit}: {e:#}"));
             return ts.len();
@@ -880,6 +880,12 @@ fn measure_at<'a>(
     let shared = state.cache.as_ref().map(|(_, c)| c.clone());
     if let Some(c) = &shared {
         c.begin_snapshot();
+        // Only a tree updated in place says which paths changed; an export in full starts
+        // afresh, and a changed path is always read rather than served by its path.
+        match &changed {
+            Some(changed) => c.reuse_paths(changed),
+            None => c.start_fresh_paths(),
+        }
     }
     let loaded = Project::load(
         std::slice::from_ref(&tree),
@@ -1415,6 +1421,99 @@ mod tests {
         assert_eq!(n("comment_share_added"), 4);
         assert_eq!(n("comments_added"), 5);
         assert_eq!(n("patch_lines"), 5);
+    }
+
+    #[test]
+    fn changed_file_in_reused_snapshot_is_not_served_from_path_cache() {
+        let _serial = crate::scratch::TEST_SCRATCH_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let root =
+            std::env::temp_dir().join(format!("fp-tokens-changed-path-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let _scratch = Scratch::new(root.clone());
+        let git = |args: &[&str], date: &str| -> String {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .env("GIT_AUTHOR_DATE", date)
+                .env("GIT_COMMITTER_DATE", date)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {:?}", out.stderr);
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        git(&["init", "-q"], "2026-01-01T00:00:00Z");
+        std::fs::write(root.join("a.py"), "def one():\n    return 1\n").unwrap();
+        git(&["add", "a.py"], "2026-01-01T00:00:01Z");
+        git(&["commit", "-q", "-m", "c0"], "2026-01-01T00:00:01Z");
+        let c0 = git(&["rev-parse", "HEAD"], "2026-01-01T00:00:01Z")
+            .trim()
+            .to_owned();
+        std::fs::write(
+            root.join("a.py"),
+            "def one():\n    return 1\n\ndef two():\n    return 2\n",
+        )
+        .unwrap();
+        git(&["add", "-A"], "2026-01-01T00:00:02Z");
+        git(&["commit", "-q", "-m", "c1"], "2026-01-01T00:00:02Z");
+        let c1 = git(&["rev-parse", "HEAD"], "2026-01-01T00:00:02Z")
+            .trim()
+            .to_owned();
+        std::fs::write(
+            root.join("a.py"),
+            "def one():\n    return 1\n\ndef two():\n    return 2\n\ndef three():\n    return 3\n",
+        )
+        .unwrap();
+        git(&["add", "-A"], "2026-01-01T00:00:03Z");
+        git(&["commit", "-q", "-m", "c2"], "2026-01-01T00:00:03Z");
+        let c2 = git(&["rev-parse", "HEAD"], "2026-01-01T00:00:03Z")
+            .trim()
+            .to_owned();
+        let p1 = git(&["diff", &c0, &c1], "2026-01-01T00:00:02Z");
+        let p2 = git(&["diff", &c1, &c2], "2026-01-01T00:00:03Z");
+        let task1 = Task {
+            instance_id: "one".into(),
+            repo: "r".into(),
+            base_commit: c0.clone(),
+            head_commit: Some(c1.clone()),
+            patch: p1,
+        };
+        let task2 = Task {
+            instance_id: "two".into(),
+            repo: "r".into(),
+            base_commit: c1.clone(),
+            head_commit: Some(c2),
+            patch: p2,
+        };
+        let mut by_snapshot: BTreeMap<(String, String), Vec<&Task>> = BTreeMap::new();
+        by_snapshot
+            .entry(("r".into(), c0))
+            .or_default()
+            .push(&task1);
+        by_snapshot
+            .entry(("r".into(), c1))
+            .or_default()
+            .push(&task2);
+        let repo = root.clone();
+        let (measured, skipped) =
+            measure_snapshots(&by_snapshot, |_| Ok(repo.clone()), &mut |_, _, _| {});
+        assert_eq!(skipped, 0);
+        let value = |id: &str, key: &str| {
+            measured
+                .iter()
+                .find(|t| t.instance_id == id)
+                .unwrap()
+                .values[key]
+        };
+        // task2 adds `three` at c2. If c1's cached measurement of a.py were served for c2, no
+        // function would hold the added lines and functions_changed would be 0.
+        assert_eq!(value("one", "functions_changed"), 1.0);
+        assert_eq!(value("two", "functions_changed"), 1.0);
+        assert!(value("two", "size_sum") > value("one", "size_sum"));
     }
 
     #[test]

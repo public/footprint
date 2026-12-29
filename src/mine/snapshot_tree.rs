@@ -23,6 +23,15 @@ pub(crate) struct ReuseTree {
     active: Option<ActiveTree>,
 }
 
+/// A tree prepared for one snapshot.
+pub(crate) struct PreparedTree {
+    pub(crate) path: PathBuf,
+    /// When the tree was updated in place from the one last prepared, the paths `git diff-tree`
+    /// listed as changed; empty for the same commit. `None` when the tree was exported afresh,
+    /// in which case nothing from an earlier tree may be reused.
+    pub(crate) changed: Option<Vec<PathBuf>>,
+}
+
 struct ActiveTree {
     repo: String,
     tree: PathBuf,
@@ -50,20 +59,39 @@ impl ReuseTree {
         dir: &Path,
         commit: &str,
     ) -> Result<PathBuf> {
+        self.prepare_tracked(scratch, repo, dir, commit)
+            .map(|prepared| prepared.path)
+    }
+
+    /// `prepare`, and whether the tree was reused in place (`changed`: the paths `git diff-tree`
+    /// listed between the last prepared commit and this one) or exported afresh (`None`).
+    pub(crate) fn prepare_tracked(
+        &mut self,
+        scratch: &Path,
+        repo: &str,
+        dir: &Path,
+        commit: &str,
+    ) -> Result<PreparedTree> {
         if self.active.as_ref().is_none_or(|a| a.repo != repo) {
             self.discard();
         }
         if let Some(a) = &self.active {
             if a.commit == commit {
-                return Ok(a.tree.clone());
+                return Ok(PreparedTree {
+                    path: a.tree.clone(),
+                    changed: Some(Vec::new()),
+                });
             }
             if !a.export_subst {
                 let old = a.commit.clone();
                 match update_tree(dir, &old, commit, &a.tree) {
-                    Ok(UpdateOutcome::Updated) => {
+                    Ok(UpdateOutcome::Updated(changed)) => {
                         let a = self.active.as_mut().expect("active tree checked above");
                         commit.clone_into(&mut a.commit);
-                        return Ok(a.tree.clone());
+                        return Ok(PreparedTree {
+                            path: a.tree.clone(),
+                            changed: Some(changed),
+                        });
                     }
                     Ok(UpdateOutcome::Fallback) => self.discard(),
                     Err(e) => {
@@ -89,12 +117,16 @@ impl ReuseTree {
             commit: commit.to_owned(),
             export_subst,
         });
-        Ok(tree)
+        Ok(PreparedTree {
+            path: tree,
+            changed: None,
+        })
     }
 }
 
 enum UpdateOutcome {
-    Updated,
+    /// The tree was updated in place; these are all paths `git diff-tree` listed as changed.
+    Updated(Vec<PathBuf>),
     Fallback,
 }
 
@@ -301,7 +333,7 @@ fn update_tree(repo: &Path, old: &str, new: &str, tree: &Path) -> Result<UpdateO
     check_revision(old)?;
     check_revision(new)?;
     if old == new {
-        return Ok(UpdateOutcome::Updated);
+        return Ok(UpdateOutcome::Updated(Vec::new()));
     }
     let diff = Command::new("git")
         .arg("-C")
@@ -339,6 +371,7 @@ fn update_tree(repo: &Path, old: &str, new: &str, tree: &Path) -> Result<UpdateO
     {
         return Ok(UpdateOutcome::Fallback);
     }
+    let changed: Vec<PathBuf> = changes.iter().map(|c| path_from_bytes(&c.path)).collect();
     for c in &changes {
         if c.old {
             remove_old_entry(tree, &path_from_bytes(&c.path))?;
@@ -355,7 +388,7 @@ fn update_tree(repo: &Path, old: &str, new: &str, tree: &Path) -> Result<UpdateO
         .map(|c| c.path.as_slice())
         .collect();
     if paths.is_empty() {
-        return Ok(UpdateOutcome::Updated);
+        return Ok(UpdateOutcome::Updated(changed));
     }
     let mut command = crate::diff_text::archive_command(repo);
     command
@@ -380,7 +413,7 @@ fn update_tree(repo: &Path, old: &str, new: &str, tree: &Path) -> Result<UpdateO
     if !archived.success() || !untar.success() {
         bail!("updating {old}..{new} failed");
     }
-    Ok(UpdateOutcome::Updated)
+    Ok(UpdateOutcome::Updated(changed))
 }
 
 /// Whether any `.gitattributes` in `revision`'s tree mentions `export-subst` (even off, or in
@@ -426,7 +459,7 @@ pub(crate) fn remove_tree(tree: &Path) {
 mod tests {
     use super::*;
 
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::fs;
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -615,6 +648,55 @@ mod tests {
             "old tree {} was not discarded",
             before.display()
         );
+    }
+
+    #[test]
+    fn tracked_prepare_reports_changed_paths_and_fresh_exports() {
+        let base = temp_dir("tracked");
+        let repo = base.join("repo");
+        let scratch = base.join("scratch");
+        fs::create_dir_all(&scratch).unwrap();
+        init_repo(&repo);
+        fs::write(repo.join("a.py"), "x = 1\n").unwrap();
+        fs::write(repo.join("b.py"), "y = 2\n").unwrap();
+        let c0 = commit_all(&repo, "c0", 1_700_000_000);
+        let mut state = ReuseTree::default();
+        let first = state.prepare_tracked(&scratch, "r", &repo, &c0).unwrap();
+        assert!(first.changed.is_none(), "a fresh export reuses no tree");
+        assert_same_as_fresh(&repo, &c0, &first.path, &scratch);
+        let same = state.prepare_tracked(&scratch, "r", &repo, &c0).unwrap();
+        updated_in_place(&first.path, &same.path);
+        assert!(same.changed.as_ref().is_some_and(Vec::is_empty));
+        fs::write(repo.join("a.py"), "x = 1\ny = 2\n").unwrap();
+        fs::remove_file(repo.join("b.py")).unwrap();
+        fs::create_dir_all(repo.join("sub")).unwrap();
+        fs::write(repo.join("sub/c.py"), "z = 3\n").unwrap();
+        let c1 = commit_all(&repo, "c1", 1_700_000_060);
+        let second = state.prepare_tracked(&scratch, "r", &repo, &c1).unwrap();
+        updated_in_place(&first.path, &second.path);
+        let changed: BTreeSet<PathBuf> = second
+            .changed
+            .expect("an in-place update lists its changed paths")
+            .into_iter()
+            .collect();
+        assert_eq!(
+            changed,
+            BTreeSet::from([
+                PathBuf::from("a.py"),
+                PathBuf::from("b.py"),
+                PathBuf::from("sub/c.py"),
+            ])
+        );
+        assert_same_as_fresh(&repo, &c1, &second.path, &scratch);
+        // A changed .gitattributes forces a fresh export, which reports no reused tree.
+        fs::write(repo.join(".gitattributes"), "*.txt export-ignore\n").unwrap();
+        let c2 = commit_all(&repo, "c2", 1_700_000_120);
+        let third = state.prepare_tracked(&scratch, "r", &repo, &c2).unwrap();
+        assert!(third.changed.is_none());
+        exported_afresh(&second.path, &third.path);
+        assert_same_as_fresh(&repo, &c2, &third.path, &scratch);
+        state.discard();
+        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
