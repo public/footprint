@@ -137,10 +137,17 @@ fn readings(repo: &Repo) -> Vec<(&'static str, String)> {
         )
     };
     let diff = |args: &[&str]| format!("{:?}", git_diff(dir, args));
-    let measured = format!(
-        "{:?}",
-        crate::calibrate::Measured::load(dir, 100, 100, &mut |_: &str, _: usize, _: usize| {})
-    );
+    // Measured::load makes the shared fp-tokens-PID-N scratch folders its siblings inspect
+    // under TEST_SCRATCH_LOCK; take it here too.
+    let measured = {
+        let _serial = crate::scratch::TEST_SCRATCH_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        format!(
+            "{:?}",
+            crate::calibrate::Measured::load(dir, 100, 100, &mut |_: &str, _: usize, _: usize| {})
+        )
+    };
     // It hints once for a branch.
     let _ = std::fs::remove_file(dir.join(".git/fp-pickup-hinted"));
     vec![

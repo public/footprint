@@ -48,6 +48,7 @@ pub mod report;
 pub mod resolve;
 pub mod review;
 pub mod sanitize;
+mod scratch;
 pub mod selection;
 pub mod show;
 pub mod splits;

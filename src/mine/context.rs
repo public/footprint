@@ -198,13 +198,13 @@ pub fn analyse(
     for t in &all {
         by_commit.entry(t.commit.clone()).or_default().push(t);
     }
-    let scratch = super::join::ScratchDir::create("fp-context")?;
+    let scratch = crate::scratch::ScratchDir::create("fp-context")?;
     let mut results = Vec::new();
     let mut skipped = 0;
     let total = by_commit.len();
     for (n, (commit, tasks)) in by_commit.iter().enumerate() {
         let tree = super::join::scratch_tree(scratch.path());
-        let tree_guard = super::join::ScratchDir::new(tree.clone());
+        let tree_guard = crate::scratch::ScratchDir::new(tree.clone());
         if super::join::export(repo, commit, &tree).is_err() {
             skipped += tasks.len();
             continue;

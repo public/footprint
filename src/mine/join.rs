@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use super::git::CommitRecord;
 use crate::project::{self, Project};
+use crate::scratch::ScratchDir;
 
 /// One edited file of one change.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -176,55 +177,6 @@ pub fn join(
     Ok(rows)
 }
 
-/// Removes a scratch directory it created when dropped, so an error or panic doesn't leave it
-/// behind.
-pub(crate) struct ScratchDir {
-    path: std::path::PathBuf,
-}
-
-impl ScratchDir {
-    /// Makes a new scratch folder in the shared temporary folder: `PREFIX-<pid>-0`,
-    /// `PREFIX-<pid>-1`, ... until `create_dir` succeeds. A path already there, a file or a
-    /// link too, is skipped, so a folder this did not make is never removed. Use `new` only for
-    /// a tree inside a folder this created.
-    pub(crate) fn create(prefix: &str) -> Result<Self> {
-        Self::create_in(&std::env::temp_dir(), prefix)
-    }
-
-    fn create_in(parent: &Path, prefix: &str) -> Result<Self> {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("creating scratch folder {}", parent.display()))?;
-        let mut n = 0usize;
-        loop {
-            let path = parent.join(format!("{prefix}-{}-{n}", std::process::id()));
-            match std::fs::create_dir(&path) {
-                Ok(()) => return Ok(Self { path }),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
-                Err(e) => {
-                    return Err(e)
-                        .with_context(|| format!("creating scratch folder {}", path.display()));
-                }
-            }
-        }
-    }
-
-    /// Removes `path` on drop, for a tree inside a folder `create` made; never call this for a
-    /// path in the shared temporary folder.
-    pub(crate) fn new(path: std::path::PathBuf) -> Self {
-        Self { path }
-    }
-
-    pub(crate) fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for ScratchDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.path);
-    }
-}
-
 /// A fresh directory name under `scratch`: a counter, never anything read from a repository.
 pub(crate) fn scratch_tree(scratch: &Path) -> std::path::PathBuf {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -234,12 +186,17 @@ pub(crate) fn scratch_tree(scratch: &Path) -> std::path::PathBuf {
     )
 }
 
-/// Write `revision`'s tree into `dir`.
-pub(crate) fn export(repo: &Path, revision: &str, dir: &Path) -> Result<()> {
-    // A revision is an object id or a ref name; never something git would read as an option.
+/// A revision is an object id or a ref name; never something git would read as an option.
+pub(crate) fn check_revision(revision: &str) -> Result<()> {
     if revision.starts_with('-') || revision.contains('\0') {
         bail!("refusing revision {revision:?}");
     }
+    Ok(())
+}
+
+/// Write `revision`'s tree into `dir`.
+pub(crate) fn export(repo: &Path, revision: &str, dir: &Path) -> Result<()> {
+    check_revision(revision)?;
     std::fs::create_dir_all(dir)?;
     let mut archive = crate::diff_text::archive_command(repo)
         .args(["archive", "--format=tar", revision])
@@ -551,53 +508,6 @@ mod tests {
             "error text changed: {err}"
         );
         assert_eq!(join_scratch_dirs(), before, "scratch directory left behind");
-    }
-
-    #[test]
-    fn a_scratch_dir_skips_existing_folders_and_files() {
-        let parent = std::env::temp_dir().join(format!("fp-scratch-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&parent);
-        let _cleanup = Scratch::new(parent.clone());
-        std::fs::create_dir_all(&parent).unwrap();
-        let prefix = "fp-case";
-        let existing = parent.join(format!("{prefix}-{}-0", std::process::id()));
-        std::fs::create_dir_all(&existing).unwrap();
-        let marker = existing.join("keep.txt");
-        std::fs::write(&marker, "x").unwrap();
-        let made = {
-            let guard = ScratchDir::create_in(&parent, prefix).unwrap();
-            let made = guard.path().to_path_buf();
-            assert_ne!(made, existing);
-            assert!(made.is_dir());
-            made
-        };
-        assert!(!made.exists(), "created scratch folder left behind");
-        assert!(marker.exists(), "existing scratch folder was removed");
-
-        let file_parent = parent.join("file-case");
-        std::fs::create_dir_all(&file_parent).unwrap();
-        let existing_file = file_parent.join(format!("{prefix}-{}-0", std::process::id()));
-        std::fs::write(&existing_file, "x").unwrap();
-        let made_file = {
-            let guard = ScratchDir::create_in(&file_parent, prefix).unwrap();
-            let made = guard.path().to_path_buf();
-            assert_ne!(made, existing_file);
-            made
-        };
-        assert!(!made_file.exists());
-        assert!(existing_file.is_file(), "existing file was removed");
-    }
-
-    #[test]
-    fn two_scratch_dirs_alive_at_once_are_different() {
-        let parent = std::env::temp_dir().join(format!("fp-scratch-two-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&parent);
-        let _cleanup = Scratch::new(parent.clone());
-        std::fs::create_dir_all(&parent).unwrap();
-        let first = ScratchDir::create_in(&parent, "fp-two").unwrap();
-        let second = ScratchDir::create_in(&parent, "fp-two").unwrap();
-        assert_ne!(first.path(), second.path());
-        assert!(first.path().is_dir() && second.path().is_dir());
     }
 
     #[test]

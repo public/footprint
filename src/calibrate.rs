@@ -2068,6 +2068,9 @@ mod tests {
 
     #[test]
     fn a_change_that_only_adds_files_is_measured_at_its_own_commit() {
+        let _serial = crate::scratch::TEST_SCRATCH_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("fp-own-commit-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -2126,6 +2129,9 @@ mod tests {
 
     #[test]
     fn measured_load_counts_changes_it_could_not_measure() {
+        let _serial = crate::scratch::TEST_SCRATCH_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("fp-not-measured-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -2159,6 +2165,9 @@ mod tests {
 
     #[test]
     fn non_ascii_and_space_names_are_measured_from_their_own_commits() {
+        let _serial = crate::scratch::TEST_SCRATCH_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("fp-odd-names-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();

@@ -17,6 +17,7 @@ use crate::diff_text::{AS_GIT_MAKES_IT, git_diff};
 use crate::hazards::Spot;
 use crate::measure::{FileMetrics, operation_pairs};
 use crate::project::Project;
+use crate::scratch::ScratchDir;
 use crate::testcode::TestRules;
 
 /// What to compare.
@@ -347,18 +348,24 @@ impl ChangeAnswers {
             Against::Staged => Vec::new(),
             Against::WorkingTree(_) => {
                 let out = git(repo, &["ls-files", "-z", "--others", "--exclude-standard"])?;
-                let names: Vec<String> = crate::gitpath::nul_paths(&out)
-                    .into_iter()
+                let names: Vec<(String, bool)> = out
+                    .split(|&b| b == 0)
                     .filter(|n| !n.is_empty())
+                    .map(|raw| {
+                        (
+                            String::from_utf8_lossy(raw).into_owned(),
+                            std::str::from_utf8(raw).is_ok(),
+                        )
+                    })
                     .collect();
-                for name in &names {
+                for (name, valid_utf8) in &names {
                     let untracked = RawChange {
                         old_mode: 0,
                         new_mode: 0,
                         old_oid: String::new(),
                         new_oid: String::new(),
                         status: b'A',
-                        valid_utf8: true,
+                        valid_utf8: *valid_utf8,
                     };
                     match entries.entry(name.clone()) {
                         std::collections::btree_map::Entry::Vacant(slot) => {
@@ -367,13 +374,13 @@ impl ChangeAnswers {
                         std::collections::btree_map::Entry::Occupied(mut slot) => {
                             // An invalid tracked path sharing the lossy name must not hide a
                             // valid untracked file that is the one this working tree has.
-                            if !slot.get().valid_utf8 {
+                            if *valid_utf8 && !slot.get().valid_utf8 {
                                 slot.insert(untracked);
                             }
                         }
                     }
                 }
-                names
+                names.into_iter().map(|(name, _)| name).collect()
             }
         };
         // An unmerged path's raw line need not carry the base's mode (a conflict's old side
@@ -1501,17 +1508,16 @@ pub fn change_measures_with_answers(
     }
     let mut result_pack = crate::dead::sweep::Packaging::read(repo);
     result_pack.scripts = crate::dead::scripts::read(&project.bare);
-    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let scratch = std::env::temp_dir().join(format!(
-        "fp-review-{}-{}",
-        std::process::id(),
-        CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    std::fs::create_dir_all(&scratch)?;
-    let parent_pack =
-        change::parent_packaging(repo, &project.bare, &result_pack, &packaging, &scratch);
-    let _ = std::fs::remove_dir_all(&scratch);
-    let parent_pack = parent_pack?;
+    let parent_pack = {
+        let scratch = ScratchDir::create("fp-review")?;
+        change::parent_packaging(
+            repo,
+            &project.bare,
+            &result_pack,
+            &packaging,
+            scratch.path(),
+        )?
+    };
     let read = |path: &str| std::fs::read(path).ok();
     let files: Vec<&crate::measure::FileMetrics> = project
         .files

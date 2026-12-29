@@ -13,7 +13,8 @@ use anyhow::{Context, Result};
 use crate::blob_batch::BlobReader;
 use crate::change::{self, Change, Edit, Setup};
 use crate::dead::sweep::Packaging;
-use crate::mine::snapshot_tree::{ReuseTree, remove_tree};
+use crate::mine::snapshot_tree::ReuseTree;
+use crate::scratch::LazyScratch;
 
 /// How many snapshots a measurement may go unused in the cache before it is dropped (the same
 /// as `fp mine tokens`).
@@ -88,25 +89,20 @@ pub fn measure_changes(
     changes: &[(String, String)],
     mut progress: impl FnMut(usize, usize),
 ) -> Vec<Result<Change>> {
-    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let scratch = std::env::temp_dir().join(format!(
-        "fp-change-{}-{}",
-        std::process::id(),
-        CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
     let mut state = ChangeState {
         cache: Arc::new(crate::walk::Cache::default()),
         tree: ReuseTree::default(),
         blobs: BlobReader::new(repo),
+        scratch: LazyScratch::new("fp-change"),
     };
     let label = repo.to_string_lossy().into_owned();
     let mut out = Vec::with_capacity(changes.len());
     for (i, (commit, parent)) in changes.iter().enumerate() {
-        out.push(one(repo, &label, &scratch, &mut state, commit, parent));
+        out.push(one(repo, &label, &mut state, commit, parent));
         progress(i + 1, changes.len());
     }
     state.tree.discard();
-    remove_tree(&scratch);
+    drop(state);
     out
 }
 
@@ -114,20 +110,22 @@ struct ChangeState {
     cache: Arc<crate::walk::Cache>,
     tree: ReuseTree,
     blobs: BlobReader,
+    scratch: LazyScratch,
 }
 
 fn one(
     repo: &Path,
     label: &str,
-    scratch: &Path,
     state: &mut ChangeState,
     commit: &str,
     parent: &str,
 ) -> Result<Change> {
-    let root = state
-        .tree
-        .prepare(scratch, label, repo, commit)
-        .with_context(|| format!("exporting {commit}"))?;
+    let root = (|| -> Result<std::path::PathBuf> {
+        crate::mine::join::check_revision(commit)?;
+        let ChangeState { tree, scratch, .. } = state;
+        tree.prepare(scratch.get()?.path(), label, repo, commit)
+    })()
+    .with_context(|| format!("exporting {commit}"))?;
     state.cache.begin_snapshot();
     let loaded = crate::project::measure_tree(
         &root,
@@ -174,7 +172,13 @@ fn one(
     }
     let mut result_pack = Packaging::read(&root);
     result_pack.scripts = crate::dead::scripts::read(&tf.bare);
-    let parent_pack = change::parent_packaging(&root, &tf.bare, &result_pack, &packaging, scratch)?;
+    let parent_pack = change::parent_packaging(
+        &root,
+        &tf.bare,
+        &result_pack,
+        &packaging,
+        state.scratch.get()?.path(),
+    )?;
     let read = |path: &str| std::fs::read(path).ok();
     let mut change = change::measure(
         &tf.files,
@@ -218,6 +222,85 @@ fn one(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::Scratch;
+
+    fn change_scratch_dirs() -> Vec<std::path::PathBuf> {
+        let prefix = format!("fp-change-{}-", std::process::id());
+        let mut dirs: Vec<_> = std::fs::read_dir(std::env::temp_dir())
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with(&prefix))
+            })
+            .collect();
+        dirs.sort();
+        dirs
+    }
+
+    #[test]
+    fn measure_changes_makes_its_scratch_folder_only_at_the_first_export() {
+        let _serial = crate::scratch::TEST_SCRATCH_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let before = change_scratch_dirs();
+        let bad = "-bad".to_owned();
+        let mut seen = Vec::new();
+        let out = measure_changes(Path::new("."), &[(bad.clone(), bad)], |i, _| {
+            assert_eq!(i, 1);
+            seen = change_scratch_dirs();
+        });
+        assert_eq!(out.len(), 1);
+        let err = format!("{:#}", out[0].as_ref().unwrap_err());
+        assert!(err.contains("refusing revision"), "{err}");
+        assert_eq!(
+            seen, before,
+            "a scratch folder appeared before the revision was refused"
+        );
+        assert_eq!(change_scratch_dirs(), before);
+
+        let root = std::env::temp_dir().join(format!("fp-change-lazy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let _root_guard = Scratch::new(root.clone());
+        std::fs::create_dir_all(&root).unwrap();
+        let git = |args: &[&str]| -> String {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {:?}", out.stderr);
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        git(&["init", "-q"]);
+        std::fs::write(root.join("a.py"), "def f():\n    return 1\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "base"]);
+        let base = git(&["rev-parse", "HEAD"]).trim().to_owned();
+        std::fs::write(root.join("a.py"), "def f():\n    return 2\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "head"]);
+        let head = git(&["rev-parse", "HEAD"]).trim().to_owned();
+        let existing = std::env::temp_dir().join(format!("fp-change-{}-0", std::process::id()));
+        let _ = std::fs::remove_dir_all(&existing);
+        let _existing_guard = Scratch::new(existing.clone());
+        std::fs::create_dir_all(&existing).unwrap();
+        let marker = existing.join("keep.txt");
+        std::fs::write(&marker, "x").unwrap();
+        let with_marker = change_scratch_dirs();
+        let out = measure_changes(&root, &[(head, base)], |_, _| {});
+        assert_eq!(out.len(), 1);
+        assert!(out[0].is_ok(), "{:?}", out[0].as_ref().err());
+        assert_eq!(
+            change_scratch_dirs(),
+            with_marker,
+            "a scratch folder was left behind or the existing one removed"
+        );
+        assert!(marker.exists(), "the existing scratch folder was removed");
+    }
 
     #[test]
     fn a_blob_git_cannot_give_is_an_error_and_a_side_without_the_file_is_none() {

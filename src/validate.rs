@@ -24,6 +24,7 @@ use crate::calibrate::{
     parse_day,
 };
 use crate::overview::Purpose;
+use crate::scratch::{LazyScratch, ScratchDir};
 use crate::{priors, review};
 
 /// The findings `fp review` reports for a change, which `fp validate` follows.
@@ -564,20 +565,15 @@ fn last_landed_before(changes: &[(String, String, i64)], start: i64) -> Option<&
 /// unchanged between periods is measured once.
 struct Thresholds {
     cache: std::sync::Arc<crate::walk::Cache>,
-    scratch: std::path::PathBuf,
+    scratch: LazyScratch,
     done: BTreeMap<String, u64>,
 }
 
 impl Thresholds {
     fn new() -> Thresholds {
-        static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         Thresholds {
             cache: std::sync::Arc::default(),
-            scratch: std::env::temp_dir().join(format!(
-                "fp-validate-{}-{}",
-                std::process::id(),
-                CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            )),
+            scratch: LazyScratch::new("fp-validate"),
             done: BTreeMap::new(),
         }
     }
@@ -595,10 +591,12 @@ impl Thresholds {
         if let Some(&t) = self.done.get(commit) {
             return Ok(t);
         }
-        let tree = crate::mine::join::scratch_tree(&self.scratch);
         // Periods are visited oldest first, so the cache keeps what the last few periods used.
         self.cache.begin_snapshot();
         let threshold = (|| {
+            crate::mine::join::check_revision(commit)?;
+            let tree = crate::mine::join::scratch_tree(self.scratch.get()?.path());
+            let tree_guard = ScratchDir::new(tree.clone());
             crate::mine::join::export(repo, commit, &tree)?;
             let project = crate::project::Project::load(
                 std::slice::from_ref(&tree),
@@ -610,10 +608,10 @@ impl Thresholds {
                     ..crate::project::Options::default()
                 },
             )?;
-            Ok::<u64, anyhow::Error>(review::complex_threshold(&project))
+            let threshold = review::complex_threshold(&project);
+            drop(tree_guard);
+            Ok::<u64, anyhow::Error>(threshold)
         })();
-        let _ = std::fs::remove_dir_all(&tree);
-        let _ = std::fs::remove_dir(&self.scratch);
         self.cache
             .evict_unused(crate::mine::tokens::CACHE_KEEP_SNAPSHOTS);
         let threshold = threshold.with_context(|| format!("measuring {commit}"))?;
@@ -1060,8 +1058,26 @@ mod tests {
         code
     }
 
+    fn validate_scratch_dirs() -> Vec<std::path::PathBuf> {
+        let prefix = format!("fp-validate-{}-", std::process::id());
+        let mut dirs: Vec<_> = std::fs::read_dir(std::env::temp_dir())
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with(&prefix))
+            })
+            .collect();
+        dirs.sort();
+        dirs
+    }
+
     #[test]
     fn the_threshold_is_computed_only_from_commits_before_the_period() {
+        let _serial = crate::scratch::TEST_SCRATCH_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("fp-threshold-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -1104,6 +1120,82 @@ mod tests {
         // After it: `b` counts, and today's threshold is no longer the first period's.
         assert_eq!(at("2026-03-09"), 41);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn thresholds_make_the_scratch_folder_only_at_the_first_export() {
+        let _serial = crate::scratch::TEST_SCRATCH_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let before = validate_scratch_dirs();
+        let mut thresholds = Thresholds::new();
+        assert_eq!(
+            validate_scratch_dirs(),
+            before,
+            "Thresholds::new made a scratch folder"
+        );
+        assert_eq!(
+            thresholds.before(Path::new("."), &[], 0).unwrap(),
+            10,
+            "no landing gives the floor"
+        );
+        assert_eq!(validate_scratch_dirs(), before);
+
+        let existing = std::env::temp_dir().join(format!("fp-validate-{}-0", std::process::id()));
+        let _ = std::fs::remove_dir_all(&existing);
+        let _existing_guard = Scratch::new(existing.clone());
+        std::fs::create_dir_all(&existing).unwrap();
+        let marker = existing.join("keep.txt");
+        std::fs::write(&marker, "x").unwrap();
+        let with_marker = validate_scratch_dirs();
+
+        let dir = std::env::temp_dir().join(format!("fp-threshold-lazy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _dir_guard = Scratch::new(dir.clone());
+        std::fs::create_dir_all(&dir).unwrap();
+        let run = |args: &[&str], date: Option<&str>| {
+            let mut command = std::process::Command::new("git");
+            command
+                .arg("-C")
+                .arg(&dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args);
+            if let Some(date) = date {
+                command
+                    .env("GIT_AUTHOR_DATE", date)
+                    .env("GIT_COMMITTER_DATE", date);
+            }
+            let out = command.output().unwrap();
+            assert!(out.status.success(), "{args:?}: {:?}", out.stderr);
+        };
+        run(&["init", "-q", "-b", "main"], None);
+        std::fs::write(dir.join("a.py"), function("a", 12)).unwrap();
+        run(&["add", "-A"], None);
+        run(&["commit", "-q", "-m", "a"], Some("2025-12-01T12:00:00Z"));
+        let landings = crate::calibrate::first_parent_changes(&dir).unwrap();
+
+        let bad = "-bad".to_owned();
+        let err = thresholds
+            .before(&dir, &[(bad.clone(), "p".repeat(40), 0)], 1)
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("refusing revision"), "{err:#}");
+        assert_eq!(
+            validate_scratch_dirs(),
+            with_marker,
+            "a scratch folder appeared before the revision was refused"
+        );
+        assert!(
+            thresholds
+                .before(&dir, &landings, parse_day("2026-01-05").unwrap())
+                .is_ok()
+        );
+        assert!(marker.exists(), "the existing scratch folder was removed");
+        drop(thresholds);
+        assert_eq!(
+            validate_scratch_dirs(),
+            with_marker,
+            "a scratch folder was left behind or the existing one removed"
+        );
     }
 
     #[test]

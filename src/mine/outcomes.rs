@@ -590,6 +590,9 @@ mod tests {
 
     #[test]
     fn metrics_are_those_of_the_base_not_the_head() {
+        let _serial = crate::scratch::TEST_SCRATCH_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let (dir, base, head) = grown_repo();
         let change = |previous_main: &str, merged: &str| Change {
             branch: "agent/wk-1-x".into(),
@@ -687,6 +690,9 @@ mod tests {
 
     #[test]
     fn diff_settings_and_header_like_lines_do_not_change_what_a_change_measures() {
+        let _serial = crate::scratch::TEST_SCRATCH_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let repo = crate::diff_text::scratch::Repo::new("outcomes");
         let change = Change {
             merged: repo.git(&["rev-parse", "HEAD"]),

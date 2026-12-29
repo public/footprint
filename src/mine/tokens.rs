@@ -26,9 +26,10 @@ use std::process::Stdio;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-use super::snapshot_tree::{ReuseTree, remove_tree};
+use super::snapshot_tree::ReuseTree;
 use crate::diff_text::{Line, Reader};
 use crate::project::{self, Project};
+use crate::scratch::LazyScratch;
 use crate::stats::{partial_spearman, spearman};
 
 /// One step of a run, as the runs file gives it.
@@ -647,14 +648,6 @@ pub fn measure_snapshots(
     dir_of: impl Fn(&str) -> Result<std::path::PathBuf>,
     progress: &mut impl FnMut(&str, usize, usize),
 ) -> (Vec<TaskCode>, usize) {
-    // One scratch directory per call: two measurements in one process (tests, say) must not
-    // export and remove each other's trees.
-    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let scratch = std::env::temp_dir().join(format!(
-        "fp-tokens-{}-{}",
-        std::process::id(),
-        CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
     // Tasks with a head commit are measured there first, by (repo, head commit).
     let mut by_head: BTreeMap<(String, String), Vec<&Task>> = BTreeMap::new();
     for ((repo, _), ts) in by_snapshot {
@@ -691,7 +684,6 @@ pub fn measure_snapshots(
             ts,
             Side::Head,
             &dir_of,
-            &scratch,
             &mut state,
             &mut out,
         );
@@ -730,7 +722,6 @@ pub fn measure_snapshots(
             ts,
             Side::Base,
             &dir_of,
-            &scratch,
             &mut state,
             &mut out,
         );
@@ -740,7 +731,7 @@ pub fn measure_snapshots(
         measured.extend(out.into_iter().map(|(_, m)| m));
     }
     state.tree.discard();
-    remove_tree(&scratch);
+    drop(state);
     (measured, skipped)
 }
 
@@ -816,12 +807,24 @@ fn commit_times<'c>(
 }
 
 /// What one `measure_snapshots` call carries between snapshots: the file-measurement cache,
-/// the repository's reusable tree, and its blob reader.
-#[derive(Default)]
+/// the repository's reusable tree, its blob reader, and one scratch folder shared by all its
+/// snapshots (made when the first one exports).
 struct SnapshotState {
     cache: Option<(String, std::sync::Arc<crate::walk::Cache>)>,
     blobs: Option<(String, crate::blob_batch::BlobReader)>,
     tree: ReuseTree,
+    scratch: LazyScratch,
+}
+
+impl Default for SnapshotState {
+    fn default() -> Self {
+        Self {
+            cache: None,
+            blobs: None,
+            tree: ReuseTree::default(),
+            scratch: LazyScratch::new("fp-tokens"),
+        }
+    }
 }
 
 /// Measure `ts` at one snapshot; returns how many were skipped.
@@ -830,7 +833,6 @@ fn measure_at<'a>(
     ts: &[&'a Task],
     side: Side,
     dir_of: &impl Fn(&str) -> Result<std::path::PathBuf>,
-    scratch: &Path,
     state: &mut SnapshotState,
     out: &mut Vec<(&'a Task, TaskCode)>,
 ) -> usize {
@@ -848,7 +850,12 @@ fn measure_at<'a>(
     if state.blobs.as_ref().is_none_or(|(r, _)| r != repo) {
         state.blobs = Some((repo.to_owned(), crate::blob_batch::BlobReader::new(&dir)));
     }
-    let tree = match state.tree.prepare(scratch, repo, &dir, commit) {
+    let prepared = (|| {
+        crate::mine::join::check_revision(commit)?;
+        let SnapshotState { tree, scratch, .. } = state;
+        tree.prepare(scratch.get()?.path(), repo, &dir, commit)
+    })();
+    let tree = match prepared {
         Ok(tree) => tree,
         Err(e) => {
             crate::sanitize::eprintln(format_args!("\nfp: {repo} {commit}: {e:#}"));
@@ -1369,6 +1376,9 @@ mod tests {
     }
 
     fn a_directory_at_the_base_is_no_file_text_for_new_symbols_body() {
+        let _serial = crate::scratch::TEST_SCRATCH_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let root = std::env::temp_dir().join(format!("fp-tokens-nonblob-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let _scratch = Scratch::new(root.clone());
@@ -1486,6 +1496,9 @@ mod tests {
 
     #[test]
     fn each_repository_reads_its_own_base_blob_for_new_symbols() {
+        let _serial = crate::scratch::TEST_SCRATCH_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let root = std::env::temp_dir().join(format!("fp-tokens-repos-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
@@ -1567,5 +1580,91 @@ mod tests {
         };
         assert_eq!(value("a"), 1.0);
         assert_eq!(value("b"), 1.0);
+    }
+
+    fn tokens_scratch_dirs() -> Vec<std::path::PathBuf> {
+        let prefix = format!("fp-tokens-{}-", std::process::id());
+        let mut dirs: Vec<_> = std::fs::read_dir(std::env::temp_dir())
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with(&prefix))
+            })
+            .collect();
+        dirs.sort();
+        dirs
+    }
+
+    #[test]
+    fn measure_snapshots_makes_one_scratch_folder_at_the_first_export() {
+        let _serial = crate::scratch::TEST_SCRATCH_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let root = std::env::temp_dir().join(format!("fp-tokens-lazy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let _root_guard = Scratch::new(root.clone());
+        std::fs::create_dir_all(&root).unwrap();
+        let git = |args: &[&str]| -> String {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {:?}", out.stderr);
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        git(&["init", "-q"]);
+        std::fs::write(root.join("a.py"), "def f():\n    return 1\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "base"]);
+        let base = git(&["rev-parse", "HEAD"]).trim().to_owned();
+        std::fs::write(root.join("a.py"), "def f():\n    return 2\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "head"]);
+        let head = git(&["rev-parse", "HEAD"]).trim().to_owned();
+        let patch = git(&["diff", &base, &head]);
+        let task = Task {
+            instance_id: "t".into(),
+            repo: "r".into(),
+            base_commit: base.clone(),
+            head_commit: Some(head),
+            patch,
+        };
+        let mut by_snapshot: BTreeMap<(String, String), Vec<&Task>> = BTreeMap::new();
+        by_snapshot
+            .entry(("r".into(), base))
+            .or_default()
+            .push(&task);
+        let existing = std::env::temp_dir().join(format!("fp-tokens-{}-0", std::process::id()));
+        let _ = std::fs::remove_dir_all(&existing);
+        let _existing_guard = Scratch::new(existing.clone());
+        std::fs::create_dir_all(&existing).unwrap();
+        let marker = existing.join("keep.txt");
+        std::fs::write(&marker, "x").unwrap();
+        let with_marker = tokens_scratch_dirs();
+        let (measured, skipped) = measure_snapshots(
+            &by_snapshot,
+            |_| {
+                assert_eq!(
+                    tokens_scratch_dirs(),
+                    with_marker,
+                    "a scratch folder was made before the first export"
+                );
+                Ok(root.clone())
+            },
+            &mut |_, _, _| {},
+        );
+        assert_eq!(skipped, 0);
+        assert_eq!(measured.len(), 1);
+        assert_eq!(
+            tokens_scratch_dirs(),
+            with_marker,
+            "a scratch folder was left behind or the existing one removed"
+        );
+        assert!(marker.exists(), "the existing scratch folder was removed");
     }
 }

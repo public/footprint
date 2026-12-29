@@ -148,7 +148,7 @@ pub fn analyse(
             None => skipped += 1,
         }
     }
-    let scratch = super::join::ScratchDir::create("fp-reads")?;
+    let scratch = crate::scratch::ScratchDir::create("fp-reads")?;
     let mut results = Vec::new();
     let mut cost_rows_metrics: Vec<MetricResult> = Vec::new();
     // Rows for the cost correlations: kept per snapshot, since files borrow from it.
@@ -158,7 +158,7 @@ pub fn analyse(
     let total = by_commit.len();
     for (n, (commit, tasks)) in by_commit.iter().enumerate() {
         let tree = super::join::scratch_tree(scratch.path());
-        let tree_guard = super::join::ScratchDir::new(tree.clone());
+        let tree_guard = crate::scratch::ScratchDir::new(tree.clone());
         super::join::export(repo, commit, &tree)?;
         let loaded = Project::load(
             std::slice::from_ref(&tree),

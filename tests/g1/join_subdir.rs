@@ -1,5 +1,5 @@
 //! `fp mine join` started in a subdirectory covers the whole repository, as from its root.
-//! (A test binary of its own: two joins in one process share a scratch directory.)
+//! Each join makes its own scratch folder, so the two joins here share none.
 
 use std::path::Path;
 use std::process::Command;

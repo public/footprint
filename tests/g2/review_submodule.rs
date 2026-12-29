@@ -429,6 +429,30 @@ fn a_valid_untracked_name_wins_over_an_invalid_tracked_one() {
     check_lossy_files(&par, &["--base", "HEAD", "--json", "--no-history"]);
 }
 
+/// An unchanged valid tracked path and an untracked invalid-byte path with its lossy name:
+/// the untracked path is not UTF-8, so it is not read as the unchanged tracked file.
+#[cfg(unix)]
+#[test]
+fn an_invalid_untracked_name_does_not_make_an_unchanged_file_changed() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let valid = OsStr::from_bytes(b"bad\xef\xbf\xbd.py");
+    let invalid = OsStr::from_bytes(b"bad\xff.py");
+    let (root, _) = world("lossy-untracked-invalid");
+    let _scratch = Scratch(root.clone());
+    let par = parent(&root);
+    std::fs::write(par.join(valid), "x = 1\n").unwrap();
+    git(&par, &["add", "-A"]);
+    git(&par, &["commit", "-q", "-m", "valid odd"]);
+    std::fs::write(par.join(invalid), "def z():\n    return 2\n").unwrap();
+    let (code, stdout, stderr) = review(&par, &["--base", "HEAD", "--json", "--no-history"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(stderr, "");
+    let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(v["files"], serde_json::json!([]), "{v}");
+    assert_eq!(v["code_files"], 0, "{v}");
+}
+
 /// One git start per question, not per changed file: staging and reviewing a change with one
 /// code file and with four starts the same number of git processes, and `--json` reuses the
 /// review's answers instead of asking again.
