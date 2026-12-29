@@ -89,9 +89,11 @@ pub struct Neighbour<'a> {
 }
 
 /// The directory to measure when showing `file`: the nearest one above it holding `.git`,
-/// so the files that depend on it are found too; else its own directory.
+/// so the files that depend on it are found too; else its own directory. A `..` through a
+/// link is read as the kernel reads it.
 pub fn root_for(file: &Path) -> PathBuf {
-    let abs = std::path::absolute(file).unwrap_or_else(|_| file.to_path_buf());
+    let file = crate::history::resolved(file);
+    let abs = std::path::absolute(&file).unwrap_or(file);
     let start = abs.parent().unwrap_or(Path::new("."));
     start
         .ancestors()
@@ -100,15 +102,17 @@ pub fn root_for(file: &Path) -> PathBuf {
         .to_path_buf()
 }
 
-/// The index of `file` among `files`, comparing absolute paths.
+/// The index of `file` among `files`, comparing absolute paths, with `..` through a link read
+/// as the kernel reads it.
 pub fn find(files: &[FileMetrics], file: &Path) -> Option<usize> {
-    let want = std::path::absolute(file).ok()?;
-    let want = crate::resolve::normalise(&want);
-    files.iter().position(|f| {
-        std::path::absolute(&f.path)
-            .map(|p| crate::resolve::normalise(&p) == want)
-            .unwrap_or(false)
-    })
+    let absolute = |p: &Path| -> Option<PathBuf> {
+        let p = crate::history::resolved(p);
+        Some(crate::resolve::normalise(&std::path::absolute(p).ok()?))
+    };
+    let want = absolute(file)?;
+    files
+        .iter()
+        .position(|f| absolute(Path::new(&f.path)).as_deref() == Some(&want))
 }
 
 pub fn shown<'a>(files: &'a [FileMetrics], graph: &'a Graph, id: usize) -> Shown<'a> {

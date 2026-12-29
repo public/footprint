@@ -414,8 +414,10 @@ struct Package {
 
 impl Workspace {
     /// The workspace `start` is in: the nearest manifest above it with `[workspace]`, else
-    /// the nearest package (a workspace of one).
+    /// the nearest package (a workspace of one). A `..` through a link is read as the kernel
+    /// reads it.
     fn find(start: &Path) -> Option<Workspace> {
+        let start = crate::history::resolved(start);
         let start = normalise(&std::path::absolute(start).ok()?);
         let manifest = |d: &Path| -> Option<Value> {
             toml::from_str(&std::fs::read_to_string(d.join("Cargo.toml")).ok()?).ok()

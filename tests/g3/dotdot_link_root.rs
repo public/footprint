@@ -47,6 +47,65 @@ fn fixture(tag: &str) -> PathBuf {
     base
 }
 
+/// A repository `R` holding a Cargo workspace package `B` with `B/sub/x.py`, and a separate
+/// repository `A` with a link `lnk` -> `../R/B/sub`. `R`'s settings make `x.py` a test file and
+/// `R`'s workspace gives it a test selection. The kernel reads `A/lnk/../sub/x.py` as
+/// `R/B/sub/x.py`; the text as `A/sub/x.py`.
+fn show_fixture(tag: &str) -> PathBuf {
+    let base = std::env::temp_dir().join(format!("fp-lk-show-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let r = base.join("R");
+    let write = |path: PathBuf, text: &str| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write(
+        r.join("footprint.toml"),
+        "[tests]\nfiles = [\"B/sub/x.py\"]\n",
+    );
+    write(
+        r.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"B\"]\nresolver = \"2\"\n",
+    );
+    write(
+        r.join("B/Cargo.toml"),
+        "[package]\nname = \"b\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    write(
+        r.join("B/src/lib.rs"),
+        "pub fn f() -> u8 {\n    1\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn f() {\n        assert_eq!(super::f(), 1);\n    }\n}\n",
+    );
+    write(r.join("B/sub/x.py"), "def x():\n    return 1\n");
+    git(&r, &["init", "-q"]);
+    git(&r, &["add", "-A"]);
+    git(&r, &["commit", "-qm", "x"]);
+    let a = base.join("A");
+    write(
+        a.join("footprint.toml"),
+        "[paths]\nexclude = [\"B/sub/x.py\"]\n",
+    );
+    std::os::unix::fs::symlink("../R/B/sub", a.join("lnk")).unwrap();
+    git(&a, &["init", "-q"]);
+    git(&a, &["add", "-A"]);
+    git(&a, &["commit", "-qm", "x"]);
+    base
+}
+
+/// `fp --json ARGS` from `base/cwd`: the JSON output.
+fn run_json(base: &Path, cwd: &str, args: &[&str]) -> Value {
+    let out = Command::new(env!("CARGO_BIN_EXE_fp"))
+        .current_dir(base.join(cwd))
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "fp {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
 /// `fp --json ARGS` from `base/cwd`: the files of the output.
 fn files(base: &Path, cwd: &str, args: &[&str]) -> Vec<Value> {
     let out = Command::new(env!("CARGO_BIN_EXE_fp"))
@@ -202,5 +261,50 @@ fn the_build_script_of_the_repository_the_kernel_reaches_is_the_one_read() {
     let alone = dead("B", ".");
     assert_eq!(alone, ["OTHER"]);
     assert_eq!(dead("A", "lnk/.."), alone);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn show_reads_a_file_through_a_link_dotdot_in_the_repository_the_kernel_reaches() {
+    let base = show_fixture("show");
+    let real = base.join("R/B/sub/x.py");
+    let real = real.to_str().unwrap();
+    let shown_link = run_json(&base, "A", &["show", "--json", "lnk/../sub/x.py"]);
+    let shown_real = run_json(&base, "A", &["show", "--json", real]);
+    assert_eq!(shown_link, shown_real);
+    assert_eq!(shown_link["file"]["is_test"], Value::Bool(true));
+    assert_eq!(shown_link["file"]["path"], Value::String(real.to_owned()));
+    let selected = shown_link["selected"].as_array().expect("selection");
+    assert_eq!(selected[0], Value::String("cargo-test".to_owned()));
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn plan_reads_a_file_through_a_link_dotdot_in_the_repository_the_kernel_reaches() {
+    let base = show_fixture("plan");
+    let real = base.join("R/B/sub/x.py");
+    let real = real.to_str().unwrap();
+    let planned_link = run_json(&base, "A", &["plan", "--json", "lnk/../sub/x.py"]);
+    let planned_real = run_json(&base, "A", &["plan", "--json", real]);
+    assert_eq!(planned_link, planned_real);
+    let files = planned_link["files"].as_array().unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0]["file"], Value::String(real.to_owned()));
+    assert!(planned_link.get("not_measured").is_none());
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn show_and_plan_with_a_root_through_a_link_dotdot_answer_as_from_the_real_root() {
+    let base = show_fixture("root");
+    let real = base.join("R/B/sub/x.py");
+    let real = real.to_str().unwrap();
+    let real_root = base.join("R/B");
+    let real_root = real_root.to_str().unwrap();
+    for cmd in ["show", "plan"] {
+        let through_link = run_json(&base, "A", &[cmd, "--json", "--root", "lnk/..", real]);
+        let through_real = run_json(&base, "A", &[cmd, "--json", "--root", real_root, real]);
+        assert_eq!(through_link, through_real, "{cmd}");
+    }
     let _ = std::fs::remove_dir_all(&base);
 }

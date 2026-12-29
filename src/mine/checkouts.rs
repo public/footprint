@@ -126,14 +126,16 @@ fn unresolved(path: &str) -> bool {
     path.contains(['$', '`', '*', '?', '[', '{'])
 }
 
-/// `path` made absolute against `cwd`, with `~` expanded.
+/// `path` made absolute against `cwd`, with `~` expanded, reading a `..` through a link as the
+/// kernel reads it.
 pub fn absolute(cwd: &Path, path: &str) -> Option<PathBuf> {
     let expanded = match path.strip_prefix("~/") {
         Some(rest) => std::env::var_os("HOME").map(|h| PathBuf::from(h).join(rest))?,
         None if path == "~" => std::env::var_os("HOME").map(PathBuf::from)?,
         None => PathBuf::from(path),
     };
-    Some(normalise(&cwd.join(expanded)))
+    let joined = cwd.join(expanded);
+    Some(normalise(&crate::history::resolved(&joined)))
 }
 
 /// The repository a checkout on disk belongs to: itself, or for a worktree, the repository
@@ -230,6 +232,23 @@ mod tests {
             .collect();
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(found, [None, None, None, None, None]);
+    }
+
+    /// A path through a link and up (`lnk/../...`) is where the kernel goes, not beside the
+    /// link.
+    #[test]
+    fn a_path_through_a_link_and_up_is_in_the_checkout_the_kernel_reaches() {
+        let dir = temp("link-dotdot");
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(repo.join("sub")).unwrap();
+        std::fs::write(repo.join("sub/x.rs"), "").unwrap();
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let a = dir.join("a");
+        std::fs::create_dir_all(&a).unwrap();
+        std::os::unix::fs::symlink("../repo/sub", a.join("lnk")).unwrap();
+        let got = Checkouts::default().locate(&a, "lnk/../sub/x.rs");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(got, place(&repo, &repo, "sub/x.rs"));
     }
 
     /// A deleted worktree inside a live repository is placed in the worktree, not the

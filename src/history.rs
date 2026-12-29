@@ -54,20 +54,23 @@ pub struct FileHistory {
 }
 
 /// History for each of `files` (same order), from `commits` (newest first, as `git log`
-/// gives them) of the repository at `repo`.
+/// gives them) of the repository at `repo`. A `..` through a link is read as the kernel reads
+/// it.
 pub fn analyse(
     files: &[FileMetrics],
     graph: &Graph,
     repo: &Path,
     commits: &[CommitRecord],
 ) -> Vec<FileHistory> {
-    let repo = std::path::absolute(repo).unwrap_or_else(|_| repo.to_path_buf());
+    let repo = resolved(repo);
+    let repo = std::path::absolute(&repo).unwrap_or(repo);
     let repo = crate::resolve::normalise(&repo);
     let id_of: HashMap<String, usize> = files
         .iter()
         .enumerate()
         .filter_map(|(id, f)| {
-            let abs = crate::resolve::normalise(&std::path::absolute(&f.path).ok()?);
+            let abs = resolved(Path::new(&f.path));
+            let abs = crate::resolve::normalise(&std::path::absolute(abs).ok()?);
             let rel = abs.strip_prefix(&repo).ok()?.to_string_lossy().into_owned();
             Some((rel, id))
         })
