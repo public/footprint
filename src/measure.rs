@@ -568,6 +568,27 @@ pub fn measure_file(
     code: &[u8],
     inputs: &testcode::MeasureInputs,
 ) -> Result<FileMetrics> {
+    Ok(measure_file_inner(path, role_path, code, inputs, false)?.0)
+}
+
+/// Like [`measure_file`], and also the hazard spots whose code is outside the file's inline
+/// tests, from the same parse: measuring and spotting a side costs one syntax tree.
+pub fn measure_file_with_spots(
+    path: &Path,
+    role_path: &Path,
+    code: &[u8],
+    inputs: &testcode::MeasureInputs,
+) -> Result<(FileMetrics, Vec<crate::hazards::Spot>)> {
+    measure_file_inner(path, role_path, code, inputs, true)
+}
+
+fn measure_file_inner(
+    path: &Path,
+    role_path: &Path,
+    code: &[u8],
+    inputs: &testcode::MeasureInputs,
+    with_spots: bool,
+) -> Result<(FileMetrics, Vec<crate::hazards::Spot>)> {
     let testcode::MeasureInputs {
         language,
         grammar,
@@ -692,63 +713,71 @@ pub fn measure_file(
         .iter()
         .collect::<std::collections::HashSet<_>>()
         .len();
-    Ok(FileMetrics {
-        parse_error: first_error_line(ast.as_tree_sitter(), language, code),
-        hazards,
-        path: display,
-        language,
-        bytes: code.len() as u64,
-        sloc: m.loc.sloc(),
-        lexical_tokens: total,
-        code_tokens: total - test_tokens,
-        test_tokens,
-        vocabulary,
-        name_uses,
-        is_test,
-        test_regions: inline.regions,
-        max_cognitive,
-        max_test_cognitive,
-        max_branches: functions
-            .iter()
-            .filter(|f| !f.is_test)
-            .map(|f| f.cyclomatic)
-            .max()
-            .unwrap_or(0),
-        max_lcom4: types.iter().map(|t| t.groups).max().unwrap_or(0),
-        sequential_pairs: types.iter().map(|t| t.sequential_pairs).sum(),
-        guarded_pairs: types.iter().map(|t| t.guarded_pairs).sum(),
-        max_state_flow: types.iter().map(|t| t.max_state_flow).max().unwrap_or(0),
-        mutating_methods: types.iter().map(|t| t.mutating).sum(),
-        paired_operations: paired_operations(functions.iter().map(|f| f.name.as_str())),
-        types,
-        max_nesting: functions
-            .iter()
-            .filter(|f| !f.is_test)
-            .map(|f| f.nesting)
-            .max()
-            .unwrap_or(0),
-        functions,
-        clone_tokens,
-        duplicated_lines: 0,
-        duplicated_share: 0.0,
-        clones_run: false,
-        repeats: Vec::new(),
-        repeated_rules: None,
-        rule_lines: None,
-        repeats_run: false,
-        dead_facts: dead_facts.map(Box::new),
-        dead: Vec::new(),
-        test_only: Vec::new(),
-        dead_definitions: None,
-        dead_density: None,
-        dead_code_lines: (0, 0),
-        dead_high: None,
-        dead_medium: None,
-        dead_low: None,
-        test_only_definitions: None,
-        dead_run: false,
-        facts,
-    })
+    let spots = if with_spots {
+        crate::hazards::spots(language, ast.as_tree_sitter(), code, &inline.regions)
+    } else {
+        Vec::new()
+    };
+    Ok((
+        FileMetrics {
+            parse_error: first_error_line(ast.as_tree_sitter(), language, code),
+            hazards,
+            path: display,
+            language,
+            bytes: code.len() as u64,
+            sloc: m.loc.sloc(),
+            lexical_tokens: total,
+            code_tokens: total - test_tokens,
+            test_tokens,
+            vocabulary,
+            name_uses,
+            is_test,
+            test_regions: inline.regions,
+            max_cognitive,
+            max_test_cognitive,
+            max_branches: functions
+                .iter()
+                .filter(|f| !f.is_test)
+                .map(|f| f.cyclomatic)
+                .max()
+                .unwrap_or(0),
+            max_lcom4: types.iter().map(|t| t.groups).max().unwrap_or(0),
+            sequential_pairs: types.iter().map(|t| t.sequential_pairs).sum(),
+            guarded_pairs: types.iter().map(|t| t.guarded_pairs).sum(),
+            max_state_flow: types.iter().map(|t| t.max_state_flow).max().unwrap_or(0),
+            mutating_methods: types.iter().map(|t| t.mutating).sum(),
+            paired_operations: paired_operations(functions.iter().map(|f| f.name.as_str())),
+            types,
+            max_nesting: functions
+                .iter()
+                .filter(|f| !f.is_test)
+                .map(|f| f.nesting)
+                .max()
+                .unwrap_or(0),
+            functions,
+            clone_tokens,
+            duplicated_lines: 0,
+            duplicated_share: 0.0,
+            clones_run: false,
+            repeats: Vec::new(),
+            repeated_rules: None,
+            rule_lines: None,
+            repeats_run: false,
+            dead_facts: dead_facts.map(Box::new),
+            dead: Vec::new(),
+            test_only: Vec::new(),
+            dead_definitions: None,
+            dead_density: None,
+            dead_code_lines: (0, 0),
+            dead_high: None,
+            dead_medium: None,
+            dead_low: None,
+            test_only_definitions: None,
+            dead_run: false,
+            facts,
+        },
+        spots,
+    ))
 }
 
 /// The tokens of each code function that has some, by its index in `functions`.

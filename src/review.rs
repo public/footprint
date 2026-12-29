@@ -121,6 +121,9 @@ pub(crate) fn git(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
 /// it didn't exist then).
 type Change = (String, Option<Vec<u8>>, Option<Vec<u8>>);
 
+/// A changed code path and the sides the review reads, borrowed from [`ChangeAnswers`].
+type SideRef<'a> = (&'a str, Option<&'a [u8]>, Option<&'a [u8]>);
+
 /// What a change to the working tree names that can't be read, relative to the repository: a
 /// file, or the directory that keeps the files in it from being looked at. A review of the index
 /// reads none of them.
@@ -458,11 +461,11 @@ impl ChangeAnswers {
                 }
             }
         }
-        let fetched = blobs(repo, &specs);
+        let mut fetched = blobs(repo, &specs);
         let mut lost_base = BTreeSet::new();
         let mut code = Vec::with_capacity(code_names.len());
         for (i, name) in code_names.into_iter().enumerate() {
-            let before = old_slots[i].and_then(|j| fetched[j].clone());
+            let before = old_slots[i].and_then(|j| fetched[j].take());
             let entry = entries
                 .get(name.as_str())
                 .expect("changed path has an entry");
@@ -470,14 +473,14 @@ impl ChangeAnswers {
                 lost_base.insert(name.clone());
             }
             let after = match &against {
-                Against::Staged => new_slots[i].and_then(|j| fetched[j].clone()),
+                Against::Staged => new_slots[i].and_then(|j| fetched[j].take()),
                 Against::WorkingTree(_) => std::fs::read(repo.join(&name)).ok(),
             };
             code.push((name, before, after));
         }
         let mut old_extra = BTreeMap::new();
         for (name, j) in extra_slots {
-            let before = fetched[j].clone();
+            let before = fetched[j].take();
             let entry = entries
                 .get(name.as_str())
                 .expect("changed path has an entry");
@@ -701,12 +704,27 @@ fn measured(
     name: &str,
     code: &[u8],
     tests: &crate::testcode::TestRules,
-) -> Option<FileMetrics> {
+) -> Option<(FileMetrics, Vec<Spot>)> {
     let path = PathBuf::from(name);
     let (language, grammar) = crate::lang::Language::of(&path)?;
     let full = repo.join(name);
     let inputs = tests.inputs(language, grammar, &path, &full, true);
-    crate::measure::measure_file(&full, &path, code, &inputs).ok()
+    let (mut metrics, spots) =
+        crate::measure::measure_file_with_spots(&full, &path, code, &inputs).ok()?;
+    // The review reads only these; the rest of a measurement is dropped before the next file
+    // is read, so a large change keeps only what it uses.
+    metrics.facts = Default::default();
+    metrics.dead_facts = None;
+    metrics.types = Vec::new();
+    metrics.repeats = Vec::new();
+    metrics.dead = Vec::new();
+    metrics.test_only = Vec::new();
+    metrics.test_regions = Vec::new();
+    metrics.path = String::new();
+    for f in &mut metrics.functions {
+        f.copies = Vec::new();
+    }
+    Some((metrics, spots))
 }
 
 /// The branches past which a function stands out: the repository's top 1% (at least 10), as
@@ -1049,17 +1067,22 @@ pub fn added_of(
     let mut added = Vec::new();
     for (name, before, after) in changed {
         let Some(after) = after else { continue };
-        let Some(now) = measured(base, name, after, tests).filter(|m| !m.is_test) else {
+        let Some((now, spots_now)) = measured(base, name, after, tests).filter(|(m, _)| !m.is_test)
+        else {
             continue;
         };
-        let spots = |code: &[u8]| crate::plan::spots_in(Path::new(name), code).unwrap_or_default();
+        let (was, spots_was) = match before
+            .as_deref()
+            .and_then(|b| measured(base, name, b, tests))
+        {
+            Some((m, s)) => (Some(m), s),
+            None => (None, Vec::new()),
+        };
         let c = Changed {
             shown: name.clone(),
-            was: before
-                .as_deref()
-                .and_then(|b| measured(base, name, b, tests)),
-            spots_was: before.as_deref().map(spots).unwrap_or_default(),
-            spots_now: spots(after),
+            was,
+            spots_was,
+            spots_now,
             now,
         };
         added_for(&c, complex, &mut added);
@@ -1273,91 +1296,100 @@ pub fn review_with_answers(
         (Vec::new(), Vec::new(), BTreeSet::new(), 0);
     // Each code file read, with its language and first syntax error; and those fp couldn't.
     let (mut checked, mut unvouched) = (Vec::new(), Vec::new());
-    let code: Vec<Change> = answers
+    let code: Vec<SideRef<'_>> = answers
         .code
         .iter()
         .filter_map(|(name, before, after)| {
             let rel = Path::new(name);
-            let before = visible.keep(rel, before.clone());
-            let after = visible.keep(rel, after.clone());
-            (before.is_some() || after.is_some()).then(|| (name.clone(), before, after))
+            let before = before.as_deref().filter(|b| visible.keeps(rel, b));
+            let after = after.as_deref().filter(|b| visible.keeps(rel, b));
+            (before.is_some() || after.is_some()).then_some((name.as_str(), before, after))
         })
         .collect();
-    // Each changed file's sides are read in parallel (the work of one file doesn't touch
-    // another's); the results come back in the files' order and are used one after another.
-    let read: Vec<Read<'_>> = {
-        use rayon::prelude::*;
-        let tests = &tests;
-        code.par_iter()
-            .map(|(name, before, after)| {
-                let Some(after) = after.as_deref() else {
-                    return Read::Deleted;
-                };
-                let Some(now) = measured(repo, name, after, tests) else {
-                    return Read::Unmeasured(name.clone());
-                };
-                if now.is_test {
-                    return Read::Test(name.clone());
-                }
-                let spots =
-                    |code: &[u8]| crate::plan::spots_in(Path::new(name), code).unwrap_or_default();
-                let was = before
-                    .as_deref()
-                    .and_then(|b| measured(repo, name, b, tests));
-                let spots_was = before.as_deref().map(spots).unwrap_or_default();
-                let spots_now = spots(after);
-                Read::Code {
-                    was,
-                    spots_was,
-                    spots_now,
-                    now,
-                    before: before.as_deref(),
-                    after,
-                    name: name.clone(),
-                }
-            })
-            .collect()
-    };
-    for r in read {
-        let (c, before, after) = match r {
-            Read::Deleted => continue,
-            Read::Unmeasured(name) => {
-                let shown = show(&repo.join(&name).to_string_lossy());
-                files.push(shown.clone());
-                unmeasured_code_file(&name, shown, &tests, &mut code_files, &mut unvouched);
-                continue;
-            }
-            Read::Test(name) => {
-                files.push(show(&repo.join(&name).to_string_lossy()));
-                continue;
-            }
-            Read::Code {
-                name,
-                now,
-                was,
-                spots_was,
-                spots_now,
-                before,
-                after,
-            } => {
-                let shown = show(&repo.join(&name).to_string_lossy());
-                files.push(shown.clone());
-                code_files += 1;
-                checked.push((shown.clone(), now.language, now.parse_error));
-                code_ids.extend(project.find(&repo.join(&name)));
-                let c = Changed {
-                    shown,
-                    was,
-                    spots_was,
-                    spots_now,
-                    now,
-                };
-                (c, before, after)
-            }
+    // Each chunk's sides are read in parallel (the work of one file doesn't touch another's);
+    // the results come back in the files' order and are used before the next chunk is read, so
+    // a large change holds only a bounded number of measurements at once.
+    const READ_CHUNK: usize = 16;
+    for chunk in code.chunks(READ_CHUNK) {
+        let read: Vec<Read<'_>> = {
+            use rayon::prelude::*;
+            let tests = &tests;
+            chunk
+                .par_iter()
+                .map(|(name, before, after)| {
+                    let (name, before, after) = (*name, *before, *after);
+                    let Some(after) = after else {
+                        return Read::Deleted;
+                    };
+                    let Some((now, spots_now)) = measured(repo, name, after, tests) else {
+                        return Read::Unmeasured(name.to_owned());
+                    };
+                    if now.is_test {
+                        return Read::Test(name.to_owned());
+                    }
+                    let (was, spots_was) = match before.and_then(|b| measured(repo, name, b, tests))
+                    {
+                        Some((m, s)) => (Some(m), s),
+                        None => (None, Vec::new()),
+                    };
+                    Read::Code {
+                        was,
+                        spots_was,
+                        spots_now,
+                        now,
+                        before,
+                        after,
+                        name: name.to_owned(),
+                    }
+                })
+                .collect()
         };
-        added_for(&c, complex, &mut added);
-        if let Some(before) = before {
-            names.add(&c, before, after);
+        for r in read {
+            let (mut c, before, after) = match r {
+                Read::Deleted => continue,
+                Read::Unmeasured(name) => {
+                    let shown = show(&repo.join(&name).to_string_lossy());
+                    files.push(shown.clone());
+                    unmeasured_code_file(&name, shown, &tests, &mut code_files, &mut unvouched);
+                    continue;
+                }
+                Read::Test(name) => {
+                    files.push(show(&repo.join(&name).to_string_lossy()));
+                    continue;
+                }
+                Read::Code {
+                    name,
+                    now,
+                    was,
+                    spots_was,
+                    spots_now,
+                    before,
+                    after,
+                } => {
+                    let shown = show(&repo.join(&name).to_string_lossy());
+                    files.push(shown.clone());
+                    code_files += 1;
+                    checked.push((shown.clone(), now.language, now.parse_error));
+                    code_ids.extend(project.find(&repo.join(&name)));
+                    let c = Changed {
+                        shown,
+                        was,
+                        spots_was,
+                        spots_now,
+                        now,
+                    };
+                    (c, before, after)
+                }
+            };
+            added_for(&c, complex, &mut added);
+            // Tokens pair closures only while finding grown functions.
+            c.now.clone_tokens = Vec::new();
+            if let Some(was) = &mut c.was {
+                was.clone_tokens = Vec::new();
+            }
+            if let Some(before) = before {
+                names.add(&c, before, after);
+            }
         }
     }
     // Per changed line of the whole change, every file included, as the research measured it.
@@ -2093,6 +2125,21 @@ mod tests {
         let tests = crate::testcode::TestRules::default();
         let inputs = tests.inputs(language, grammar, path, path, true);
         crate::measure::measure_file(path, path, code.as_bytes(), &inputs).unwrap()
+    }
+
+    #[test]
+    fn a_review_side_keeps_its_spots_from_the_same_parse_and_drops_what_it_does_not_read() {
+        let code = b"import os\n\ndef f(path):\n    try:\n        os.remove(path)\n    except OSError:\n        pass\n";
+        let tests = TestRules::default().with_clone_tokens(true);
+        let (m, spots) = measured(Path::new("."), "a.py", code, &tests).unwrap();
+        let want = crate::plan::spots_in(Path::new("a.py"), code).unwrap();
+        assert_eq!(spots, want);
+        assert!(
+            spots.iter().any(|s| s.kind == "swallowed_errors"),
+            "{spots:?}"
+        );
+        assert!(m.facts.declared.is_empty() && m.facts.imports.is_empty());
+        assert!(m.dead_facts.is_none() && m.types.is_empty());
     }
 
     /// A closure with `n` branches (plus one). Literals are blanked in the tokens, so closures of

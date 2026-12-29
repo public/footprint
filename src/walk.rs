@@ -339,14 +339,19 @@ impl Visible {
     /// `None`: as if the file were not there.
     pub fn keep(&self, rel: &Path, bytes: Option<Vec<u8>>) -> Option<Vec<u8>> {
         let bytes = bytes?;
+        self.keeps(rel, &bytes).then_some(bytes)
+    }
+
+    /// Whether the walk would measure `bytes` as the file at `rel` (see [`Visible::keep`]).
+    pub fn keeps(&self, rel: &Path, bytes: &[u8]) -> bool {
         let hidden = rel
             .components()
             .any(|c| c.as_os_str().to_string_lossy().starts_with('.'));
         let left_out = exclusion(&self.excluded, &self.left_out, rel, &self.root.join(rel));
         let language = Language::of(rel).map(|(language, _)| language);
         let generated =
-            !self.left_out.keep_generated && crate::generated::header_says_so(&bytes, language);
-        (!hidden && left_out.is_none() && !generated && too_long(&bytes).is_none()).then_some(bytes)
+            !self.left_out.keep_generated && crate::generated::header_says_so(bytes, language);
+        !hidden && left_out.is_none() && !generated && too_long(bytes).is_none()
     }
 }
 
