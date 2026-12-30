@@ -7,13 +7,9 @@ create this file:
 ```toml
 [paths]
 exclude = ["examples/"]
-
-[tests]
-dirs = ["tests"]
 ```
 
-`[paths] exclude` leaves the named paths out; `[tests] dirs` tells fp which directories
-contain tests. Choose names for your own project. To see the effect on this clone, run:
+`[paths] exclude` leaves the named paths out. To see its effect on this clone, run:
 
 ```sh
 fp --no-agents --no-history --top 1
@@ -38,6 +34,7 @@ Needs attention
 ...
 ```
 
-See the [configuration reference](../reference/configuration.md) for path matching,
-default test directories and the other settings. Remove the example file when finished
+For your own project, `[tests] dirs` names test directories and replaces the default list,
+so include any default names you still need. See the [configuration reference](../reference/configuration.md)
+for path matching, default test directories and the other settings. Remove the example file when finished
 with the disposable clone.

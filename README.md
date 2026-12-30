@@ -14,7 +14,8 @@ cargo install --path . --locked
 
 (Or `cargo install --git https://github.com/public/footprint --locked footprint`.)
 Put `~/.cargo/bin` on your PATH. There are no public prebuilt binaries. The first build
-downloads crates from crates.io; one fresh installation took about four minutes.
+downloads crates from crates.io; one fresh installation took about four minutes on a fast machine.
+A small machine can take half an hour or more.
 
 ## One result
 
@@ -84,6 +85,6 @@ cargo build --release
 cargo test
 ```
 
-[AGENTS.md](AGENTS.md) says how the tests are laid out. The licence is [MIT](LICENSE).
+[CONTRIBUTING.md](CONTRIBUTING.md) explains issues, builds and tests. The licence is [MIT](LICENSE).
 big-code-analysis, a dependency, is MPL-2.0; all notices are in
 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md), and `fp license` prints them.

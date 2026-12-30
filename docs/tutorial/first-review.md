@@ -45,7 +45,8 @@ starting point for reading, not a command to restructure the project. The
 
 ## Plan a change
 
-Suppose the change will touch `src/click/core.py`:
+Suppose the change will touch `src/click/core.py`. The following output is from a fresh clone
+without local agent records; existing records for the repository can add activity lines:
 
 ```sh
 fp plan src/click/core.py

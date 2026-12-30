@@ -1,7 +1,9 @@
 # Use fp with an agent
 
 Ask the agent to run `fp plan` on the files it expects to change before editing, then
-read its reasons and suggested tests. `fp show` can help it choose what to read first.
+read its reasons, suggested tests and what else the change will likely need. `--where` gives
+the lines behind each reason; `--why` shows the evidence. `fp show` can help it choose what to
+read first.
 After staging the change, ask it to run `fp review --staged` and consider the advice.
 The [tutorial](../tutorial/first-review.md) walks through a concrete plan and review.
 

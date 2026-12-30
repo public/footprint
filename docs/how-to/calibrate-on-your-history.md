@@ -27,6 +27,9 @@ complex_function     +0.09 ±0.04    -0.02 ±0.17    +0.08 ±0.04   yes
 ...
 ```
 
+Remove `footprint.calibration.json` from the disposable clone when finished; leaving it in place
+changes later results there.
+
 For your project, start with the default window: recent changes need time to be fixed.
 If too few eligible changes remain, fp reports that and does not write a calibration.
 See the [`fp calibrate` reference](../reference/commands.md) for sampling, windows,
