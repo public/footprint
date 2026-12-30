@@ -1046,6 +1046,10 @@ fn fp_calibrate_leaves_recent_changes_out_and_counts_fixes_within_the_window() {
     // (50 of 67 measured), two had no measured code file left and 15 code changes are too young;
     // the fixes at 38 days are too late to count.
     let (said, err, cal) = calibrate(&["--window", "30"]);
+    assert!(
+        err.contains("tracing removed or changed lines in fixes to earlier commits, fix 1/5"),
+        "{err}"
+    );
     assert_eq!(cal["without_code"], 2, "{cal}");
     assert_eq!(measured(&cal), 67, "{cal}");
     assert_eq!(cal["window_days"], 30.0, "{cal}");

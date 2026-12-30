@@ -29,8 +29,12 @@ Its design follows [ast-metrics](https://github.com/Halleck45/ast-metrics):
 per-language import extraction and resolvers feeding one graph.
 
 Per file: bytes, source lines, lexical tokens, and the highest cognitive
-complexity of any of its functions. Metrics that only restate size or other
-fields were dropped: line breakdowns, summed complexity, instability (see
+complexity of any of its functions. Following [SonarSource's Cognitive Complexity definition](https://www.sonarsource.com/docs/CognitiveComplexity.pdf),
+big-code-analysis counts breaks in control flow and sequences of logical operators, adding
+more for nested control structures. Its implementation varies by language and does not count
+recursion.
+
+Metrics that only restate size or other fields were dropped: line breakdowns, summed complexity, instability (see
 docs/research/01-agent-cost-of-code.md); bytes and lexical tokens both stay
 until mined agent data decides which tracks reading cost better.
 

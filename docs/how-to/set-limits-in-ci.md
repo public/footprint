@@ -19,6 +19,8 @@ src/click/core.py:1550 Command._scan_tokens: cognitive 102 > 50
 2 past limits
 ```
 
+[Cognitive complexity](../reference/metrics.md#what-it-measures-today) describes how the score is counted.
+
 Pick a threshold after looking at your own baseline and agree how to handle existing
 violations. Use the same command in your CI system's job steps, after installing fp and
 checking out the project. Avoid hiding the exit status in a pipeline.

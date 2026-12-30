@@ -567,7 +567,10 @@ pub(super) fn code(
             "large",
             Source::Code,
             serde_json::json!({"code_tokens": f.code_tokens, "test_tokens": f.test_tokens}),
-            format!("Large: {} tokens of code", f.code_tokens),
+            format!(
+                "Large: {} lexical tokens of code (parser, not LLM tokens)",
+                f.code_tokens
+            ),
             "split it only where its parts change separately: in larger files agents read more of the file, not more in total",
         );
     }

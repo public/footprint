@@ -35,7 +35,7 @@ Needs attention
              → a hotspot: worth keeping simple and well tested
     spread   When it changes, files that depend on it change too (90% of 31 changes) [observed]
              → its interface keeps moving: stabilise it, or merge it with what always changes with it
-    reading  Large: 12995 tokens of code [strong]
+    reading  Large: 12995 lexical tokens of code (parser, not LLM tokens) [strong]
              → split it only where its parts change separately: in larger files agents read more of the file, not more in total
 ...
 ```

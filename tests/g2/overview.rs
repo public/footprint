@@ -74,6 +74,20 @@ fn findings_come_from_every_source_strongest_first() {
 }
 
 #[test]
+fn large_finding_names_lexical_tokens() {
+    let mut fx = Fixture::load("rust");
+    let store = fx.id("core/src/store.rs");
+    fx.files[store].code_tokens = 4796;
+    let relative = |_: &str| None;
+    let o = build("fixture", &fx.files, &fx.graph, None, None, None, &relative);
+    let large = o.findings.iter().find(|f| f.kind == "large").unwrap();
+    assert_eq!(
+        large.message,
+        "Large: 4796 lexical tokens of code (parser, not LLM tokens)"
+    );
+}
+
+#[test]
 fn without_history_or_agents_it_says_so() {
     let fx = Fixture::load("rust");
     let relative = |_: &str| None;

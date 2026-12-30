@@ -920,7 +920,13 @@ fn fix_pairs(repo: &Path, progress: &mut impl FnMut(&str, usize, usize)) -> Resu
         log_args: Vec::new(),
     };
     let commits = crate::mine::git::mine(repo, &options)?;
-    let found = crate::mine::szz::mine(repo, &commits, |d, of| progress("blaming fixes", d, of))?;
+    let found = crate::mine::szz::mine(repo, &commits, |d, of| {
+        progress(
+            "tracing removed or changed lines in fixes to earlier commits, fix",
+            d,
+            of,
+        )
+    })?;
     if let Some(warning) = found.warning() {
         crate::sanitize::eprintln(format_args!("\n{warning}"));
     }
