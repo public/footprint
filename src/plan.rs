@@ -978,6 +978,7 @@ fn studying_text(out: &mut String, list: &[Studied], all: bool, left: &mut usize
                 "has an expression at line {} like one in {places}",
                 s.expression_line.unwrap_or(s.line)
             ),
+            _ => unreachable!("change measures are not plan measures"),
         };
         let rest = if *left == 0 && more > 0 {
             format!(" ({more} more; rerun with --all)")

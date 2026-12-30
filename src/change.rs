@@ -78,6 +78,8 @@ pub struct Setup<'a> {
     pub result_pack: &'a Packaging,
     pub parent_pack: &'a Packaging,
     pub params: Params,
+    /// Keep uncapped reference-only details for the text review.
+    pub study: bool,
     /// The bytes of an unchanged file of the result, by its path as the measured files name it:
     /// read for the copies of a function with an edited literal, to see whether the copy has
     /// the same literal there. `None`: cases that need them are counted apart.
@@ -102,6 +104,9 @@ pub struct RepeatPlace {
     pub end_line: usize,
     /// The rule's pattern hash, as `fp --json` prints it in a file's places.
     pub pattern: String,
+    /// Shared group places in the same language; added groups include this place as well.
+    #[serde(skip)]
+    pub others: std::sync::Arc<[Site]>,
 }
 
 /// The most each list of names a change has holds (the counts beside them are the whole).
@@ -157,6 +162,9 @@ pub struct DeadChange {
     pub added_defs: Vec<DeadDef>,
     /// Those counted by `orphaned` and `orphaned_low`; at most [`LIST_MAX`].
     pub orphaned_defs: Vec<DeadDef>,
+    /// All orphaned definitions, for reference output.
+    #[serde(skip)]
+    pub studying_orphaned: Vec<DeadDef>,
     /// Those counted by `became_test_only` (no confidence: null);
     /// at most [`LIST_MAX`].
     pub became_test_only_defs: Vec<DeadDef>,
@@ -189,6 +197,26 @@ pub struct Change {
     /// `None` (null): not measured for this change (no Python or Rust file in it, or the roots
     /// moved because a crate or package turned from application into library or back).
     pub dead: Option<DeadChange>,
+    /// Uncapped details for the reference-only review, not part of change-measures JSON.
+    #[serde(skip)]
+    pub studying_pairs: Vec<PairAdded>,
+    #[serde(skip)]
+    pub studying_missed: Vec<MissedCopy>,
+    #[serde(skip)]
+    pub studying_rules_added: Vec<RepeatPlace>,
+    #[serde(skip)]
+    pub studying_rules_missed: Vec<RepeatPlace>,
+    #[serde(skip)]
+    pub studying_orphaned: Vec<DeadDef>,
+}
+
+/// A left-out copy and the edited function it was compared with at the parent.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MissedCopy {
+    pub edited: Place,
+    pub copy: Place,
+    pub run: u32,
+    pub tokens: u32,
 }
 
 /// The files of a change measured as `measure` wants them, for callers that have both trees'
@@ -258,6 +286,7 @@ pub fn between_reading(
             result_pack: &pack,
             parent_pack: &pack,
             params: Params::default(),
+            study: true,
             read: can_read.then_some(&|path: &str| {
                 result
                     .iter()
@@ -693,7 +722,7 @@ fn measure_core(
     );
     let of_parent: HashMap<usize, usize> = matched.iter().map(|&(p, r)| (p, r)).collect();
     let of_result: HashMap<usize, usize> = matched.iter().map(|&(p, r)| (r, p)).collect();
-    let repeats = repeat_change(result, &changed, &env, &parent_slot, &matched);
+    let repeats = repeat_change(result, &changed, &env, &parent_slot, &matched, setup.study);
 
     let mut idx = index::Index::new();
     for (i, e) in env.entries.iter().enumerate() {
@@ -739,6 +768,7 @@ fn measure_core(
     // Clones added: at the result, from the functions the change added or edited.
     let mut new_pairs: BTreeSet<(usize, usize)> = BTreeSet::new();
     let mut listed: Vec<(usize, usize, clones::Pair)> = Vec::new();
+    let mut study_list: Vec<(usize, usize, clones::Pair)> = Vec::new();
     let mut with_new: BTreeSet<usize> = BTreeSet::new();
     for &x in &result_changed {
         if let Some(p) = probe.as_deref_mut() {
@@ -768,6 +798,22 @@ fn measure_core(
             });
             if existed {
                 continue;
+            }
+            // A review's new-copy question compares a newly added function with an older one.
+            let y_was_there = !changed_result.contains(&(env.entries[y].at.file as usize))
+                || of_result.contains_key(&y);
+            // A pre-existing short function may have no clone tokens at the parent. Do not
+            // present it as a new function merely because token matching could not see it.
+            let named_parent = setup.study
+                && was.is_none()
+                && changed.iter().any(|c| {
+                    c.result == Some(env.entries[x].at.file as usize)
+                        && c.parent
+                            .as_ref()
+                            .is_some_and(|p| p.functions.iter().any(|f| f.name == env.name(x)))
+                });
+            if setup.study && was.is_none() && !named_parent && y_was_there {
+                study_list.push((x, y, pair.clone()));
             }
             if new_pairs.insert((x.min(y), x.max(y))) {
                 // `x` is the function the change wrote or edited, whatever the pair's order.
@@ -850,6 +896,8 @@ fn measure_core(
         copy: usize,
         left_out: bool,
         linked: bool,
+        run: u32,
+        tokens: u32,
     }
     let mut cases: Vec<Case> = Vec::new();
     let mut unread_cases: BTreeSet<(usize, usize)> = BTreeSet::new();
@@ -925,6 +973,8 @@ fn measure_core(
                 copy: *p,
                 left_out: !theirs,
                 linked: theirs,
+                run: pair.shared.iter().map(|r| r.2).max().unwrap_or(0),
+                tokens: pair.tokens,
             });
         }
     }
@@ -991,7 +1041,27 @@ fn measure_core(
             .total_cmp(&ratio(a))
             .then_with(|| (&a.new, &a.like).cmp(&(&b.new, &b.like)))
     });
+    let studying_pairs = study_list
+        .iter()
+        .map(|(x, y, pair)| PairAdded {
+            new: site(*x),
+            like: site(*y),
+            similarity: (pair.similarity * 1000.0).round() / 1000.0,
+            run: pair.shared.iter().map(|r| r.2).max().unwrap_or(0),
+            tokens: pair.tokens,
+        })
+        .collect();
     pairs_added.truncate(LIST_MAX);
+    let studying_missed = cases
+        .iter()
+        .filter(|c| setup.study && c.left_out)
+        .map(|c| MissedCopy {
+            edited: env.place(of_parent.get(&c.function).copied().unwrap_or(c.function)),
+            copy: env.place(of_parent.get(&c.copy).copied().unwrap_or(c.copy)),
+            run: c.run,
+            tokens: c.tokens,
+        })
+        .collect();
     if let Some(out) = links_out {
         let key_of = |e: usize| -> crate::clones::history::Key {
             let at = env.entries[e].at;
@@ -1050,6 +1120,18 @@ fn measure_core(
         }
     }
     let dead = dead_change(result, &changed, setup)?;
+    let incomplete = result.iter().any(|f| f.parse_error.is_some())
+        || changed
+            .iter()
+            .filter_map(|c| c.parent.as_ref())
+            .any(|f| f.parse_error.is_some());
+    let studying_orphaned = if incomplete {
+        Vec::new()
+    } else {
+        dead.as_ref()
+            .map(|d| d.studying_orphaned.clone())
+            .unwrap_or_default()
+    };
     Ok(Change {
         clones_added: with_new.len(),
         clone_pairs_added: new_pairs.len(),
@@ -1063,8 +1145,13 @@ fn measure_core(
         repeats_added: repeats.added_count,
         repeat_places_added: repeats.added,
         repeats_missed: repeats.missed,
+        studying_rules_added: repeats.all_added,
+        studying_rules_missed: repeats.all_left_out,
         repeat_places_left_out: repeats.left_out,
         dead,
+        studying_pairs,
+        studying_missed,
+        studying_orphaned,
     })
 }
 
@@ -1074,6 +1161,8 @@ struct RepeatChange {
     added: Vec<RepeatPlace>,
     missed: usize,
     left_out: Vec<RepeatPlace>,
+    all_added: Vec<RepeatPlace>,
+    all_left_out: Vec<RepeatPlace>,
 }
 
 /// One repeated-rule candidate under a function: the rule's pattern, its exact hash (literals
@@ -1136,6 +1225,7 @@ fn repeat_change(
     env: &Env,
     parent_slot: &[Option<usize>],
     matched: &[(usize, usize)],
+    study: bool,
 ) -> RepeatChange {
     let n = result.len();
     let changed_result: HashSet<usize> = changed.iter().filter_map(|c| c.result).collect();
@@ -1227,6 +1317,9 @@ fn repeat_change(
     let mut parent_used: HashMap<(FnKey, u64), usize> = HashMap::new();
     let mut added: BTreeSet<RepeatPlace> = BTreeSet::new();
     for group in &result_repeats.groups {
+        // Every place of the group, and whether the parent already had it.
+        let mut places: Vec<(bool, Site, u32)> = Vec::new();
+        let mut new: Vec<(usize, u32)> = Vec::new();
         for occ in &group.occurrences {
             let rkey = (occ.file as usize, occ.function as usize);
             let mut existed = false;
@@ -1241,19 +1334,49 @@ fn repeat_change(
                     existed = true;
                 }
             }
-            if existed {
-                continue;
-            }
             let file = &env.files[rkey.0];
             let Some(func) = file.functions.get(rkey.1) else {
                 continue;
             };
-            added.insert(RepeatPlace {
+            if !existed {
+                new.push((places.len(), occ.end_line));
+            }
+            let site = Site {
                 path: file.path.clone(),
-                function: func.name.clone(),
+                name: func.name.clone(),
                 line: occ.line as usize,
-                end_line: occ.end_line as usize,
+            };
+            places.push((!existed, site, occ.end_line));
+        }
+        // Share one ordered list per language, rather than cloning a list for every place.
+        let mut groups: std::collections::BTreeMap<_, Vec<(bool, Site)>> =
+            std::collections::BTreeMap::new();
+        if study {
+            for (is_new, site, _) in &places {
+                let language = Language::of(Path::new(&site.path)).map(|l| l.0);
+                groups
+                    .entry(language)
+                    .or_default()
+                    .push((*is_new, site.clone()));
+            }
+        }
+        let groups: std::collections::BTreeMap<_, std::sync::Arc<[Site]>> = groups
+            .into_iter()
+            .map(|(language, mut places)| {
+                places.sort();
+                (language, places.into_iter().map(|p| p.1).collect())
+            })
+            .collect();
+        for (at, end_line) in new {
+            let site = &places[at].1;
+            let language = Language::of(Path::new(&site.path)).map(|l| l.0);
+            added.insert(RepeatPlace {
+                path: site.path.clone(),
+                function: site.name.clone(),
+                line: site.line,
+                end_line: end_line as usize,
                 pattern: format!("{:016x}", group.pattern),
+                others: groups.get(&language).cloned().unwrap_or_default(),
             });
         }
     }
@@ -1275,7 +1398,7 @@ fn repeat_change(
     let mut missed = 0usize;
     let mut left_out: BTreeSet<RepeatPlace> = BTreeSet::new();
     for group in &parent_repeats.groups {
-        let mut edited = 0usize;
+        let mut edited: BTreeSet<Site> = BTreeSet::new();
         let mut group_left: Vec<RepeatPlace> = Vec::new();
         for occ in &group.occurrences {
             let pkey = (parent_env_file[occ.file as usize], occ.function as usize);
@@ -1290,7 +1413,16 @@ fn repeat_change(
                 .get_mut(&(rkey, group.pattern, exact))
                 .and_then(|pool| pool.pop())
             {
-                None => edited += 1,
+                None => {
+                    let file = &env.files[rkey.0];
+                    if let Some(func) = file.functions.get(rkey.1) {
+                        edited.insert(Site {
+                            path: file.path.clone(),
+                            name: func.name.clone(),
+                            line: func.start_line,
+                        });
+                    }
+                }
                 Some((line, end_line)) => {
                     let file = &env.files[rkey.0];
                     let Some(func) = file.functions.get(rkey.1) else {
@@ -1302,25 +1434,58 @@ fn repeat_change(
                         line: line as usize,
                         end_line: end_line as usize,
                         pattern: format!("{:016x}", group.pattern),
+                        others: Default::default(),
                     });
                 }
             }
         }
-        if edited > 0 && !group_left.is_empty() {
+        if !edited.is_empty() && !group_left.is_empty() {
             missed += 1;
-            left_out.extend(group_left);
+            let mut groups: std::collections::BTreeMap<_, Vec<Site>> =
+                std::collections::BTreeMap::new();
+            if study {
+                for site in edited {
+                    groups
+                        .entry(Language::of(Path::new(&site.path)).map(|l| l.0))
+                        .or_default()
+                        .push(site);
+                }
+            }
+            let groups: std::collections::BTreeMap<_, std::sync::Arc<[Site]>> = groups
+                .into_iter()
+                .map(|(language, sites)| (language, sites.into()))
+                .collect();
+            left_out.extend(group_left.into_iter().map(|p| {
+                let language = Language::of(Path::new(&p.path)).map(|l| l.0);
+                RepeatPlace {
+                    others: groups.get(&language).cloned().unwrap_or_default(),
+                    ..p
+                }
+            }));
         }
     }
     let mut added: Vec<RepeatPlace> = added.into_iter().collect();
     let added_count = added.len();
+    let all_added = added
+        .iter()
+        .filter(|p| p.others.len() > 1)
+        .cloned()
+        .collect();
     added.truncate(LIST_MAX);
     let mut left_out: Vec<RepeatPlace> = left_out.into_iter().collect();
+    let all_left_out = left_out
+        .iter()
+        .filter(|p| !p.others.is_empty())
+        .cloned()
+        .collect();
     left_out.truncate(LIST_MAX);
     RepeatChange {
         added_count,
         added,
         missed,
         left_out,
+        all_added,
+        all_left_out,
     }
 }
 
@@ -1458,6 +1623,7 @@ type DefKey = (String, Kind, String, usize);
 #[derive(Default)]
 struct Side {
     dead: HashMap<DefKey, Confidence>,
+    allowed: HashSet<DefKey>,
     test_only: HashSet<DefKey>,
     /// Per definition: reached by the roots (tests' help included), and reached without it.
     /// The lists leave out a dead type's methods and a test-only type's, so a definition is
@@ -1548,6 +1714,9 @@ fn sweep_side(
         };
         for d in &swept.dead {
             if let Some(k) = key_of(&d.name, d.line, d.kind) {
+                if d.allowed {
+                    side.allowed.insert(k.clone());
+                }
                 side.dead.insert(k, d.confidence);
             }
         }
@@ -1692,7 +1861,11 @@ fn dead_change(
                 }
             }
             Some(pk) if was.reach.get(&pk).is_some_and(|r| r.0) => {
-                out.orphaned_defs.push(def_of(k, Some(*conf)));
+                let definition = def_of(k, Some(*conf));
+                if setup.study && !now.allowed.contains(k) {
+                    out.studying_orphaned.push(definition.clone());
+                }
+                out.orphaned_defs.push(definition);
                 if low {
                     out.orphaned_low += 1;
                 } else {

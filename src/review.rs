@@ -1519,7 +1519,7 @@ pub fn change_measures(
     project: &crate::project::Project,
 ) -> Result<crate::change::Change> {
     let answers = ChangeAnswers::gather(repo, against, true)?;
-    change_measures_with_answers(repo, &answers, project)
+    change_measures_with_answers(repo, &answers, project, false)
 }
 
 /// The error for a base object git's tree says is a blob but whose bytes git cannot give:
@@ -1538,6 +1538,7 @@ pub fn change_measures_with_answers(
     repo: &Path,
     answers: &ChangeAnswers,
     project: &crate::project::Project,
+    study: bool,
 ) -> Result<crate::change::Change> {
     use crate::change::{self, Edit, Setup};
     let against = &answers.against;
@@ -1674,6 +1675,7 @@ pub fn change_measures_with_answers(
             result_pack: &result_pack,
             parent_pack: &parent_pack,
             params: crate::clones::Params::default(),
+            study,
             read: Some(&read),
         },
     )
@@ -1733,16 +1735,29 @@ pub fn text_with_unborn(r: &Review, how: Shown, repo: Option<&Path>, unborn: boo
     if how.hint && r.verdict == "commit_as_is" && !notes {
         return out;
     }
+    let studying = if how.hint {
+        Vec::new()
+    } else {
+        studying_lines(r.change_measures.as_ref(), repo, how.all)
+    };
     if r.code_files == 0 && r.unvouched.is_empty() {
         if !how.hint {
             out.push_str("fp review: no code files fp reads changed\n");
             out.push_str(&not_measured_text(r, how.hint));
         }
         out.push_str(&guidance);
+        if !studying.is_empty() {
+            if how.all {
+                out.push_str("for reference\n");
+            } else {
+                let _ = writeln!(out, "for reference  ({} --all lists them)", how.command);
+            }
+            append_studying(&mut out, &studying, how.all);
+        }
         return out;
     }
     // A clean change has nothing to act on or for reference: one line, not the tiers.
-    if !how.hint && is_clean(r) {
+    if !how.hint && is_clean(r) && studying.is_empty() {
         let _ = writeln!(
             out,
             "fp review: COMMIT AS IS  ({} changed)",
@@ -1767,11 +1782,12 @@ pub fn text_with_unborn(r: &Review, how: Shown, repo: Option<&Path>, unborn: boo
         out.push_str("act on this\n");
         out.push_str(&act);
     }
-    let reference = if how.all {
+    let mut reference = if how.all {
         reference_all(r, wide)
     } else {
         reference_counts(r, wide)
     };
+    append_studying(&mut reference, &studying, how.all);
     if !reference.is_empty() {
         if how.all {
             out.push_str("for reference\n");
@@ -1792,6 +1808,138 @@ pub fn text_with_unborn(r: &Review, how: Shown, repo: Option<&Path>, unborn: boo
     {
         let _ = writeln!(out, "  calibration  {why}");
     }
+    out
+}
+
+fn append_studying(out: &mut String, studying: &[String], all: bool) {
+    use std::fmt::Write;
+    let shown = if all {
+        studying.len()
+    } else {
+        studying.len().min(crate::studying::LINES)
+    };
+    for (i, line) in studying.iter().take(shown).enumerate() {
+        let more = if i + 1 == shown && shown < studying.len() {
+            format!(" ({} more; rerun with --all)", studying.len() - shown)
+        } else {
+            String::new()
+        };
+        let _ = writeln!(out, "  studying  {line}{more}");
+    }
+}
+
+/// The change measures' reference-only lines. The cut is on the shared run of the
+/// shorter function, and a mixed-language pair has no language-specific reading.
+fn studying_lines(
+    change: Option<&crate::change::Change>,
+    repo: Option<&Path>,
+    all: bool,
+) -> Vec<String> {
+    use crate::studying::{self, Kind};
+    let Some(change) = change else {
+        return Vec::new();
+    };
+    let display = |p: &str| -> String {
+        repo.and_then(|root| Path::new(p).strip_prefix(root).ok())
+            .unwrap_or_else(|| Path::new(p))
+            .to_string_lossy()
+            .into_owned()
+    };
+    let language = |p: &str| crate::lang::Language::of(Path::new(p)).map(|x| x.0);
+    let rate = |kind, a: &str, b: Option<&str>| {
+        let l = language(a);
+        let same = b.is_none_or(|b| language(b) == l);
+        studying::rate_text(if same {
+            l.and_then(|l| studying::reading(kind, l, None))
+        } else {
+            None
+        })
+    };
+    // A rule's other places, as fp plan names them: the first and how many more, or all.
+    let places = |p: &crate::change::RepeatPlace, skip_self: bool| -> String {
+        let sites: Vec<_> = p
+            .others
+            .iter()
+            .filter(|s| {
+                !skip_self
+                    || (s.path.as_str(), s.name.as_str(), s.line)
+                        != (p.path.as_str(), p.function.as_str(), p.line)
+            })
+            .collect();
+        let shown = if all { sites.len() } else { 1 };
+        let mut out: Vec<String> = sites
+            .iter()
+            .take(shown)
+            .map(|p| format!("{}, {}:{}", p.name, display(&p.path), p.line))
+            .collect();
+        if sites.len() > out.len() {
+            out.push(format!("{} more", sites.len() - out.len()));
+        }
+        out.join(" and ")
+    };
+    let cut = |run: u32, tokens: u32| tokens > 0 && u64::from(run) * 10 >= u64::from(tokens) * 8;
+    let mut out = Vec::new();
+    for p in &change.studying_pairs {
+        if cut(p.run, p.tokens) {
+            out.push(format!(
+                "{} at {}:{} repeats older {} at {}:{}; {}",
+                p.new.name,
+                display(&p.new.path),
+                p.new.line,
+                p.like.name,
+                display(&p.like.path),
+                p.like.line,
+                rate(Kind::CopyAdded, &p.new.path, Some(&p.like.path))
+            ));
+        }
+    }
+    for p in &change.studying_missed {
+        if cut(p.run, p.tokens) {
+            out.push(format!(
+                "{} at {}:{} was not edited in the part shared with {} at {}:{}; {}",
+                p.copy.function,
+                display(&p.copy.path),
+                p.copy.line,
+                p.edited.function,
+                display(&p.edited.path),
+                p.edited.line,
+                rate(Kind::CopyLeftOut, &p.copy.path, Some(&p.edited.path))
+            ));
+        }
+    }
+    for p in &change.studying_rules_added {
+        out.push(format!(
+            "{} at {}:{} adds a repeated rule, like one in {}; {}",
+            p.function,
+            display(&p.path),
+            p.line,
+            places(p, true),
+            rate(Kind::RuleAdded, &p.path, None)
+        ));
+    }
+    for p in &change.studying_rules_missed {
+        out.push(format!(
+            "{} at {}:{} has a repeated rule left unchanged, edited in {}; {}",
+            p.function,
+            display(&p.path),
+            p.line,
+            places(p, false),
+            rate(Kind::RuleLeftOut, &p.path, None)
+        ));
+    }
+    for p in &change.studying_orphaned {
+        if p.confidence != Some(crate::dead::Confidence::Low) {
+            out.push(format!(
+                "{} at {}:{} looks unused after the change; {}",
+                p.name,
+                display(&p.path),
+                p.line,
+                rate(Kind::Orphaned, &p.path, None)
+            ));
+        }
+    }
+    out.sort();
+    out.dedup();
     out
 }
 
@@ -1986,6 +2134,135 @@ mod tests {
     use super::*;
     use crate::blob_batch::answers;
     use crate::test_support::Scratch;
+
+    #[test]
+    fn change_reference_rates_and_copy_cut_are_specific() {
+        use crate::change::{Change, MissedCopy, PairAdded, Place, RepeatPlace, Site};
+        let site = |name: &str| Site {
+            path: "src/a.rs".into(),
+            name: name.into(),
+            line: 1,
+        };
+        let place = |name: &str| Place {
+            path: "src/a.rs".into(),
+            function: name.into(),
+            line: 1,
+        };
+        let mut c = Change::default();
+        c.studying_pairs.push(PairAdded {
+            new: site("new"),
+            like: site("old"),
+            similarity: 1.0,
+            run: 80,
+            tokens: 100,
+        });
+        c.studying_pairs.push(PairAdded {
+            new: site("weak"),
+            like: site("old"),
+            similarity: 1.0,
+            run: 79,
+            tokens: 100,
+        });
+        c.studying_missed.push(MissedCopy {
+            edited: place("edited"),
+            copy: place("missed"),
+            run: 80,
+            tokens: 100,
+        });
+        c.studying_rules_added.push(RepeatPlace {
+            path: "src/a.rs".into(),
+            function: "rule".into(),
+            line: 2,
+            end_line: 2,
+            pattern: "x".into(),
+            others: vec![site("there")].into(),
+        });
+        for language in ["rs", "js"] {
+            let mut left = c.clone();
+            for m in &mut left.studying_missed {
+                m.copy.path = format!("src/a.{language}");
+                m.edited.path = format!("src/a.{language}");
+            }
+            let lines = studying_lines(Some(&left), None, false);
+            assert!(
+                lines
+                    .iter()
+                    .any(|s| s.contains("missed") && s.ends_with("; not checked yet")),
+                "{lines:?}"
+            );
+        }
+        let lines = studying_lines(Some(&c), None, false);
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert!(
+            lines
+                .iter()
+                .any(|s| s.contains("not checked yet") && s.contains("new"))
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|s| s.contains("not checked yet") && s.contains("missed"))
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|s| s.contains("rule") && s.contains("not checked yet"))
+        );
+        assert!(!lines.iter().any(|s| s.contains("weak")));
+    }
+
+    #[test]
+    fn studied_changes_are_reference_only_capped_and_silent_in_hints() {
+        let mut change = crate::change::Change::default();
+        for line in 1..=5 {
+            change
+                .studying_rules_added
+                .push(crate::change::RepeatPlace {
+                    path: "a.py".into(),
+                    function: "f".into(),
+                    line,
+                    end_line: line,
+                    pattern: "x".into(),
+                    others: Default::default(),
+                });
+        }
+        let r = Review {
+            files: vec!["a.py".into()],
+            not_measured: vec![],
+            code_files: 1,
+            verdict: "commit_as_is",
+            added: vec![],
+            cost: vec![],
+            expected_turns: None,
+            missing_partners: vec![],
+            stale_calibration: None,
+            guidance: vec![],
+            unvouched: vec![],
+            change_measures: Some(change),
+            unreadable: vec![],
+        };
+        let how = Shown {
+            command: "fp review",
+            ..Shown::default()
+        };
+        let normal = text(&r, how);
+        assert!(normal.contains("COMMIT AS IS"));
+        assert!(normal.contains("for reference"));
+        assert!(!normal.contains("act on this"));
+        assert_eq!(normal.matches("  studying  ").count(), 3, "{normal}");
+        assert!(normal.contains("2 more; rerun with --all"));
+        let all = text(&r, Shown { all: true, ..how });
+        assert_eq!(all.matches("  studying  ").count(), 5, "{all}");
+        assert!(text(&r, Shown { hint: true, ..how }).is_empty());
+        let clean = Review {
+            change_measures: None,
+            ..r
+        };
+        assert_eq!(
+            text(&clean, how),
+            "fp review: COMMIT AS IS  (1 code file changed)\n"
+        );
+    }
 
     /// A repository of its own with `big` (3 MB), `small`, and `dir/` in its one commit.
     fn blob_repo(name: &str) -> Scratch {

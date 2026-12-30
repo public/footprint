@@ -18,6 +18,16 @@ pub enum Kind {
     RepeatedRule,
     /// A definition nothing seems to use.
     Unused,
+    /// A new function repeats an older one in a change.
+    CopyAdded,
+    /// A copy of an edited function was left unchanged.
+    CopyLeftOut,
+    /// A rule was added by a change.
+    RuleAdded,
+    /// A rule was edited in one place but not another.
+    RuleLeftOut,
+    /// A change left a previously reached definition unused.
+    Orphaned,
 }
 
 /// The name of the level in JSON.
@@ -58,6 +68,8 @@ const fn figure(right: u32, of: u32, on: &'static str) -> Figure {
 
 /// What has been checked. A kind, language or confidence with no row is "not checked yet":
 /// no figure is ever carried over from another.
+// Note 37's added-copy draw included edited functions; the narrower new-function line
+// has no row. A left-out copy has none either: its reading mostly asked another question.
 pub const READINGS: &[Reading] = &[
     Reading {
         kind: Kind::NearCopy,

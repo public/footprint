@@ -20,6 +20,7 @@ mod overview;
 mod overview_copies;
 mod repeats;
 mod research_scripts;
+mod review_studying;
 mod review_submodule;
 #[path = "../common/runnable.rs"]
 mod runnable_helper;

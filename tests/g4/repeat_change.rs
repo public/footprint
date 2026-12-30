@@ -148,5 +148,13 @@ fn a_list_of_repeated_rule_places_holds_at_most_the_cap_and_the_count_is_the_who
     let c = run(&[("a.py", &parent)], &[("a.py", &result)]);
     assert_eq!(c.repeats_added, n, "{c:?}");
     assert_eq!(c.repeat_places_added.len(), change::LIST_MAX, "{c:?}");
+    assert_eq!(c.studying_rules_added.len(), n, "{c:?}");
+    let places = &c.studying_rules_added;
+    assert!(
+        places
+            .iter()
+            .all(|p| std::sync::Arc::ptr_eq(&p.others, &places[0].others)),
+        "group places must be shared"
+    );
     assert_eq!(c.repeats_missed, 0, "{c:?}");
 }

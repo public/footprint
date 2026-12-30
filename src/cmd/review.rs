@@ -74,8 +74,14 @@ fn review(args: &ReviewArgs, out: &mut impl Write) -> anyhow::Result<()> {
     }
     options.splits = false;
     options.clones = false;
-    // The one measurement of the tree serves the change measures too.
-    options.clone_tokens = args.json;
+    // The hook stays on the fast path; other reviews need tokens when the level is on.
+    let config = footprint::project::config_of(&repo, options.config.as_deref())?;
+    // The staged measurement combines the index with other working-tree files, so it cannot
+    // support reference claims about the index as a whole.
+    let study = config.studying.show && !args.hint && !args.staged;
+    let measures = !args.hint && (args.json || study);
+    let excluded = !options.exclude.is_empty() || !config.paths.exclude.is_empty();
+    options.clone_tokens = measures;
     // The commit hook's one line stays one.
     options.quiet_unreadable = args.hint;
     let project = Project::load_in_with_root(
@@ -97,7 +103,7 @@ fn review(args: &ReviewArgs, out: &mut impl Write) -> anyhow::Result<()> {
             .unwrap_or_else(|_| p.to_owned())
     };
     // The same answers serve the review and its change measures (`--json`).
-    let answers = review::ChangeAnswers::gather_initial(&repo, &against, args.json, initial)?;
+    let answers = review::ChangeAnswers::gather_initial(&repo, &against, measures, initial)?;
     let mut r = review::review_with_answers(&project, &repo, &answers, &shown)?;
     // A changed file that can't be read and that loading didn't name (no code, say).
     let left: Vec<String> = r
@@ -111,16 +117,36 @@ fn review(args: &ReviewArgs, out: &mut impl Write) -> anyhow::Result<()> {
     {
         footprint::sanitize::eprintln(format_args!("fp review: left out of the change: {text}"));
     }
-    if args.json {
-        // Only here: the text output doesn't pay for it.
-        match review::change_measures_with_answers(&repo, &answers, &project) {
-            Ok(m) => r.change_measures = Some(m),
+    if measures {
+        match review::change_measures_with_answers(&repo, &answers, &project, study && !args.json) {
+            Ok(mut m) => {
+                // JSON retains its existing change measures, but never presents the hybrid
+                // staged snapshot as reference findings.
+                if args.staged {
+                    m.studying_pairs.clear();
+                    m.studying_missed.clear();
+                    m.studying_rules_added.clear();
+                    m.studying_rules_missed.clear();
+                    m.studying_orphaned.clear();
+                }
+                // Absence cannot be trusted when part of the tree was not read.
+                if excluded
+                    || !project.unreadable.is_empty()
+                    || !project.skipped.is_empty()
+                    || project.files.iter().any(|f| f.parse_error.is_some())
+                {
+                    m.studying_orphaned.clear();
+                }
+                r.change_measures = Some(m);
+            }
             // `--hint` promises no errors.
             Err(e) if !args.hint => {
                 footprint::sanitize::eprintln(format_args!("fp review: change measures: {e:#}"))
             }
             Err(_) => {}
         }
+    }
+    if args.json {
         if initial {
             let mut value = serde_json::to_value(&r)?;
             value["missing_partners"] = serde_json::Value::Null;

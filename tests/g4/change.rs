@@ -172,6 +172,24 @@ fn a_function_moved_with_a_small_edit_is_matched_and_edited() {
 }
 
 #[test]
+fn review_keeps_the_shared_run_of_a_left_out_copy() {
+    let a = func("alpha", "a");
+    let b = func("beta", "a");
+    let b2 = edit(&b, "total > limit", "total >= limit");
+    let c = run(
+        &[("a.py", &a), ("b.py", &b)],
+        &[("a.py", &a), ("b.py", &b2)],
+    );
+    assert_eq!(c.studying_missed.len(), 1, "{c:?}");
+    let p = &c.studying_missed[0];
+    assert_eq!(
+        (&p.edited.function, &p.copy.function),
+        (&"beta".to_owned(), &"alpha".to_owned())
+    );
+    assert!(u64::from(p.run) * 10 >= u64::from(p.tokens) * 8, "{p:?}");
+}
+
+#[test]
 fn a_function_is_not_matched_to_a_deleted_one_by_its_name_across_files() {
     // `run` in b.py is a copy of alpha and goes; a different `run` appears in a.py. Matching by
     // name alone would call that an edit of the copy, which left alpha out.
@@ -722,6 +740,7 @@ fn real_history_short_way_equals_the_whole_search() {
                 result_pack: &pack,
                 parent_pack: &pack,
                 params: footprint::clones::Params::default(),
+                study: true,
                 read: None,
             },
             Some(&mut probe),
@@ -979,6 +998,7 @@ fn files_measured_without_clone_tokens_or_dead_facts_are_an_error_not_zeros() {
         result_pack: &pack,
         parent_pack: &pack,
         params: footprint::clones::Params::default(),
+        study: true,
         read: None,
     };
     let off: &'static TestRules =
@@ -1050,6 +1070,7 @@ fn a_version_at_the_parent_that_is_not_python_still_measures_so_no_error_is_reac
         result_pack: &pack,
         parent_pack: &pack,
         params: footprint::clones::Params::default(),
+        study: true,
         read: None,
     };
     let edits = [footprint::change::Edit {

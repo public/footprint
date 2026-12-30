@@ -221,6 +221,7 @@ fn one(
             result_pack: &result_pack,
             parent_pack: &parent_pack,
             params: crate::clones::Params::default(),
+            study: false,
             read: Some(&read),
         },
     )?;

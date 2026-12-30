@@ -233,8 +233,8 @@ figures count pairs, not output lines; note 37's reader was a model. The kinds:
   `--root`), since what uses it may be in the rest.
 
 At most three of these lines are printed in one answer; `--all` prints every one, with every
-place. They never change the verdict, the cost line or `fp check`, and `fp review` and the hooks
-do not print them. `--json` has them all under `studying`. Turn them off with
+place. They never change the verdict, the cost line or `fp check`; the hook does not print them.
+`fp plan --json` has them all under `studying`. Turn them off with
 `[studying] show = false` ([configuration](configuration.md#measures-being-studied)).
 
 **Partners.** `fp plan` names a partner when the file has changed at least 8 times, they changed
@@ -297,12 +297,27 @@ reference prints the tiers below in full. `--json` has the same as
 `unvouched`. Changed paths fp doesn't read (docs, scripts, data) are named once on a
 `not measured` line instead of being dropped. `--hint` is for a git hook: nothing when there is
 nothing to say (a file fp couldn't parse is something to say), and no errors. It is advice and
-always exits 0. `--json` also has `change_measures` (not in the text, so the text costs no more):
+always exits 0. For reference, review also shows measures being studied: a new function that
+repeats an older one, a copy left out of an edit, an added or left-out repeated rule, and a
+previously reached definition the change left unused. Each line gives the reading for its own
+kind and language, or says it has not been checked. Copies use a shared-run cut of 80% of the
+shorter function. A copy added says "not checked yet": the reading also included edited functions,
+not just new ones. A copy left out says "not checked yet": the reading
+of it, 4 of 22 places as read and at most 15 of 22 by the rule set beforehand, mostly asked a
+different question from what the line says, so it isn't given as a rate
+([note 37](../research/37-advice-on-copies.md)). Repeated-rule and unused-code change questions
+have no rate. A repeated-rule line names another place of the rule, and how many more there are
+(all of them with `--all`): for an added rule those it is like, for one left unchanged those where
+it was edited. At most three lines
+are shown unless `--all` is given; `[studying] show = false` turns them off. The hook's `--hint`
+does not run or print these measures. `--staged` omits the reference lines because the working
+tree may differ from the index. They never change the verdict or cost. `--json` also has
+`change_measures`:
 what the change did to duplication and dead code, and to the small repeated rules, the numbers
 `fp calibrate --dump` records for each change (`clones_added`, `copies_missed` with the places,
 `repeats_added` and `repeats_missed` with their places, `dead`, the pairs and definitions named,
-and so on, described in [JSON output](json.md#the-rows-of-fp-calibrate---dump)). With `--json` the tree is measured once, for the review and
-for these. The result is the working tree (the index for `--staged`), the parent the same files
+and so on, described in [JSON output](json.md#the-rows-of-fp-calibrate---dump)). The tree is measured once for the review and
+these measures. The result is the working tree (the index for `--staged`), the parent the same files
 with each changed file as the base had it; it is left out, with a line on stderr, when it could
 not be measured.
 
