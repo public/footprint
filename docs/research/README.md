@@ -80,3 +80,4 @@ instead of a pooled estimate. See the [decision model](../explanation/decision-m
 | 46 | [Duplication fixture trace](46-duplication-trace.md) | Rule-by-rule interpretation of the duplication comparison |
 | 47 | [Flat and god variant trace](47-bundled-variant-trace.md) | Coupled cycle and clone changes |
 | 48 | [Calibration follow-up](48-calibration-followup.md) | Shuffled outcomes and planted contrasts |
+| 49 | [Early warning](49-early-warning.md) | A run's first steps against its configuration |
