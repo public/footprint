@@ -11,6 +11,15 @@ not zero or empty. In both `fp plan --json` and `fp review --staged --json`,
 `stale_calibration` is `null`: without history, fp cannot tell whether a calibration is stale.
 After the first commit, the field is omitted when there is no stale-calibration warning.
 
+## Repeated rules
+
+In `fp --json`, a repeated rule
+([note 33](../research/33-repeated-rules.md)) is an expression in two or more functions of one
+language. TypeScript (with TSX) and JavaScript (with JSX) count as one language. The same
+expression in two other languages is not repeated. `overall.repeat_groups` counts the rules,
+each language's apart, and a file's `repeats` lists its places: places of one rule have the same
+`rule` number. Two languages may each have a rule with the same `pattern`.
+
 ## fp review
 
 Before the first commit on a branch, `fp review --staged --json` sets `missing_partners`

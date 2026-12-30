@@ -5,7 +5,9 @@
 //! (Baxter et al., ICSM 1998), and the rules that cost most to copy are often a single
 //! expression. Each function's expression subtrees are hashed bottom-up after normalising
 //! (`subtrees`); a hash found in two or more functions is a group, and a group that is only part
-//! of a larger group is left out. Idioms (`idioms`) rank the groups: a pattern found in many
+//! of a larger group is left out. A group is within one language, since code in two can't share
+//! the rule; TypeScript and JavaScript are one (`Language::family`: one grammar family, resolver
+//! and idiom table). Idioms (`idioms`) rank the groups: a pattern found in many
 //! unrelated projects is how the language is written, not a rule of this one.
 
 pub mod idioms;
@@ -15,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::Serialize;
 
+use crate::lang::Language;
 use crate::measure::FileMetrics;
 pub use subtrees::{HASH_VERSION, Paths};
 
@@ -51,7 +54,7 @@ pub struct Occurrence {
     pub end_line: u32,
 }
 
-/// One rule found in two or more functions.
+/// One rule found in two or more functions of one language.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Group {
     /// The normalised expression's hash (stable while `HASH_VERSION` is).
@@ -99,8 +102,9 @@ pub fn detect(files: &[FileMetrics], p: &Params) -> Repeats {
 /// `detect` on files borrowed from elsewhere (the change measures' two sides).
 pub fn detect_refs(files: &[&FileMetrics], p: &Params) -> Repeats {
     type At = (u32, u32, u32, u32, u64);
-    let mut by_hash: HashMap<u64, Vec<At>> = HashMap::new();
-    let mut nodes: HashMap<u64, u32> = HashMap::new();
+    // A rule is a pattern within one language: the hash alone doesn't tell them apart.
+    let mut by_hash: HashMap<(Language, u64), Vec<At>> = HashMap::new();
+    let mut nodes: HashMap<(Language, u64), u32> = HashMap::new();
     for (fi, file) in files.iter().enumerate() {
         if file.is_test {
             continue;
@@ -113,7 +117,8 @@ pub fn detect_refs(files: &[&FileMetrics], p: &Params) -> Repeats {
                 continue;
             }
             for s in &t.subs {
-                by_hash.entry(s.hash).or_default().push((
+                let key = (file.language.family(), s.hash);
+                by_hash.entry(key).or_default().push((
                     fi as u32,
                     t.function as u32,
                     s.line,
@@ -123,7 +128,7 @@ pub fn detect_refs(files: &[&FileMetrics], p: &Params) -> Repeats {
                 // The smallest count of the hash: the same hash can carry different raw counts
                 // (a local is 1 node, a collapsed private path 3), and the file order must not decide.
                 nodes
-                    .entry(s.hash)
+                    .entry(key)
                     .and_modify(|n| *n = (*n).min(s.nodes))
                     .or_insert(s.nodes);
             }
@@ -131,18 +136,20 @@ pub fn detect_refs(files: &[&FileMetrics], p: &Params) -> Repeats {
     }
     let functions =
         |at: &[At]| -> usize { at.iter().map(|a| (a.0, a.1)).collect::<BTreeSet<_>>().len() };
-    let repeated: BTreeSet<u64> = by_hash
+    let repeated: BTreeSet<(Language, u64)> = by_hash
         .iter()
         .filter(|(_, at)| functions(at) >= p.min_functions)
-        .map(|(h, _)| *h)
+        .map(|(k, _)| *k)
         .collect();
     let mut groups = Vec::new();
-    for h in &repeated {
-        let at = &by_hash[h];
+    for key in &repeated {
+        let (language, h) = *key;
+        let at = &by_hash[key];
         // Part of one larger rule that repeats, everywhere it occurs: reported as the larger.
         // Inside two different larger rules it is a rule of its own that they share.
         let parent = at[0].4;
-        if parent != 0 && at.iter().all(|a| a.4 == parent) && repeated.contains(&parent) {
+        if parent != 0 && at.iter().all(|a| a.4 == parent) && repeated.contains(&(language, parent))
+        {
             continue;
         }
         let mut occurrences: Vec<Occurrence> = at
@@ -156,12 +163,11 @@ pub fn detect_refs(files: &[&FileMetrics], p: &Params) -> Repeats {
             .collect();
         occurrences.sort_unstable();
         occurrences.dedup();
-        let language = files[occurrences[0].file as usize].language;
         groups.push(Group {
-            pattern: *h,
-            nodes: nodes[h],
+            pattern: h,
+            nodes: nodes[key],
             functions: functions(at),
-            projects: idioms::projects(language, *h),
+            projects: idioms::projects(language, h),
             occurrences,
         });
     }

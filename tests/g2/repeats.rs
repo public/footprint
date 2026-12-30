@@ -115,6 +115,35 @@ fn a_rule_written_twice_is_found_in_each_language() {
     }
 }
 
+/// Code in two languages can't share one function, so it is not one repeated rule. TypeScript
+/// and JavaScript can, and count as one language.
+#[test]
+fn a_rule_is_repeated_only_within_one_language() {
+    let py = "def total(self):\n    return round(self.price * self.quantity)\n";
+    let py2 = "def other(line):\n    return round(line.price * line.quantity)\n";
+    let rs = "fn total(&self) -> i64 {\n    round(self.price * self.quantity)\n}\n";
+    let rs2 = "fn other(line: &Line) -> i64 {\n    round(line.price * line.quantity)\n}\n";
+
+    let (files, found) = run("cross", &[("a.py", py), ("b.rs", rs)]);
+    assert!(found.groups.is_empty(), "{:?}", found.groups);
+    assert!(files.iter().all(|f| f.repeated_rules == Some(0)));
+
+    // One group in each language, with the same pattern.
+    let (_, found) = run(
+        "both",
+        &[("a.py", py), ("b.py", py2), ("c.rs", rs), ("d.rs", rs2)],
+    );
+    assert_eq!(found.groups.len(), 2, "{:?}", found.groups);
+    assert!(found.groups.iter().all(|g| g.functions == 2));
+    assert_eq!(found.groups[0].pattern, found.groups[1].pattern);
+
+    let ts = "function total(): number {\n  return round(this.price * this.quantity);\n}\n";
+    let js = "function other(line) {\n  return round(line.price * line.quantity);\n}\n";
+    let (_, found) = run("scripts", &[("a.ts", ts), ("b.js", js)]);
+    assert_eq!(found.groups.len(), 1, "{:?}", found.groups);
+    assert_eq!(found.groups[0].functions, 2);
+}
+
 #[test]
 fn what_is_not_a_rule_is_not_found() {
     let cases: &[(&str, &str, &str)] = &[
