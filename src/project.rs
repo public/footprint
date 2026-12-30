@@ -24,6 +24,8 @@ pub struct Options {
     pub hops: usize,
     /// Read git history, when the project is in a git repository.
     pub history: bool,
+    /// Allow an unborn branch and report its history as unavailable rather than failing.
+    pub allow_unborn: bool,
     /// Read agent activity from this database, when it has records for the repository.
     /// `None`: don't.
     pub agents_db: Option<PathBuf>,
@@ -60,6 +62,7 @@ impl Default for Options {
             exclude: Vec::new(),
             hops: 2,
             history: true,
+            allow_unborn: false,
             agents_db: crate::db::default_path(),
             vendored: false,
             history_days: None,
@@ -99,6 +102,8 @@ pub struct Project {
     pub repeats_ran: bool,
     /// Per file, same order; `None` when not read.
     pub history: Option<Vec<FileHistory>>,
+    /// This branch has no commit, so history could not be read.
+    pub history_unborn: bool,
     /// Commits of history read.
     pub commits: Option<usize>,
     pub agents: Option<RepoActivity>,
@@ -362,9 +367,10 @@ impl Project {
             .history_days
             .map(|d| vec![format!("--since={d}.days")])
             .unwrap_or_default();
+        let mut history_unborn = false;
         let (history, commits) = match &repo {
             Some(repo) if options.history => {
-                let commits = git::mine_cached_in(
+                let mined = git::mine_cached_in(
                     repo,
                     root,
                     &git::Options {
@@ -373,13 +379,34 @@ impl Project {
                         log_args: log_args.clone(),
                     },
                     git::cache_dir(repo).as_deref(),
-                )?;
-                let n = commits.len();
-                module_pairs = Some(history::module_pairs(&commits, 5, 5));
-                (
-                    Some(history::analyse(&files, &graph, repo, &commits)),
-                    Some(n),
-                )
+                );
+                match mined {
+                    Ok(commits) => {
+                        let n = commits.len();
+                        module_pairs = Some(history::module_pairs(&commits, 5, 5));
+                        (
+                            Some(history::analyse(&files, &graph, repo, &commits)),
+                            Some(n),
+                        )
+                    }
+                    Err(error) => {
+                        // Only git's no-commits error is eligible: another log failure must not
+                        // be hidden just because HEAD happens to be unborn as well.
+                        let no_commits =
+                            error.to_string().contains("does not have any commits yet");
+                        if no_commits && history::probe_unborn_head(repo)? {
+                            if !options.allow_unborn {
+                                anyhow::bail!(
+                                    "this branch has no commits yet, so there is no history to read"
+                                );
+                            }
+                            history_unborn = true;
+                            (None, None)
+                        } else {
+                            return Err(error);
+                        }
+                    }
+                }
             }
             _ => (None, None),
         };
@@ -428,6 +455,7 @@ impl Project {
         }
         let strictness = crate::typing::Strictness::detect(&strict_roots, &present);
         Ok(Project {
+            history_unborn,
             bare,
             exclude,
             left_out,

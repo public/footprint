@@ -554,7 +554,7 @@ pub(super) fn code(
             Source::Code,
             serde_json::json!({"reach_code_tokens": g.reach_code_tokens, "dependencies": g.efferent}),
             format!(
-                "A change here can pull in {} tokens of code it depends on ({} files directly)",
+                "A change here can pull in {} lexical tokens of code it depends on ({} files directly)",
                 g.reach_code_tokens, g.efferent
             ),
             "depend on less: narrower interfaces, or split it so a change needs fewer of its dependencies",
@@ -582,7 +582,7 @@ pub(super) fn code(
             Source::Code,
             serde_json::json!({"code_tokens": f.code_tokens, "test_tokens": f.test_tokens}),
             format!(
-                "Reading its {} tokens of code means reading {} of inline tests too",
+                "Reading its {} lexical tokens of code means reading {} of inline tests too",
                 f.code_tokens, f.test_tokens
             ),
             "move the tests to their own file",
@@ -719,7 +719,7 @@ fn untested(
                 format!("No test imports it or is named for it, and it changed in {c} commits")
             }
             None => format!(
-                "No test imports it or is named for it ({} tokens of code)",
+                "No test imports it or is named for it ({} lexical tokens of code)",
                 f.code_tokens
             ),
         },

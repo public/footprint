@@ -44,41 +44,6 @@ pub fn run(args: ReviewArgs, out: &mut impl Write) {
     }
 }
 
-/// An unborn branch is a symbolic HEAD whose target ref does not exist. Other git failures
-/// must remain errors, not be mistaken for an empty repository.
-fn unborn_head(repo: &std::path::Path, head: &std::process::Output) -> anyhow::Result<bool> {
-    let run = |args: &[&str]| {
-        std::process::Command::new("git")
-            .arg("-C")
-            .arg(repo)
-            .args(args)
-            .output()
-    };
-    if head.status.success() {
-        return Ok(false);
-    }
-    if head.status.code() == Some(1) {
-        let symbolic = run(&["symbolic-ref", "-q", "HEAD"])?;
-        if symbolic.status.success() {
-            let name = String::from_utf8(symbolic.stdout)?;
-            let target = run(&["show-ref", "--verify", "--quiet", name.trim()])?;
-            if target.status.code() == Some(1) {
-                return Ok(true);
-            }
-        }
-    }
-    let error = String::from_utf8_lossy(&head.stderr);
-    let error = error.trim();
-    anyhow::bail!(
-        "git rev-parse HEAD failed: {}",
-        if error.is_empty() {
-            "the branch reference is invalid or unreadable"
-        } else {
-            error
-        }
-    )
-}
-
 fn review(args: &ReviewArgs, out: &mut impl Write) -> anyhow::Result<()> {
     require_existing(&args.root)?;
     let start = args.root.clone().unwrap_or_else(|| PathBuf::from("."));
@@ -99,7 +64,7 @@ fn review(args: &ReviewArgs, out: &mut impl Write) -> anyhow::Result<()> {
         text
     };
     let repo = PathBuf::from(root);
-    let initial = unborn_head(&repo, &top)?;
+    let initial = footprint::history::unborn_head(&repo, &top)?;
     if initial && !args.staged {
         anyhow::bail!("this branch has no commits yet; use --staged to review files in the index");
     }
@@ -159,6 +124,7 @@ fn review(args: &ReviewArgs, out: &mut impl Write) -> anyhow::Result<()> {
         if initial {
             let mut value = serde_json::to_value(&r)?;
             value["missing_partners"] = serde_json::Value::Null;
+            value["stale_calibration"] = serde_json::Value::Null;
             serde_json::to_writer(&mut *out, &value)?;
         } else {
             serde_json::to_writer(&mut *out, &r)?;
@@ -181,7 +147,7 @@ fn review(args: &ReviewArgs, out: &mut impl Write) -> anyhow::Result<()> {
         write!(
             out,
             "{}",
-            review::text_with_repo(&r, how, project.repo.as_deref())
+            review::text_with_unborn(&r, how, project.repo.as_deref(), initial)
         )?;
         if initial && !args.hint {
             writeln!(out, "history unavailable: this branch has no commits yet")?;

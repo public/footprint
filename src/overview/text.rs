@@ -9,6 +9,21 @@ use super::model::{Finding, Overview};
 /// The overview as text: what was measured, the files needing attention (at most `files` of
 /// them), and the project's totals.
 pub fn text(o: &Overview, files: usize) -> String {
+    text_with_unborn(o, files, false)
+}
+
+/// As `text`, with the reason branch history is unavailable when HEAD is unborn.
+pub fn text_with_unborn(o: &Overview, files: usize, unborn: bool) -> String {
+    text_with_history_reason(o, files, unborn, false)
+}
+
+/// As `text`, with the reason history was unavailable or left out.
+pub fn text_with_history_reason(
+    o: &Overview,
+    files: usize,
+    unborn: bool,
+    history_skipped: bool,
+) -> String {
     let mut out = String::new();
     let m = &o.measured;
     let langs: Vec<String> = m
@@ -106,7 +121,13 @@ pub fn text(o: &Overview, files: usize) -> String {
 
     let mut missing = Vec::new();
     if m.commits.is_none() {
-        missing.push("git history (not a git repository)");
+        missing.push(if history_skipped {
+            "git history (left out on request)"
+        } else if unborn {
+            "git history (this branch has no commits yet)"
+        } else {
+            "git history (not a git repository)"
+        });
     }
     if m.agent_sessions.is_none_or(|s| s == 0) {
         missing.push("agent activity (no sessions recorded for this repository)");

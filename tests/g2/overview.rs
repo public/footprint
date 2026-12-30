@@ -189,3 +189,33 @@ fn a_test_only_import_makes_no_two_way_neighbour() {
     let o = build("fixture", &fx.files, &fx.graph, None, None, None, &relative);
     assert!(o.findings.iter().all(|f| f.kind != "two_way"));
 }
+
+#[test]
+fn other_size_findings_name_lexical_tokens() {
+    let mut fx = Fixture::load("rust");
+    let store = fx.id("core/src/store.rs");
+    let orphan = fx.id("core/src/orphan.rs");
+    let function = fx.files[orphan].functions[0].clone();
+    fx.files[store].functions.push(function);
+    fx.files[store].code_tokens = 4796;
+    fx.files[store].test_tokens = 5000;
+    let graph = &mut fx.graph.files[store];
+    graph.reach_code_tokens = 20_000;
+    graph.inline_tests = false;
+    graph.tested_by.clear();
+    graph.only_under = None;
+    graph.test_only = false;
+    let o = build("fixture", &fx.files, &fx.graph, None, None, None, &|_| None);
+    for kind in ["wide_reach", "inline_tests", "untested"] {
+        let finding = o
+            .findings
+            .iter()
+            .find(|f| f.kind == kind && f.path == fx.files[store].path)
+            .unwrap_or_else(|| panic!("missing {kind}"));
+        assert!(
+            finding.message.contains("lexical tokens of code"),
+            "{}",
+            finding.message
+        );
+    }
+}

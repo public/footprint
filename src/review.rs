@@ -1493,7 +1493,11 @@ pub fn review_with_answers(
         cost,
         expected_turns,
         missing_partners: missing_partners(project, &code_ids, show),
-        stale_calibration: cal.as_ref().and_then(|c| crate::calibrate::stale(repo, c)),
+        stale_calibration: if answers.initial {
+            None
+        } else {
+            cal.as_ref().and_then(|c| crate::calibrate::stale(repo, c))
+        },
         guidance,
         unvouched,
         change_measures: None,
@@ -1698,6 +1702,11 @@ pub fn text(r: &Review, how: Shown) -> String {
 /// Like [`text`], with the repository reviewed (so unstudied text can say when this clone's
 /// history is plainly too short to calibrate).
 pub fn text_with_repo(r: &Review, how: Shown, repo: Option<&Path>) -> String {
+    text_with_unborn(r, how, repo, false)
+}
+
+/// Review text, with the branch's missing history distinguished from a short history.
+pub fn text_with_unborn(r: &Review, how: Shown, repo: Option<&Path>, unborn: bool) -> String {
     use std::fmt::Write;
     let mut out = String::new();
     // Partners left out are named only with `all`: no share predicted that a left-out partner
@@ -1771,12 +1780,12 @@ pub fn text_with_repo(r: &Review, how: Shown, repo: Option<&Path>) -> String {
         }
         out.push_str(&reference);
     }
-    let too_few = if r.unvouched.iter().any(|u| !u.unstudied.is_empty()) {
+    let too_few = if !unborn && r.unvouched.iter().any(|u| !u.unstudied.is_empty()) {
         crate::plan::too_few_changes(repo)
     } else {
         None
     };
-    unvouched_text(&r.unvouched, &mut out, too_few);
+    unvouched_text(&r.unvouched, &mut out, too_few, unborn);
     // Said once, and only beside other advice: a hint isn't the place to start with it.
     if let Some(why) = &r.stale_calibration
         && !out.is_empty()
@@ -1925,7 +1934,7 @@ fn reference_counts(r: &Review, wide: usize) -> String {
 
 /// The files whose clean result fp can't vouch for: those it couldn't read all of, one line
 /// each, then those in a language the research never measured, one line per language.
-fn unvouched_text(unvouched: &[Unvouched], out: &mut String, too_few: Option<usize>) {
+fn unvouched_text(unvouched: &[Unvouched], out: &mut String, too_few: Option<usize>, unborn: bool) {
     use std::fmt::Write;
     if unvouched.is_empty() {
         return;
@@ -1959,7 +1968,7 @@ fn unvouched_text(unvouched: &[Unvouched], out: &mut String, too_few: Option<usi
             out,
             "  {}{more}  {}",
             shown.join(", "),
-            crate::plan::unstudied_text(language, kinds, too_few)
+            crate::plan::unstudied_text(language, kinds, too_few, unborn)
         );
     }
 }

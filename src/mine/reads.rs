@@ -166,6 +166,7 @@ pub fn analyse(
                 exclude: exclude.to_vec(),
                 hops,
                 history: false,
+                allow_unborn: false,
                 agents_db: None,
                 vendored: false,
                 history_days: None,

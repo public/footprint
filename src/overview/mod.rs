@@ -32,7 +32,7 @@ pub use model::{
     Finding, KINDS, Measured, Overall, Overview, PURPOSES, Purpose, Source, Support, basis,
     outcomes, support,
 };
-pub use text::{finding_text, text};
+pub use text::{finding_text, text, text_with_history_reason, text_with_unborn};
 
 /// Everything fp has to say. `history` and `agents` are what was available (`None`: not
 /// measured); `relative` maps each file to its path relative to the repository root, for

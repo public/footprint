@@ -25,7 +25,7 @@ What can't be read inside a measured tree (a directory, a source file, a manifes
 
 - the code: size and complexity, imports and dependencies, with tests as code
   of their own role (sized separately, linked to what they test);
-- git history, whenever the project is in a git repository: what changes
+- git history, when the current branch has commits: what changes
   often, what changes together, whose dependents change with it;
 - what agents did, whenever the database (see `fp hook`) has records for the
   repository: what they read, how much, and what they changed.
@@ -50,7 +50,12 @@ the history as a whole (how concentrated change is, the most changed files, how
 often dependents and other modules change with them), and what wasn't measured. `--top N` lists more files, `--no-history` and
 `--no-agents` leave sources out. `--history-days N` (`fp`, `plan`, `review`, `show`, `couple` and
 `check`) reads only the last N days of git history, as `git log --since=N.days` does: the default is
-all of it, and `--no-history` wins over it. `fp check` reads history only with `--findings`, so
+all of it, and `--no-history` wins over it. Before the first commit on a branch, `fp` and
+`fp plan` measure the code without history and say it is unavailable; the history-dependent
+JSON values are [null](json.md#before-a-branchs-first-commit), not zero. On an unborn branch,
+`fp check --findings`, `fp couple` and `fp show` read history by default and exit with an
+error instead.
+`fp check` reads history only with `--findings`, so
 there the option does nothing otherwise. Paths are printed relative to the working directory (as git
 prints them). Every command takes `--exclude GLOB` (gitignore syntax,
 repeatable) on top of the `.gitignore` files it already honours, and leaves

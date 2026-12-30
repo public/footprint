@@ -67,13 +67,22 @@ pub fn run(args: PlanArgs, out: &mut impl Write) -> Result<()> {
         .root
         .unwrap_or_else(|| show::root_for(&targets[0].path));
     let mut options = args.load.options(true);
+    options.allow_unborn = true;
     options.splits = false;
     // The clone search only runs when the advice on copies is on (`[copies] advice`).
     let copies = footprint::project::config_of(&root, options.config.as_deref())?.copies;
     // A bad `skip` glob fails here, before anything is measured, whether the advice is on or not.
     footprint::clones::advice::Advice::new(&copies)?;
     options.clones = copies.is_on();
-    let project = Project::load(&[root], &options)?;
+    let mut project = Project::load(&[root], &options)?;
+    // With history deliberately off, the loader has not needed to check HEAD. We still need to
+    // know whether calibration advice can apply, without reading the branch's history.
+    if !options.history
+        && let Some(repo) = &project.repo
+    {
+        // `--no-history` must still work when HEAD cannot be read.
+        project.history_unborn = footprint::history::probe_unborn_head(repo).unwrap_or(false);
+    }
     let cwd = std::env::current_dir()?;
     let shown = |p: &str| -> String {
         let abs = std::path::absolute(p).unwrap_or_else(|_| PathBuf::from(p));
@@ -83,7 +92,20 @@ pub fn run(args: PlanArgs, out: &mut impl Write) -> Result<()> {
     };
     let planned = plan::plan(&project, &targets, &shown).map_err(|e| anyhow!(e))?;
     if args.json {
-        serde_json::to_writer(&mut *out, &planned)?;
+        if project.history_unborn {
+            let mut value = serde_json::to_value(&planned)?;
+            value["with_partners"] = serde_json::Value::Null;
+            value["stale_calibration"] = serde_json::Value::Null;
+            if let Some(files) = value["files"].as_array_mut() {
+                for file in files {
+                    file["partners"] = serde_json::Value::Null;
+                    file["weak_partners"] = serde_json::Value::Null;
+                }
+            }
+            serde_json::to_writer(&mut *out, &value)?;
+        } else {
+            serde_json::to_writer(&mut *out, &planned)?;
+        }
         writeln!(out)?;
     } else {
         // The command that lists the rest: this one, with its files.
@@ -97,8 +119,16 @@ pub fn run(args: PlanArgs, out: &mut impl Write) -> Result<()> {
         write!(
             out,
             "{}",
-            plan::text_with_repo(&planned, detail, project.repo.as_deref())
+            plan::text_with_unborn(
+                &planned,
+                detail,
+                project.repo.as_deref(),
+                project.history_unborn
+            )
         )?;
+        if project.history_unborn {
+            writeln!(out, "history unavailable: this branch has no commits yet")?;
+        }
     }
     Ok(())
 }

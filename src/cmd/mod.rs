@@ -121,6 +121,7 @@ impl Load {
             config: self.config.clone(),
             test_timings: self.test_timings.clone(),
             history: sources && !self.no_history,
+            allow_unborn: false,
             agents_db: if sources && !self.no_agents {
                 footprint::db::default_path()
             } else {

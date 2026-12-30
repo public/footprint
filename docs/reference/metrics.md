@@ -38,6 +38,10 @@ Metrics that only restate size or other fields were dropped: line breakdowns, su
 docs/research/01-agent-cost-of-code.md); bytes and lexical tokens both stay
 until mined agent data decides which tracks reading cost better.
 
+big-code-analysis scores nested named functions separately from their enclosing function. It also
+scores Rust, Go, TypeScript and JavaScript closures separately; Python lambdas are included in the
+enclosing function.
+
 `parse_error` (the `unvouched` line in `fp plan` and `fp review`, and the JSON field) is the first
 line fp's parser couldn't make sense of, not a verdict on the code: newer syntax than fp's grammar
 can cause it, and TypeScript `in`/`out` variance modifiers on type parameters are known and passed

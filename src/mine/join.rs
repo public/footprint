@@ -232,6 +232,7 @@ fn rows_for(commit: &CommitRecord, tree: &Path, options: &Options) -> Result<Vec
             exclude: options.exclude.clone(),
             hops: options.hops,
             history: false,
+            allow_unborn: false,
             agents_db: None,
             vendored: false,
             history_days: None,

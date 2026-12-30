@@ -232,6 +232,51 @@ fn entropy(counts: &[u32]) -> Option<f64> {
     )
 }
 
+/// Whether HEAD is an unborn branch, using an existing `git rev-parse --verify -q HEAD` answer.
+/// A symbolic HEAD with a missing target is unborn; a malformed or unreadable ref is an error.
+pub fn unborn_head(repo: &Path, head: &std::process::Output) -> anyhow::Result<bool> {
+    let run = |args: &[&str]| {
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(args)
+            .output()
+    };
+    if head.status.success() {
+        return Ok(false);
+    }
+    if head.status.code() == Some(1) {
+        let symbolic = run(&["symbolic-ref", "-q", "HEAD"])?;
+        if symbolic.status.success() {
+            let name = String::from_utf8(symbolic.stdout)?;
+            let target = run(&["show-ref", "--verify", "--quiet", name.trim()])?;
+            if target.status.code() == Some(1) {
+                return Ok(true);
+            }
+        }
+    }
+    let error = String::from_utf8_lossy(&head.stderr);
+    let error = error.trim();
+    anyhow::bail!(
+        "git rev-parse HEAD failed: {}",
+        if error.is_empty() {
+            "the branch reference is invalid or unreadable"
+        } else {
+            error
+        }
+    )
+}
+
+/// Check HEAD for a branch with no commits; other git failures remain errors.
+pub fn probe_unborn_head(repo: &Path) -> anyhow::Result<bool> {
+    let head = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["rev-parse", "--verify", "-q", "HEAD"])
+        .output()?;
+    unborn_head(repo, &head)
+}
+
 /// The repository a path is in: the nearest directory at or above it with a `.git`.
 ///
 /// The path is taken as the kernel takes it (see [`spelled`]): `a/../b` is `b` of the directory

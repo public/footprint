@@ -26,7 +26,8 @@ pub struct OverviewArgs {
 
 pub fn run(args: OverviewArgs, out: &mut impl Write) -> Result<()> {
     require_existing(&args.paths)?;
-    let options = args.load.options(true);
+    let mut options = args.load.options(true);
+    options.allow_unborn = true;
     // With the advice on, a bad `[copies] skip` glob fails here, before anything is measured,
     // as it does in `fp plan`. With it off the overview never reads the globs.
     let root = args.paths.first().cloned().unwrap_or_else(|| ".".into());
@@ -47,10 +48,26 @@ pub fn run(args: OverviewArgs, out: &mut impl Write) -> Result<()> {
             strict_typing: &project.strictness,
             selection: project.selection.as_ref(),
         };
-        serde_json::to_writer(&mut *out, &report)?;
+        if project.history_unborn {
+            let mut value = serde_json::to_value(&report)?;
+            value["history"] = serde_json::Value::Null;
+            value["history_summary"] = serde_json::Value::Null;
+            serde_json::to_writer(&mut *out, &value)?;
+        } else {
+            serde_json::to_writer(&mut *out, &report)?;
+        }
         writeln!(out)?;
     } else {
-        write!(out, "{}", footprint::overview::text(&overview, args.top))?;
+        write!(
+            out,
+            "{}",
+            footprint::overview::text_with_history_reason(
+                &overview,
+                args.top,
+                project.history_unborn,
+                !options.history && project.repo.is_some(),
+            )
+        )?;
     }
     Ok(())
 }

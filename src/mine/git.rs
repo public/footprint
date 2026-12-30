@@ -429,6 +429,7 @@ fn save_store(dir: &Path, commits: &[&StoredCommit]) {
 fn list_commits(repo: &Path, log_args: &[String]) -> Result<Vec<String>> {
     let output = crate::diff_text::command(repo)
         .args(["log", "--format=%H"])
+        .env("LC_ALL", "C")
         .args(log_args)
         .output()
         .context("running git log")?;
@@ -450,6 +451,7 @@ fn log_commits(repo: &Path, args: &[String], stdin: Option<&str>) -> Result<Vec<
     use std::process::Stdio;
     let mut child = crate::diff_text::command(repo)
         .args(["log", "-z", "-M", "--numstat"])
+        .env("LC_ALL", "C")
         .args(crate::diff_text::AS_GIT_MAKES_IT)
         .arg(LOG_FORMAT)
         .args(args)
