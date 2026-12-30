@@ -20,6 +20,37 @@
 #   note (what is identical)
 
 [[project]]
+name = "clean-vs-messy-code-for-ai-agents"
+repo = "https://github.com/zguesmi/clean-vs-messy-code-for-ai-agents"
+commit = "a06816e54741f525870b068db22b4e3ee1e3ea80"
+licence = "Apache-2.0"
+copyright = ""
+kind = "code"
+licence_text = "third-party/licenses/clean-vs-messy.txt"
+sha256 = "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+note = "The licence file at this commit contains no project-specific copyright line; no NOTICE file is present. These generator fragments were changed for the single-degradation study."
+
+[[project.path]]
+path = "scripts/single-degradations/dead.py"
+class = "copied"
+note = "Helper bodies and docstrings from variants/large-messy-codebase/invoicing/utils.py, adjusted for the generated clean tree"
+
+[[project.path]]
+path = "scripts/single-degradations/god.py"
+class = "copied"
+note = "Fragments from variants/large-clean-codebase/invoicing/{documents/totals.py,credit_notes/crediting.py,rendering/invoice_text.py,orders/order.py}, adapted to build consolidated functions"
+
+[[project.path]]
+path = "scripts/single-degradations/duplication.py"
+class = "copied"
+note = "Fragments from variants/large-clean-codebase/invoicing/{documents/totals.py,credit_notes/credit_note.py,orders/order.py,subscriptions/renewal.py,subscriptions/changes.py,subscriptions/subscription.py,subscriptions/proration.py,reporting/deferred.py,reporting/aging.py,reporting/statement.py,payments/dunning.py,payments/balances.py,tax/calculation.py}, adapted for duplication"
+
+[[project.path]]
+path = "scripts/single-degradations/flat.py"
+class = "copied"
+note = "A constant assignment from variants/large-clean-codebase/invoicing/orders/conversion.py, relocated in the flattened output"
+
+[[project]]
 name = "ast-metrics"
 repo = "https://github.com/Halleck45/ast-metrics"
 commit = "3088370c6c441877af810fa4b6ca511f8323ea47"

@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Contains text from zguesmi/clean-vs-messy-code-for-ai-agents,
+# commit a06816e54741f525870b068db22b4e3ee1e3ea80 (Apache-2.0).
+# We changed the upstream text for this generator; see THIRD-PARTY-NOTICES.md.
 """Build the dead-helper variant from a manifest-verified clean package.
 
 This copies and edits text; it never imports or executes the package being copied.

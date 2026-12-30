@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Contains text from zguesmi/clean-vs-messy-code-for-ai-agents,
+# commit a06816e54741f525870b068db22b4e3ee1e3ea80 (Apache-2.0).
+# We changed the upstream text for this generator; see THIRD-PARTY-NOTICES.md.
 """Build a rule-duplication variant from verified clean text, without imports."""
 import argparse
 import ast
@@ -119,7 +122,7 @@ def build(source: Path, target: Path):
     replace('subscriptions/changes.py', '    Cancel and pause use it. The note has one line with the unused amount.\n', '    The note has one line with the unused amount.\n')
     replace('tax/calculation.py', 'This module holds the one tax rule of the library. Every document that\ncarries tax gets its tax lines from tax_lines, through calculate_totals.\n', '')
     balance = TARGET/'invoicing/payments/balances.py'
-    text = balance.read_text().replace('open_amount and is_open are the one rule for "still to pay". The ledger, the\nreports and the reminders all call them.\n', '').replace('open_amount says how much is left on an invoice, and is_open whether that is\nenough to treat the invoice as open. The ledger, the reports and the reminders\nall call them.\n', '')
+    text = balance.read_text().replace('open_amount and is_open are the one rule for "still to pay". The ledger, the\nreports and the reminders all call them.\n', '')
     balance.write_text(text)
     print('built', TARGET)
 
