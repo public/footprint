@@ -81,3 +81,4 @@ instead of a pooled estimate. See the [decision model](../explanation/decision-m
 | 47 | [Flat and god variant trace](47-bundled-variant-trace.md) | Coupled cycle and clone changes |
 | 48 | [Calibration follow-up](48-calibration-followup.md) | Shuffled outcomes and planted contrasts |
 | 49 | [Early warning](49-early-warning.md) | A run's first steps against its configuration |
+| 50 | [Metric candidates](50-metric-candidates.md) | What the notes show for five candidate metrics |
