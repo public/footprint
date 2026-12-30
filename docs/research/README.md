@@ -71,4 +71,9 @@ instead of a pooled estimate. See the [decision model](../explanation/decision-m
 | 37 | [Advice on copies](37-advice-on-copies.md), [readings](37-reading/) | Hand reading copy advice |
 | 38 | [Name quality](38-name-quality.md) | Lexical short-name trial |
 | 39 | [External summary](39-external-summary.md) | Unverified outside summary and ideas |
+| 40 | [Single degradations](40-single-degradations.md) | Constructed comparison corpus and limitations |
+| 41 | [Agent motif confirmation](41-agent-motifs-confirmation.md) | Frozen candidate and prediction study |
+| 42 | [Intent stretches](42-intent-stretches.md) | Small blind comparison of window labels |
 | 43 | [Partner lift](43-partner-lift.md) | Equal-volume partner-ranking backtest |
+| 44 | [Calibration placebo](44-calibration-placebo.md) | Conditional outcome shuffles |
+| 45 | [Test changes and later fixes](45-test-changes-later-fixes.md) | Observational size-stratified comparison |

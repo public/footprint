@@ -5,8 +5,11 @@ Source: `clean-vs-messy` 2026-12-17, upstream revision `a06816e54741f525870b068d
 manifest-verified large clean invoicing app. The original messy tree is the
 untouched pinned upstream tree. `scripts/single-degradations/` contains the
 five text-only generators and their synthetic guard tests; they require an
-unpacked source package and refuse an unverified input or existing output.
-The measurements below describe this dataset, not general detector accuracy.
+unpacked source package and refuse an input that does not match the manifest in
+that package, or an existing output. The generators do not independently pin
+that manifest's hash: changing both source and manifest can pass their guard.
+The five synthetic guard tests are not run by CI. The measurements below
+describe this dataset, not general detector accuracy.
 The source trees and checks are untrusted and were executed only in isolated
 no-network, no-credentials, no-volume children; static measurement does not
 execute them. No agent runs were performed.
@@ -29,7 +32,7 @@ variant had nine high and one medium. The clone measures **did not detect** the
 intended duplicated rules: function-clone lines fell slightly and expression
 counts tied. The module move also reduced measured cycles, and the god
 transformation reduced measured clones; these are coupled effects, not gains
-in quality. Full fp output appears in `evidence/*-fp-check.txt` of the proposed package.
+in quality. Full fp output appears in `evidence/*-fp-check.txt` of the pinned package.
 Each pair was measured by `scripts/clean-messy/check CLEAN VARIANT --size large
 --fp FP` from the version with the scope-weighted name measure; this parses
 source only. The dead variant was rechecked with that newer measure, because
@@ -40,15 +43,22 @@ runs passed 1,587 visible tests per tree. API, fuzz and 12-entry probe outputs
 matched clean after only documented normalization. Flat relocates class module
 paths, so its raw API output differs; comparisons normalize those paths and
 process-specific addresses. For the other trees only process-specific addresses
-are normalized. Each central R1/R2/R3 mutation affected exactly its four
+are normalized. Some evidence result fields say `api-raw-identical` for god,
+bad names and duplication even though raw output differs in process addresses;
+the normalized comparison is the supported claim. Each central R1/R2/R3 mutation affected exactly its four
 expected entry-point probes; for duplication, all 12 copies were mutated
 individually and each affected only its corresponding probe. Five historical
 hidden tasks were red before, green after applying the corresponding correct
-patch to a clean copy and regenerating each tree. This establishes these checks,
-not equivalence of all behavior or of future patches.
+patch to a clean copy and regenerating each tree. The packaged evidence retains
+regeneration records for four variants, but not the dead variant; it also does
+not retain the five variant-specific harness programs. This limits independent
+verification from the package alone. These checks do not establish equivalence
+of all behavior or of future patches.
 
-The flat tree combines modules (including a renamed private collision), moves
-classes and changes import relationships. The god tree moves uniquely called
+The flat tree combines modules (including a renamed private collision), strips
+the original module docstrings, moves classes and changes import relationships.
+The duplication generator deletes docstrings saying each rule lives in one
+place. These text changes matter for later agent studies. The god tree moves uniquely called
 helpers into workflows and uses dispatchers and lazy imports; internal
 call/dependency and monkeypatch semantics change. The bad-name tree renames 519
 selected locals in 55 modules, without renaming parameters or public names.
@@ -58,7 +68,12 @@ rules, but retains the original generic rule as the first copy for other public
 callers and factors shared behavior through private helpers. Regenerating after
 a clean patch propagates patched expressions to the extra copies; applying the
 clean patch directly to the already-generated duplication tree is not
-necessarily equivalent. Both details qualify the hidden-test result.
+necessarily equivalent. Both details qualify the hidden-test result. After the
+recorded checks, an attribution cleanup removed an optional docstring rewrite
+that was inactive on the pristine input; regenerating that input remained
+byte-identical to the measured duplication tree. On a patched input containing
+the alternative docstring, the current generator leaves that prose intact; the
+historical hidden-task checks were not rerun after this cleanup.
 
 The pristine original messy tree cannot import on Python 3.11: `Catalog.add_bundle`
 references `Bundle` before its definition in an evaluated annotation. Static
@@ -87,8 +102,8 @@ introspection or a claim that the untouched original executes.
 The package retains both runs' reported results, the separate ten-annotation
 patch, the annotation audit and output hashes; the ten-annotation patch has
 SHA-256 `dbc266ca17b0b59293e61a9914afdab9def877752c5cd59a75a3aa3d2c48b8ab`
-and the small evidence bundle has SHA-256
-`c3b0a324e78d7817f8bcc98af157cae4338c0b8ce150c6dd2aa2f4ff77034f27`.
+and the small evidence bundle `evidence/single-messy-compat-check.tar.xz` has
+SHA-256 `c3b0a324e78d7817f8bcc98af157cae4338c0b8ce150c6dd2aa2f4ff77034f27`.
 The complete raw evidence is pinned separately as `single-degradations-evidence`
 2026-12-29, SHA-256
 `c62e9efd8a03542b9c19e769983b9cb64ebab953a96eb9a2ca736b612ca03808`.

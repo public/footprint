@@ -1,0 +1,282 @@
+{
+  "projects": {
+    "beads": {
+      "analyzed": 1702,
+      "exclusions": {
+        "history": 9,
+        "mechanical": 9,
+        "no-production-code": 0,
+        "outcome": 26,
+        "unparseable": 0
+      },
+      "results": {
+        "bands": [
+          {
+            "with_test": {
+              "fixed": 21,
+              "n": 223
+            },
+            "without_test": {
+              "fixed": 30,
+              "n": 203
+            }
+          },
+          {
+            "with_test": {
+              "fixed": 62,
+              "n": 319
+            },
+            "without_test": {
+              "fixed": 19,
+              "n": 106
+            }
+          },
+          {
+            "with_test": {
+              "fixed": 97,
+              "n": 364
+            },
+            "without_test": {
+              "fixed": 23,
+              "n": 62
+            }
+          },
+          {
+            "with_test": {
+              "fixed": 199,
+              "n": 394
+            },
+            "without_test": {
+              "fixed": 20,
+              "n": 31
+            }
+          }
+        ],
+        "bootstrap95": [
+          1.034559721684034,
+          1.5201722923645984
+        ],
+        "bootstrap_finite": 2000,
+        "contributing_bands": 4,
+        "contributing_rows": 1702,
+        "group_counts": {
+          "with_test": 1300,
+          "without_test": 402
+        },
+        "informative": true,
+        "ratio": 1.2597982050946206,
+        "ratio_status": "finite"
+      },
+      "total": 1746
+    },
+    "filmcraft": {
+      "analyzed": 1135,
+      "exclusions": {
+        "history": 35,
+        "mechanical": 1,
+        "no-production-code": 15,
+        "outcome": 336,
+        "unparseable": 18
+      },
+      "results": {
+        "bands": [
+          {
+            "with_test": {
+              "fixed": 6,
+              "n": 231
+            },
+            "without_test": {
+              "fixed": 1,
+              "n": 53
+            }
+          },
+          {
+            "with_test": {
+              "fixed": 11,
+              "n": 257
+            },
+            "without_test": {
+              "fixed": 0,
+              "n": 27
+            }
+          },
+          {
+            "with_test": {
+              "fixed": 20,
+              "n": 263
+            },
+            "without_test": {
+              "fixed": 3,
+              "n": 21
+            }
+          },
+          {
+            "with_test": {
+              "fixed": 51,
+              "n": 268
+            },
+            "without_test": {
+              "fixed": 1,
+              "n": 15
+            }
+          }
+        ],
+        "bootstrap95": [
+          0.1560622195177607,
+          1.4228061570571353
+        ],
+        "bootstrap_finite": 2000,
+        "contributing_bands": 4,
+        "contributing_rows": 1135,
+        "group_counts": {
+          "with_test": 1019,
+          "without_test": 116
+        },
+        "informative": true,
+        "ratio": 0.7150078896043436,
+        "ratio_status": "finite"
+      },
+      "total": 1540
+    },
+    "photocraft": {
+      "analyzed": 1664,
+      "exclusions": {
+        "history": 4,
+        "mechanical": 4,
+        "no-production-code": 20,
+        "outcome": 177,
+        "unparseable": 29
+      },
+      "results": {
+        "bands": [
+          {
+            "with_test": {
+              "fixed": 18,
+              "n": 382
+            },
+            "without_test": {
+              "fixed": 1,
+              "n": 34
+            }
+          },
+          {
+            "with_test": {
+              "fixed": 28,
+              "n": 400
+            },
+            "without_test": {
+              "fixed": 0,
+              "n": 16
+            }
+          },
+          {
+            "with_test": {
+              "fixed": 50,
+              "n": 406
+            },
+            "without_test": {
+              "fixed": 1,
+              "n": 10
+            }
+          },
+          {
+            "with_test": {
+              "fixed": 92,
+              "n": 411
+            },
+            "without_test": {
+              "fixed": 1,
+              "n": 5
+            }
+          }
+        ],
+        "bootstrap95": [
+          0.0,
+          1.305239179954442
+        ],
+        "bootstrap_finite": 2000,
+        "contributing_bands": 4,
+        "contributing_rows": 1664,
+        "group_counts": {
+          "with_test": 1599,
+          "without_test": 65
+        },
+        "informative": true,
+        "ratio": 0.5935643564356435,
+        "ratio_status": "finite"
+      },
+      "total": 1898
+    },
+    "prefect": {
+      "analyzed": 550,
+      "exclusions": {
+        "history": 0,
+        "mechanical": 6,
+        "no-production-code": 0,
+        "outcome": 1190,
+        "unparseable": 0
+      },
+      "results": {
+        "bands": [
+          {
+            "with_test": {
+              "fixed": 1,
+              "n": 73
+            },
+            "without_test": {
+              "fixed": 2,
+              "n": 65
+            }
+          },
+          {
+            "with_test": {
+              "fixed": 3,
+              "n": 96
+            },
+            "without_test": {
+              "fixed": 8,
+              "n": 41
+            }
+          },
+          {
+            "with_test": {
+              "fixed": 32,
+              "n": 111
+            },
+            "without_test": {
+              "fixed": 1,
+              "n": 27
+            }
+          },
+          {
+            "with_test": {
+              "fixed": 40,
+              "n": 114
+            },
+            "without_test": {
+              "fixed": 12,
+              "n": 23
+            }
+          }
+        ],
+        "bootstrap95": [
+          0.7932182580862039,
+          1.8137686767069467
+        ],
+        "bootstrap_finite": 2000,
+        "contributing_bands": 4,
+        "contributing_rows": 550,
+        "group_counts": {
+          "with_test": 394,
+          "without_test": 156
+        },
+        "informative": true,
+        "ratio": 1.2166979465869243,
+        "ratio_status": "finite"
+      },
+      "total": 1746
+    }
+  },
+  "replicates": 2000,
+  "seed": 20261229
+}

@@ -53,6 +53,8 @@ research)
   python3 scripts/github-prs/lint-rules --self-test
   python3 scripts/name-quality/mismatch-trial --self-test
   python3 -I -B scripts/partner-lift/test_partner.py
+  python3 -I -B scripts/tests-later-fixes/test_testfix.py
+  python3 -I -B scripts/tests-later-fixes/test_diagnose.py
   ;;
 *)
   echo "usage: sh scripts/ci/checks format|scripts|notices|links|build|clippy|tests|research" >&2
