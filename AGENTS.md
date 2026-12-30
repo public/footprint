@@ -3,6 +3,7 @@
 Footprint is `fp`, an evidence-based tool that helps coding agents write better code.
 The [README](README.md) introduces it; the [commands](docs/reference/commands.md) and
 [findings](docs/reference/findings.md) references describe its behavior.
+[OVAL.md](OVAL.md) says what is worth doing in this project, and its limits.
 
 ## Build and test
 
