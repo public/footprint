@@ -319,6 +319,7 @@ fn packaging_candidate(name: &str) -> bool {
 /// `git cat-file --batch` (with the base bytes of packaging files when `need_packaging`).
 pub struct ChangeAnswers {
     against: Against,
+    initial: bool,
     entries: BTreeMap<String, RawChange>,
     names: Vec<String>,
     untracked: Vec<String>,
@@ -334,6 +335,16 @@ impl ChangeAnswers {
     /// Ask git and the file system once about `against` (a working tree base is resolved to its
     /// merge base here, once).
     pub fn gather(repo: &Path, against: &Against, need_packaging: bool) -> Result<Self> {
+        Self::gather_initial(repo, against, need_packaging, false)
+    }
+
+    /// Gather an initial staged change against git's empty tree, when HEAD was found unborn.
+    pub fn gather_initial(
+        repo: &Path,
+        against: &Against,
+        need_packaging: bool,
+        initial: bool,
+    ) -> Result<Self> {
         let against = match against {
             Against::WorkingTree(base) => Against::WorkingTree(merge_base(repo, base)?),
             Against::Staged => Against::Staged,
@@ -347,8 +358,16 @@ impl ChangeAnswers {
             Against::Staged => "HEAD".to_owned(),
             Against::WorkingTree(base) => base.clone(),
         };
-        args.push(&base);
+        // Only an unborn HEAD compares the index against git's empty tree.
+        if !initial {
+            args.push(&base);
+        }
         let mut entries = parse_raw_changes(&git(repo, &args)?)?;
+        if initial && entries.values().any(|entry| entry.status == b'U') {
+            anyhow::bail!(
+                "the index has unresolved conflicts; resolve and stage them before review"
+            );
+        }
         let untracked = match &against {
             Against::Staged => Vec::new(),
             Against::WorkingTree(_) => {
@@ -491,6 +510,7 @@ impl ChangeAnswers {
         }
         Ok(Self {
             against,
+            initial,
             entries,
             names,
             untracked,
@@ -666,9 +686,11 @@ fn added_lines_for_guidance(
     against: &Against,
     unread: &BTreeSet<String>,
     untracked: &[String],
+    initial: bool,
 ) -> Result<Vec<String>> {
     let leave = without(unread);
     let mut args = match against {
+        Against::Staged if initial => vec!["--cached", "-U0", "--no-renames"],
         Against::Staged => vec!["--cached", "-U0", "--no-renames", "HEAD"],
         Against::WorkingTree(base) => vec!["-U0", "--no-renames", base],
     };
@@ -1110,10 +1132,21 @@ fn numstat(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
     git(repo, &all)
 }
 
-/// Lines the change adds and removes, in every file (git's numstat; binary files count 0).
+#[cfg(test)]
 pub(crate) fn changed_lines(repo: &Path, against: &Against, unread: &BTreeSet<String>) -> usize {
+    changed_lines_for_base(repo, against, unread, false)
+}
+
+/// Lines the change adds and removes, in every file (git's numstat; binary files count 0).
+fn changed_lines_for_base(
+    repo: &Path,
+    against: &Against,
+    unread: &BTreeSet<String>,
+    initial: bool,
+) -> usize {
     let leave = without(unread);
     let mut args = match against {
+        Against::Staged if initial => vec!["--cached", "-z"],
         Against::Staged => vec!["--cached", "-z", "HEAD"],
         Against::WorkingTree(base) => vec!["-z", base],
     };
@@ -1283,7 +1316,8 @@ pub fn review_with_answers(
     let mut leave = unread.clone();
     leave.extend(hidden);
     let unreadable: BTreeSet<String> = unreadable_in(repo, against, &guidance_paths);
-    let guidance_lines = added_lines_for_guidance(repo, against, &leave, &answers.untracked)?;
+    let guidance_lines =
+        added_lines_for_guidance(repo, against, &leave, &answers.untracked, answers.initial)?;
     let guidance = project.guidance.fired(&guidance_paths, &guidance_lines);
     let not_measured: Vec<String> = guidance_paths
         .iter()
@@ -1393,7 +1427,7 @@ pub fn review_with_answers(
         }
     }
     // Per changed line of the whole change, every file included, as the research measured it.
-    names.changed_lines = changed_lines(repo, against, &leave);
+    names.changed_lines = changed_lines_for_base(repo, against, &leave, answers.initial);
     names.note(
         crate::calibrate::load(repo).and_then(|c| c.new_names_per_line_p75),
         &mut added,
@@ -2486,7 +2520,8 @@ mod tests {
         .filter(|n| !n.is_empty())
         .collect::<Vec<_>>();
         let got =
-            added_lines_for_guidance(repo.path(), &against, &BTreeSet::new(), &untracked).unwrap();
+            added_lines_for_guidance(repo.path(), &against, &BTreeSet::new(), &untracked, false)
+                .unwrap();
         assert_eq!(got, ["++ new plus", "# note", "x8 = 80", "m = 3"]);
     }
 
@@ -2512,7 +2547,7 @@ mod tests {
         let against = Against::WorkingTree("HEAD".into());
         let names = ["a.py".to_owned(), "locked/b.py".to_owned()];
         let unread = unreadable_in(repo.path(), &against, &names);
-        let lines = changed_lines(repo.path(), &against, &unread);
+        let lines = changed_lines_for_base(repo.path(), &against, &unread, false);
         let staged = unreadable_in(repo.path(), &Against::Staged, &names);
         shut(0o755);
         assert!(

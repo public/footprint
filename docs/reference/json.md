@@ -2,6 +2,12 @@
 
 The fields of what fp prints as JSON. What each command does is in [commands](commands.md).
 
+## fp review
+
+Before the first commit on a branch, `fp review --staged --json` sets `missing_partners`
+to `null`: there is no branch history from which to find usual partners, rather than an empty
+list of known partners.
+
 ## fp couple
 
 `--json` prints, with `schema_version` 1 (fields are added within a version, never changed or

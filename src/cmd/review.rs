@@ -44,17 +44,69 @@ pub fn run(args: ReviewArgs, out: &mut impl Write) {
     }
 }
 
+/// An unborn branch is a symbolic HEAD whose target ref does not exist. Other git failures
+/// must remain errors, not be mistaken for an empty repository.
+fn unborn_head(repo: &std::path::Path, head: &std::process::Output) -> anyhow::Result<bool> {
+    let run = |args: &[&str]| {
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(args)
+            .output()
+    };
+    if head.status.success() {
+        return Ok(false);
+    }
+    if head.status.code() == Some(1) {
+        let symbolic = run(&["symbolic-ref", "-q", "HEAD"])?;
+        if symbolic.status.success() {
+            let name = String::from_utf8(symbolic.stdout)?;
+            let target = run(&["show-ref", "--verify", "--quiet", name.trim()])?;
+            if target.status.code() == Some(1) {
+                return Ok(true);
+            }
+        }
+    }
+    let error = String::from_utf8_lossy(&head.stderr);
+    let error = error.trim();
+    anyhow::bail!(
+        "git rev-parse HEAD failed: {}",
+        if error.is_empty() {
+            "the branch reference is invalid or unreadable"
+        } else {
+            error
+        }
+    )
+}
+
 fn review(args: &ReviewArgs, out: &mut impl Write) -> anyhow::Result<()> {
     require_existing(&args.root)?;
     let start = args.root.clone().unwrap_or_else(|| PathBuf::from("."));
     let top = std::process::Command::new("git")
         .arg("-C")
         .arg(&start)
-        .args(["rev-parse", "--show-toplevel"])
+        .args(["rev-parse", "--show-toplevel", "--verify", "-q", "HEAD"])
         .output()?;
-    anyhow::ensure!(top.status.success(), "not in a git repository");
-    let repo = PathBuf::from(String::from_utf8_lossy(&top.stdout).trim());
+    anyhow::ensure!(
+        top.status.success() || top.status.code() == Some(1),
+        "not in a git repository"
+    );
+    let text = String::from_utf8_lossy(&top.stdout);
+    let text = text.strip_suffix('\n').unwrap_or(&text);
+    let root = if top.status.success() {
+        text.rsplit_once('\n').map_or(text, |(root, _)| root)
+    } else {
+        text
+    };
+    let repo = PathBuf::from(root);
+    let initial = unborn_head(&repo, &top)?;
+    if initial && !args.staged {
+        anyhow::bail!("this branch has no commits yet; use --staged to review files in the index");
+    }
     let mut options = args.load.options(true);
+    if initial {
+        options.history = false;
+    }
     options.splits = false;
     options.clones = false;
     // The one measurement of the tree serves the change measures too.
@@ -80,7 +132,7 @@ fn review(args: &ReviewArgs, out: &mut impl Write) -> anyhow::Result<()> {
             .unwrap_or_else(|_| p.to_owned())
     };
     // The same answers serve the review and its change measures (`--json`).
-    let answers = review::ChangeAnswers::gather(&repo, &against, args.json)?;
+    let answers = review::ChangeAnswers::gather_initial(&repo, &against, args.json, initial)?;
     let mut r = review::review_with_answers(&project, &repo, &answers, &shown)?;
     // A changed file that can't be read and that loading didn't name (no code, say).
     let left: Vec<String> = r
@@ -104,7 +156,13 @@ fn review(args: &ReviewArgs, out: &mut impl Write) -> anyhow::Result<()> {
             }
             Err(_) => {}
         }
-        serde_json::to_writer(&mut *out, &r)?;
+        if initial {
+            let mut value = serde_json::to_value(&r)?;
+            value["missing_partners"] = serde_json::Value::Null;
+            serde_json::to_writer(&mut *out, &value)?;
+        } else {
+            serde_json::to_writer(&mut *out, &r)?;
+        }
         writeln!(out)?;
     } else {
         // The command that lists the rest: this one, as given.
@@ -125,6 +183,9 @@ fn review(args: &ReviewArgs, out: &mut impl Write) -> anyhow::Result<()> {
             "{}",
             review::text_with_repo(&r, how, project.repo.as_deref())
         )?;
+        if initial && !args.hint {
+            writeln!(out, "history unavailable: this branch has no commits yet")?;
+        }
     }
     Ok(())
 }
