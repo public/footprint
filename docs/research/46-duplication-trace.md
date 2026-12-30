@@ -32,8 +32,8 @@ absent in duplication. The clean report assigns these three functions 6, 8 and
 15 clone lines, respectively; the duplication report assigns them zero. The
 four tax functions add six lines each. Thus 24 added and 29 lost lines account
 for the net five-line decrease. The statement and dunning functions were edited; aging_detail was not. This
-comparison alone does not identify which detector gate removed either pair. Function-clone line totals are per-function covered lines, not pair
-counts.
+comparison alone does not identify which detector gate removed either pair. Function-clone line totals count distinct covered lines per file, not
+pair counts; these functions have disjoint line ranges.
 
 To reproduce, verify the SHA-256 hashes in note 40 for `single-degradations`
 2026-12-29 and the `clean-vs-messy` 2026-12-17 archive SHA-256
