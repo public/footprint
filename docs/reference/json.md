@@ -4,12 +4,12 @@ The fields of what fp prints as JSON. What each command does is in [commands](co
 
 ## Before a branch's first commit
 
-Without branch history, `fp --json` sets `history` and `history_summary` to `null`, and
+Before the branch's first commit, `fp --json` sets `history` and `history_summary` to `null`, and
 `measured.commits` is `null`. In `fp plan --json`, each file's `partners` and
 `weak_partners` and the change's `with_partners` are `null`: their values are unknown,
 not zero or empty. In both `fp plan --json` and `fp review --staged --json`,
 `stale_calibration` is `null`: without history, fp cannot tell whether a calibration is stale.
-With history, the field is omitted when there is no stale-calibration warning.
+After the first commit, the field is omitted when there is no stale-calibration warning.
 
 ## fp review
 
