@@ -1,6 +1,7 @@
 # footprint
 
 footprint is an evidence based linter and static analysis tool to help agents write better code.
+Better means higher quality and less rework, as well as fewer turns and tokens.
 Its command, `fp`, reports findings about code, dependencies, history and, when available, agent activity.
 
 ## Install

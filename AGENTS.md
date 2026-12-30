@@ -1,6 +1,6 @@
 # Working on footprint
 
-Footprint is `fp`, an evidence-based tool for understanding what makes code costly to change.
+Footprint is `fp`, an evidence-based tool that helps coding agents write better code.
 The [README](README.md) introduces it; the [commands](docs/reference/commands.md) and
 [findings](docs/reference/findings.md) references describe its behavior.
 

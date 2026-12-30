@@ -4,8 +4,8 @@ The graph the findings rest on has [limits](../explanation/limits.md).
 
 ## What each finding is for
 
-fp's goal is guidance for making a project cheaper for coding agents to work on:
-fewer tokens read and fewer turns per change. Each finding answers one of five
+fp's goal is to help coding agents write better code: higher quality and less
+rework, as well as fewer turns and tokens. Each finding answers one of five
 questions, and says how well its answer is supported by fp's own measurements
 on agent sessions and git histories (`fp mine reads`, `fp mine agents`,
 `fp mine szz` + `fp mine report`; notes in [docs/research/](../research)):
