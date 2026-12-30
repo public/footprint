@@ -28,9 +28,11 @@ The `>=10` column is the check script's cyclomatic-complexity threshold,
 not a literal count of ten branch statements. The short-name measure is an
 exploratory lexical proxy, not a finding. The dead
 variant's three added helpers were all high confidence; the original messy
-variant had nine high and one medium. The clone measures **did not detect** the
-intended duplicated rules: function-clone lines fell slightly and expression
-counts tied. The module move also reduced measured cycles, and the god
+variant had nine high and one medium. The aggregate clone measures obscure
+opposing changes: the function detector found all four tax-rule functions,
+while other matches disappeared; expression counts tied. See the
+[rule-by-rule trace](46-duplication-trace.md) for the other rules and the
+limits of this observation. The module move also reduced measured cycles, and the god
 transformation reduced measured clones; these are coupled effects, not gains
 in quality. Full fp output appears in `evidence/*-fp-check.txt` of the pinned package.
 Each pair was measured by `scripts/clean-messy/check CLEAN VARIANT --size large
