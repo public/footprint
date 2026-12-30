@@ -77,3 +77,6 @@ instead of a pooled estimate. See the [decision model](../explanation/decision-m
 | 43 | [Partner lift](43-partner-lift.md) | Equal-volume partner-ranking backtest |
 | 44 | [Calibration placebo](44-calibration-placebo.md) | Conditional outcome shuffles |
 | 45 | [Test changes and later fixes](45-test-changes-later-fixes.md) | Observational size-stratified comparison |
+| 46 | [Duplication fixture trace](46-duplication-trace.md) | Rule-by-rule interpretation of the duplication comparison |
+| 47 | [Flat and god variant trace](47-bundled-variant-trace.md) | Coupled cycle and clone changes |
+| 48 | [Calibration follow-up](48-calibration-followup.md) | Shuffled outcomes and planted contrasts |
