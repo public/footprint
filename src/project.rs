@@ -294,9 +294,11 @@ impl Project {
                 options.clones || options.clone_tokens
             ));
         }
-        // Without clone tokens a file's measurement is a function of its bytes and its rules,
-        // and is kept on disk between runs.
-        let on_disk = (options.cache.is_none() && !(options.clones || options.clone_tokens))
+        // File measurements, including the facts needed by project-wide searches, depend on
+        // the file's bytes and measurement rules and can be kept between runs.
+        let on_disk = options
+            .cache
+            .is_none()
             .then(|| repo.as_deref().and_then(crate::filecache::open_for))
             .flatten()
             .map(crate::walk::Cache::on_disk);

@@ -33,7 +33,9 @@ pub enum Kind {
 }
 
 /// How a name is written where it is used: what it may refer to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, serde::Deserialize,
+)]
 pub enum Form {
     /// `f(x)`, `Name`: a function, a class, a constant; never a method.
     Bare,
@@ -82,6 +84,20 @@ impl Name {
     }
 }
 
+// Interned numeric IDs belong to a process, so the cache stores their text instead.
+impl Serialize for Name {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Name {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let name = <String as serde::Deserialize>::deserialize(deserializer)?;
+        Ok(Self::new(&name))
+    }
+}
+
 impl std::ops::Deref for Name {
     type Target = str;
     fn deref(&self) -> &str {
@@ -90,14 +106,16 @@ impl std::ops::Deref for Name {
 }
 
 /// A name a definition (or the module's own code) uses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, serde::Deserialize,
+)]
 pub struct Use {
     pub name: Name,
     pub form: Form,
 }
 
 /// A Python class base as written, before any subscription (`Generic[T]` is `Generic`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct PyBase {
     /// The dotted path of identifiers as written, e.g. `layer.Layer` or `urllib.request.Request`.
     pub path: String,
@@ -108,7 +126,7 @@ pub struct PyBase {
 }
 
 /// One definition in a file.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, serde::Deserialize)]
 pub struct Def {
     pub name: String,
     pub kind: Kind,
@@ -146,7 +164,7 @@ pub struct Def {
 }
 
 /// What a file's walk found for the sweep.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, serde::Deserialize)]
 pub struct Facts {
     pub defs: Vec<Def>,
     /// What the file's own code outside every definition uses: a root.

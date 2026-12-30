@@ -1,5 +1,5 @@
-//! The measurements of files, kept on disk between runs (`fp review`, `check`, `couple` and `plan`
-//! without clone search), so that a run measures only the files whose bytes it hasn't seen.
+//! The measurements of files, kept on disk between runs (`fp review`, `check`, `couple` and `plan`),
+//! so that a run measures only the files whose bytes it hasn't seen.
 //!
 //! Where: `files-<build>-<time>-<pid>.seg` in the repository's cache directory (`fp/` in its git
 //! directory, shared by its worktrees; `FP_CACHE_DIR` names another, `FP_CACHE_DIR=off` turns the
@@ -33,7 +33,7 @@ use crate::walk::Skipped;
 
 /// What a measurement is stored as; bump when this layout changes (the build id also changes
 /// with every change of fp's source, so this is only for a layout that outlives a build).
-const MAGIC: &[u8; 8] = b"FPSEG01\n";
+const MAGIC: &[u8; 8] = b"FPSEG02\n";
 const BUILD_LEN: usize = 16;
 const SEG_HEADER: usize = MAGIC.len() + BUILD_LEN;
 /// An entry: length (4), key (32), day last used (2), checksum (8), then the compressed bytes.
@@ -70,12 +70,16 @@ type Found = (Key, u64, usize, u16);
 struct StoredRef<'a> {
     measured: &'a Result<FileMetrics, Skipped>,
     facts: &'a FileFacts,
+    tokens: &'a [crate::clones::tokens::FnTokens],
+    dead_facts: Option<&'a crate::dead::Facts>,
 }
 
 #[derive(serde::Deserialize)]
 struct Stored {
     measured: Result<FileMetrics, Skipped>,
     facts: FileFacts,
+    tokens: Vec<crate::clones::tokens::FnTokens>,
+    dead_facts: Option<Box<crate::dead::Facts>>,
 }
 
 struct Seg {
@@ -350,9 +354,16 @@ impl Store {
         if json.len() > MAX_ENTRY {
             return None;
         }
-        let Stored { measured, facts } = serde_json::from_slice(&json).ok()?;
+        let Stored {
+            measured,
+            facts,
+            tokens,
+            dead_facts,
+        } = serde_json::from_slice(&json).ok()?;
         Some(measured.map(|mut m| {
             m.facts = facts;
+            m.clone_tokens = tokens;
+            m.dead_facts = dead_facts;
             m
         }))
     }
@@ -367,7 +378,16 @@ impl Store {
             Err(s) if crate::walk::names_no_path(&s.reason) => &no_facts,
             Err(_) => return,
         };
-        let Ok(json) = serde_json::to_vec(&StoredRef { measured, facts }) else {
+        let tokens = measured
+            .as_ref()
+            .map_or(&[][..], |m| m.clone_tokens.as_slice());
+        let dead_facts = measured.as_ref().ok().and_then(|m| m.dead_facts.as_deref());
+        let Ok(json) = serde_json::to_vec(&StoredRef {
+            measured,
+            facts,
+            tokens,
+            dead_facts,
+        }) else {
             return;
         };
         if json.len() > MAX_ENTRY {
@@ -948,6 +968,8 @@ mod tests {
         serde_json::to_vec(&StoredRef {
             measured,
             facts: &facts,
+            tokens: &[],
+            dead_facts: None,
         })
         .unwrap()
     }

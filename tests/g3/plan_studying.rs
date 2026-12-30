@@ -99,6 +99,44 @@ fn of_kind<'a>(text: &'a str, what: &str) -> Vec<&'a str> {
 }
 
 #[test]
+fn cached_studying_tracks_changed_renamed_and_deleted_files() {
+    let root = project("cache-changes", None, &pair());
+    assert!(
+        Command::new("git")
+            .current_dir(&root)
+            .args(["init", "-q"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let first = plan(&root, &["a.py"]);
+    assert!(first.contains("second, b.py:1"), "{first}");
+    let cache = root.join(".git/fp");
+    assert!(
+        std::fs::read_dir(&cache).unwrap().any(|e| e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("files-")),
+        "file cache not written"
+    );
+    assert_eq!(first, plan(&root, &["a.py"]));
+    std::fs::write(root.join("b.py"), shape(1, "second")).unwrap();
+    let changed = plan(&root, &["a.py"]);
+    assert!(!changed.contains("looks like second, b.py:1;"), "{changed}");
+    std::fs::write(root.join("b.py"), shape(0, "second")).unwrap();
+    std::fs::rename(root.join("b.py"), root.join("c.py")).unwrap();
+    let renamed = plan(&root, &["a.py"]);
+    assert!(
+        renamed.contains("second, c.py:1") && !renamed.contains("second, b.py:1"),
+        "{renamed}"
+    );
+    std::fs::remove_file(root.join("c.py")).unwrap();
+    let deleted = plan(&root, &["a.py"]);
+    assert!(!deleted.contains("second, c.py:1"), "{deleted}");
+}
+
+#[test]
 fn a_near_copy_is_shown_by_default_with_its_own_rate() {
     let root = project("copy", None, &pair());
     let text = plan(&root, &["a.py"]);
