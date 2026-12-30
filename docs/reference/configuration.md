@@ -54,6 +54,9 @@ advice = false                       # advice on copies: off unless true (note 3
 # fp review and the hook give no copies advice: neither kind was right 8 times in 10 on our repositories (note 37)
 skip = ["example/", "examples/", "bench/", "benches/", "fixture/", "fixtures/", "testdata/"]   # the default
 
+[studying]
+show = true                          # the lines being studied in fp plan; false turns them off
+
 [guidance]
 files = ["docs/defect-shapes.md"]   # markdown blocks guarded by <!-- trigger: {json} -->
 
@@ -169,6 +172,26 @@ that changed each file, so a commit that touched two of them counts twice. It is
 `[fact]`: what a copy costs is not measured. It is a block of its own, so it never
 takes a place from a finding, with any `--top`; without a history it is not printed; `--json` is
 unchanged.
+
+## Measures being studied
+
+`fp plan` shows a few measures before anyone has studied what they are worth: near copies,
+small repeated rules and code that looks unused ([commands](commands.md#use),
+[evidence levels](../explanation/evidence-levels.md#being-studied)). They are on by default.
+To turn them off:
+
+```toml
+[studying]
+show = false
+```
+
+This also saves the time the searches behind them take when `[copies] advice` is off;
+copy advice still needs those searches. `[copies] skip` leaves out the near copies here as it
+does for the advice.
+
+fp rejects a whole `footprint.toml` that has a setting it does not know, so an fp from before
+this one stops on a file with `[studying]` in it: update every fp that reads the file before
+adding it.
 
 ## Guidance
 

@@ -15,6 +15,7 @@ mod guidance;
 mod license_cmd;
 mod pi_sessions;
 mod plan_copies;
+mod plan_studying;
 mod project;
 mod runnable;
 #[path = "../common/runnable.rs"]

@@ -202,9 +202,39 @@ change belongs there too`. Only copies the advice lets through (the shared run i
 of the shorter function, neither side in a skipped directory). It never moves the verdict and is
 silent when there is nothing. `FILE#function` or `FILE:START-END` narrows it to the functions
 there, and leaves out copies inside a part you named; a file listed whole shows the pairs inside
-it once. `--all` lists every function and place; `--json` has them in full. With the advice off
-`fp plan` doesn't search for copies at all.
+it once. `--all` lists every function and place; `--json` has them in full.
 `fp review` and the hook give no copies advice: read on our three repositories, "the new function repeats an older one" was right 38 times in 67 and "a copy was not edited" at most 15 times in 22, below 8 in 10 ([note 37](../research/37-advice-on-copies.md)).
+
+**Being studied.** For reference, `fp plan` also says what a few measures find in the functions
+about to change, before anyone has studied what that is worth
+([evidence levels](../explanation/evidence-levels.md#being-studied)):
+
+```
+studying  records (line 135) looks like load_rows, src/a.py:40; right 1 of 1 times when we checked pairs in the projects the cut was made for, 2 of 20 pairs in other projects
+studying  parse (line 12) has an expression at line 20 like one in load, src/b.py:31; not checked yet
+studying  _old_total (line 80) looks unused; right 23 of 38 times when we checked
+```
+
+Each line ends with how often its own kind was right when a reader checked it, or "not checked
+yet" where that exact question has not been checked for that kind and language. The near-copy
+figures count pairs, not output lines; note 37's reader was a model. The kinds:
+
+- *looks like*: a near copy by the same cut and skipped paths as the advice above. With
+  `[copies] advice = true` the advice line names it, and it is not repeated here. The rates
+  separate the Python, Rust and JavaScript pairs in the fresh draw. The JavaScript and
+  TypeScript outside-project pairs were read in a project excluded from the counted outside result.
+- *has an expression like one in*: a small repeated rule ([note 33](../research/33-repeated-rules.md)):
+  the same but for local names and the values written out, in code of the same language.
+- *looks unused*: a definition of high or medium confidence that nothing reaches
+  ([note 34](../research/34-dead-code.md)). Not said when only part of the project was measured
+  (a `--root` below the repository's, `--exclude` or `[paths] exclude`, an unreadable,
+  unparseable or skipped source file, including generated source, or no repository and no
+  `--root`), since what uses it may be in the rest.
+
+At most three of these lines are printed in one answer; `--all` prints every one, with every
+place. They never change the verdict, the cost line or `fp check`, and `fp review` and the hooks
+do not print them. `--json` has them all under `studying`. Turn them off with
+`[studying] show = false` ([configuration](configuration.md#measures-being-studied)).
 
 **Partners.** `fp plan` names a partner when the file has changed at least 8 times, they changed
 together in at least 4, and they were in at least 70% of its changes (`PARTNER_MIN_SHARE`);

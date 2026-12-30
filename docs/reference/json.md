@@ -33,6 +33,24 @@ removed):
 `pairs` has one entry for each pair of branches, in the order given (`a` before `b`);
 `signals` lists the ones that fired, strongest first, and is empty at score 0.
 
+## fp plan
+
+Each entry of `files` may have `studying`: what the measures
+[being studied](../explanation/evidence-levels.md#being-studied) say about the part, all of
+them (the text prints at most three). The other fields do not depend on it.
+
+```json
+{"kind": "near_copy", "level": "being_studied", "function": "records", "line": 135,
+ "places": [{"path": "src/a.py", "line": 40, "function": "load_rows"}],
+ "rate": {"readings": [{"right": 1, "of": 1, "on": "pairs in the projects the cut was made for"},
+                       {"right": 2, "of": 20, "on": "pairs in other projects"}],
+          "note": "docs/research/37-advice-on-copies.md"}}
+```
+
+`kind` is `near_copy`, `repeated_rule` or `unused`; a repeated rule also has
+`expression_line`, and unused code has no `places`. `rate` is `null` where nobody has checked
+that kind in that language. Near-copy figures are separated by language; each combines the relevant pairs from the draws described in note 37.
+
 ## The rows of fp calibrate --dump
 
 Each dump row has

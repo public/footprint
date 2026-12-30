@@ -138,6 +138,37 @@ struct PlannedPart {
     id: usize,
     range: Option<(usize, usize)>,
     named: bool,
+    function: Option<usize>,
+}
+
+/// Whether function `n` of a file is function `outer`, or is nested in it. Nesting is read from
+/// the qualified names as well as the lines: siblings can share a line.
+fn is_or_is_in(functions: &[crate::measure::FunctionMetrics], n: usize, outer: usize) -> bool {
+    let (inner, around) = (&functions[n], &functions[outer]);
+    n == outer
+        || (around.start_line <= inner.start_line
+            && inner.end_line <= around.end_line
+            && inner
+                .name
+                .strip_prefix(around.name.as_str())
+                .is_some_and(|rest| rest.starts_with('.')))
+}
+
+/// Whether a definition is function `named`, or something defined in it.
+fn defined_in(
+    functions: &[crate::measure::FunctionMetrics],
+    named: usize,
+    d: &crate::dead::Dead,
+) -> bool {
+    let (start, end) = (d.line as usize, d.end_line as usize);
+    let around = &functions[named];
+    // Strictly inside its lines, so no sibling; or one of its functions, by name and place.
+    (around.start_line < start && end < around.end_line)
+        || functions.iter().enumerate().any(|(n, f)| {
+            is_or_is_in(functions, n, named)
+                && (start..=end).contains(&f.start_line)
+                && f.name.rsplit(['.', ':']).next() == Some(d.name.as_str())
+        })
 }
 
 /// A function of the planned part and its advised copies (note 37).
@@ -150,6 +181,8 @@ pub struct CopiedFunction {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct CopyPlace {
+    #[serde(skip)]
+    pub language: crate::lang::Language,
     pub path: String,
     pub line: usize,
     pub function: String,
@@ -165,6 +198,32 @@ impl CopiedFunction {
             .map(|c| f64::from(c.run) / f64::from(c.tokens.max(1)))
             .fold(0.0, f64::max)
     }
+}
+
+/// One thing a measure that is still being studied says.
+#[derive(Clone, Debug, Serialize)]
+pub struct Studied {
+    pub kind: crate::studying::Kind,
+    /// Always `being_studied`.
+    pub level: &'static str,
+    /// The function (or for unused code the definition) it is about, and its first line.
+    pub function: String,
+    pub line: usize,
+    /// For a repeated rule, the line of the expression.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expression_line: Option<usize>,
+    /// The other places: copies, or where else the expression is written.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub places: Vec<Place>,
+    /// How often this kind was right when checked; `null` when it has not been.
+    pub rate: Option<&'static crate::studying::Reading>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Place {
+    pub path: String,
+    pub line: usize,
+    pub function: String,
 }
 
 /// What `fp plan` says about one file.
@@ -186,6 +245,10 @@ pub struct Planned {
     /// with `[copies] advice = true`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub copies: Vec<CopiedFunction>,
+    /// What measures still being studied say about the functions of the planned part, for
+    /// reference only (`crate::studying`): nothing else here depends on it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub studying: Vec<Studied>,
     /// The files that changed with it most often, with the share of its changes.
     pub partners: Vec<(String, f64)>,
     /// Its other partners, below `PARTNER_MIN_SHARE`: named only with `--all`.
@@ -241,6 +304,8 @@ pub fn plan(
     project: &Project,
     targets: &[Target],
     show: &dyn Fn(&str) -> String,
+    // Whether all of the project was measured: without that, what looks unused may be used.
+    whole: bool,
 ) -> Result<Plan, String> {
     let overview = project.overview();
     let cal = project.repo.as_deref().and_then(crate::calibrate::load);
@@ -265,13 +330,18 @@ pub fn plan(
             &project.base,
             Path::new(&f.path),
         ));
-        let lines = match &t.part {
-            Part::Whole => None,
-            Part::Lines(a, b) => Some((*a, *b)),
+        let (lines, selected_function) = match &t.part {
+            Part::Whole => (None, None),
+            Part::Lines(a, b) => (Some((*a, *b)), None),
             Part::Function(name) => {
                 let g = find_function(&f.functions, name)
                     .map_err(|e| format!("{}: {e}", t.path.display()))?;
-                Some((g.start_line, g.end_line))
+                let index = f
+                    .functions
+                    .iter()
+                    .position(|item| std::ptr::eq(item, g))
+                    .expect("the selected function is in the file");
+                (Some((g.start_line, g.end_line)), Some(index))
             }
         };
         let within = |line: usize| lines.is_none_or(|(a, b)| (a..=b).contains(&line));
@@ -441,6 +511,7 @@ pub fn plan(
             id,
             range: lines,
             named: t.part != Part::Whole,
+            function: selected_function,
         });
         let g = &project.graph.files[id];
         let test_file = g
@@ -459,6 +530,7 @@ pub fn plan(
                 cal.as_ref(),
             ),
             copies: Vec::new(),
+            studying: Vec::new(),
             partners,
             weak_partners,
             parse_error: f.parse_error,
@@ -478,11 +550,27 @@ pub fn plan(
             findings,
         });
     }
-    for (planned, copies) in files
-        .iter_mut()
-        .zip(copied_functions(project, &planned_parts, show))
+    let advice = crate::clones::advice::Advice::new(&project.config.copies);
+    if let Ok(advice) = &advice
+        && advice.is_on()
     {
-        planned.copies = copies;
+        for (planned, copies) in files.iter_mut().zip(copied_functions(
+            project,
+            &planned_parts,
+            show,
+            &advice.pairs(&project.files, &project.clones, &project.base),
+        )) {
+            planned.copies = copies;
+        }
+    }
+    if project.config.studying.show {
+        for (planned, studied) in
+            files
+                .iter_mut()
+                .zip(studied(project, &planned_parts, show, whole))
+        {
+            planned.studying = studied;
+        }
     }
     let code = |i: &usize| !project.files[*i].is_test;
     let code_files = named.iter().filter(|i| code(i)).count();
@@ -516,33 +604,45 @@ fn copied_functions(
     project: &Project,
     parts: &[PlannedPart],
     show: &dyn Fn(&str) -> String,
+    pairs: &[crate::clones::advice::AdvisedPair],
 ) -> Vec<Vec<CopiedFunction>> {
-    use crate::clones::advice::Advice;
-    let Ok(advice) = Advice::new(&project.config.copies) else {
-        return vec![Vec::new(); parts.len()];
-    };
-    if !advice.is_on() {
-        return vec![Vec::new(); parts.len()];
-    }
     use crate::clones::FnRef;
-    let pairs = advice.pairs(&project.files, &project.clones, &project.base);
     let overlaps = |g: &crate::measure::FunctionMetrics, range: Option<(usize, usize)>| {
         range.is_none_or(|(a, b)| g.start_line <= b && a <= g.end_line)
     };
+    // A named function takes with it what is nested in it and what it is nested in.
+    let related = |file: usize, named: usize, n: usize| {
+        let fs = &project.files[file].functions;
+        n < fs.len() && (is_or_is_in(fs, n, named) || is_or_is_in(fs, named, n))
+    };
     // Whether a function lies in a planned part (or a named one).
     let in_part = |r: FnRef, named_only: bool| {
-        parts.iter().any(|&PlannedPart { id, range, named }| {
-            (named || !named_only)
-                && id == r.file as usize
-                && project.files[id]
-                    .functions
-                    .get(r.function as usize)
-                    .is_some_and(|g| overlaps(g, range))
-        })
+        parts.iter().any(
+            |&PlannedPart {
+                 id,
+                 range,
+                 named,
+                 function,
+             }| {
+                (named || !named_only)
+                    && id == r.file as usize
+                    && function.is_none_or(|n| related(id, n, r.function as usize))
+                    && project.files[id]
+                        .functions
+                        .get(r.function as usize)
+                        .is_some_and(|g| overlaps(g, range))
+            },
+        )
     };
     let mut seen = std::collections::BTreeSet::new();
     let mut out = Vec::new();
-    for &PlannedPart { id, range, .. } in parts {
+    for &PlannedPart {
+        id,
+        range,
+        function,
+        ..
+    } in parts
+    {
         let f = &project.files[id];
         let mut list = Vec::new();
         for (gi, g) in f.functions.iter().enumerate() {
@@ -550,7 +650,10 @@ fn copied_functions(
                 file: id as u32,
                 function: gi as u32,
             };
-            if !overlaps(g, range) || !seen.insert(me) {
+            if function.is_some_and(|n| !related(id, n, gi))
+                || !overlaps(g, range)
+                || !seen.insert(me)
+            {
                 continue;
             }
             let mut places: Vec<CopyPlace> = pairs
@@ -575,6 +678,7 @@ fn copied_functions(
                     let of = &project.files[other.file as usize];
                     let theirs = of.functions.get(other.function as usize)?;
                     Some(CopyPlace {
+                        language: of.language,
                         path: show(&of.path),
                         line: theirs.start_line,
                         function: theirs.name.clone(),
@@ -604,6 +708,290 @@ fn copied_functions(
         out.push(list);
     }
     out
+}
+
+/// What the measures being studied say about each planned part, one list per planned file:
+/// near copies, then definitions that look unused, then repeated rules.
+fn studied(
+    project: &Project,
+    parts: &[PlannedPart],
+    show: &dyn Fn(&str) -> String,
+    whole: bool,
+) -> Vec<Vec<Studied>> {
+    use crate::clones::FnRef;
+    use crate::clones::advice::Advice;
+    use crate::dead::Confidence;
+    use crate::studying::{self, Kind, LEVEL};
+    let Ok(advice) = Advice::studied(&project.config.copies) else {
+        return vec![Vec::new(); parts.len()];
+    };
+    // The searches compare shapes, which code of two languages can share by chance: only
+    // places in the planned file's own language are named.
+    let same_language = |a: usize, b: usize| {
+        project.files[a].language.family() == project.files[b].language.family()
+    };
+    let mut pairs = advice.pairs(&project.files, &project.clones, &project.base);
+    pairs.retain(|p| same_language(p.a.file as usize, p.b.file as usize));
+    // With the advice on copies on, it names every one of these already.
+    let copies = if project.config.copies.is_on() {
+        vec![Vec::new(); parts.len()]
+    } else {
+        copied_functions(project, parts, show, &pairs)
+    };
+    // Line ranges do not prove nesting: siblings can share a boundary line.
+    let within = |p: FnRef, q: FnRef| p == q;
+    // Whether a repeated expression in `other` would name a copy of `me` a second time.
+    // Nested functions carry their owner's name in the advice.
+    let a_copy = |me: FnRef, other: FnRef| {
+        let same = |p: FnRef, q: FnRef| {
+            let fs = &project.files[p.file as usize].functions;
+            let (p_at, q_at) = (p.function as usize, q.function as usize);
+            p.file == q.file && (is_or_is_in(fs, p_at, q_at) || is_or_is_in(fs, q_at, p_at))
+        };
+        pairs
+            .iter()
+            .any(|p| (same(p.a, me) && same(p.b, other)) || (same(p.a, other) && same(p.b, me)))
+    };
+    let function = |r: FnRef| {
+        project.files[r.file as usize]
+            .functions
+            .get(r.function as usize)
+    };
+    let in_part = |r: FnRef, named_only: bool| {
+        parts.iter().any(
+            |&PlannedPart {
+                 id,
+                 range,
+                 named,
+                 function: selected,
+             }| {
+                (named || !named_only)
+                    && id == r.file as usize
+                    && function(r).is_some_and(|_| {
+                        let fs = &project.files[id].functions;
+                        selected.is_none_or(|n| is_or_is_in(fs, r.function as usize, n))
+                    })
+                    && function(r).is_some_and(|g| {
+                        range.is_none_or(|(a, b)| g.start_line <= b && a <= g.end_line)
+                    })
+            },
+        )
+    };
+    let mut seen_unused = std::collections::BTreeSet::new();
+    let mut seen_rules = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    for (
+        &PlannedPart {
+            id,
+            range,
+            function: selected,
+            ..
+        },
+        copies,
+    ) in parts.iter().zip(copies)
+    {
+        let f = &project.files[id];
+        let mut rule_patterns: Vec<(usize, u64, FnRef)> = Vec::new();
+        let mut list: Vec<Studied> = copies
+            .into_iter()
+            .map(|c| {
+                // A shared parser can compare two languages; neither language's own
+                // reading describes such a mixed pair.
+                let rate = c
+                    .copies
+                    .iter()
+                    .all(|p| p.language == f.language)
+                    .then(|| studying::reading(Kind::NearCopy, f.language, None))
+                    .flatten();
+                Studied {
+                    kind: Kind::NearCopy,
+                    level: LEVEL,
+                    function: c.function,
+                    line: c.line,
+                    expression_line: None,
+                    places: c
+                        .copies
+                        .into_iter()
+                        .map(|p| Place {
+                            path: p.path,
+                            line: p.line,
+                            function: p.function,
+                        })
+                        .collect(),
+                    rate,
+                }
+            })
+            .collect();
+        for d in f.dead.iter().filter(|_| whole) {
+            let (start, end) = (d.line as usize, d.end_line as usize);
+            if d.confidence == Confidence::Low
+                || selected.is_some_and(|n| !defined_in(&f.functions, n, d))
+                || d.allowed
+                || !range.is_none_or(|(a, b)| start <= b && a <= end)
+                || !seen_unused.insert((id, start, d.name.clone()))
+            {
+                continue;
+            }
+            list.push(Studied {
+                kind: Kind::Unused,
+                level: LEVEL,
+                function: d.name.clone(),
+                line: start,
+                expression_line: None,
+                places: Vec::new(),
+                rate: studying::reading(Kind::Unused, f.language, Some(d.confidence)),
+            });
+        }
+        // The groups come ordered: the project's own rules first, then the more widely written.
+        for (rule, group) in project.repeats.groups.iter().enumerate() {
+            let at = |o: &crate::repeats::Occurrence| FnRef {
+                file: o.file,
+                function: o.function,
+            };
+            // Shown once, from the first planned place of it.
+            let Some(here) = group.occurrences.iter().find(|o| {
+                o.file as usize == id
+                    && function(at(o)).is_some_and(|_| {
+                        selected.is_none_or(|n| is_or_is_in(&f.functions, o.function as usize, n))
+                    })
+                    && function(at(o)).is_some_and(|g| {
+                        range.is_none_or(|(a, b)| g.start_line <= b && a <= g.end_line)
+                    })
+            }) else {
+                continue;
+            };
+            let me = at(here);
+            let places: Vec<Place> = group
+                .occurrences
+                .iter()
+                .filter(|o| {
+                    let other = at(o);
+                    project.files[id].language == project.files[other.file as usize].language
+                        && !within(me, other)
+                        && !in_part(other, true)
+                        && !a_copy(me, other)
+                })
+                .filter_map(|o| {
+                    Some(Place {
+                        path: show(&project.files[o.file as usize].path),
+                        line: o.line as usize,
+                        function: function(at(o))?.name.clone(),
+                    })
+                })
+                .collect();
+            let Some(g) = function(me) else { continue };
+            if places.is_empty() || !seen_rules.insert((rule, f.language)) {
+                continue;
+            }
+            // Only join genuinely nested candidates, not unrelated expressions on one line.
+            let at_line = Some(here.line as usize);
+            let subs = f
+                .clone_tokens
+                .iter()
+                .find(|t| t.function == me.function as usize)
+                .map(|t| t.subs.as_slice())
+                .unwrap_or(&[]);
+            let contains = |child: u64, ancestor: u64| {
+                let mut current = child;
+                for _ in 0..subs.len() {
+                    let mut matching = subs
+                        .iter()
+                        .filter(|s| s.hash == current && s.line == here.line);
+                    let Some(sub) = matching.next() else { break };
+                    // Hashes and lines alone do not distinguish two instances on one line.
+                    if matching.next().is_some() || sub.parent == 0 {
+                        break;
+                    }
+                    let parent = sub.parent;
+                    if parent == ancestor {
+                        return true;
+                    }
+                    if parent == current {
+                        break;
+                    }
+                    current = parent;
+                }
+                false
+            };
+            let same = rule_patterns.iter().find_map(|&(index, pattern, anchor)| {
+                let s = &list[index];
+                (anchor == me
+                    && s.line == g.start_line
+                    && s.expression_line == at_line
+                    && (contains(group.pattern, pattern) || contains(pattern, group.pattern)))
+                .then_some(index)
+            });
+            if let Some(index) = same {
+                let s = &mut list[index];
+                for p in places {
+                    if !s
+                        .places
+                        .iter()
+                        .any(|q| q.path == p.path && q.line == p.line)
+                    {
+                        s.places.push(p);
+                    }
+                }
+                continue;
+            }
+            rule_patterns.push((list.len(), group.pattern, me));
+            list.push(Studied {
+                kind: Kind::RepeatedRule,
+                level: LEVEL,
+                function: g.name.clone(),
+                line: g.start_line,
+                expression_line: at_line,
+                places,
+                rate: studying::reading(Kind::RepeatedRule, f.language, None),
+            });
+        }
+        out.push(list);
+    }
+    out
+}
+
+/// The lines of the level "being studied": `studying::LINES` of them in the whole answer,
+/// unless `all`; `left` counts those still to print, `more` those that are not.
+fn studying_text(out: &mut String, list: &[Studied], all: bool, left: &mut usize, more: usize) {
+    use std::fmt::Write;
+    for s in list {
+        if *left == 0 {
+            return;
+        }
+        *left -= 1;
+        let shown = if all { s.places.len() } else { 1 };
+        let mut places: Vec<String> = s
+            .places
+            .iter()
+            .take(shown)
+            .map(|p| format!("{}, {}:{}", p.function, p.path, p.line))
+            .collect();
+        if s.places.len() > places.len() {
+            let rest = s.places.len() - places.len();
+            places.push(format!("{rest} more"));
+        }
+        let places = places.join(" and ");
+        let what = match s.kind {
+            crate::studying::Kind::NearCopy => format!("looks like {places}"),
+            crate::studying::Kind::Unused => "looks unused".to_owned(),
+            crate::studying::Kind::RepeatedRule => format!(
+                "has an expression at line {} like one in {places}",
+                s.expression_line.unwrap_or(s.line)
+            ),
+        };
+        let rest = if *left == 0 && more > 0 {
+            format!(" ({more} more; rerun with --all)")
+        } else {
+            String::new()
+        };
+        let _ = writeln!(
+            out,
+            "  studying  {} (line {}) {what}; {}{rest}",
+            s.function,
+            s.line,
+            crate::studying::rate_text(s.rate)
+        );
+    }
 }
 
 /// The lines of text for a file's copied functions: at most three functions and three places
@@ -780,6 +1168,13 @@ pub fn text_with_unborn(p: &Plan, detail: Detail, repo: Option<&Path>, unborn: b
     } else {
         None
     };
+    let studied: usize = p.files.iter().map(|f| f.studying.len()).sum();
+    let mut left = if detail.all {
+        studied
+    } else {
+        studied.min(crate::studying::LINES)
+    };
+    let more = studied - left;
     for f in &p.files {
         let part = f
             .lines
@@ -815,6 +1210,7 @@ pub fn text_with_unborn(p: &Plan, detail: Detail, repo: Option<&Path>, unborn: b
             }
         }
         reference_text(&mut out, f, detail.all, detail.command);
+        studying_text(&mut out, &f.studying, detail.all, &mut left, more);
         unvouched_text(&mut out, f, too_few, unborn);
         if detail.locations {
             for r in &f.reasons {
@@ -1248,6 +1644,7 @@ mod tests {
             cost: Vec::new(),
             expected_turns: None,
             copies: Vec::new(),
+            studying: Vec::new(),
             partners: Vec::new(),
             weak_partners: Vec::new(),
             parse_error: None,
@@ -1286,6 +1683,7 @@ mod tests {
                     cost: Vec::new(),
                     expected_turns: None,
                     copies: Vec::new(),
+                    studying: Vec::new(),
                     partners: Vec::new(),
                     weak_partners: Vec::new(),
                     parse_error: None,
@@ -1366,6 +1764,7 @@ mod tests {
                 cost: Vec::new(),
                 expected_turns: None,
                 copies: Vec::new(),
+                studying: Vec::new(),
                 partners: vec![("b.py".into(), 0.8)],
                 weak_partners: vec![("c.py".into(), 0.5)],
                 parse_error: None,
@@ -1410,6 +1809,7 @@ mod tests {
                     },
                 ],
                 copies: Vec::new(),
+                studying: Vec::new(),
                 partners: Vec::new(),
                 parse_error: None,
                 unstudied: Vec::new(),
@@ -1448,6 +1848,7 @@ mod tests {
             cost: Vec::new(),
             expected_turns: None,
             copies: Vec::new(),
+            studying: Vec::new(),
             partners: Vec::new(),
             parse_error: None,
             unstudied: Vec::new(),
@@ -1516,6 +1917,7 @@ mod tests {
                 cost: Vec::new(),
                 expected_turns: None,
                 copies: Vec::new(),
+                studying: Vec::new(),
                 partners: Vec::new(),
                 parse_error: Some(12),
                 unstudied: vec!["config_gates", "paired_state"],

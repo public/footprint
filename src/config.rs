@@ -74,6 +74,7 @@ pub struct Config {
     pub decide: Decide,
     pub guidance: Guidance,
     pub copies: Copies,
+    pub studying: Studying,
     pub couple: Couple,
     pub typing: Typing,
     pub dead: crate::dead::Config,
@@ -248,6 +249,20 @@ pub struct Guidance {
     /// Inline blocks: `[[guidance.block]]` in `footprint.toml`.
     #[serde(rename = "block")]
     pub blocks: Vec<GuidanceBlock>,
+}
+
+/// The measures shown while they are being studied (`crate::studying`).
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Studying {
+    /// Show them, for reference, in `fp plan`. On by default.
+    pub show: bool,
+}
+
+impl Default for Studying {
+    fn default() -> Self {
+        Studying { show: true }
+    }
 }
 
 /// The advice on copies (research note 37).

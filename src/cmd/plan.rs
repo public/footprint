@@ -63,18 +63,32 @@ pub fn run(args: PlanArgs, out: &mut impl Write) -> Result<()> {
             bail!("no file {}", t.path.display());
         }
     }
+    let named_root = args.root.is_some();
     let root = args
         .root
         .unwrap_or_else(|| show::root_for(&targets[0].path));
     let mut options = args.load.options(true);
     options.allow_unborn = true;
     options.splits = false;
-    // The clone search only runs when the advice on copies is on (`[copies] advice`).
-    let copies = footprint::project::config_of(&root, options.config.as_deref())?.copies;
+    // The clone search, the repeated rules and the unused code run only when something shows
+    // them: the lines being studied (`[studying] show`) or the advice on copies.
+    let config = footprint::project::config_of(&root, options.config.as_deref())?;
+    let copies = config.copies;
     // A bad `skip` glob fails here, before anything is measured, whether the advice is on or not.
     footprint::clones::advice::Advice::new(&copies)?;
-    options.clones = copies.is_on();
+    options.clones = copies.is_on() || config.studying.show;
+    // Only claim unused code when the whole repository was measured.
+    let whole = options.exclude.is_empty()
+        && match footprint::history::repo_of(&root) {
+            Some(repo) => repo.canonicalize()? == root.canonicalize()?,
+            None => named_root,
+        };
     let mut project = Project::load(&[root], &options)?;
+    let whole = whole
+        && project.unreadable.is_empty()
+        && project.config.paths.exclude.is_empty()
+        && project.files.iter().all(|f| f.parse_error.is_none())
+        && project.skipped.is_empty();
     // With history deliberately off, the loader has not needed to check HEAD. We still need to
     // know whether calibration advice can apply, without reading the branch's history.
     if !options.history
@@ -90,7 +104,7 @@ pub fn run(args: PlanArgs, out: &mut impl Write) -> Result<()> {
             .map(|r| r.to_string_lossy().into_owned())
             .unwrap_or_else(|_| p.to_owned())
     };
-    let planned = plan::plan(&project, &targets, &shown).map_err(|e| anyhow!(e))?;
+    let planned = plan::plan(&project, &targets, &shown, whole).map_err(|e| anyhow!(e))?;
     if args.json {
         if project.history_unborn {
             let mut value = serde_json::to_value(&planned)?;

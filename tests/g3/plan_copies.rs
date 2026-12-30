@@ -397,8 +397,11 @@ fn the_advice_adds_lines_and_moves_nothing_else() {
         ("a.py", format!("{tangled}{}", shape(0, "first", ""))),
         ("b.py", shape(0, "second", "")),
     ];
-    let off = project("moves-off", None, &files);
-    let on = project("moves-on", Some(ON), &files);
+    // The lines being studied are off in both: with the advice on, a copy moves from them to
+    // the advice's line.
+    let off = project("moves-off", Some("[studying]\nshow = false\n"), &files);
+    let both = format!("{ON}[studying]\nshow = false\n");
+    let on = project("moves-on", Some(&both), &files);
     let text_off = plan(&off, &["a.py:1-420", "b.py"]);
     let text_on = plan(&on, &["a.py:1-420", "b.py"]);
     assert!(
@@ -459,4 +462,20 @@ fn a_named_function_and_a_whole_file_each_show_the_pair_from_the_named_end() {
         assert_eq!(copies(&text).len(), 1, "{args:?}: {text}");
         assert!(copies(&text)[0].contains("f2 (line "), "{args:?}: {text}");
     }
+}
+
+#[test]
+fn a_named_function_keeps_the_copies_of_what_is_nested_in_it() {
+    let files = vec![
+        ("a.py", wrapped(0, "outer", "inner")),
+        ("b.py", shape(0, "standalone", "")),
+    ];
+    let root = project("named-outer", Some(ON), &files);
+    let text = plan(&root, &["a.py#outer"]);
+    assert!(
+        copies(&text)
+            .iter()
+            .any(|l| l.contains("outer.inner (line 2) has 1 near copy: b.py:1")),
+        "{text}"
+    );
 }

@@ -41,6 +41,15 @@ impl Advice {
         })
     }
 
+    /// The pairs advice would name, whether or not the project asked for advice: for the
+    /// lines shown while the measure is being studied. The same cut and skipped paths.
+    pub fn studied(cfg: &Copies) -> Result<Advice> {
+        Ok(Advice {
+            on: true,
+            ..Advice::new(cfg)?
+        })
+    }
+
     pub fn is_on(&self) -> bool {
         self.on
     }

@@ -53,6 +53,7 @@ pub mod selection;
 pub mod show;
 pub mod splits;
 pub mod stats;
+pub mod studying;
 pub mod symbols;
 #[cfg(test)]
 pub(crate) mod test_support;
