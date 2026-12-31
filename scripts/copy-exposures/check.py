@@ -12,6 +12,7 @@ import sys
 
 SCHEMA = "fp-copy-exposures/1"
 LINEAGE = "fp-copy-lineage/1"
+HISTORY = "fp-copy-history/1"
 ID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
 STATUSES = ("measured", "no_code", "root", "failed")
 PARTNER_STATES = ("omitted", "co_edited", "not_needed", "gone", "unread", "unaligned")
@@ -220,8 +221,41 @@ def check_lineage(records):
     need(end["record"] == "end" and end["functions"] == len(functions), "the file is cut short")
 
 
+def check_history(records):
+    header, *functions, end = records
+    keys(header, ("record", "schema"), "line 1")
+    need(header["record"] == "header", "line 1: not a header")
+    seen = set()
+    for n, r in enumerate(functions, 2):
+        what = f"line {n}"
+        known = "unknown" not in r
+        keys(r, ("record", "parent", "function") + (("from", "born", "edits") if known
+                                                    else ("unknown",)), what)
+        need(r["record"] == "function", f"{what}: not a function record")
+        need(isinstance(r["parent"], str) and ID.match(r["parent"]), f"{what}: parent")
+        place = ("path", "name", "ordinal", "line", "end_line")
+        keys(r["function"], place, f"{what}.function")
+        f = r["function"]
+        need(all(isinstance(f[k], str) for k in place[:2])
+             and all(is_int(f[k]) for k in place[2:]), f"{what}: function types")
+        key = (r["parent"], f["path"], f["name"], f["ordinal"])
+        need(key not in seen, f"{what}: repeated function")
+        seen.add(key)
+        if not known:
+            need(isinstance(r["unknown"], str) and r["unknown"], f"{what}: unknown")
+            continue
+        need(isinstance(r["from"], str) and ID.match(r["from"]), f"{what}: from")
+        need(isinstance(r["born"], bool), f"{what}: born")
+        for e in listed(r["edits"], f"{what}.edits"):
+            keys(e, ("change", "fix"), f"{what}.edits")
+            need(isinstance(e["change"], str) and ID.match(e["change"])
+                 and isinstance(e["fix"], bool), f"{what}: edit")
+    keys(end, ("record", "functions"), "last line")
+    need(end["record"] == "end" and end["functions"] == len(functions), "the file is cut short")
+
+
 def check(lines):
-    """Raise `Invalid` unless `lines` are one whole exposure or lineage file."""
+    """Raise `Invalid` unless `lines` are one whole exposure, lineage or history file."""
     records = []
     for n, text in enumerate(lines, 1):
         try:
@@ -232,6 +266,9 @@ def check(lines):
     need(len(records) >= 2, "no header and end")
     if records[0].get("schema") == LINEAGE:
         check_lineage(records)
+        return
+    if records[0].get("schema") == HISTORY:
+        check_history(records)
         return
     header, *changes, end = records
     keys(header, ("record", "schema", "fp_version", "head", "since", "until", "shallow"), "line 1")

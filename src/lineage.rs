@@ -15,6 +15,8 @@ use crate::lang::Language;
 use crate::measure;
 use crate::testcode::TestRules;
 
+pub mod history;
+
 pub const SCHEMA: &str = "fp-copy-lineage/1";
 
 /// One function to follow: a function of `fp-copy-exposures/1` at the snapshot `start` (the

@@ -34,8 +34,8 @@ pub struct ChangeRow {
 /// there).
 pub(crate) struct Differing {
     pub(crate) path: String,
-    old: Option<String>,
-    new: Option<String>,
+    pub(crate) old: Option<String>,
+    pub(crate) new: Option<String>,
 }
 
 /// The paths that differ between `parent` and `commit`, with the blob each side holds (git

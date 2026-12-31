@@ -188,12 +188,13 @@ written only if every project passes; the same inputs and seed give the same byt
 
 ### Pre-index history (`fp-copy-history/1`)
 
-**Nothing here produces this file yet.** `follow.py` cannot: it follows forward from a snapshot
-where the function is already known. To say what a parent function was 180 days earlier takes a
-backward match (or every function of every earlier snapshot followed forward, with the births told
-apart from lost lineage), and it says neither where a function was born nor whether an edit was a
-fix. With `"history":null` every exposed member is `member_history_unknown` and nothing is matched;
-unknown history is never zero.
+```sh
+python3 -I -B scripts/copy-exposures/history.py REPO EXPOSURES OUT
+```
+
+Writes it for every omitted copy and candidate of a file of `extract.py`, checked by `check.py`
+like the other two, and counts the unknown ones by reason on standard error. It builds
+[`examples/copy-history.rs`](../../examples/copy-history.rs) as `extract.py` does.
 
 A header (`schema`), one `function` per parent function (an omitted copy or a candidate), then `end`
 with their number (`functions`). `parent` and `function` are exactly the exposure file's:
@@ -211,6 +212,50 @@ first-parent history up to `parent` (the change itself and anything later includ
 names no such function. It counts the edits no more than 180 days older than the change, by commit
 time; ancestry, not time, says what came before. History that is not `born` and does not reach back
 180 days, or that ends at the edge of a shallow clone, is unknown.
+
+#### How `history.py` traces
+
+From `parent` back along the first-parent history, never forward. At each commit that changed the
+function's file, the follower (below) is run from the commit to its parent, and a match counts only
+if following it forward again leads back, with the same answer about the edit. It stops at the
+newest commit that is, with every commit before it, older than 180 days before the change (`from`;
+`born` false).
+
+A function is `born` at a commit only if nothing before it can be it, and all of these hold:
+
+- the follower finds no predecessor;
+- its file had no function of its name before;
+- no file has fewer functions of any name after the commit than before (so nothing was renamed or
+  moved away in it);
+- no line of at least 12 characters that a file or a function lost there is in it (so it was not
+  split off or moved out of any file, parsed or not);
+- no older commit within the window removed a function of its name, or took such a line.
+
+The commit that created it is not an edit. These tests are strict on purpose: a commit that adds
+one function and removes another leaves the new one unknown. Unknown is never zero.
+
+| `unknown` | meaning |
+|---|---|
+| `ambiguous:…` | the follower's own doubts (`split`, `duplicate`, `merged`, `several_possible`, `one_way`: forward does not lead back), or a test of `born` failed (`name_was_there`, `another_name_left`, `lines_moved`, `removed_before`) |
+| `edit_unknown` | a rename leaves open whether a commit edited it |
+| `incomplete:…` | `parse_error` (also a changed submodule or link, or a path that is not UTF-8), `failed`, `unread` (also a path that was a submodule or a link), `not_found` |
+| `history_start` | it is in the first commit, and that is within the window: an import says nothing about the code's past |
+| `shallow` | a shallow clone does not reach back the whole window, born or not: what it hides could show a move |
+
+Its limits:
+
+- It tells creation by what left the files. A rewrite from another language, code copied from
+  outside the repository, an extraction that changes every line, or a function removed more than
+  180 days before the change and written again, reads as new. So does a copy made while the
+  original stayed, even if a later commit removes the original.
+- Code outside any function that is wrapped into a new one in the same file is a creation: no
+  function was there, whatever was fixed in those lines.
+- A function renamed and rewritten in one commit is unknown, not traced.
+- The follower's limits below apply to each step; a wrong match there is a wrong history.
+- A merge is one change against its first parent, with the merge's message.
+- Each exposed change walks its own 180 days (steps shared between changes are matched once), so a
+  large history with many candidates is slow (every differing file of a walked commit is read). It has been run on synthetic repositories only, so
+  how often a real function stays unknown is not known.
 
 ### What is matched
 

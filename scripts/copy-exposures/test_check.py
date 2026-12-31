@@ -110,5 +110,27 @@ class LineageTests(unittest.TestCase):
         self.refused(fixed_later=True)
 
 
+class HistoryTests(unittest.TestCase):
+    def records(self, **changed):
+        record = {"record": "function", "parent": A, "from": A, "born": False,
+                  "edits": [{"change": B, "fix": True}],
+                  "function": {"path": "x.py", "name": "f", "ordinal": 0, "line": 1,
+                               "end_line": 9}}
+        record.update(changed)
+        return [{"record": "header", "schema": check.HISTORY}, record,
+                {"record": "end", "functions": 1}]
+
+    def test_a_whole_file_passes(self):
+        run(self.records())
+
+    def test_an_unknown_function_has_no_count(self):
+        with self.assertRaises(check.Invalid):
+            run(self.records(unknown="shallow"))
+
+    def test_a_cut_file_is_refused(self):
+        with self.assertRaises(check.Invalid):
+            run(self.records()[:-1])
+
+
 if __name__ == "__main__":
     unittest.main()

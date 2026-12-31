@@ -14,7 +14,7 @@ use crate::lang::Language;
 use crate::measure::FileMetrics;
 
 /// A function of one tree: its file (relative), qualified name and which of that name it is.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Target {
     pub path: String,
     pub name: String,
