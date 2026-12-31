@@ -1,0 +1,44 @@
+{
+ "schema": "fp-copy-freeze/1",
+ "revisions": {
+  "build": "<40-hex commit of this checkout>",
+  "extractor": "<40-hex commit of this checkout>",
+  "follower": "<40-hex commit of this checkout>",
+  "history": "<40-hex commit of this checkout>",
+  "matcher": "<40-hex commit of this checkout>"
+ },
+ "fp_version": "<version in Cargo.toml>",
+ "seeds": {
+  "matching": 20261231,
+  "bootstrap": 20261231,
+  "readings": 20270101
+ },
+ "commands": {
+  "dump": "fp calibrate --root {repo} --dry-run --window 60 --max-changes {max_changes} --dump {out}",
+  "extract": "extract.py {repo} {head} {out} --since {since} --until {until}",
+  "history": "history.py {repo} {exposures} {out}",
+  "match": "match.py {manifest} {out} --seed 20261231",
+  "follow": "follow.py {repo} {head} {observed} {requests} {out}"
+ },
+ "archives": [
+  {
+   "package": "<package>",
+   "version": "<version>",
+   "file": "<file name under --archives>",
+   "sha256": "<sha256>"
+  }
+ ],
+ "projects": [
+  {
+   "id": "<owner/name>",
+   "remote": "<origin URL>",
+   "default_branch": "<branch>",
+   "head": "<40-hex, from ls-remote>",
+   "pin": "<head><TAB>refs/heads/<branch>",
+   "snapshot": "<YYYY-MM-DDTHH:MM:SSZ, when ls-remote ran>",
+   "since": "<snapshot - 425 days, unix seconds>",
+   "until": "<snapshot - 60 days, unix seconds>",
+   "max_changes": "<see HANDOFF.md>"
+  }
+ ]
+}

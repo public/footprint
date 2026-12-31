@@ -19,6 +19,9 @@ The functions, pairs, matching between a change's two versions, "left out" rule 
 are those of `fp calibrate --dump`'s change measures (`src/change.rs`,
 `src/change/exposures.rs`).
 
+The study's freeze manifest, the gate that holds a run to it and the exposure-only view of a
+calibration dump are in [`HANDOFF.md`](HANDOFF.md).
+
 ## Schema `fp-copy-exposures/1`
 
 JSON lines: one `header`, one `change` per first-parent commit (oldest first), one `end` with their
@@ -185,13 +188,13 @@ The blind matching step of note 51: no commit after a change is used to match it
 diff or outcome is read. `MANIFEST` is JSON lines, one project each:
 
 ```json
-{"project":"…","repo":"/path","exposures":"/path.jsonl","history":null,"snapshot":0}
+{"project":"…","repo":"/path","exposures":"/path.jsonl","history":null,"snapshot":0,"head":"FULL_ID","since":null,"until":null}
 ```
 
 `exposures` is a file of `extract.py`, checked by `check.py` (so an added column, an outcome
-included, is refused). `snapshot` is the freeze's `T`: changes with
+included, is refused). Its header must say `head`, `since` and `until` as the manifest does. `snapshot` is the freeze's `T`: changes with
 `T - 425 days <= time < T - 60 days` are matched, and the exposure file must cover that period.
-`repo` gives the first-parent commit ids and times of the file's `head`, nothing else. The file
+`repo` gives the first-parent commit ids and times of `head`, nothing else. The file
 must have exactly one row, whatever its `status`, for each of those commits within its `since` and
 `until` (every one if neither is given), and none other; a shallow clone must reach back past the
 period. So a period with commits left out is refused, not read as a quiet one. `OUT` is written

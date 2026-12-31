@@ -7,6 +7,7 @@ mod clones;
 mod common;
 mod config_globs;
 mod copy_exposures;
+mod copy_freeze;
 mod copy_history;
 mod copy_lineage;
 mod exclude;

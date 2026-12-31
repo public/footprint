@@ -567,7 +567,7 @@ fn matched(first: i64) -> (Value, Value) {
         });
         let manifest = json!({"project": "p", "repo": repo.root,
             "exposures": dir.join("exposures.jsonl"), "history": history,
-            "snapshot": START + 461 * DAY});
+            "snapshot": START + 461 * DAY, "head": later, "since": null, "until": null});
         std::fs::write(dir.join("manifest.jsonl"), manifest.to_string()).unwrap();
         let status = Command::new("python3")
             .args(["-I", "-B"])

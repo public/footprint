@@ -388,9 +388,13 @@ def run(manifest, seed=SEED):
     """The records of an fp-copy-matches/1 file for the manifest's projects."""
     projects = []
     for p in manifest:
-        keys(p, ("project", "repo", "exposures", "history", "snapshot"), "manifest")
+        keys(p, ("project", "repo", "exposures", "history", "snapshot", "head", "since",
+                 "until"), "manifest")
         need(isinstance(p["project"], str) and p["project"] and check.is_int(p["snapshot"]),
              "manifest: project or snapshot")
+        need(isinstance(p["head"], str) and check.ID.match(p["head"])
+             and all(p[k] is None or check.is_int(p[k]) for k in ("since", "until")),
+             "manifest: head, since or until")
         projects.append(p)
     names = [p["project"] for p in projects]
     need(projects and len(names) == len(set(names)), "manifest: no project, or one twice")
@@ -398,9 +402,13 @@ def run(manifest, seed=SEED):
     for p in sorted(projects, key=lambda p: p["project"]):
         exposures, exposures_hash = read(p["exposures"])
         history, history_hash = (None, None) if p["history"] is None else read(p["history"])
-        need(exposures and isinstance(exposures[0].get("head"), str)
-             and check.ID.match(exposures[0]["head"]), "no header with a head")
-        chain, shallow = first_parent(p["repo"], exposures[0]["head"])
+        # The file says what it was made at and for: it must be what the manifest asks, or an
+        # older head or other bounds would be matched without a word.
+        need(exposures, "an empty exposure file")
+        for k in ("head", "since", "until"):
+            need(k in exposures[0] and exposures[0][k] == p[k],
+                 f"{p['project']}: the exposure file's {k} is not the manifest's")
+        chain, shallow = first_parent(p["repo"], p["head"])
         found, steps = match_project(p["project"], exposures, history, chain, shallow,
                                      p["snapshot"], seed)
         sets += found

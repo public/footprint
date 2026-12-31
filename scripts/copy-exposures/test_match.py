@@ -279,7 +279,8 @@ class Tests(unittest.TestCase):
             write(f"{tmp}/h", history(*[dict(f, parent=chain[0][0], **{"from": chain[0][0]},
                                              born=True) for f in known(c)]))
             manifest = [{"project": p, "repo": repo, "exposures": f"{tmp}/e",
-                         "history": f"{tmp}/h", "snapshot": chain[1][1] + 61 * DAY}
+                         "history": f"{tmp}/h", "snapshot": chain[1][1] + 61 * DAY,
+                         "head": chain[-1][0], "since": None, "until": None}
                         for p in ("one", "two")]
             write(f"{tmp}/m", manifest)
             self.assertEqual(match.main([f"{tmp}/m", f"{tmp}/out"]), 0)
@@ -293,6 +294,12 @@ class Tests(unittest.TestCase):
             self.assertEqual(records[-2]["pooled"]["rows"]["changes"], 2)
             self.assertEqual(records[0]["inputs"][0]["exposures_sha256"],
                              hashlib.sha256(pathlib.Path(f"{tmp}/e").read_bytes()).hexdigest())
+            # A file made at another head, or with other bounds, is not matched.
+            for key, value in (("head", chain[0][0]), ("since", 0), ("until", 10 ** 9)):
+                write(f"{tmp}/m", [dict(manifest[0], **{key: value})])
+                self.assertEqual(match.main([f"{tmp}/m", f"{tmp}/other"]), 1, key)
+                self.assertFalse(os.path.exists(f"{tmp}/other"))
+            write(f"{tmp}/m", manifest)
             write(f"{tmp}/h", history(dict(known(c)[0], parent=chain[0][0])))
             self.assertEqual(match.main([f"{tmp}/m", f"{tmp}/bad"]), 1)
             self.assertFalse(os.path.exists(f"{tmp}/bad"))
