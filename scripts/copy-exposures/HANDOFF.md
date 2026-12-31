@@ -90,13 +90,15 @@ They change no hypothesis; the code does what the first column says.
 
 Before the freeze:
 
-- [ ] **A copy moved or renamed into a file fp does not read** (generated, vendored, another
-  language) reads as `member_deleted`, `removes_copies: true`: a false removal, against note 51's
-  "a move is not a removal". Fix, or estimate how many changes it touches and declare it.
-- [ ] **Silently skipped files**: a changed file newly marked in `.gitattributes` (generated,
-  vendored, `export-ignore`), or skipped for a measuring error or parse limit, drops its pairs with
-  nothing in `unknown`. An edit inside a newly unread file leaves `missed: false` beside `unknown:
-  unread`.
+- [ ] **Moves into unread files** are `unknown` where README says they can be told. Still read as
+  deletions: an edited copy moved to an unknown extension, a function renamed and rewritten on the
+  way, and a move into a file the change does not touch. The **follower** (step 5) still reads any
+  move into an unread file as `deleted`: decide whether to hold it to the same rule first. How often
+  either happens in real histories is not measured; count changes with `unread` in `unknown` as
+  attrition.
+- [ ] **Silently skipped files**: a file newly marked in `.gitattributes` (generated, vendored,
+  `export-ignore`) without moving, or skipped for a measuring error or parse limit where the walk
+  reads it, drops its pairs with nothing in `unknown`.
 - [ ] Choose the projects (candidates: those of `scripts/github-prs/outcomes`), `T`, and dataset
   versions; record languages the measures cannot read.
 - [ ] Confirm the readings above and README's "Choices to confirm before the freeze".

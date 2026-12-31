@@ -72,6 +72,16 @@ read the function). Places are the parent's.
   submodule or a link, or under one) says nothing about its functions. One of them is `unread`
   rather than `gone`, and a pair is `ambiguous` rather than `member_deleted`, with `unread` in
   `unknown`, unless its other function is gone from a file that was read.
+- The same holds for a function the change may have **moved** into a file fp does not read: a code
+  file it added or modified, and skips (by name, by content, by `export-ignore` or because it fails
+  to measure), that newly has a function of that name or a copy of it (or
+  that can't be parsed whole, for any function of its language), or a deleted file whose exact
+  bytes it put at such a path, in any extension. That is a reason not to call it gone, not proof it
+  is the same function: `removes_copies` is `null` even if it was in fact deleted. A file that
+  already held the function before is no such reason. **Not seen:** a move that also edits the file
+  into an extension fp does not know, one that renames and rewrites the function, and one into a
+  file the change leaves untouched; these still read as deleted. When a function is gone, the
+  skipped files are parsed whole to look for it, which is slow for a large minified bundle.
 
 ## Limits
 
@@ -85,7 +95,8 @@ read the function). Places are the parent's.
   `diverged`. Read it as evidence, not proof.
 - `members` follows the measure: an edited function left too short for the clone search, or
   deleted, is not one, and `missed` is then `false`, not `null`. `removal` still lists its pairs.
-- `missed` is null on any parse error in a changed file, which is stricter than `copies_missed`.
+- `missed` is null on any parse error in a changed file, which is stricter than `copies_missed`,
+  and when a pair went `unread`.
 - A function now too short for the clone search is followed by its name; unnamed functions
   (`<anonymous>`) or repeated names that cannot be told apart give `ambiguous`.
 - The measure's own faults carry over: note 36 found `copies_missed` right in 2 of 9 places, and

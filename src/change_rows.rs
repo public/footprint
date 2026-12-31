@@ -37,6 +37,8 @@ pub(crate) struct Differing {
     pub(crate) path: String,
     pub(crate) old: Option<String>,
     pub(crate) new: Option<String>,
+    /// The new side is a symbolic link: its blob names a file and holds no code.
+    pub(crate) link: bool,
 }
 
 /// The paths that differ between `parent` and `commit`, with the blob each side holds (git
@@ -78,6 +80,7 @@ pub(crate) fn differing(repo: &Path, parent: &str, commit: &str) -> Result<Vec<D
             path: String::from_utf8_lossy(path).into_owned(),
             old: side(old_mode, old),
             new: side(new_mode, new),
+            link: *new_mode == "120000",
         });
     }
     Ok(found)
@@ -213,6 +216,12 @@ struct Prepared {
     /// Code files the result holds at a path that the walk would not measure, or that became
     /// [no file](made_no_file): in `edits`, as if deleted.
     unmeasured: HashSet<String>,
+    /// Code files the change added or modified that the walk would not measure, as they were and
+    /// are: a function gone from elsewhere may have gone there.
+    skipped: Vec<Edit>,
+    /// Deleted code files, by their role, whose very bytes the change put at a path that is not
+    /// read.
+    moved_unread: HashSet<String>,
     result_pack: Packaging,
     parent_pack: Packaging,
 }
@@ -261,6 +270,13 @@ fn prepare(
     let visible = crate::walk::Visible::new(&root, &tf.exclude, tf.left_out.clone())?;
     let mut edits = Vec::new();
     let mut unmeasured = HashSet::new();
+    let mut skipped = Vec::new();
+    // The blobs put at paths that are not read, and those deleted code files held.
+    let mut put_unread = HashSet::new();
+    let mut deleted = Vec::new();
+    // What the walk of the result measured: it leaves out more than `visible` tells (a file
+    // `export-ignore` keeps out of the tree, one that fails to measure).
+    let listed: HashSet<&str> = tf.files.iter().map(|f| f.path.as_str()).collect();
     // Metadata and scripts that changed, with their bytes at the parent.
     let mut packaging = Vec::new();
     let mut differ = differing(repo, parent, commit)?;
@@ -269,6 +285,7 @@ fn prepare(
         path: path.clone(),
         old: Some(blob.clone()),
         new: None,
+        link: false,
     }));
     for d in differ {
         let rel = Path::new(&d.path);
@@ -278,6 +295,12 @@ fn prepare(
             "pyproject.toml" | "setup.py" | "setup.cfg" | "package.json"
         );
         let bare = rel.extension().is_none();
+        if !is_code
+            && !d.link
+            && let Some(new) = &d.new
+        {
+            put_unread.insert(new.clone());
+        }
         // Only what is read: code, the packaging files, files that may be scripts.
         if !is_code && !metadata && !bare {
             continue;
@@ -288,15 +311,31 @@ fn prepare(
             let before = visible.keep(rel, before.clone());
             let new = blob(&mut state.blobs, d.new.as_ref())?;
             let held = new.is_some() || no_longer_files.iter().any(|(p, _)| *p == d.path);
-            let after = visible.keep(rel, new);
+            let path = crate::walk::tidy(&root.join(&d.path))
+                .to_string_lossy()
+                .into_owned();
+            let after = visible.keep(rel, new.clone());
             if held && after.is_none() {
                 unmeasured.insert(d.path.clone());
             }
+            if !d.link
+                && (after.is_none() || !listed.contains(path.as_str()))
+                && let (Some(sha), Some(new)) = (&d.new, new)
+            {
+                put_unread.insert(sha.clone());
+                skipped.push(Edit {
+                    path: path.clone(),
+                    role: d.path.clone(),
+                    before: blob(&mut state.blobs, d.old.as_ref())?,
+                    after: Some(new),
+                });
+            }
+            if !held && let (Some(sha), Some(_)) = (&d.old, &before) {
+                deleted.push((d.path.clone(), sha.clone()));
+            }
             if before.is_some() || after.is_some() {
                 edits.push(Edit {
-                    path: crate::walk::tidy(&root.join(&d.path))
-                        .to_string_lossy()
-                        .into_owned(),
+                    path,
                     role: d.path.clone(),
                     before,
                     after,
@@ -309,6 +348,11 @@ fn prepare(
             packaging.push((d.path.clone(), visible.keep(rel, before)));
         }
     }
+    let moved_unread = deleted
+        .into_iter()
+        .filter(|(_, sha)| put_unread.contains(sha))
+        .map(|(path, _)| path)
+        .collect();
     let mut result_pack = Packaging::read(&root);
     result_pack.scripts = crate::dead::scripts::read(&tf.bare);
     let parent_pack = change::parent_packaging(
@@ -323,6 +367,8 @@ fn prepare(
         tf,
         edits,
         unmeasured,
+        skipped,
+        moved_unread,
         result_pack,
         parent_pack,
     }))
@@ -354,7 +400,9 @@ impl Exposures {
         let unread = prepared
             .edits
             .iter()
-            .filter(|e| prepared.unmeasured.contains(&e.role))
+            .filter(|e| {
+                prepared.unmeasured.contains(&e.role) || prepared.moved_unread.contains(&e.role)
+            })
             .map(|e| e.path.clone())
             .collect();
         Ok(change::measure_exposures(
@@ -363,6 +411,7 @@ impl Exposures {
             &prepared.setup(&read),
             &crate::walk::tidy(&prepared.root),
             &unread,
+            &prepared.skipped,
         ))
     }
 }

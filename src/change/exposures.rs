@@ -6,7 +6,7 @@
 //! to each copy; the copies the change removed; the dead definitions the changed files already
 //! held; and, when a copy was left out, the parent's functions a comparator can be drawn from.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -14,7 +14,7 @@ use big_code_analysis::tree_sitter::Parser;
 use rayon::prelude::*;
 use serde::Serialize;
 
-use super::{Changed, DeadDef, Diff, Env, Setup, sweep_side};
+use super::{Changed, DeadDef, Diff, Edit, Env, Setup, Skipped, sweep_side};
 use crate::clones::{self, index};
 use crate::lang::Language;
 use crate::measure::FileMetrics;
@@ -175,6 +175,11 @@ pub(super) struct Collect<'a> {
     pub(super) root: &'a Path,
     /// The files, by their path, that the result holds but that are no longer read.
     pub(super) unread: &'a HashSet<String>,
+    /// The files the change added or modified that are not read; they are measured only once a
+    /// function is gone, and each function is looked for only once.
+    pub(super) skipped: &'a [Edit],
+    pub(super) measured: OnceCell<Vec<Skipped>>,
+    pub(super) went_unread: RefCell<HashMap<usize, bool>>,
     pub(super) out: Option<Exposure>,
 }
 
@@ -670,6 +675,21 @@ impl Collect<'_> {
 
         let case: HashMap<(usize, usize), bool> =
             v.cases.iter().map(|&(f, p, left)| ((f, p), left)).collect();
+        // Whether a parent function that is in no file read may be in one that is not: its own
+        // file, or one the change put it in.
+        let hidden = |e: usize| {
+            self.unread.contains(&v.file_of(e).0.path)
+                || v.image(e).is_none()
+                    && *self.went_unread.borrow_mut().entry(e).or_insert_with(|| {
+                        let skipped = self.measured.get_or_init(|| {
+                            self.skipped
+                                .iter()
+                                .map(|s| Skipped::of(v.setup, s))
+                                .collect()
+                        });
+                        went_unread(v, skipped, e)
+                    })
+        };
         let mut members = Vec::new();
         for &f in v.edits_of.keys() {
             let Some(found) = v.partners.get(&f).filter(|l| !l.is_empty()) else {
@@ -681,11 +701,7 @@ impl Collect<'_> {
                     let state = match case.get(&(f, *p)) {
                         Some(true) => PartnerState::Omitted,
                         Some(false) => PartnerState::CoEdited,
-                        None if v.image(*p).is_none()
-                            && self.unread.contains(&v.file_of(*p).0.path) =>
-                        {
-                            PartnerState::Unread
-                        }
+                        None if v.image(*p).is_none() && hidden(*p) => PartnerState::Unread,
                         None if v.image(*p).is_none() => PartnerState::Gone,
                         None if pair.shared.is_empty() => PartnerState::Unaligned,
                         None if v.unread.contains(&(f, *p)) => PartnerState::Unread,
@@ -722,12 +738,6 @@ impl Collect<'_> {
         };
         let omitted = in_state(PartnerState::Omitted);
         let co_edited = in_state(PartnerState::CoEdited);
-        let missed = if !omitted.is_empty() {
-            Some(true)
-        } else {
-            unknown.is_empty().then_some(false)
-        };
-
         // The clone pairs of the parent with an end in a changed file.
         let mut defined = Defined::new();
         for &f in v.result {
@@ -750,10 +760,7 @@ impl Collect<'_> {
                     .contains(&function.start_line)
         };
         // Gone from a file that was read, not only from sight.
-        let gone = |e: usize| {
-            !self.unread.contains(&v.file_of(e).0.path)
-                && matches!(v.image_function(e), Image::Deleted)
-        };
+        let gone = |e: usize| !hidden(e) && matches!(v.image_function(e), Image::Deleted);
         let mut seen = BTreeSet::new();
         let mut pairs = Vec::new();
         for &p in v.parent_changed {
@@ -786,6 +793,12 @@ impl Collect<'_> {
             .any(|p| matches!(p.state, PairState::MemberDeleted | PairState::SharedCall));
         let unsure = pairs.iter().any(|p| p.state == PairState::Ambiguous)
             || unknown.iter().any(|u| u.starts_with("parse_error:"));
+        // After the pairs: one that went unread leaves what was missed unknown too.
+        let missed = if !omitted.is_empty() {
+            Some(true)
+        } else {
+            unknown.is_empty().then_some(false)
+        };
         if !removes && unsure {
             unknown.insert("removal".to_owned());
         }
@@ -810,6 +823,45 @@ impl Collect<'_> {
             unknown: unknown.into_iter().collect(),
         });
     }
+}
+
+/// Whether the change may have put the parent function `e` into a file that is not read: one it
+/// added or modified has, newly, a function of its name or a copy of it. That is no proof it is
+/// the same function, only a reason not to say it is gone. So is a file that can't be read
+/// whole, of its language.
+fn went_unread(v: &View, skipped: &[Skipped], e: usize) -> bool {
+    let (file, at) = v.file_of(e);
+    let name = &file.functions[at].name;
+    let entry = &v.env.entries[e];
+    skipped
+        .iter()
+        .filter(|s| s.language.family() == file.language.family())
+        .any(|s| {
+            let Some(after) = &s.after else { return true };
+            let named = |f: &FileMetrics| f.functions.iter().filter(|g| &g.name == name).count();
+            let before = s.before.as_ref();
+            if !name.ends_with("<anonymous>") && named(after) > before.map_or(0, named) {
+                return true;
+            }
+            // The copies of it a file holds, by their tokens. One more of any of them than it
+            // held is new there, whatever copies it had. Numbered past every file of the
+            // index, so that neither holds the other.
+            let copies = |f: &FileMetrics| {
+                let mut found: HashMap<Vec<u32>, usize> = HashMap::new();
+                for other in
+                    clones::entries_of(std::iter::once((v.env.files.len(), f)), v.env.params)
+                {
+                    if clones::confirm(entry, &other, v.env.params, None, &mut None).is_some() {
+                        *found.entry(other.tokens.ids.clone()).or_default() += 1;
+                    }
+                }
+                found
+            };
+            let held = before.map(copies).unwrap_or_default();
+            copies(after)
+                .iter()
+                .any(|(ids, n)| held.get(ids).is_none_or(|had| had < n))
+        })
 }
 
 fn candidates(root: &Path, v: &View, omitted: &[Function]) -> Vec<Candidate> {

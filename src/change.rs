@@ -543,11 +543,15 @@ pub fn measure_exposures(
     setup: &Setup,
     root: &Path,
     unread: &HashSet<String>,
+    skipped: &[Edit],
 ) -> Result<(Change, exposures::Exposure)> {
     let files: Vec<&FileMetrics> = result.iter().collect();
     let mut collect = exposures::Collect {
         root,
         unread,
+        skipped,
+        measured: Default::default(),
+        went_unread: Default::default(),
         out: None,
     };
     let change = measure_core(
@@ -560,6 +564,29 @@ pub fn measure_exposures(
     )?;
     let exposure = collect.out.context("no exposure was collected")?;
     Ok((change, exposure))
+}
+
+/// The two versions of a file the change added or modified and the walk does not read.
+struct Skipped {
+    language: Language,
+    before: Option<FileMetrics>,
+    /// `None`: it can't be read whole, so what it took in can't be told.
+    after: Option<FileMetrics>,
+}
+
+impl Skipped {
+    fn of(setup: &Setup, edit: &Edit) -> Skipped {
+        let (language, grammar) = Language::of(Path::new(&edit.path)).expect("a code file");
+        let read = |code: &Option<Vec<u8>>| {
+            let file = measured(setup, edit, language, grammar, code.as_deref()?).ok()?;
+            file.parse_error.is_none().then_some(file)
+        };
+        Skipped {
+            language,
+            before: read(&edit.before),
+            after: read(&edit.after),
+        }
+    }
 }
 
 /// Where each of `targets`, functions of changed files at the parent, is in the result
@@ -590,6 +617,23 @@ type Viewer<'a> = dyn for<'v, 'e> FnMut(&exposures::View<'v, 'e>) + 'a;
 
 /// The tokens of a function of a file with the literals' text kept, by the file's slot.
 type Kept = (u32, Vec<clones::tokens::FnTokens>);
+
+/// One version of the file `edit` is about, measured.
+fn measured(
+    setup: &Setup,
+    edit: &Edit,
+    language: Language,
+    grammar: big_code_analysis::LANG,
+    code: &[u8],
+) -> Result<FileMetrics> {
+    let (role, path) = (Path::new(&edit.role), Path::new(&edit.path));
+    measure::measure_file(
+        path,
+        role,
+        code,
+        &setup.tests.inputs(language, grammar, role, path, true),
+    )
+}
 
 fn measure_core(
     result: &[&FileMetrics],
@@ -628,19 +672,7 @@ fn measure_core(
             edit.before
                 .as_ref()
                 .map(|b| {
-                    measure::measure_file(
-                        Path::new(&edit.path),
-                        Path::new(&edit.role),
-                        b,
-                        &setup.tests.inputs(
-                            *language,
-                            grammar,
-                            Path::new(&edit.role),
-                            Path::new(&edit.path),
-                            true,
-                        ),
-                    )
-                    .with_context(|| {
+                    measured(setup, edit, *language, grammar, b).with_context(|| {
                         format!("{}: its version at the parent can't be measured", edit.path)
                     })
                 })

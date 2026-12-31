@@ -627,3 +627,133 @@ fn a_copy_that_is_no_longer_read_is_not_removed() {
     assert_eq!(pair_states(&record), ["member_deleted"], "{record}");
     assert_eq!(record["exposure"]["removal"]["removes_copies"], true);
 }
+
+#[test]
+fn a_copy_moved_to_where_it_is_not_read_is_not_removed() {
+    let b = total("total_b", "");
+    let generated = format!("# @generated\n{b}");
+    let renamed = format!("# @generated\n{}", total("total_moved", ""));
+    let reworked = format!("# @generated\n{}", total("total_b", EXTRA));
+    let small = "# @generated\ndef total_b(items, limit):\n    return limit\n";
+    // Where the copy goes, and what it says there; `b.py` is deleted.
+    let moves: [(&str, &str); 8] = [
+        ("vendor/b.py", &b),
+        (".hidden/b.py", &b),
+        ("b.txt", &b),
+        ("b_gen.py", &generated),
+        ("vendor/c.py", &renamed),
+        ("b_gen.py", &reworked),
+        ("b_gen.py", small),
+        // A generated file that was there takes it in.
+        ("old_gen.py", &format!("# @generated\nX = 1\n\n\n{b}")),
+    ];
+    for (to, text) in moves {
+        for edit in [false, true] {
+            let record = after_two_copies(edit, |r, _| {
+                std::fs::create_dir_all(r.root.join(to).parent().unwrap()).unwrap();
+                r.write(to, text);
+                git(&r.root, &["rm", "-q", "lib/b.py"]);
+                git(&r.root, &["add", to]);
+            });
+            let case = format!("{to} {edit} {text:.40}: {record}");
+            let e = &record["exposure"];
+            assert_eq!(e["removal"]["removes_copies"], Value::Null, "{case}");
+            assert_eq!(pair_states(&record), ["ambiguous"], "{case}");
+            assert_eq!(e["unknown"], json!(["removal", "unread"]), "{case}");
+            if edit {
+                assert_eq!(e["members"][0]["partners"][0]["state"], "unread", "{case}");
+                assert_eq!(e["missed"], Value::Null, "{case}");
+            }
+        }
+    }
+
+    // A readable move is followed, and a deletion is one beside a skipped file that does not
+    // hold the function: new and unrelated, or one that held it before.
+    let moved = after_two_copies(false, |r, _| {
+        r.write("c.py", &b);
+        git(&r.root, &["rm", "-q", "lib/b.py"]);
+        git(&r.root, &["add", "c.py"]);
+    });
+    assert!(pair_states(&moved).is_empty(), "{moved}");
+    assert_eq!(moved["exposure"]["removal"]["removes_copies"], false);
+    let unrelated = format!("# @generated\n{}", other("load", "table"));
+    let record = after_two_copies(false, |r, _| {
+        r.write("gen.py", &unrelated);
+        r.write("notes.txt", "gone\n");
+        git(&r.root, &["rm", "-q", "lib/b.py"]);
+        git(&r.root, &["add", "gen.py", "notes.txt"]);
+    });
+    assert_eq!(pair_states(&record), ["member_deleted"], "{record}");
+    assert_eq!(record["exposure"]["removal"]["removes_copies"], true);
+    assert_eq!(record["exposure"]["unknown"], json!([]), "{record}");
+}
+
+#[test]
+fn a_skipped_file_that_cannot_be_read_whole_leaves_its_language_unknown() {
+    let broken = "# @generated\ndef (:\n    ][\n";
+    for (to, states, removes) in [
+        ("gen.py", "ambiguous", Value::Null),
+        // Python does not go into TypeScript.
+        ("gen.ts", "member_deleted", Value::Bool(true)),
+    ] {
+        let record = after_two_copies(false, |r, _| {
+            r.write(to, broken);
+            git(&r.root, &["rm", "-q", "lib/b.py"]);
+            git(&r.root, &["add", to]);
+        });
+        assert_eq!(pair_states(&record), [states], "{to}: {record}");
+        let e = &record["exposure"];
+        assert_eq!(e["removal"]["removes_copies"], removes, "{to}: {record}");
+    }
+}
+
+#[test]
+fn a_move_the_tree_export_or_a_holding_file_hides_is_not_a_removal() {
+    // `export-ignore` keeps the destination out of the tree that is measured.
+    let record = after_two_copies(false, |r, _| {
+        r.write(".gitattributes", "gen/** export-ignore\n");
+        std::fs::create_dir_all(r.root.join("gen")).unwrap();
+        r.write("gen/b.py", &total("total_moved", EXTRA));
+        git(&r.root, &["rm", "-q", "lib/b.py"]);
+        git(&r.root, &["add", ".gitattributes", "gen/b.py"]);
+    });
+    assert_eq!(pair_states(&record), ["ambiguous"], "{record}");
+    assert_eq!(
+        record["exposure"]["unknown"],
+        json!(["removal", "unread"]),
+        "{record}"
+    );
+
+    // The skipped file held a copy already, and holds one more: renamed on the way.
+    let repo = Repo::new();
+    std::fs::create_dir(repo.root.join("vendor")).unwrap();
+    repo.write("a.py", &total("total_a", ""));
+    repo.write("b.py", &total("total_b", ""));
+    repo.write("vendor/x.py", &total("total_x", ""));
+    repo.commit("base");
+    repo.remove("b.py");
+    repo.write(
+        "vendor/x.py",
+        &format!("{}\n\n{}", total("total_x", ""), total("total_moved", "")),
+    );
+    let head = repo.commit("vendor b");
+    let out = repo.extract(&head);
+    let record: Value = serde_json::from_str(out.lines().nth(2).unwrap()).unwrap();
+    assert_eq!(pair_states(&record), ["ambiguous"], "{record}");
+}
+
+#[test]
+fn a_vendored_copy_that_was_there_before_hides_no_deletion() {
+    let repo = Repo::new();
+    std::fs::create_dir(repo.root.join("vendor")).unwrap();
+    repo.write("a.py", &total("total_a", ""));
+    repo.write("b.py", &total("total_b", ""));
+    repo.write("vendor/b.py", &total("total_b", ""));
+    repo.commit("base");
+    repo.remove("b.py");
+    repo.write("vendor/b.py", &format!("{}\nX = 1\n", total("total_b", "")));
+    let head = repo.commit("delete b, touch the vendored one");
+    let out = repo.extract(&head);
+    let record: Value = serde_json::from_str(out.lines().nth(2).unwrap()).unwrap();
+    assert_eq!(pair_states(&record), ["member_deleted"], "{record}");
+}
