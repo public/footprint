@@ -173,6 +173,8 @@ pub struct Exposure {
 /// Collects one change's [`Exposure`]; `root` is the tree the files were measured in.
 pub(super) struct Collect<'a> {
     pub(super) root: &'a Path,
+    /// The files, by their path, that the result holds but that are no longer read.
+    pub(super) unread: &'a HashSet<String>,
     pub(super) out: Option<Exposure>,
 }
 
@@ -679,6 +681,11 @@ impl Collect<'_> {
                     let state = match case.get(&(f, *p)) {
                         Some(true) => PartnerState::Omitted,
                         Some(false) => PartnerState::CoEdited,
+                        None if v.image(*p).is_none()
+                            && self.unread.contains(&v.file_of(*p).0.path) =>
+                        {
+                            PartnerState::Unread
+                        }
                         None if v.image(*p).is_none() => PartnerState::Gone,
                         None if pair.shared.is_empty() => PartnerState::Unaligned,
                         None if v.unread.contains(&(f, *p)) => PartnerState::Unread,
@@ -742,6 +749,11 @@ impl Collect<'_> {
                     })
                     .contains(&function.start_line)
         };
+        // Gone from a file that was read, not only from sight.
+        let gone = |e: usize| {
+            !self.unread.contains(&v.file_of(e).0.path)
+                && matches!(v.image_function(e), Image::Deleted)
+        };
         let mut seen = BTreeSet::new();
         let mut pairs = Vec::new();
         for &p in v.parent_changed {
@@ -749,9 +761,13 @@ impl Collect<'_> {
                 if !seen.insert((p.min(q), p.max(q))) {
                     continue;
                 }
-                let Some((state, callee)) = v.pair_state(p, q, &defined, &is_free) else {
+                let Some((mut state, callee)) = v.pair_state(p, q, &defined, &is_free) else {
                     continue;
                 };
+                if state == PairState::MemberDeleted && !gone(p) && !gone(q) {
+                    state = PairState::Ambiguous;
+                    unknown.insert("unread".to_owned());
+                }
                 let (mut a, mut b) = (entry_function(p), entry_function(q));
                 if b < a {
                     std::mem::swap(&mut a, &mut b);

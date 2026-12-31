@@ -6,7 +6,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use footprint::exposures::{Options, extract};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 struct Scratch(PathBuf);
 
@@ -509,4 +509,121 @@ fn the_head_must_be_a_full_commit_id() {
             "{bad}"
         );
     }
+}
+
+/// The exposure record of the change that `alter` makes after two copies, `a.py` and
+/// `lib/b.py`, were committed.
+fn after_two_copies(edit: bool, alter: impl Fn(&Repo, &str)) -> Value {
+    let repo = Repo::new();
+    std::fs::create_dir(repo.root.join("lib")).unwrap();
+    repo.write("a.py", &total("total_a", ""));
+    repo.write("lib/b.py", &total("total_b", ""));
+    let base = repo.commit("base");
+    if edit {
+        repo.write("a.py", &total("total_a", EXTRA));
+        git(&repo.root, &["add", "a.py"]);
+    }
+    alter(&repo, &base);
+    git(&repo.root, &["commit", "-q", "-m", "change"]);
+    let head = git(&repo.root, &["rev-parse", "HEAD"]);
+    let out = repo.extract(&head);
+    serde_json::from_str(out.lines().nth(2).unwrap()).unwrap()
+}
+
+/// Puts a submodule or a link (`mode`) in the index at `at`, where a file or directory was.
+fn make_no_file(repo: &Repo, mode: &str, object: &str, at: &str) {
+    git(&repo.root, &["rm", "-q", "-r", "--cached", at]);
+    let entry = format!("{mode},{object},{at}");
+    git(
+        &repo.root,
+        &["update-index", "--add", "--cacheinfo", &entry],
+    );
+}
+
+#[test]
+fn a_copy_that_is_no_longer_read_is_not_removed() {
+    let b = total("total_b", "");
+    let write = |repo: &Repo, text: &str| {
+        repo.write("lib/b.py", text);
+        git(&repo.root, &["add", "lib/b.py"]);
+    };
+    let link = |repo: &Repo| {
+        repo.write("target", "../a.py");
+        let object = git(&repo.root, &["hash-object", "-w", "target"]);
+        repo.remove("target");
+        object
+    };
+    type Alter<'a> = Box<dyn Fn(&Repo, &str) + 'a>;
+    let cases: Vec<(&str, Alter)> = vec![
+        (
+            "generated",
+            Box::new(|r, _| write(r, &format!("# @generated\n{b}"))),
+        ),
+        (
+            "long",
+            Box::new(|r, _| write(r, &format!("{b}\nT = \"{}\"\n", "x".repeat(200_000)))),
+        ),
+        (
+            "submodule",
+            Box::new(|r, base| make_no_file(r, "160000", base, "lib/b.py")),
+        ),
+        (
+            "symlink",
+            Box::new(|r, _| make_no_file(r, "120000", &link(r), "lib/b.py")),
+        ),
+        (
+            "in a submodule",
+            Box::new(|r, base| make_no_file(r, "160000", base, "lib")),
+        ),
+        (
+            "behind a link",
+            Box::new(|r, _| make_no_file(r, "120000", &link(r), "lib")),
+        ),
+        (
+            "ignored submodule",
+            Box::new(|r, base| {
+                r.write(
+                    ".gitmodules",
+                    "[submodule \"m\"]\n\tpath = lib\n\turl = ./m\n\tignore = all\n",
+                );
+                git(&r.root, &["add", ".gitmodules"]);
+                make_no_file(r, "160000", base, "lib");
+            }),
+        ),
+    ];
+    for (name, alter) in &cases {
+        for edit in [false, true] {
+            let record = after_two_copies(edit, alter);
+            let case = format!("{name} {edit}: {record}");
+            assert_eq!(record["status"], "measured", "{case}");
+            let e = &record["exposure"];
+            assert_eq!(e["removal"]["removes_copies"], Value::Null, "{case}");
+            assert_eq!(pair_states(&record), ["ambiguous"], "{case}");
+            assert_eq!(e["unknown"], json!(["removal", "unread"]), "{case}");
+            if edit {
+                assert_eq!(e["members"][0]["partners"][0]["state"], "unread", "{case}");
+                assert_eq!(e["missed"], Value::Null, "{case}");
+            }
+        }
+    }
+
+    // A deletion is one, also beside a submodule that is new.
+    for edit in [false, true] {
+        let record = after_two_copies(edit, |r, base| {
+            git(&r.root, &["rm", "-q", "lib/b.py"]);
+            let entry = format!("160000,{base},m");
+            git(&r.root, &["update-index", "--add", "--cacheinfo", &entry]);
+        });
+        assert_eq!(pair_states(&record), ["member_deleted"], "{record}");
+        let e = &record["exposure"];
+        assert_eq!(e["removal"]["removes_copies"], true, "{record}");
+        assert_eq!(e["unknown"], json!([]), "{record}");
+    }
+    // And so is one whose copy stops being read in the same change.
+    let record = after_two_copies(false, |r, _| {
+        git(&r.root, &["rm", "-q", "a.py"]);
+        write(r, &format!("# @generated\n{b}"));
+    });
+    assert_eq!(pair_states(&record), ["member_deleted"], "{record}");
+    assert_eq!(record["exposure"]["removal"]["removes_copies"], true);
 }

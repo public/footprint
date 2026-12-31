@@ -542,9 +542,14 @@ pub fn measure_exposures(
     edits: &[Edit],
     setup: &Setup,
     root: &Path,
+    unread: &HashSet<String>,
 ) -> Result<(Change, exposures::Exposure)> {
     let files: Vec<&FileMetrics> = result.iter().collect();
-    let mut collect = exposures::Collect { root, out: None };
+    let mut collect = exposures::Collect {
+        root,
+        unread,
+        out: None,
+    };
     let change = measure_core(
         &files,
         edits,

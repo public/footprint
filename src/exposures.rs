@@ -10,7 +10,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 
 use crate::change::exposures::Exposure;
-use crate::change_rows::{Exposures, differing};
+use crate::change_rows::{Exposures, differing, made_no_file};
 use crate::lang::Language;
 
 pub const SCHEMA: &str = "fp-copy-exposures/1";
@@ -146,7 +146,8 @@ pub fn extract(repo: &Path, options: &Options, out: &mut impl Write) -> Result<(
             Some(parent)
                 if !differing(repo, parent, change)?
                     .iter()
-                    .any(|d| Language::of(Path::new(&d.path)).is_some()) =>
+                    .any(|d| Language::of(Path::new(&d.path)).is_some())
+                    && made_no_file(repo, parent, change)?.is_empty() =>
             {
                 Status::NoCode
             }

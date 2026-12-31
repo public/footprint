@@ -149,13 +149,69 @@ impl ChangeState {
     }
 }
 
+/// The code files of `parent` that `commit` turns into a submodule or a link, or puts under
+/// one, each with the blob it held: [`differing`] leaves them out or calls them deleted, though
+/// what they held is only no longer read. `ignore` can hide a submodule from git's diff: not here.
+pub(crate) fn made_no_file(
+    repo: &Path,
+    parent: &str,
+    commit: &str,
+) -> Result<Vec<(String, String)>> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args([
+            "diff-tree",
+            "-r",
+            "--no-renames",
+            "--ignore-submodules=none",
+        ])
+        .args(["--raw", "-z", parent, commit])
+        .output()
+        .context("running git diff-tree")?;
+    anyhow::ensure!(
+        out.status.success(),
+        "git diff-tree {parent} {commit} failed"
+    );
+    let mut fields = out.stdout.split(|&b| b == 0).filter(|f| !f.is_empty());
+    let mut no_files = HashSet::new();
+    let mut were = Vec::new();
+    while let Some(meta) = fields.next() {
+        let meta = String::from_utf8_lossy(meta);
+        let path = fields.next().context("git diff-tree: a path is missing")?;
+        let path = String::from_utf8_lossy(path).into_owned();
+        let parts: Vec<&str> = meta.trim_start_matches(':').split(' ').collect();
+        let [old_mode, new_mode, old, ..] = parts.as_slice() else {
+            anyhow::bail!("git diff-tree: unexpected line {meta:?}");
+        };
+        let no_file = matches!(*new_mode, "160000" | "120000");
+        if no_file {
+            no_files.insert(path.clone());
+        }
+        if old_mode.starts_with("100")
+            && (no_file || *new_mode == "000000")
+            && crate::lang::Language::of(Path::new(&path)).is_some()
+        {
+            were.push((path, old.to_string()));
+        }
+    }
+    // A file that is one of them, or lies in a directory that is now one.
+    were.retain(|(path, _)| {
+        no_files.contains(path)
+            || path
+                .match_indices('/')
+                .any(|(at, _)| no_files.contains(&path[..at]))
+    });
+    Ok(were)
+}
+
 /// A change's result tree, measured, and the changed files' bytes before and after.
 struct Prepared {
     root: std::path::PathBuf,
     tf: crate::project::TreeFiles,
     edits: Vec<Edit>,
-    /// Code files the result holds at a path that the walk would not measure: in `edits`, as
-    /// if deleted.
+    /// Code files the result holds at a path that the walk would not measure, or that became
+    /// [no file](made_no_file): in `edits`, as if deleted.
     unmeasured: HashSet<String>,
     result_pack: Packaging,
     parent_pack: Packaging,
@@ -182,6 +238,7 @@ fn prepare(
     state: &mut ChangeState,
     commit: &str,
     parent: &str,
+    no_longer_files: &[(String, String)],
 ) -> Result<Result<Prepared>> {
     let root = (|| -> Result<std::path::PathBuf> {
         crate::mine::join::check_revision(commit)?;
@@ -206,7 +263,14 @@ fn prepare(
     let mut unmeasured = HashSet::new();
     // Metadata and scripts that changed, with their bytes at the parent.
     let mut packaging = Vec::new();
-    for d in differing(repo, parent, commit)? {
+    let mut differ = differing(repo, parent, commit)?;
+    differ.retain(|d| no_longer_files.iter().all(|(path, _)| *path != d.path));
+    differ.extend(no_longer_files.iter().map(|(path, blob)| Differing {
+        path: path.clone(),
+        old: Some(blob.clone()),
+        new: None,
+    }));
+    for d in differ {
         let rel = Path::new(&d.path);
         let is_code = crate::lang::Language::of(rel).is_some();
         let metadata = matches!(
@@ -223,7 +287,7 @@ fn prepare(
             // The walk's own answer: a file it would not have measured is not there.
             let before = visible.keep(rel, before.clone());
             let new = blob(&mut state.blobs, d.new.as_ref())?;
-            let held = new.is_some();
+            let held = new.is_some() || no_longer_files.iter().any(|(p, _)| *p == d.path);
             let after = visible.keep(rel, new);
             if held && after.is_none() {
                 unmeasured.insert(d.path.clone());
@@ -281,16 +345,24 @@ impl Exposures {
 
     pub(crate) fn one(&mut self, commit: &str, parent: &str) -> Result<Result<(Change, Exposure)>> {
         let label = self.repo.to_string_lossy().into_owned();
-        let prepared = match prepare(&self.repo, &label, &mut self.state, commit, parent)? {
+        let lost = made_no_file(&self.repo, parent, commit)?;
+        let prepared = match prepare(&self.repo, &label, &mut self.state, commit, parent, &lost)? {
             Ok(p) => p,
             Err(e) => return Ok(Err(e)),
         };
         let read = |path: &str| std::fs::read(path).ok();
+        let unread = prepared
+            .edits
+            .iter()
+            .filter(|e| prepared.unmeasured.contains(&e.role))
+            .map(|e| e.path.clone())
+            .collect();
         Ok(change::measure_exposures(
             &prepared.tf.files,
             &prepared.edits,
             &prepared.setup(&read),
             &crate::walk::tidy(&prepared.root),
+            &unread,
         ))
     }
 }
@@ -304,7 +376,7 @@ impl Exposures {
         targets: &[change::follow::Target],
     ) -> Result<Result<Vec<change::follow::Found>>> {
         let label = self.repo.to_string_lossy().into_owned();
-        let prepared = match prepare(&self.repo, &label, &mut self.state, commit, parent)? {
+        let prepared = match prepare(&self.repo, &label, &mut self.state, commit, parent, &[])? {
             Ok(p) => p,
             Err(e) => return Ok(Err(e)),
         };
@@ -341,7 +413,7 @@ fn one(
     commit: &str,
     parent: &str,
 ) -> Result<ChangeRow> {
-    let prepared = prepare(repo, label, state, commit, parent)??;
+    let prepared = prepare(repo, label, state, commit, parent, &[])??;
     let read = |path: &str| std::fs::read(path).ok();
     let (mut change, links) =
         change::measure_with_links(&prepared.tf.files, &prepared.edits, &prepared.setup(&read))?;

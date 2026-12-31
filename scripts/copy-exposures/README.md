@@ -65,6 +65,10 @@ read the function). Places are the parent's.
   `edited_group`. Where each lies and how often it changed before is left to the matching step
   (paths, and git history before the change).
 - `unknown`: why something above is null (`parse_error:PATH`, `unread`, `unaligned`, `removal`).
+- A file the result still holds but fp no longer reads (a generated header, lines too long, now a
+  submodule or a link, or under one) says nothing about its functions. One of them is `unread`
+  rather than `gone`, and a pair is `ambiguous` rather than `member_deleted`, with `unread` in
+  `unknown`, unless its other function is gone from a file that was read.
 
 ## Limits
 
