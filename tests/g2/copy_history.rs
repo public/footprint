@@ -430,6 +430,34 @@ fn a_path_that_was_a_submodule_or_a_link_is_unread() {
 }
 
 #[test]
+fn a_submodule_git_is_told_to_ignore_is_still_seen_to_go() {
+    // Where it goes from: beside the new function, or the function's own path.
+    for at in ["lib", "v.py"] {
+        let (repo, base) = start();
+        repo.write(
+            ".gitmodules",
+            &format!("[submodule \"m\"]\n\tpath = {at}\n\turl = ./m\n\tignore = all\n"),
+        );
+        git(&repo.root, &["add", ".gitmodules"]);
+        let entry = format!("160000,{base},{at}");
+        git(
+            &repo.root,
+            &["update-index", "--add", "--cacheinfo", &entry],
+        );
+        dated(&repo.root, 1, &["commit", "-q", "-m", "a submodule"]);
+        git(&repo.root, &["update-index", "--force-remove", at]);
+        repo.write("v.py", &total("total_a", ""));
+        commit(&repo, 100, "the code out of the submodule");
+        let records = history(&repo, 150, &[place(&repo, "v.py", "total_a")]);
+        assert_eq!(
+            records[0]["unknown"], "incomplete:unread",
+            "{at}: {}",
+            records[0]
+        );
+    }
+}
+
+#[test]
 fn a_creation_in_a_shallow_clone_short_of_the_window_is_unknown() {
     let (repo, _) = start();
     repo.write("x.txt", "x\n");

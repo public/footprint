@@ -165,7 +165,8 @@ def match_project(project, exposures, history_records, chain, shallow, snapshot,
     """The matched sets and the change attrition of one project.
 
     `exposures` are the records of an fp-copy-exposures/1 file, `chain` the first-parent
-    `(id, time)` of its head, oldest first."""
+    `(id, time)` of its head, oldest first. The file must hold one row for each of those
+    commits within its `since` and `until`, and no other."""
     check.check([json.dumps(r) for r in exposures])
     header, *changes, _ = exposures
     need(header.get("schema") == check.SCHEMA, "not " + check.SCHEMA)
@@ -175,12 +176,23 @@ def match_project(project, exposures, history_records, chain, shallow, snapshot,
     start = snapshot - (PERIOD_DAYS + HORIZON_DAYS) * DAY
     end = snapshot - HORIZON_DAYS * DAY
     need(times[-1] <= snapshot, "the head is later than the snapshot time")
-    need(header["since"] is None or header["since"] <= start, "the file starts after the period")
-    need(header["until"] is None or header["until"] >= end, "the file ends before the period")
+    since, until = header["since"], header["until"]
+    need(since is None or since <= start, "the file starts after the period")
+    need(until is None or until >= end, "the file ends before the period")
+    # A shallow clone's oldest commit may have any number of older ones behind it.
+    need(not shallow or times[0] < start, "the clone is shallow and does not reach past the period")
+    wanted = {c for c, t in chain
+              if (since is None or t >= since) and (until is None or t < until)}
     for c in changes:
         at = position.get(c["change"])
         need(at is not None and times[at] == c["time"], f"{c['change']}: not this history")
         need(c["parent"] == (chain[at - 1][0] if at else None), f"{c['change']}: parent")
+        need(c["change"] in wanted, f"{c['change']}: outside the file's since and until")
+    # check.check has refused a repeated change.
+    missing = wanted - {c["change"] for c in changes}
+    if missing:
+        first = min(missing, key=position.get)
+        raise Invalid(f"{len(missing)} commits of the period have no row, the oldest {first}")
     changes.sort(key=lambda c: position[c["change"]])
     history = History(history_records, changes, position, times, shallow)
 
@@ -251,9 +263,13 @@ def match_project(project, exposures, history_records, chain, shallow, snapshot,
                         out["reason"] = "no_candidate_structural"
                     continue
                 if not free:
+                    # Unknown, and not yet drawn: it might have been in the stratum.
+                    unsure = any(p is None and (f["path"], f["name"]) not in used[arm]
+                                 for f, p in pasts)
                     out["reason"] = ("no_candidate_structural" if not structural
-                                     else "candidate_history_unknown" if not known
-                                     else "no_candidate_in_stratum" if not alike
+                                     else "all_used" if alike
+                                     else "candidate_history_unknown" if unsure
+                                     else "no_candidate_in_stratum" if known
                                      else "all_used")
                     continue
                 # One function of a path and name, so that none is drawn twice in one set.

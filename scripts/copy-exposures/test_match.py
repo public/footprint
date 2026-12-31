@@ -46,10 +46,24 @@ def change(at=AT, member=None, candidates=(), removes=False):
                 "unknown": ["removal"] if removes is None else []}}
 
 
-def exposures(*changes):
+def quiet(chain, at):
+    """The row of a commit nothing is measured for."""
+    measures = ("copies_missed", "literal_cases_unread", "edited_any_clone_group",
+                "clone_groups_edited", "exposure")
+    return {"record": "change", "change": chain[at][0],
+            "parent": chain[at - 1][0] if at else None, "time": chain[at][1], "merge": False,
+            "status": "no_code" if at else "root", **dict.fromkeys(measures)}
+
+
+def exposures(*changes, chain=CHAIN, since=None, until=None):
+    """The file of `chain`: `changes` first, then a quiet row for every other commit."""
+    given = {c["change"] for c in changes}
+    rows = [*changes, *[quiet(chain, at) for at, (c, t) in enumerate(chain)
+                        if c not in given and (since is None or t >= since)
+                        and (until is None or t < until)]]
     return [{"record": "header", "schema": match.check.SCHEMA, "fp_version": "0.1.0",
-             "head": CHAIN[-1][0], "since": None, "until": None, "shallow": False},
-            *changes, {"record": "end", "changes": len(changes)}]
+             "head": chain[-1][0], "since": since, "until": until, "shallow": False},
+            *rows, {"record": "end", "changes": len(rows)}]
 
 
 def past(c, f, edits=(), fix=(), born=False, start=0):
@@ -74,7 +88,7 @@ def known(c, *more):
 
 
 def run(changes, functions=None, project="p", snapshot=NOW, chain=CHAIN):
-    return match.match_project(project, exposures(*changes),
+    return match.match_project(project, exposures(*changes, chain=chain),
                                None if functions is None else history(*functions), chain, False,
                                snapshot)
 
@@ -194,10 +208,65 @@ class Tests(unittest.TestCase):
                          ["member_history_unknown", "repeat_within_60_days",
                           "member_history_unknown", "member_history_unknown"])
         self.assertTrue(sets[2]["removal_unknown"])
-        self.assertEqual((attrition["in_period"], attrition["removes_copies"]), (5, 1))
+        self.assertEqual((attrition["measured"], attrition["removes_copies"]), (5, 1))
         # A snapshot at which the last change has not had its 60 days.
         _, attrition = run([first, far], snapshot=CHAIN[-1][1])
-        self.assertEqual(attrition["in_period"], 1)
+        self.assertEqual(attrition["measured"], 1)
+
+    def test_an_unknown_candidate_is_no_empty_stratum(self):
+        c = change(candidates=[plain(1), plain(2)])
+        member, one, two = (c["exposure"]["omitted"] + c["exposure"]["candidates"])
+        other = past(c, one, edits=[5])
+        unsure = {"record": "function", "parent": c["parent"],
+                  "function": {k: two[k] for k in match.PLACE}, "unknown": "ambiguous"}
+        for second, reason in ((unsure, "candidate_history_unknown"),
+                               (past(c, two, edits=[5]), "no_candidate_in_stratum")):
+            sets, attrition = run([c], [past(c, member), other, second])
+            self.assertEqual(sets[0]["comparators"]["reason"], reason)
+            arm = match.summary(sets, attrition)["arms"]["comparators"]
+            self.assertEqual({r: arm[r] for r in match.ARM_REASONS},
+                             {r: int(r == reason) for r in match.ARM_REASONS})
+        # One that could not be drawn again anyway changes nothing.
+        first = change(candidates=[plain(1)])
+        later = change(AT + 1, function("copy2"), [plain(1), plain(2)])
+        unsure_later = {"record": "function", "parent": later["parent"],
+                        "function": {k: one[k] for k in match.PLACE}, "unknown": "ambiguous"}
+        sets, _ = run([first, later], known(first) + [
+            past(later, later["exposure"]["omitted"][0]), unsure_later,
+            past(later, two, edits=[5])])
+        self.assertEqual(sets[1]["comparators"]["reason"], "no_candidate_in_stratum")
+
+    def test_rows_must_be_the_history_of_the_period(self):
+        c = change(candidates=[plain(1)])
+        until, snapshot = CHAIN[-2][1], NOW - 50 * DAY
+
+        def matched(found, at=NOW, shallow=False):
+            end = {"record": "end", "changes": len(found) - 2}
+            return match.match_project("p", [*found[:-1], end], None, CHAIN, shallow, at)
+
+        def refused(found, why, at=NOW, shallow=False):
+            with self.assertRaisesRegex(match.Invalid, why):
+                matched(found, at, shallow)
+
+        whole = exposures(c)
+        _, attrition = matched(whole)
+        self.assertEqual(attrition["root"] + attrition["no_code"] + attrition["measured"], 100)
+        # A row of any status gone: the root's, a quiet one, a failed one, the newest.
+        failed = [dict(r, status="failed") if r.get("change") == CHAIN[50][0] else r
+                  for r in whole]
+        self.assertEqual(matched(failed)[1]["failed"], 1)
+        for gone in (CHAIN[0][0], CHAIN[50][0], CHAIN[-1][0]):
+            refused([r for r in failed if r.get("change") != gone], "1 commits of the period")
+        refused([*whole[:-1], whole[2], whole[-1]], "repeated change")
+        refused([*whole[:-1], dict(quiet(CHAIN, 99), change="f" * 40), whole[-1]],
+                "not this history")
+        bounded = exposures(c, since=NOW - 500 * DAY, until=until)
+        matched(bounded, snapshot)
+        refused([*bounded[:-1], quiet(CHAIN, 98), bounded[-1]], "outside the file's since",
+                snapshot)
+        # A shallow clone must reach past the start of the period: what it hides is in it else.
+        refused(whole, "shallow", shallow=True)
+        matched(whole, NOW + 26 * DAY, shallow=True)
 
     def test_projects_are_drawn_apart(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -205,8 +274,7 @@ class Tests(unittest.TestCase):
             pool = [plain(n) for n in range(3)]
             c = change(1, candidates=pool)
             c.update(change=chain[1][0], parent=chain[0][0], time=chain[1][1])
-            found = exposures(c)
-            found[0]["head"] = chain[-1][0]
+            found = exposures(c, chain=chain)
             write(f"{tmp}/e", found)
             write(f"{tmp}/h", history(*[dict(f, parent=chain[0][0], **{"from": chain[0][0]},
                                              born=True) for f in known(c)]))

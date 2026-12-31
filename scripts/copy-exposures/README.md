@@ -183,8 +183,11 @@ diff or outcome is read. `MANIFEST` is JSON lines, one project each:
 `exposures` is a file of `extract.py`, checked by `check.py` (so an added column, an outcome
 included, is refused). `snapshot` is the freeze's `T`: changes with
 `T - 425 days <= time < T - 60 days` are matched, and the exposure file must cover that period.
-`repo` gives the first-parent commit ids and times of the file's `head`, nothing else. `OUT` is
-written only if every project passes; the same inputs and seed give the same bytes.
+`repo` gives the first-parent commit ids and times of the file's `head`, nothing else. The file
+must have exactly one row, whatever its `status`, for each of those commits within its `since` and
+`until` (every one if neither is given), and none other; a shallow clone must reach back past the
+period. So a period with commits left out is refused, not read as a quiet one. `OUT` is written
+only if every project passes; the same inputs and seed give the same bytes.
 
 ### Pre-index history (`fp-copy-history/1`)
 
@@ -238,7 +241,7 @@ one function and removes another leaves the new one unknown. Unknown is never ze
 |---|---|
 | `ambiguous:…` | the follower's own doubts (`split`, `duplicate`, `merged`, `several_possible`, `one_way`: forward does not lead back), or a test of `born` failed (`name_was_there`, `another_name_left`, `lines_moved`, `removed_before`) |
 | `edit_unknown` | a rename leaves open whether a commit edited it |
-| `incomplete:…` | `parse_error` (also a changed submodule or link, or a path that is not UTF-8), `failed`, `unread` (also a path that was a submodule or a link), `not_found` |
+| `incomplete:…` | `parse_error` (also a path that is not UTF-8), `failed`, `unread` (also a commit that changed a submodule or a link, hidden from git's diff by `ignore` or not), `not_found` |
 | `history_start` | it is in the first commit, and that is within the window: an import says nothing about the code's past |
 | `shallow` | a shallow clone does not reach back the whole window, born or not: what it hides could show a move |
 
@@ -274,6 +277,11 @@ Its limits:
 
 ### Output `fp-copy-matches/1`
 
+An arm's `reason` for drawing nothing: `no_candidate_structural` (none of the language, test flag,
+size and place), `candidate_history_unknown` (none with known history is in the member's bin, and
+one not yet drawn has unknown history, so might be), `no_candidate_in_stratum` (the history of
+every one not yet drawn is known, and none is in the bin) or `all_used`.
+
 A `header` (seed, input hashes), one `set` per omitted member (the member, its `stratum`, a `reason`
 if it is not matched, and per arm its `pool` sizes, `drawn` functions and `reason`), a `summary` per
 project and pooled, and `end`. `summary.changes` and `summary.rows` count the attrition, each row
@@ -291,6 +299,18 @@ no spread to divide by).
 - Only exposures inside the period count for repeats: one just before it does not.
 - With several edited functions, the closest one sets the relation.
 - The commit that created a function is not an edit of it.
+
+Open, and to be decided before the freeze (the code does as said here):
+
+- **Clocks.** The period, the 60-day repeats, the 180 days of edits and the trace's stop all go by
+  commit time, which can be out of order or wrong; only what came before what goes by ancestry. A
+  shallow clone is taken to reach past the period if its oldest commit is older than it.
+- **The 180 days' edge.** History that is not `born` counts as reaching back if `from` is exactly
+  180 days older than the change, or older.
+- **Anonymous identity.** A repeat and a draw without replacement go by path and name, so all the
+  unnamed functions of a file (`<anonymous>`), and all of one name in it, are one.
+- **Clone groups.** `untouched` rests on a function's direct copies, not on its whole clone group:
+  a copy of a copy may have been edited.
 
 Not done here: bots, authorship and pull requests (the exposure file has none of them), change size,
 which changes are fixes, the clusters of the bootstrap, and the split of test code (the clone search

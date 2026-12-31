@@ -23,6 +23,10 @@ pub const SCHEMA: &str = "fp-copy-history/1";
 const WINDOW: i64 = 180 * 86_400;
 /// A shorter line (`else:`, `return x`) says nothing about where code came from.
 const TELLING: usize = 12;
+/// A submodule or a link: no code to read.
+const NO_FILE: &str = "incomplete:unread";
+/// A file that did not parse, or a path that is not UTF-8.
+const UNPARSED: &str = "incomplete:parse_error";
 
 /// The fields read of an `fp-copy-exposures/1` record.
 #[derive(Deserialize)]
@@ -89,8 +93,8 @@ enum Past {
 /// What one commit took away.
 #[derive(Default)]
 struct Took {
-    /// A file did not parse, or a submodule changed: nothing is known of what left it.
-    unread: bool,
+    /// Why nothing is known of what left some path, if so.
+    unread: Option<&'static str>,
     /// Names that fewer functions of a file have after it.
     names: HashSet<String>,
     /// Lines that a file, or the functions of a name, lost.
@@ -170,7 +174,8 @@ fn lost<'a>(
 }
 
 /// The paths of which a side of the commit is a submodule or a link: what is there is not
-/// code to compare, and `differing` leaves submodules out.
+/// code to compare, and `differing` leaves submodules out. `.gitmodules` or the config can
+/// hide a submodule from git's diff (`ignore = all`), even one that was removed: not here.
 fn not_files(repo: &Path, parent: &str, commit: &str) -> Result<HashSet<String>> {
     let raw = git(
         repo,
@@ -178,6 +183,7 @@ fn not_files(repo: &Path, parent: &str, commit: &str) -> Result<HashSet<String>>
             "diff-tree",
             "-r",
             "--no-renames",
+            "--ignore-submodules=none",
             "--raw",
             "-z",
             parent,
@@ -200,13 +206,13 @@ fn not_files(repo: &Path, parent: &str, commit: &str) -> Result<HashSet<String>>
 
 fn took(repo: &Path, parent: &str, commit: &str) -> Result<Took> {
     let mut took = Took {
-        unread: !not_files(repo, parent, commit)?.is_empty(),
+        unread: (!not_files(repo, parent, commit)?.is_empty()).then_some(NO_FILE),
         ..Took::default()
     };
     for file in differing(repo, parent, commit)? {
         // A path that is not UTF-8 can't be asked for again.
         if file.path.contains(char::REPLACEMENT_CHARACTER) {
-            took.unread = true;
+            took.unread.get_or_insert(UNPARSED);
             continue;
         }
         // What left the file, whether fp can parse it or not: it may be in a new function.
@@ -219,7 +225,7 @@ fn took(repo: &Path, parent: &str, commit: &str) -> Result<Took> {
         );
         let (Some(was), Some(is)) = (functions(&file.path, &old), functions(&file.path, &new))
         else {
-            took.unread = true;
+            took.unread.get_or_insert(UNPARSED);
             continue;
         };
         for (name, bodies) in was {
@@ -402,8 +408,8 @@ impl Walk<'_> {
             return Ok(Err("ambiguous:name_was_there"));
         }
         let took = self.took(i)?;
-        Ok(if took.unread {
-            Err("incomplete:parse_error")
+        Ok(if let Some(why) = took.unread {
+            Err(why)
         } else if !took.names.is_empty() {
             Err("ambiguous:another_name_left")
         } else if body.iter().any(|l| took.lines.contains(l)) {
@@ -469,7 +475,7 @@ impl Walk<'_> {
                 .filter(|t| t.end.is_none() && t.born.is_none())
             {
                 if t.now.as_ref().is_some_and(|n| unread.contains(&n.path)) {
-                    t.end = Some("incomplete:unread".to_owned());
+                    t.end = Some(NO_FILE.to_owned());
                 }
             }
             // A function new above may be one that was removed before and brought back.
@@ -477,8 +483,8 @@ impl Walk<'_> {
                 let took = self.took(i)?;
                 for t in tracks.iter_mut().filter(|t| t.end.is_none()) {
                     if let Some((_, name, body)) = &t.born {
-                        if took.unread {
-                            t.end = Some("incomplete:parse_error".to_owned());
+                        if let Some(why) = took.unread {
+                            t.end = Some(why.to_owned());
                         } else if took.names.contains(name)
                             || body.iter().any(|l| took.lines.contains(l))
                         {
