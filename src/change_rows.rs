@@ -12,7 +12,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 
 use crate::blob_batch::BlobReader;
-use crate::change::{self, Change, Edit, Setup};
+use crate::change::{self, Change, Edit, Setup, exposures::Exposure};
 use crate::clones::history::{self, Event, Tracker};
 use crate::dead::sweep::Packaging;
 use crate::mine::snapshot_tree::ReuseTree;
@@ -32,15 +32,15 @@ pub struct ChangeRow {
 
 /// One path that differs between two commits: the object it has on each side (`None`: not
 /// there).
-struct Differing {
-    path: String,
+pub(crate) struct Differing {
+    pub(crate) path: String,
     old: Option<String>,
     new: Option<String>,
 }
 
 /// The paths that differ between `parent` and `commit`, with the blob each side holds (git
 /// says which side has the file, so a blob that can't be read is an error, not "not there").
-fn differing(repo: &Path, parent: &str, commit: &str) -> Result<Vec<Differing>> {
+pub(crate) fn differing(repo: &Path, parent: &str, commit: &str) -> Result<Vec<Differing>> {
     let out = Command::new("git")
         .arg("-C")
         .arg(repo)
@@ -99,13 +99,7 @@ pub fn measure_changes(
     changes: &[(String, String)],
     progress: impl FnMut(usize, usize),
 ) -> Vec<Result<ChangeRow>> {
-    let state = ChangeState {
-        cache: Arc::new(crate::walk::Cache::default()),
-        tree: ReuseTree::default(),
-        blobs: BlobReader::new(repo),
-        scratch: LazyScratch::new("fp-change"),
-        history: Tracker::new(),
-    };
+    let state = ChangeState::new(repo);
     measure_changes_with(repo, changes, progress, state)
 }
 
@@ -142,13 +136,49 @@ struct ChangeState {
     history: Tracker,
 }
 
-fn one(
+impl ChangeState {
+    fn new(repo: &Path) -> ChangeState {
+        ChangeState {
+            cache: Arc::new(crate::walk::Cache::default()),
+            tree: ReuseTree::default(),
+            blobs: BlobReader::new(repo),
+            scratch: LazyScratch::new("fp-change"),
+            history: Tracker::new(),
+        }
+    }
+}
+
+/// A change's result tree, measured, and the changed files' bytes before and after.
+struct Prepared {
+    root: std::path::PathBuf,
+    tf: crate::project::TreeFiles,
+    edits: Vec<Edit>,
+    result_pack: Packaging,
+    parent_pack: Packaging,
+}
+
+impl Prepared {
+    fn setup<'a>(&'a self, read: &'a change::Reader<'a>) -> Setup<'a> {
+        Setup {
+            tests: &self.tf.rules,
+            dead: &self.tf.config.dead,
+            result_pack: &self.result_pack,
+            parent_pack: &self.parent_pack,
+            params: crate::clones::Params::default(),
+            study: false,
+            read: Some(read),
+        }
+    }
+}
+
+/// The outer error is git's or the disk's; the inner one is that the tree can't be measured.
+fn prepare(
     repo: &Path,
     label: &str,
     state: &mut ChangeState,
     commit: &str,
     parent: &str,
-) -> Result<ChangeRow> {
+) -> Result<Result<Prepared>> {
     let root = (|| -> Result<std::path::PathBuf> {
         crate::mine::join::check_revision(commit)?;
         let ChangeState { tree, scratch, .. } = state;
@@ -163,7 +193,10 @@ fn one(
         &root,
     );
     state.cache.evict_unused(KEEP_SNAPSHOTS);
-    let tf = loaded.with_context(|| format!("measuring {commit}"))?;
+    let tf = match loaded.with_context(|| format!("measuring {commit}")) {
+        Ok(tf) => tf,
+        Err(e) => return Ok(Err(e)),
+    };
     let visible = crate::walk::Visible::new(&root, &tf.exclude, tf.left_out.clone())?;
     let mut edits = Vec::new();
     // Metadata and scripts that changed, with their bytes at the parent.
@@ -211,22 +244,66 @@ fn one(
         &packaging,
         state.scratch.get()?.path(),
     )?;
+    Ok(Ok(Prepared {
+        root,
+        tf,
+        edits,
+        result_pack,
+        parent_pack,
+    }))
+}
+
+/// The exposures (`change::exposures`, research only) of one change: `Ok(Err(_))` when its
+/// code can't be measured, `Err` when git or the disk fail.
+pub(crate) struct Exposures {
+    repo: std::path::PathBuf,
+    state: ChangeState,
+}
+
+impl Exposures {
+    pub(crate) fn new(repo: &Path) -> Exposures {
+        Exposures {
+            repo: repo.to_owned(),
+            state: ChangeState::new(repo),
+        }
+    }
+
+    pub(crate) fn one(&mut self, commit: &str, parent: &str) -> Result<Result<(Change, Exposure)>> {
+        let label = self.repo.to_string_lossy().into_owned();
+        let prepared = match prepare(&self.repo, &label, &mut self.state, commit, parent)? {
+            Ok(p) => p,
+            Err(e) => return Ok(Err(e)),
+        };
+        let read = |path: &str| std::fs::read(path).ok();
+        Ok(change::measure_exposures(
+            &prepared.tf.files,
+            &prepared.edits,
+            &prepared.setup(&read),
+            &crate::walk::tidy(&prepared.root),
+        ))
+    }
+}
+
+impl Drop for Exposures {
+    fn drop(&mut self) {
+        self.state.tree.discard();
+    }
+}
+
+fn one(
+    repo: &Path,
+    label: &str,
+    state: &mut ChangeState,
+    commit: &str,
+    parent: &str,
+) -> Result<ChangeRow> {
+    let prepared = prepare(repo, label, state, commit, parent)??;
     let read = |path: &str| std::fs::read(path).ok();
-    let (mut change, links) = change::measure_with_links(
-        &tf.files,
-        &edits,
-        &Setup {
-            tests: &tf.rules,
-            dead: &tf.config.dead,
-            result_pack: &result_pack,
-            parent_pack: &parent_pack,
-            params: crate::clones::Params::default(),
-            study: false,
-            read: Some(&read),
-        },
-    )?;
+    let (mut change, links) =
+        change::measure_with_links(&prepared.tf.files, &prepared.edits, &prepared.setup(&read))?;
+    let (root, tf) = (&prepared.root, &prepared.tf);
     // Places by their path in the project, not in the scratch tree.
-    let prefix = crate::walk::tidy(&root);
+    let prefix = crate::walk::tidy(root);
     let relative = |path: &mut String| {
         if let Ok(rel) = Path::new(path.as_str()).strip_prefix(&prefix) {
             *path = rel.to_string_lossy().into_owned();

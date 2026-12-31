@@ -6,6 +6,7 @@ mod clones;
 #[path = "../common/mod.rs"]
 mod common;
 mod config_globs;
+mod copy_exposures;
 mod exclude;
 #[path = "../common/fence.rs"]
 mod fence;

@@ -55,6 +55,8 @@ use crate::lang::Language;
 use crate::measure::{self, FileMetrics};
 use crate::testcode::TestRules;
 
+pub mod exposures;
+
 /// One changed file: its path as the measured files name it, and its bytes before and after
 /// (`None`: not there then).
 #[derive(Clone, Debug)]
@@ -296,6 +298,7 @@ pub fn between_reading(
         },
         Some(&mut probe),
         None,
+        None,
     )?;
     Ok((change, probe))
 }
@@ -496,13 +499,13 @@ pub struct Links {
 /// the changed files.
 pub fn measure(result: &[FileMetrics], edits: &[Edit], setup: &Setup) -> Result<Change> {
     let files: Vec<&FileMetrics> = result.iter().collect();
-    measure_core(&files, edits, setup, None, None)
+    measure_core(&files, edits, setup, None, None, None)
 }
 
 /// `measure`, for files that are somebody else's (a project's, with the changed ones measured
 /// again): nothing is copied.
 pub fn measure_refs(result: &[&FileMetrics], edits: &[Edit], setup: &Setup) -> Result<Change> {
-    measure_core(result, edits, setup, None, None)
+    measure_core(result, edits, setup, None, None, None)
 }
 
 /// `measure`, also recording in `probe` every pair the search finds with an end in a changed
@@ -514,7 +517,7 @@ pub fn measure_probed(
     probe: Option<&mut Probe>,
 ) -> Result<Change> {
     let files: Vec<&FileMetrics> = result.iter().collect();
-    measure_core(&files, edits, setup, probe, None)
+    measure_core(&files, edits, setup, probe, None, None)
 }
 
 /// As `measure`, also returning the function links and newly left-out pairs that
@@ -526,8 +529,24 @@ pub fn measure_with_links(
 ) -> Result<(Change, Links)> {
     let files: Vec<&FileMetrics> = result.iter().collect();
     let mut links = Links::default();
-    let change = measure_core(&files, edits, setup, None, Some(&mut links))?;
+    let change = measure_core(&files, edits, setup, None, Some(&mut links), None)?;
     Ok((change, links))
+}
+
+/// As `measure`, also collecting what the change met at its parent (research only,
+/// [`exposures`]). `root` is the tree the files were measured in; its paths are given
+/// relative to it.
+pub fn measure_exposures(
+    result: &[FileMetrics],
+    edits: &[Edit],
+    setup: &Setup,
+    root: &Path,
+) -> Result<(Change, exposures::Exposure)> {
+    let files: Vec<&FileMetrics> = result.iter().collect();
+    let mut collect = exposures::Collect { root, out: None };
+    let change = measure_core(&files, edits, setup, None, None, Some(&mut collect))?;
+    let exposure = collect.out.context("no exposure was collected")?;
+    Ok((change, exposure))
 }
 
 /// The tokens of a function of a file with the literals' text kept, by the file's slot.
@@ -539,6 +558,7 @@ fn measure_core(
     setup: &Setup,
     mut probe: Option<&mut Probe>,
     links_out: Option<&mut Links>,
+    exposure: Option<&mut exposures::Collect>,
 ) -> Result<Change> {
     // The files each edit is about, in order; each one's parent version is measured on its own
     // thread (the first failure, in order, is the error).
@@ -1118,6 +1138,29 @@ fn measure_core(
                 unfollowed,
             });
         }
+    }
+    if let Some(out) = exposure {
+        out.collect(&exposures::View {
+            env: &env,
+            index: &idx,
+            setup,
+            result,
+            changed: &changed,
+            parent_changed: &parent_changed,
+            changed_result: &changed_result,
+            of_parent: &of_parent,
+            edits_of: &edits_of,
+            partners: &partners,
+            cases: cases
+                .iter()
+                .map(|c| (c.function, c.copy, c.left_out))
+                .collect(),
+            unread: &unread_cases,
+            differs: &|p, r| {
+                let (a, b) = ids_of(p, r);
+                a != b
+            },
+        });
     }
     let dead = dead_change(result, &changed, setup)?;
     let incomplete = result.iter().any(|f| f.parse_error.is_some())

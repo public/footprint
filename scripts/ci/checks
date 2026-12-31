@@ -55,6 +55,7 @@ research)
   python3 -I -B scripts/partner-lift/test_partner.py
   python3 -I -B scripts/tests-later-fixes/test_testfix.py
   python3 -I -B scripts/tests-later-fixes/test_diagnose.py
+  python3 -I -B scripts/copy-exposures/test_check.py
   ;;
 *)
   echo "usage: sh scripts/ci/checks format|scripts|notices|links|build|clippy|tests|research" >&2
