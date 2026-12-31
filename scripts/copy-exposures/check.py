@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Check an exposure file of scripts/copy-exposures against schema fp-copy-exposures/1.
+"""Check a file of scripts/copy-exposures against its schema (fp-copy-exposures/1 or
+fp-copy-lineage/1).
 
     python3 -I -B scripts/copy-exposures/check.py FILE
 
@@ -10,6 +11,7 @@ import re
 import sys
 
 SCHEMA = "fp-copy-exposures/1"
+LINEAGE = "fp-copy-lineage/1"
 ID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
 STATUSES = ("measured", "no_code", "root", "failed")
 PARTNER_STATES = ("omitted", "co_edited", "not_needed", "gone", "unread", "unaligned")
@@ -158,8 +160,68 @@ def change(r, what):
          f"{what}: copies_missed differs from the omitted copies")
 
 
+PLACE = ("path", "name", "ordinal", "line", "end_line")
+AT = ("change", "time", "merge", "in_window")
+OUTCOMES = {
+    "followed": (None,),
+    "removed": ("deleted", "merged"),
+    "ambiguous": ("several_possible", "split", "duplicate"),
+    "incomplete": ("window_not_observed", "start_not_on_history", "not_found", "parse_error",
+                   "failed", "unread"),
+}
+
+
+def place(p, what):
+    keys(p, PLACE, what)
+    need(isinstance(p["path"], str) and p["path"] and not p["path"].startswith("/"), f"{what}: path")
+    need(isinstance(p["name"], str), f"{what}: name")
+    need(count(p["ordinal"]) and count(p["line"]) and count(p["end_line"]), f"{what}: place")
+
+
+def commit(c, what, extra=()):
+    keys(c, AT + extra, what)
+    need(isinstance(c["change"], str) and ID.match(c["change"]), f"{what}: change")
+    need(is_int(c["time"]), f"{what}: time")
+    need(isinstance(c["merge"], bool) and isinstance(c["in_window"], bool), f"{what}: flags")
+
+
+def followed(r, what):
+    keys(r, ("record", "id", "start", "until", "selected", "outcome", "reason", "commits", "last",
+             "stopped", "events"), what)
+    need(isinstance(r["id"], str) and isinstance(r["start"], str), f"{what}: id")
+    need(is_int(r["until"]) and count(r["commits"]), f"{what}: counts")
+    place(r["selected"], f"{what}.selected")
+    need(r["outcome"] in OUTCOMES, f"{what}: outcome")
+    need(r["reason"] in OUTCOMES[r["outcome"]], f"{what}: reason {r['reason']!r}")
+    if r["last"] is not None:
+        place(r["last"], f"{what}.last")
+    if r["stopped"] is not None:
+        commit(r["stopped"], f"{what}.stopped")
+    halted = r["outcome"] in ("removed", "ambiguous")
+    need(not halted or r["stopped"] is not None, f"{what}: stopped is missing")
+    need(r["outcome"] != "followed" or (r["stopped"] is None and r["last"] is not None),
+         f"{what}: followed")
+    for i, e in enumerate(listed(r["events"], f"{what}.events")):
+        commit(e, f"{what}.events[{i}]", ("edited", "place"))
+        need(e["edited"] is None or isinstance(e["edited"], bool), f"{what}: edited")
+        place(e["place"], f"{what}.events[{i}].place")
+
+
+def check_lineage(records):
+    header, *functions, end = records
+    keys(header, ("record", "schema", "fp_version", "end", "observed", "shallow"), "line 1")
+    need(header["record"] == "header", "line 1: not a header")
+    need(isinstance(header["end"], str) and ID.match(header["end"]), "line 1: end")
+    need(is_int(header["observed"]) and isinstance(header["shallow"], bool), "line 1: types")
+    for n, r in enumerate(functions, 2):
+        need(r.get("record") == "function", f"line {n}: not a function record")
+        followed(r, f"line {n}")
+    keys(end, ("record", "functions"), "last line")
+    need(end["record"] == "end" and end["functions"] == len(functions), "the file is cut short")
+
+
 def check(lines):
-    """Raise `Invalid` unless `lines` (the file's lines) are one whole exposure file."""
+    """Raise `Invalid` unless `lines` are one whole exposure or lineage file."""
     records = []
     for n, text in enumerate(lines, 1):
         try:
@@ -168,6 +230,9 @@ def check(lines):
             raise Invalid(f"line {n}: not JSON: {e}") from None
         need(isinstance(records[-1], dict), f"line {n}: not an object")
     need(len(records) >= 2, "no header and end")
+    if records[0].get("schema") == LINEAGE:
+        check_lineage(records)
+        return
     header, *changes, end = records
     keys(header, ("record", "schema", "fp_version", "head", "since", "until", "shallow"), "line 1")
     need(header["record"] == "header" and header["schema"] == SCHEMA, "line 1: not " + SCHEMA)

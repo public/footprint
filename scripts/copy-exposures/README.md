@@ -1,4 +1,4 @@
-# Copy and dead-code exposures
+# Copy and dead-code exposures, and following a function
 
 The research extractor of [note 51](../../docs/research/51-copies-study-plan.md): what each
 first-parent change of a repository met at its parent. It reads the history only; nothing after a
@@ -84,7 +84,90 @@ read the function). Places are the parent's.
 - The measure's own faults carry over: note 36 found `copies_missed` right in 2 of 9 places, and
   definitions used only by generated code or a build script count as dead.
 
+## Following a function
+
+```sh
+python3 -I -B scripts/copy-exposures/follow.py REPO END OBSERVED REQUESTS OUT
+```
+
+Follows chosen parent functions, omitted members and comparators alike, through the first-parent
+history up to `END` (a full commit id), one snapshot's matching at a time. `OBSERVED` is the Unix
+time `END` was the head at. `OUT` is written as `extract.py` writes it. `REQUESTS` is JSON lines,
+one per function, with no other keys:
+
+```json
+{"id":"…","start":"FULL_ID","path":"a.py","name":"f","ordinal":0,"line":1,"end_line":9,"until":0}
+```
+
+`start` is the snapshot the function is taken from (an exposure's `parent`), `path` to `end_line`
+are as the exposure file names it, and `id` is yours, returned as given.
+
+**Time.** `until` is exclusive, by commit time. A function is followed through the commits after
+`start` up to the last one before `until` in first-parent order; a commit between them with a later
+time (clocks disagree) is followed too and marked `in_window: false`. Nothing after it is read for
+that function. If `OBSERVED < until` the follow-up is not complete.
+
+**Edit.** A commit edits a function if its syntax differs: the parse tree of its lines, with the
+text of its names and literals (strings and format specifiers in full), without comments, positions
+or layout. So moving it, shifting its lines, reindenting it as a whole or commenting it is no edit;
+any other token or nesting change is, including a local's name, a literal, a string's text (and so
+the indentation inside a multi-line string; JSX text counts as it is rendered, so its line breaks
+and indentation do not) and formatting that adds a token. This is finer than
+`edited` in the exposure file, which reads the clone search's tokens (local names and literal values
+there may not count).
+
+A rename is no edit where it changes only the definition's name and what surely calls itself: a bare
+call of a function outside any class, or a member of `self`, `cls`, `this`, `Self` or a Go receiver
+in a method. If the other changes are only the old name becoming the new one somewhere that may or
+may not be the function (`child.walk()`, a callback, `self.db.save`), `edited` is null: unknown.
+
+It reads whole lines, so code sharing a line with the function counts. Decorators and attributes are
+outside the function's lines: adding one is no edit.
+
+### Schema `fp-copy-lineage/1`
+
+A `header` (`schema`, `fp_version`, `end`, `observed`, `shallow`), one `function` per request in
+their order, and `end` with their number.
+
+`function`: `id`, `start`, `until`, `selected` (the request's `path`, `name`, `ordinal`, `line`,
+`end_line`), `outcome`, `reason`, `commits` (first-parent commits followed, code-less ones
+included), `last` (the place it was last found, or null), `stopped` (null, or the commit it could
+not be followed through: `change`, `time`, `merge`, `in_window`) and `events`: each commit that
+edited (or may have: `edited` null), moved or renamed it, with the same four keys, `edited` and its
+new `place`.
+
+| outcome | reason | meaning |
+|---|---|---|
+| `followed` | | found at the end of the follow-up, and the follow-up is complete |
+| `removed` | `deleted` | no successor |
+| | `merged` | it and another, similar, function became one |
+| `ambiguous` | `duplicate`, `split` | moved or renamed, and another function holds it, or a piece of it, too |
+| | `several_possible` | a short function, or one unnamed or sharing its name, that likeness does not settle |
+| `incomplete` | `window_not_observed` | `OBSERVED < until`; the events seen are kept |
+| | `start_not_on_history`, `not_found` | the request does not name a function of `END`'s history |
+| | `parse_error`, `failed`, `unread` | a commit could not be measured |
+
+Removal stands even when the follow-up is not complete. Matching is the change measures' own:
+same file and name first, then similar tokens anywhere among the commit's changed files, then same
+file and name. So:
+
+- A function renamed or moved and rewritten too much to be similar reads as `deleted`; one
+  rewritten in place keeps its identity whatever is left of it. A wrapper left under the old name
+  loses to the similar body elsewhere.
+- One left in place is followed even if copies or pieces of it appear elsewhere.
+- An unnamed function, or one of several of a name in a file, is followed only by likeness: rewritten
+  too much it is `several_possible`.
+- `split` compares tokens in order, so a large function can seem to hold a small unrelated one: a
+  plain deletion may then read as ambiguous.
+- Functions under 50 tokens or over 10,000, mostly data, or in tests are found only by name in the
+  same file.
+- A merge commit is one change against its first parent: the event carries the merge's id, not the
+  branch commit's.
+- A move to a file fp does not read (excluded, generated, another language) reads as `deleted`.
+- Whether a commit is a fix is not said here: join `change` to the history at analysis time.
+- Edits confined to the part an omitted member shares with its copy are not told apart.
+
 ## Tests
 
-`cargo test --test g2 copy_exposures` (a synthetic history with known answers, checked against the
-schema) and `python3 -I -B scripts/copy-exposures/test_check.py`.
+`cargo test --test g2 copy_` (synthetic histories with known answers, checked against the
+schemas) and `python3 -I -B scripts/copy-exposures/test_check.py`.

@@ -77,5 +77,38 @@ class Tests(unittest.TestCase):
         self.refused(lambda r: r[1]["exposure"].update(fixed_later=True))
 
 
+def lineage():
+    place = {"path": "x.py", "name": "f", "ordinal": 0, "line": 1, "end_line": 9}
+    return [
+        {"record": "header", "schema": check.LINEAGE, "fp_version": "0.1.0", "end": B,
+         "observed": 5, "shallow": False},
+        {"record": "function", "id": "one", "start": A, "until": 4, "selected": place,
+         "outcome": "followed", "reason": None, "commits": 1, "last": place, "stopped": None,
+         "events": [{"change": B, "time": 1, "merge": False, "in_window": True, "edited": True,
+                     "place": place}]},
+        {"record": "end", "functions": 1},
+    ]
+
+
+class LineageTests(unittest.TestCase):
+    def test_a_whole_file_passes(self):
+        run(lineage())
+
+    def refused(self, **changed):
+        found = copy.deepcopy(lineage())
+        found[1].update(changed)
+        with self.assertRaises(check.Invalid):
+            run(found)
+
+    def test_a_reason_belongs_to_its_outcome(self):
+        self.refused(reason="deleted")
+
+    def test_a_removal_says_where(self):
+        self.refused(outcome="removed", reason="deleted")
+
+    def test_no_fix_or_outcome_field_is_let_in(self):
+        self.refused(fixed_later=True)
+
+
 if __name__ == "__main__":
     unittest.main()

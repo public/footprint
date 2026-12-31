@@ -31,6 +31,7 @@ pub mod history;
 pub mod imports;
 pub mod interface;
 pub mod lang;
+pub mod lineage;
 pub mod literals;
 pub mod locality;
 pub mod measure;

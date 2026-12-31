@@ -203,7 +203,7 @@ impl View<'_, '_> {
     }
 
     /// The entry of the result a parent entry became.
-    fn image(&self, e: usize) -> Option<usize> {
+    pub(super) fn image(&self, e: usize) -> Option<usize> {
         if self.unchanged(e) {
             Some(e)
         } else {
@@ -216,7 +216,7 @@ impl View<'_, '_> {
     }
 }
 
-fn relative(root: &Path, path: &str) -> String {
+pub(super) fn relative(root: &Path, path: &str) -> String {
     Path::new(path)
         .strip_prefix(root)
         .map_or_else(|_| path.to_owned(), |p| p.to_string_lossy().into_owned())
@@ -432,23 +432,33 @@ fn target<'a>(
 }
 
 /// A parent function in the result: its file there and its index in it.
-enum Image<'a> {
+pub(super) enum Image<'a> {
     Is(&'a FileMetrics, usize),
     Deleted,
     Unknown,
 }
 
 impl<'e> View<'_, 'e> {
-    fn file_of(&self, e: usize) -> (&'e FileMetrics, usize) {
+    pub(super) fn file_of(&self, e: usize) -> (&'e FileMetrics, usize) {
         let at = self.env.entries[e].at;
         (self.env.files[at.file as usize], at.function as usize)
     }
 
     /// Where a parent function is in the result, including one now too short for the clone
     /// search to read (found by its name in the same file).
-    fn image_function(&self, e: usize) -> Image<'e> {
+    pub(super) fn image_function(&self, e: usize) -> Image<'e> {
         let (file, at) = self.file_of(e);
-        if let Some(r) = self.image(e) {
+        self.image_of(file, at, Some(e))
+    }
+
+    /// `image_function`, also for a parent function the clone search does not read (no `entry`).
+    pub(super) fn image_of(
+        &self,
+        file: &'e FileMetrics,
+        at: usize,
+        entry: Option<usize>,
+    ) -> Image<'e> {
+        if let Some(r) = entry.and_then(|e| self.image(e)) {
             let (file, at) = self.file_of(r);
             return Image::Is(file, at);
         }
@@ -500,7 +510,7 @@ impl<'e> View<'_, 'e> {
         }
     }
 
-    fn code(&self, file: &FileMetrics, after: bool) -> Option<Vec<u8>> {
+    pub(super) fn code(&self, file: &FileMetrics, after: bool) -> Option<Vec<u8>> {
         for c in self.changed {
             if c.edit.path == file.path {
                 return if after {

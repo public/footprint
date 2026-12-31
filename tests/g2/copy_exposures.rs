@@ -16,7 +16,7 @@ impl Drop for Scratch {
     }
 }
 
-fn git(root: &Path, args: &[&str]) -> String {
+pub(super) fn git(root: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .arg("-C")
         .arg(root)
@@ -32,7 +32,7 @@ fn git(root: &Path, args: &[&str]) -> String {
 }
 
 /// A function long enough for the clone search; `tail` is a line inside the loop.
-fn total(name: &str, tail: &str) -> String {
+pub(super) fn total(name: &str, tail: &str) -> String {
     format!(
         "def {name}(items, limit):
     total = 0
@@ -51,7 +51,7 @@ fn total(name: &str, tail: &str) -> String {
 }
 
 /// A function of about the same size that is no copy of `total`.
-fn other(name: &str, last: &str) -> String {
+pub(super) fn other(name: &str, last: &str) -> String {
     format!(
         "def {name}(path, options):
     with open(path) as handle:
@@ -67,18 +67,18 @@ fn other(name: &str, last: &str) -> String {
     )
 }
 
-const EXTRA: &str = "    total = max(total, limit)\n";
+pub(super) const EXTRA: &str = "    total = max(total, limit)\n";
 const CALLS: &str = "def shared_total(items, limit):
     return sum(item.value for item in items if item.value > limit)
 ";
 
-struct Repo {
-    root: PathBuf,
+pub(super) struct Repo {
+    pub(super) root: PathBuf,
     _scratch: Scratch,
 }
 
 impl Repo {
-    fn new() -> Repo {
+    pub(super) fn new() -> Repo {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let root = std::env::temp_dir().join(format!(
             "fp-copy-exposures-{}-{}",
@@ -95,15 +95,15 @@ impl Repo {
         }
     }
 
-    fn write(&self, path: &str, text: &str) {
+    pub(super) fn write(&self, path: &str, text: &str) {
         std::fs::write(self.root.join(path), text).unwrap();
     }
 
-    fn remove(&self, path: &str) {
+    pub(super) fn remove(&self, path: &str) {
         std::fs::remove_file(self.root.join(path)).unwrap();
     }
 
-    fn commit(&self, message: &str) -> String {
+    pub(super) fn commit(&self, message: &str) -> String {
         git(&self.root, &["add", "-A"]);
         git(
             &self.root,

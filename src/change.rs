@@ -56,6 +56,7 @@ use crate::measure::{self, FileMetrics};
 use crate::testcode::TestRules;
 
 pub mod exposures;
+pub mod follow;
 
 /// One changed file: its path as the measured files name it, and its bytes before and after
 /// (`None`: not there then).
@@ -544,10 +545,43 @@ pub fn measure_exposures(
 ) -> Result<(Change, exposures::Exposure)> {
     let files: Vec<&FileMetrics> = result.iter().collect();
     let mut collect = exposures::Collect { root, out: None };
-    let change = measure_core(&files, edits, setup, None, None, Some(&mut collect))?;
+    let change = measure_core(
+        &files,
+        edits,
+        setup,
+        None,
+        None,
+        Some(&mut |view| collect.collect(view)),
+    )?;
     let exposure = collect.out.context("no exposure was collected")?;
     Ok((change, exposure))
 }
+
+/// Where each of `targets`, functions of changed files at the parent, is in the result
+/// (research only, [`follow`]), in their order.
+pub fn measure_followed(
+    result: &[FileMetrics],
+    edits: &[Edit],
+    setup: &Setup,
+    root: &Path,
+    targets: &[follow::Target],
+) -> Result<Vec<follow::Found>> {
+    let files: Vec<&FileMetrics> = result.iter().collect();
+    let mut found = Vec::new();
+    measure_core(
+        &files,
+        edits,
+        setup,
+        None,
+        None,
+        Some(&mut |view| found = targets.iter().map(|t| view.follow(root, t)).collect()),
+    )?;
+    anyhow::ensure!(found.len() == targets.len(), "nothing was followed");
+    Ok(found)
+}
+
+/// What a research hook reads of a measurement.
+type Viewer<'a> = dyn for<'v, 'e> FnMut(&exposures::View<'v, 'e>) + 'a;
 
 /// The tokens of a function of a file with the literals' text kept, by the file's slot.
 type Kept = (u32, Vec<clones::tokens::FnTokens>);
@@ -558,7 +592,7 @@ fn measure_core(
     setup: &Setup,
     mut probe: Option<&mut Probe>,
     links_out: Option<&mut Links>,
-    exposure: Option<&mut exposures::Collect>,
+    viewer: Option<&mut Viewer>,
 ) -> Result<Change> {
     // The files each edit is about, in order; each one's parent version is measured on its own
     // thread (the first failure, in order, is the error).
@@ -1139,8 +1173,8 @@ fn measure_core(
             });
         }
     }
-    if let Some(out) = exposure {
-        out.collect(&exposures::View {
+    if let Some(viewer) = viewer {
+        viewer(&exposures::View {
             env: &env,
             index: &idx,
             setup,

@@ -284,6 +284,30 @@ impl Exposures {
     }
 }
 
+impl Exposures {
+    /// Where `targets`, functions of files `commit` changed, are after it (`change::follow`).
+    pub(crate) fn follow(
+        &mut self,
+        commit: &str,
+        parent: &str,
+        targets: &[change::follow::Target],
+    ) -> Result<Result<Vec<change::follow::Found>>> {
+        let label = self.repo.to_string_lossy().into_owned();
+        let prepared = match prepare(&self.repo, &label, &mut self.state, commit, parent)? {
+            Ok(p) => p,
+            Err(e) => return Ok(Err(e)),
+        };
+        let read = |path: &str| std::fs::read(path).ok();
+        Ok(change::measure_followed(
+            &prepared.tf.files,
+            &prepared.edits,
+            &prepared.setup(&read),
+            &crate::walk::tidy(&prepared.root),
+            targets,
+        ))
+    }
+}
+
 impl Drop for Exposures {
     fn drop(&mut self) {
         self.state.tree.discard();
