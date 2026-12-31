@@ -10,7 +10,7 @@ use std::path::Path;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
-use super::{Commit, Request, history, selected};
+use super::{Commit, Request, history, not_files, selected, within};
 use crate::change::follow::{Found, Target};
 use crate::change_rows::{Exposures, differing};
 use crate::exposures::{git, line};
@@ -171,37 +171,6 @@ fn lost<'a>(
             _ => {}
         }
     }
-}
-
-/// The paths of which a side of the commit is a submodule or a link: what is there is not
-/// code to compare, and `differing` leaves submodules out. `.gitmodules` or the config can
-/// hide a submodule from git's diff (`ignore = all`), even one that was removed: not here.
-fn not_files(repo: &Path, parent: &str, commit: &str) -> Result<HashSet<String>> {
-    let raw = git(
-        repo,
-        &[
-            "diff-tree",
-            "-r",
-            "--no-renames",
-            "--ignore-submodules=none",
-            "--raw",
-            "-z",
-            parent,
-            commit,
-        ],
-    )?;
-    let mut fields = raw.split('\0');
-    let mut found = HashSet::new();
-    while let (Some(meta), Some(path)) = (fields.next(), fields.next()) {
-        if meta
-            .split(' ')
-            .take(2)
-            .any(|mode| mode.ends_with("160000") || mode.ends_with("120000"))
-        {
-            found.insert(path.to_owned());
-        }
-    }
-    Ok(found)
 }
 
 fn took(repo: &Path, parent: &str, commit: &str) -> Result<Took> {
@@ -474,7 +443,7 @@ impl Walk<'_> {
                 .iter_mut()
                 .filter(|t| t.end.is_none() && t.born.is_none())
             {
-                if t.now.as_ref().is_some_and(|n| unread.contains(&n.path)) {
+                if t.now.as_ref().is_some_and(|n| within(&unread, &n.path)) {
                     t.end = Some(NO_FILE.to_owned());
                 }
             }

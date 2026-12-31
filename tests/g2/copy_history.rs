@@ -458,6 +458,28 @@ fn a_submodule_git_is_told_to_ignore_is_still_seen_to_go() {
 }
 
 #[test]
+fn a_path_under_what_was_a_link_is_unread() {
+    let (repo, _) = start();
+    repo.write("moved.py", &total("total_a", ""));
+    repo.write("target", "elsewhere");
+    let link = git(&repo.root, &["hash-object", "-w", "target"]);
+    std::fs::remove_file(repo.root.join("target")).unwrap();
+    git(&repo.root, &["add", "moved.py"]);
+    let entry = format!("120000,{link},lib");
+    git(
+        &repo.root,
+        &["update-index", "--add", "--cacheinfo", &entry],
+    );
+    dated(&repo.root, 1, &["commit", "-q", "-m", "lib is a link"]);
+    git(&repo.root, &["update-index", "--force-remove", "lib"]);
+    std::fs::create_dir(repo.root.join("lib")).unwrap();
+    std::fs::rename(repo.root.join("moved.py"), repo.root.join("lib/a.py")).unwrap();
+    commit(&repo, 100, "lib is a directory");
+    let records = history(&repo, 150, &[place(&repo, "lib/a.py", "total_a")]);
+    assert_eq!(records[0]["unknown"], "incomplete:unread", "{}", records[0]);
+}
+
+#[test]
 fn a_creation_in_a_shallow_clone_short_of_the_window_is_unknown() {
     let (repo, _) = start();
     repo.write("x.txt", "x\n");

@@ -146,6 +146,7 @@ new `place`.
 | `incomplete` | `window_not_observed` | `OBSERVED < until`; the events seen are kept |
 | | `start_not_on_history`, `not_found` | the request does not name a function of `END`'s history |
 | | `parse_error`, `failed`, `unread` | a commit could not be measured |
+| | `unread` | also the function's file is no longer one fp reads, it or a directory it is in became a submodule or a link (hidden from git's diff by `ignore` or not), or a commit that changed one seems to delete the function |
 
 Removal stands even when the follow-up is not complete. Matching is the change measures' own:
 same file and name first, then similar tokens anywhere among the commit's changed files, then same
@@ -163,7 +164,10 @@ file and name. So:
   same file.
 - A merge commit is one change against its first parent: the event carries the merge's id, not the
   branch commit's.
-- A move to a file fp does not read (excluded, generated, another language) reads as `deleted`.
+- A function moved to a file fp does not read (excluded, generated, another language) reads as
+  `deleted`. Its own file ceasing to be read (a generated header, lines too long) is `unread`.
+  A commit that also changes a submodule or a link is the exception: it is `unread`, which a mere
+  pointer update beside a real deletion makes too.
 - Whether a commit is a fix is not said here: join `change` to the history at analysis time.
 - Edits confined to the part an omitted member shares with its copy are not told apart.
 
@@ -241,7 +245,7 @@ one function and removes another leaves the new one unknown. Unknown is never ze
 |---|---|
 | `ambiguous:…` | the follower's own doubts (`split`, `duplicate`, `merged`, `several_possible`, `one_way`: forward does not lead back), or a test of `born` failed (`name_was_there`, `another_name_left`, `lines_moved`, `removed_before`) |
 | `edit_unknown` | a rename leaves open whether a commit edited it |
-| `incomplete:…` | `parse_error` (also a path that is not UTF-8), `failed`, `unread` (also a commit that changed a submodule or a link, hidden from git's diff by `ignore` or not), `not_found` |
+| `incomplete:…` | `parse_error` (also a path that is not UTF-8), `failed`, `unread` (also a commit that changed a submodule or a link, hidden from git's diff by `ignore` or not, or where the function's path was one or lay under one), `not_found` |
 | `history_start` | it is in the first commit, and that is within the window: an import says nothing about the code's past |
 | `shallow` | a shallow clone does not reach back the whole window, born or not: what it hides could show a move |
 

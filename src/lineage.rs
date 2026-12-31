@@ -198,6 +198,45 @@ fn history(repo: &Path, end: &str) -> Result<Vec<Commit>> {
         .collect()
 }
 
+/// The paths of which a side of the commit is a submodule or a link: what is there is not
+/// code to compare, and `differing` leaves submodules out. `.gitmodules` or the config can
+/// hide a submodule from git's diff (`ignore = all`), even one that was removed: not here.
+fn not_files(repo: &Path, parent: &str, commit: &str) -> Result<HashSet<String>> {
+    let raw = git(
+        repo,
+        &[
+            "diff-tree",
+            "-r",
+            "--no-renames",
+            "--ignore-submodules=none",
+            "--raw",
+            "-z",
+            parent,
+            commit,
+        ],
+    )?;
+    let mut fields = raw.split('\0');
+    let mut found = HashSet::new();
+    while let (Some(meta), Some(path)) = (fields.next(), fields.next()) {
+        if meta
+            .split(' ')
+            .take(2)
+            .any(|mode| mode.ends_with("160000") || mode.ends_with("120000"))
+        {
+            found.insert(path.to_owned());
+        }
+    }
+    Ok(found)
+}
+
+/// Whether `path` is one of `not_files`, or lies in a directory that is one.
+fn within(not_files: &HashSet<String>, path: &str) -> bool {
+    not_files.contains(path)
+        || path
+            .match_indices('/')
+            .any(|(at, _)| not_files.contains(&path[..at]))
+}
+
 /// Writes one record per request, in their order. A git failure is an error: what was written
 /// is then incomplete (it has no `end` record).
 pub fn follow(
@@ -257,6 +296,24 @@ pub fn follow(
         let Some(parent) = commit.parent.as_deref().filter(|_| !active.is_empty()) else {
             continue;
         };
+        let here = |t: usize| At {
+            change: commit.id.clone(),
+            time: commit.time,
+            merge: commit.merge,
+            in_window: commit.time < requests[t].until,
+        };
+        let unread = not_files(repo, parent, &commit.id)?;
+        // Where the function's path is no file, nothing says what became of it.
+        let (lost, active): (Vec<usize>, Vec<usize>) = active.into_iter().partition(|&t| {
+            tracks[t]
+                .now
+                .as_ref()
+                .is_some_and(|now| within(&unread, &now.path))
+        });
+        for t in lost {
+            tracks[t].end = Some((Outcome::Incomplete, "unread"));
+            tracks[t].stopped = Some(here(t));
+        }
         let paths: HashSet<String> = differing(repo, parent, &commit.id)?
             .into_iter()
             .map(|d| d.path)
@@ -294,18 +351,12 @@ pub fn follow(
         };
         for ((t, was), found) in touched.into_iter().zip(found) {
             let track = &mut tracks[t];
-            let here = At {
-                change: commit.id.clone(),
-                time: commit.time,
-                merge: commit.merge,
-                in_window: commit.time < requests[t].until,
-            };
             let end = match found {
                 Found::Is { place, edited } => {
                     track.commits += 1;
                     if edited != Some(false) || place.path != was.path || place.name != was.name {
                         track.events.push(Event {
-                            at: here,
+                            at: here(t),
                             edited,
                             place: place.clone(),
                         });
@@ -313,12 +364,14 @@ pub fn follow(
                     track.now = Some(place);
                     continue;
                 }
+                // It may have gone where there is no code to read.
+                Found::Removed("deleted") if !unread.is_empty() => (Outcome::Incomplete, "unread"),
                 Found::Removed(why) => (Outcome::Removed, why),
                 Found::Ambiguous(why) => (Outcome::Ambiguous, why),
                 Found::Incomplete(why) => (Outcome::Incomplete, why),
             };
             track.end = Some(end);
-            track.stopped = Some(here);
+            track.stopped = Some(here(t));
         }
     }
 

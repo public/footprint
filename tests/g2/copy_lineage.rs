@@ -540,3 +540,110 @@ fn renaming_a_named_function_value_is_no_edit() {
     assert_eq!(outcome(&found), ("followed", ""), "{found}");
     assert_eq!(edits(&found), [Some(false)], "{found}");
 }
+
+/// Commits the index as it is: what `add -A` would do to an entry that is no file is not wanted.
+fn commit_index(repo: &Repo) -> String {
+    git(&repo.root, &["commit", "-q", "-m", "no file"]);
+    git(&repo.root, &["rev-parse", "HEAD"])
+}
+
+/// Puts a submodule or a link (`mode`) at `at` in the index.
+fn no_file(repo: &Repo, mode: &str, object: &str, at: &str) {
+    let entry = format!("{mode},{object},{at}");
+    git(
+        &repo.root,
+        &["update-index", "--add", "--cacheinfo", &entry],
+    );
+}
+
+/// A repository where `ignore = all` hides the submodule `at` from git's diff, or does not; and
+/// what a submodule or a link (`mode`) there points to.
+fn pointing(mode: &str, ignored: bool, at: &str) -> (Repo, String) {
+    let repo = Repo::new();
+    if ignored {
+        repo.write(
+            ".gitmodules",
+            &format!("[submodule \"m\"]\n\tpath = {at}\n\turl = ./m\n\tignore = all\n"),
+        );
+    }
+    repo.write("target", "other.py");
+    let first = repo.commit("first");
+    let object = if mode == "160000" {
+        first
+    } else {
+        git(&repo.root, &["hash-object", "-w", "target"])
+    };
+    (repo, object)
+}
+
+const NO_FILES: [(&str, bool); 3] = [("160000", false), ("160000", true), ("120000", false)];
+
+#[test]
+fn a_path_that_becomes_no_file_is_unread_not_unchanged_or_removed() {
+    for (mode, ignored) in NO_FILES {
+        // The function's file itself, or the directory it is in.
+        for (path, at) in [("a.py", "a.py"), ("lib/a.py", "lib")] {
+            let (repo, object) = pointing(mode, ignored, at);
+            std::fs::create_dir_all(repo.root.join("lib")).unwrap();
+            repo.write(path, &total("total_a", ""));
+            let base = repo.commit("base");
+            git(&repo.root, &["update-index", "--force-remove", path]);
+            repo.remove(path);
+            no_file(&repo, mode, &object, at);
+            let gone = commit_index(&repo);
+            let found = run(
+                &repo,
+                &[request(&repo, &base, path, "total_a", LATER)],
+                LATER,
+            );
+            let case = format!("{mode} {ignored} {path}: {}", found[0]);
+            assert_eq!(outcome(&found[0]), ("incomplete", "unread"), "{case}");
+            assert_eq!(found[0]["stopped"]["change"], gone.as_str(), "{case}");
+            assert_eq!(found[0]["commits"], 0, "{case}");
+        }
+    }
+}
+
+#[test]
+fn a_deletion_beside_a_new_submodule_or_link_is_not_verified() {
+    for (mode, ignored) in NO_FILES {
+        let (repo, object) = pointing(mode, ignored, "vendor");
+        repo.write("a.py", &total("total_a", ""));
+        repo.write("b.py", CHECK);
+        let base = repo.commit("base");
+        git(&repo.root, &["update-index", "--force-remove", "a.py"]);
+        repo.remove("a.py");
+        no_file(&repo, mode, &object, "vendor");
+        commit_index(&repo);
+        let requests = [
+            request(&repo, &base, "a.py", "total_a", LATER),
+            request(&repo, &base, "b.py", "gone", LATER),
+        ];
+        let found = run(&repo, &requests, LATER);
+        let case = format!("{mode} {ignored}: {found:?}");
+        assert_eq!(outcome(&found[0]), ("incomplete", "unread"), "{case}");
+        // A function whose file the commit left is followed.
+        assert_eq!(outcome(&found[1]), ("followed", ""), "{case}");
+    }
+}
+
+#[test]
+fn a_file_that_stops_being_read_is_unread_not_removed() {
+    let code = total("total_a", "");
+    for after in [
+        format!("# @generated\n{code}"),
+        format!("# @generated\n{}", total("total_a", EXTRA)),
+        format!("{code}\nTABLE = \"{}\"\n", "x".repeat(200_000)),
+    ] {
+        let found = one_commit("a.py", "total_a", (1, code.lines().count()), &code, &after);
+        let start: String = after.chars().take(200).collect();
+        assert_eq!(
+            outcome(&found),
+            ("incomplete", "unread"),
+            "{start}: {found}"
+        );
+    }
+    // Read as before: the deletion is one.
+    let found = one_commit("a.py", "total_a", (1, code.lines().count()), &code, CHECK);
+    assert_eq!(outcome(&found), ("removed", "deleted"), "{found}");
+}

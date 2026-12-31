@@ -5,6 +5,7 @@
 //! Only `fp calibrate --dump` asks for these; nothing else pays for them. It also follows the
 //! pairs the changes left out across changes (`crate::clones::history`).
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
@@ -153,6 +154,9 @@ struct Prepared {
     root: std::path::PathBuf,
     tf: crate::project::TreeFiles,
     edits: Vec<Edit>,
+    /// Code files the result holds at a path that the walk would not measure: in `edits`, as
+    /// if deleted.
+    unmeasured: HashSet<String>,
     result_pack: Packaging,
     parent_pack: Packaging,
 }
@@ -199,6 +203,7 @@ fn prepare(
     };
     let visible = crate::walk::Visible::new(&root, &tf.exclude, tf.left_out.clone())?;
     let mut edits = Vec::new();
+    let mut unmeasured = HashSet::new();
     // Metadata and scripts that changed, with their bytes at the parent.
     let mut packaging = Vec::new();
     for d in differing(repo, parent, commit)? {
@@ -217,7 +222,12 @@ fn prepare(
         if is_code {
             // The walk's own answer: a file it would not have measured is not there.
             let before = visible.keep(rel, before.clone());
-            let after = visible.keep(rel, blob(&mut state.blobs, d.new.as_ref())?);
+            let new = blob(&mut state.blobs, d.new.as_ref())?;
+            let held = new.is_some();
+            let after = visible.keep(rel, new);
+            if held && after.is_none() {
+                unmeasured.insert(d.path.clone());
+            }
             if before.is_some() || after.is_some() {
                 edits.push(Edit {
                     path: crate::walk::tidy(&root.join(&d.path))
@@ -248,6 +258,7 @@ fn prepare(
         root,
         tf,
         edits,
+        unmeasured,
         result_pack,
         parent_pack,
     }))
@@ -298,13 +309,22 @@ impl Exposures {
             Err(e) => return Ok(Err(e)),
         };
         let read = |path: &str| std::fs::read(path).ok();
-        Ok(change::measure_followed(
+        let mut found = change::measure_followed(
             &prepared.tf.files,
             &prepared.edits,
             &prepared.setup(&read),
             &crate::walk::tidy(&prepared.root),
             targets,
-        ))
+        );
+        // A file that is there and not read says nothing about what became of its functions.
+        if let Ok(found) = &mut found {
+            for (target, found) in targets.iter().zip(found) {
+                if prepared.unmeasured.contains(&target.path) {
+                    *found = change::follow::Found::Incomplete("unread");
+                }
+            }
+        }
+        Ok(found)
     }
 }
 
