@@ -68,11 +68,13 @@ class Covariates(unittest.TestCase):
                 f.write(json.dumps(row) + "\n")
         return path
 
+    def command(self, clone, out):
+        return [sys.executable, "-I", "-B", os.path.join(HERE, "covariates.py"), self.dump,
+                self.prs, clone, self.head, out, "--project", "o/n", "--fp", FP]
+
     def run_tool(self, clone=None):
         out = os.path.join(self.dir, "out.jsonl")
-        p = subprocess.run([sys.executable, "-I", "-B", os.path.join(HERE, "covariates.py"),
-                            self.dump, self.prs, clone or self.clone, self.head, out,
-                            "--project", "o/n", "--fp", FP], capture_output=True, text=True)
+        p = subprocess.run(self.command(clone or self.clone, out), capture_output=True, text=True)
         if p.returncode:
             self.assertFalse(os.path.exists(out))
             return p.stderr, None
@@ -101,8 +103,49 @@ class Covariates(unittest.TestCase):
         for hidden in (BODY, "secret", "example.com", "close the file", "someone"):
             self.assertNotIn(hidden, text)
 
+    def write_prs(self, *prs):
+        with gzip.open(self.prs, "wt") as f:
+            for pr in prs:
+                f.write(json.dumps(pr) + "\n")
+
+    def test_an_unknown_author_is_not_a_non_bot(self):
+        change = self.ids[1]
+        self.write_dump([{"change": change}])
+        for author, want in (({"login": "someone", "bot": False}, False),
+                             ({"login": "x[bot]", "bot": False}, True),
+                             ({"login": None, "bot": True}, True),
+                             ({"login": None, "bot": False}, None),
+                             ({"login": ""}, None),
+                             (None, None)):
+            with self.subTest(author=author):
+                self.write_prs({"number": 1, "merge_commit": change, "author": author})
+                _, rows = self.run_tool()
+                self.assertEqual((rows[0]["pr_join"], rows[0]["pr_bot"]), ("merge_commit", want))
+                os.remove(os.path.join(self.dir, "out.jsonl"))
+        self.write_prs()
+        _, rows = self.run_tool()
+        self.assertEqual((rows[0]["pr_join"], rows[0]["pr_bot"]), ("unjoined", None))
+
+    def test_a_malformed_author_is_refused(self):
+        for author in ("someone", {"login": 7}, {"login": "a", "bot": "false"}):
+            with self.subTest(author=author):
+                self.write_prs({"number": 1, "merge_commit": self.ids[1], "author": author})
+                text, rows = self.run_tool()
+                self.assertIsNone(rows)
+                self.assertIn("malformed author", text)
+
+    def test_an_earlier_output_is_not_taken_for_a_new_one(self):
+        out = os.path.join(self.dir, "out.jsonl")
+        with open(out, "w") as f:
+            f.write("earlier")
+        p = subprocess.run(self.command(self.clone, out), capture_output=True, text=True)
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("exists already", p.stderr)
+        with open(out) as f:
+            self.assertEqual(f.read(), "earlier")
+
     def test_a_size_the_dump_lacks_is_unknown(self):
-        self.write_dump([{"change": self.ids[0], "values": {}}])
+        self.write_dump([{"change": self.ids[0], "values": {"patch_lines": None}}])
         _, rows = self.run_tool()
         self.assertEqual([rows[0][k] for k in ("patch_lines", "code_files_changed",
                                                "modules_spanned")], [None] * 3)
@@ -114,6 +157,14 @@ class Covariates(unittest.TestCase):
                 ([{**good, "clone_history": []}], "clone_history"),
                 ([{**good, "fixed_ever": None}], "fixed_ever"),
                 ([good, good], "listed twice"),
+                ([[good]], "not an object"),
+                ([{**good, "values": None}], "values is not an object"),
+                ([{**good, "values": []}], "values is not an object"),
+                ([{**good, "values": {"patch_lines": "3"}}], "values.patch_lines"),
+                ([{**good, "values": {"modules_spanned": True}}], "values.modules_spanned"),
+                ([{**good, "values": {"code_files_changed": float("nan")}}],
+                 "values.code_files_changed"),
+                ([{"change": 10 ** 40}], "full commit id"),
                 ([{"change": self.ids[0][:12]}], "full commit id"),
                 ([{"change": self.side}], "first-parent"),
         ):

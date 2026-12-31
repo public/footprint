@@ -18,7 +18,10 @@ python3 -I -B scripts/copy-covariates/covariates.py DUMP PRS CLONE HEAD OUT --pr
   on its first-parent history.
 - `FP`: the pinned fp build (default: `fp` on `PATH`).
 
-`OUT` is written only if every change is accepted. It has one JSON line per line of `DUMP`, in
+`OUT` must not exist yet, and is written only if every input is accepted: give each run a new
+path (or a new directory), and take `OUT` as this run's only if the command exited 0. A size that
+is neither a number nor null, `values` that is not an object and a malformed pull request author
+are refused. `OUT` has one JSON line per line of `DUMP`, in
 order, with exactly these keys:
 
 | key | value |
@@ -29,7 +32,7 @@ order, with exactly these keys:
 | `pr_join` | `merge_commit`, `second_parent` or `unjoined` |
 | `agent_rule` | the first agent marker found (`co-author`, `commit-author`, `pr-author-bot`, `pr-author-agent`, `head-branch`, `pr-body`), or `null` |
 | `commit_bot` | whether fp calls the commit's author address a bot's |
-| `pr_bot` | whether the pull request's author is a bot; `null` when `unjoined` |
+| `pr_bot` | whether the pull request's author is a bot; `null` when `unjoined`, or when the joined pull request's author is unknown (no login and not marked a bot, as for a deleted account) |
 | `fix` | what fp makes of the commit's own message: `type`, `keyword` or `none` |
 
 A `null` `agent_rule` means no marker was found, not that a person wrote the change. With
@@ -43,7 +46,8 @@ The join and the agent rules are those of [`scripts/github-prs/join`](../github-
 agents have bot accounts too. So `agent_rule`, `commit_bot` and `pr_bot` are all given, and the
 analysis must say which changes are the third group before outcomes are opened.
 
-The check builds a synthetic repository and pull requests; it needs `git` and `fp`:
+The check builds a synthetic repository and pull requests; it needs `git` and `fp`.
+`cargo test --test g2 copy_covariates` runs it with the `fp` it builds:
 
 ```sh
 FP=/path/to/fp python3 -I -B scripts/copy-covariates/test_covariates.py

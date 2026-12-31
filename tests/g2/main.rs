@@ -6,6 +6,7 @@ mod clones;
 #[path = "../common/mod.rs"]
 mod common;
 mod config_globs;
+mod copy_covariates;
 mod copy_exposures;
 mod copy_freeze;
 mod copy_history;

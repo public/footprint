@@ -11,6 +11,7 @@ import argparse
 import importlib.machinery
 import importlib.util
 import json
+import math
 import os
 import re
 import subprocess
@@ -49,17 +50,49 @@ def read_blinded(path):
         for number, line in enumerate(f, 1):
             if not line.strip():
                 continue
-            row = json.loads(line)
+            try:
+                row = json.loads(line)
+            except ValueError:
+                raise Refused(f"{path}:{number}: not JSON") from None
+            if not isinstance(row, dict):
+                raise Refused(f"{path}:{number}: not an object")
             extra = sorted(set(row) - BLINDED)
             if extra:
                 raise Refused(f"{path}:{number}: not a blinded dump: it has {', '.join(extra)}")
-            if not re.fullmatch(r"[0-9a-f]{40,64}", str(row.get("change"))):
+            change = row.get("change")
+            if not isinstance(change, str) or not re.fullmatch(r"[0-9a-f]{40,64}", change):
                 raise Refused(f"{path}:{number}: change is not a full commit id")
             if row["change"] in seen:
                 raise Refused(f"{path}:{number}: change {row['change']} is listed twice")
             seen.add(row["change"])
+            # No `values` at all is no size known; anything else must be what blind.py writes.
+            values = row.get("values", {})
+            if not isinstance(values, dict):
+                raise Refused(f"{path}:{number}: values is not an object")
+            for k in SIZES:
+                v = values.get(k)
+                if v is not None and (type(v) not in (int, float)
+                                      or isinstance(v, float) and not math.isfinite(v)):
+                    raise Refused(f"{path}:{number}: values.{k} is not a number or null")
             rows.append(row)
     return rows
+
+
+def author_bots(join, prs):
+    """Pull request number to whether its author is a bot, None when the package doesn't say who
+    the author is (a deleted account has a null login)."""
+    found = {}
+    for pr in join.gz_rows(prs):
+        author = pr.get("author")
+        if author is not None and not (
+                isinstance(author, dict)
+                and isinstance(author.get("login"), (str, type(None)))
+                and isinstance(author.get("bot"), (bool, type(None)))):
+            raise Refused(f"{prs}: pull request {pr.get('number')!r}: malformed author")
+        known = join.is_bot(author) or bool(author and author.get("login"))
+        found.setdefault(pr.get("number"), set()).add(join.is_bot(author) if known else None)
+    # Rows of one number that disagree don't say either.
+    return {number: s.pop() if len(s) == 1 else None for number, s in found.items()}
 
 
 def first_parent_commits(fp, clone, head):
@@ -82,6 +115,9 @@ def covariates(dump, prs, clone, head, project, fp="fp"):
         if row["change"] not in commits:
             raise Refused(f"change {row['change']} is not on the first-parent history of {head}")
 
+    # Before join, which takes the authors' shape for granted.
+    bots = author_bots(join, prs)
+
     # join reads reviews and review comments from the directory it is given: give it one that
     # holds the pull requests alone, and only the ids of the changes.
     with tempfile.TemporaryDirectory() as tmp:
@@ -93,12 +129,10 @@ def covariates(dump, prs, clone, head, project, fp="fp"):
             for row in rows:
                 f.write(json.dumps({"change": row["change"]}) + "\n")
         joined = join.join_data(ids, package, clone)["rows"]
-    bots = {p.get("number") for p in join.gz_rows(prs) if join.is_bot(p.get("author"))}
-
     out = []
     for row, j in zip(rows, joined):
         commit = commits[row["change"]]
-        values = row.get("values") or {}
+        values = row.get("values", {})
         out.append({
             "project": project,
             "change": row["change"],
@@ -106,7 +140,7 @@ def covariates(dump, prs, clone, head, project, fp="fp"):
             "pr_join": j["join"] or "unjoined",
             "agent_rule": j["rule"],
             "commit_bot": commit.get("bot", False),
-            "pr_bot": None if j["pr"] is None else j["pr"] in bots,
+            "pr_bot": None if j["pr"] is None else bots[j["pr"]],
             "fix": commit.get("fix", "none"),
         })
     return out
@@ -120,8 +154,11 @@ def main(argv=None):
     parser.add_argument("--fp", default="fp")
     a = parser.parse_args(argv)
     try:
+        # A run that fails would leave an earlier OUT looking current.
+        if os.path.lexists(a.out):
+            raise Refused(f"{a.out} exists already")
         rows = covariates(a.dump, a.prs, a.clone, a.head, a.project, a.fp)
-    except (Refused, OSError, ValueError) as e:
+    except (Refused, OSError, EOFError, ValueError) as e:
         print(f"covariates: {e}", file=sys.stderr)
         return 1
     partial = a.out + ".partial"
