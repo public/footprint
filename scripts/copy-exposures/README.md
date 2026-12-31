@@ -1,4 +1,4 @@
-# Copy and dead-code exposures, and following a function
+# Copy and dead-code exposures, following a function, and matching
 
 The research extractor of [note 51](../../docs/research/51-copies-study-plan.md): what each
 first-parent change of a repository met at its parent. It reads the history only; nothing after a
@@ -167,7 +167,92 @@ file and name. So:
 - Whether a commit is a fix is not said here: join `change` to the history at analysis time.
 - Edits confined to the part an omitted member shares with its copy are not told apart.
 
+## Matching the omitted copies (H1)
+
+```sh
+python3 -I -B scripts/copy-exposures/match.py MANIFEST OUT [--seed N]
+```
+
+The blind matching step of note 51: no commit after a change is used to match it, and no message,
+diff or outcome is read. `MANIFEST` is JSON lines, one project each:
+
+```json
+{"project":"…","repo":"/path","exposures":"/path.jsonl","history":null,"snapshot":0}
+```
+
+`exposures` is a file of `extract.py`, checked by `check.py` (so an added column, an outcome
+included, is refused). `snapshot` is the freeze's `T`: changes with
+`T - 425 days <= time < T - 60 days` are matched, and the exposure file must cover that period.
+`repo` gives the first-parent commit ids and times of the file's `head`, nothing else. `OUT` is
+written only if every project passes; the same inputs and seed give the same bytes.
+
+### Pre-index history (`fp-copy-history/1`)
+
+**Nothing here produces this file yet.** `follow.py` cannot: it follows forward from a snapshot
+where the function is already known. To say what a parent function was 180 days earlier takes a
+backward match (or every function of every earlier snapshot followed forward, with the births told
+apart from lost lineage), and it says neither where a function was born nor whether an edit was a
+fix. With `"history":null` every exposed member is `member_history_unknown` and nothing is matched;
+unknown history is never zero.
+
+A header (`schema`), one `function` per parent function (an omitted copy or a candidate), then `end`
+with their number (`functions`). `parent` and `function` are exactly the exposure file's:
+
+```json
+{"record":"function","parent":"FULL_ID","function":{"path":"a.py","name":"f","ordinal":0,"line":1,"end_line":9},"from":"FULL_ID","born":false,"edits":[{"change":"FULL_ID","fix":true}]}
+{"record":"function","parent":"FULL_ID","function":{"path":"a.py","name":"g","ordinal":0,"line":11,"end_line":19},"unknown":"ambiguous"}
+```
+
+`from` is the oldest first-parent commit the function was traced back to, `born` that it first
+appears there, and `edits` every later commit up to `parent` that edited it (`fix` by fp's own rule
+for commit messages). The producer vouches that the list is whole: if one commit's edit or fix flag
+is in doubt, the function is `unknown`. The matcher refuses the file if a commit is not on the
+first-parent history up to `parent` (the change itself and anything later included), or a record
+names no such function. It counts the edits no more than 180 days older than the change, by commit
+time; ancestry, not time, says what came before. History that is not `born` and does not reach back
+180 days, or that ends at the edge of a shallow clone, is unknown.
+
+### What is matched
+
+- **Exposed:** each omitted copy of a measured change that removed no copies. With `removes_copies`
+  unknown it stays, marked `removal_unknown`. In first-parent order, one with the path and name of a
+  member kept within 60 days is a repeat.
+- **Candidates:** the change's `candidates` of the same language and test flag, tokens within a
+  factor of √2, in the same place relative to the edited functions that left the member out (same
+  file, else same directory, else elsewhere; the closest of them), and with known history in the
+  same bin (0, 1, 2-3, 4+ edits) and fix flag.
+- **Arms:** `comparators` from candidates in no clone pair at the parent; `untouched`, descriptive,
+  from copies in no edited group (the extractor looks at direct copies only).
+- **Draws:** up to 3 per arm. A path and name is drawn once per project and arm. Exposed rows draw
+  in first-parent order, so a later change never alters an earlier set; within a set, candidates are
+  ranked by a SHA-256 of the seed (20261231), project, change, arm, member and candidate.
+
+### Output `fp-copy-matches/1`
+
+A `header` (seed, input hashes), one `set` per omitted member (the member, its `stratum`, a `reason`
+if it is not matched, and per arm its `pool` sizes, `drawn` functions and `reason`), a `summary` per
+project and pooled, and `end`. `summary.changes` and `summary.rows` count the attrition, each row
+under its first reason; `arms.*.balance` has, for matched rows and their comparators (weighted by
+one over the set's number), each matched variable's means and standardized difference (`smd` null:
+no spread to divide by).
+
+### Choices to confirm before the freeze
+
+- Note 51 says neither whether the 60-day repeat window starts again at a repeat (here: no, it
+  runs from the last member kept) nor what a member is across ordinals (here: path and name, so a
+  file's `<anonymous>` functions count as one).
+- "Without replacement" is read as above: by path and name, across snapshots, per arm.
+- A change whose removal of copies is unknown is kept.
+- Only exposures inside the period count for repeats: one just before it does not.
+- With several edited functions, the closest one sets the relation.
+- The commit that created a function is not an edit of it.
+
+Not done here: bots, authorship and pull requests (the exposure file has none of them), change size,
+which changes are fixes, the clusters of the bootstrap, and the split of test code (the clone search
+reads none).
+
 ## Tests
 
 `cargo test --test g2 copy_` (synthetic histories with known answers, checked against the
-schemas) and `python3 -I -B scripts/copy-exposures/test_check.py`.
+schemas) and `python3 -I -B scripts/copy-exposures/test_check.py`. The matcher:
+`python3 -I -B scripts/copy-exposures/test_match.py`.
