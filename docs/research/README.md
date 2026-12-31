@@ -82,3 +82,4 @@ instead of a pooled estimate. See the [decision model](../explanation/decision-m
 | 48 | [Calibration follow-up](48-calibration-followup.md) | Shuffled outcomes and planted contrasts |
 | 49 | [Early warning](49-early-warning.md) | A run's first steps against its configuration |
 | 50 | [Metric candidates](50-metric-candidates.md) | What the notes show for five candidate metrics |
+| 51 | [Copies study plan](51-copies-study-plan.md) | Preregistered study of missed copies, duplication and dead code |
